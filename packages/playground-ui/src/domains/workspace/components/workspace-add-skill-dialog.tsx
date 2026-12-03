@@ -24,7 +24,7 @@ import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
@@ -226,9 +226,12 @@ export function WorkspaceAddSkillDialog({
                   }
                 >
                   {isLoadingPopular || isSearching ? (
-                    <div className="flex items-center justify-center py-5">
-                      <Spinner className="text-muted-foreground" />
-                    </div>
+                    <SkeletonRows label="Loading skills" rows={5} className="gap-1 p-2">
+                      <div aria-hidden className="flex flex-col px-3 py-2">
+                        <SkeletonText line="text-subheading" className="w-40" />
+                        <SkeletonText line="text-caption" className="h-3 w-24" />
+                      </div>
+                    </SkeletonRows>
                   ) : displaySkills.length === 0 ? (
                     <EmptyState
                       className="flex-1"
@@ -338,9 +341,7 @@ export function WorkspaceAddSkillDialog({
                     </div>
 
                     {isLoadingPreview ? (
-                      <div className="flex flex-1 items-center justify-center">
-                        <Spinner className="text-muted-foreground" />
-                      </div>
+                      <SkeletonRows label="Loading skill" className="gap-2 p-4" rowClassName="h-4 w-2/3" />
                     ) : previewContent ? (
                       <ScrollArea className="flex-1">
                         <div className="p-4">

@@ -1,6 +1,8 @@
-import { EditDatasetPageFormSkeleton } from './edit-dataset-page-form-skeleton';
-import { EditDatasetPageLayoutRoot } from './edit-dataset-page-layout-root';
-import { EditDatasetPageNameSkeleton } from './edit-dataset-page-name-skeleton';
+import {
+  EditDatasetPageFormSkeleton,
+  EditDatasetPageLayoutRoot,
+  EditDatasetPageNameSkeleton,
+} from './edit-dataset-page-layout-root';
 
 export const EditDatasetPageLayout = Object.assign(EditDatasetPageLayoutRoot, {
   NameSkeleton: EditDatasetPageNameSkeleton,

@@ -6,7 +6,7 @@ import { useContext, useMemo } from 'react';
 import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 import { useApiConfig } from '../../../../api/config';
-import { SkeletonRows } from '../../../ui/SkeletonRows';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { useAgentControllerThreadMessages } from '../../../../hooks/useAgentControllerThreadMessages';
 import {
   sessionUnavailableError,

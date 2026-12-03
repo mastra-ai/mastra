@@ -1,13 +1,14 @@
-import { DatasetsListExperimentsSummary } from './datasets-list-experiments-summary';
+import {
+  DatasetsListExperimentsSummary,
+  DatasetsListExperimentsSummarySkeleton,
+} from './datasets-list-experiments-summary';
 import { DatasetsListExperimentsSummaryError } from './datasets-list-experiments-summary-error';
-import { DatasetsListExperimentsSummarySkeleton } from './datasets-list-experiments-summary-skeleton';
 import { DatasetsListHeader } from './datasets-list-header';
 import { DatasetsListLoadingMore } from './datasets-list-loading-more';
 import { DatasetsListNextPage } from './datasets-list-next-page';
 import { DatasetsListNoMatch } from './datasets-list-no-match';
-import { DatasetsListRoot } from './datasets-list-root';
+import { DatasetsListRoot, DatasetsListSkeleton } from './datasets-list-root';
 import { DatasetsListRows } from './datasets-list-rows';
-import { DatasetsListSkeleton } from './datasets-list-skeleton';
 
 /**
  * The datasets list as a compound component that never fetches and takes no loading flag. The host loads the

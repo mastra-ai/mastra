@@ -155,11 +155,7 @@ export function TraceIntelligenceEntityIndex({
     />
   );
   if (entitiesQuery.isPending) {
-    body = (
-      <div role="status" aria-label="Loading Trace Intelligence agents">
-        <DataListSkeleton columns={listColumns} />
-      </div>
-    );
+    body = <DataListSkeleton label="Loading Trace Intelligence agents" columns={listColumns} />;
   } else if (entitiesQuery.data.entities.length === 0 && !hasSearch) {
     body = (
       <EmptyState

@@ -1,9 +1,10 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { PendingIndicator } from '@mastra/playground-ui/components/PendingIndicator';
+import { ChatMessagesLoadingSkeleton } from '@mastra/playground-ui/domains/agents/chat/agent-loading-skeletons';
 import type { MessageFactoryPart } from '@mastra/react/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode, UIEvent } from 'react';
-import { MessageRow, MessagesSkeleton } from './messages';
+import { MessageRow } from './messages';
 
 /**
  * Returns true only after `flag` has stayed true for `delayMs` continuously.
@@ -161,7 +162,9 @@ export const MessageList = ({
       data-testid="agent-builder-message-list"
     >
       {showSkeleton ? (
-        <MessagesSkeleton testId={skeletonTestId} />
+        <div role="status" aria-label="Loading messages" data-testid={skeletonTestId}>
+          <ChatMessagesLoadingSkeleton />
+        </div>
       ) : showEmpty ? (
         emptyState
       ) : (

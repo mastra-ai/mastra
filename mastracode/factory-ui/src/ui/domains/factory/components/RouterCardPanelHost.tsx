@@ -6,7 +6,6 @@ import { useApiConfig } from '../../../../api/config';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { sessionUnavailableError, userSessionQueryOptions } from '../../../../hooks/useWorkspaces';
 import { HrefLink } from '../../../ui/HrefLink';
-import { WorkspaceSectionSkeleton } from '../../workspace-viewer/components/WorkspaceSection';
 import { threadPath } from '../../workspaces/services/factoryPaths';
 import { cardProjectRepositoryId } from '../boardRepository';
 import { CardPanelHostContext } from '@mastra/playground-ui/domains/factory';
@@ -39,7 +38,6 @@ export function RouterCardPanelHost({ factoryId, children }: { factoryId: string
         return useSourceDescription(item, projectRepositoryId, factoryId);
       },
       cardRunState: (item, boards) => <CardRunState item={item} factoryId={factoryId} boards={boards} />,
-      workspaceSkeleton: <WorkspaceSectionSkeleton />,
     }),
     [factoryId],
   );

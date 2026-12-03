@@ -1,8 +1,8 @@
 import { Button } from '@mastra/playground-ui/components/Button';
+import { ChartSkeleton } from '@mastra/playground-ui/components/ChartSkeleton';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import { ChartCard, MetricsGrid } from '@mastra/playground-ui/domains/metrics/components';
 import { createMetricsFilterBarFields } from '@mastra/playground-ui/domains/metrics/metrics-filters';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import type { ReactNode } from 'react';
@@ -26,11 +26,16 @@ export function MetricsStorageGate({ children }: { children: ReactNode }) {
   if (isLoading) {
     return (
       <MetricsPageLayout filterFields={filterFieldsWithoutDiscovery}>
-        <div className="flex h-full items-center justify-center gap-2">
-          <Spinner aria-label="Loading storage capabilities" />
-          <Txt as="span" variant="caption" tone="muted">
-            Loading storage capabilities
-          </Txt>
+        <div role="status" aria-label="Loading storage capabilities">
+          <MetricsGrid columns={2}>
+            {['Agent runs', 'Agent latency'].map(title => (
+              <MetricsGrid.Item key={title}>
+                <ChartCard title={title} isLoading>
+                  <ChartSkeleton kind="bar" height="fill" />
+                </ChartCard>
+              </MetricsGrid.Item>
+            ))}
+          </MetricsGrid>
         </div>
       </MetricsPageLayout>
     );

@@ -56,7 +56,7 @@ export default function AgentBuilderAgentEdit() {
 const EditPageGate = () => {
   const { agentId, storedAgent, isReady, isOwner, canWrite } = useAgentPrimitives();
 
-  if (!isReady) return <AgentBuilderAgentEditSkeleton />;
+  if (!isReady) return <BrandLoader fill />;
   if (!storedAgent) return <Navigate to="/agent-builder/agents" replace />;
   if (!canWrite || !isOwner) return <Navigate to={`/agent-builder/agents/${agentId}/view`} replace />;
 
@@ -327,5 +327,3 @@ const ProfileSlot = () => {
     </AgentProfile>
   );
 };
-
-const AgentBuilderAgentEditSkeleton = () => <BrandLoader fill />;

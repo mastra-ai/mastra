@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Card } from '@/ds/components/Card';
 import { MainHeader } from '@/ds/components/MainHeader';
 import { PageLayout } from '@/ds/components/PageLayout';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 
 export interface EditDatasetPageLayoutProps {
@@ -34,3 +35,11 @@ export function EditDatasetPageLayoutRoot({ breadcrumbs, name, children }: EditD
     </PageLayout>
   );
 }
+
+/** The dataset's name while the host loads the dataset. */
+export const EditDatasetPageNameSkeleton = () => <SkeletonText className="w-40" />;
+
+/** The form's place while the host loads the dataset. */
+export const EditDatasetPageFormSkeleton = () => (
+  <SkeletonRows label="Loading dataset" className="gap-4" rowClassName="h-9 w-full" />
+);

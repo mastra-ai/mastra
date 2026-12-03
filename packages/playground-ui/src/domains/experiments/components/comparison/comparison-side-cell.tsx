@@ -13,6 +13,7 @@ import { itemMetrics } from './item-metrics';
 import { useCompareMetricPreferences } from './use-compare-metric-preferences';
 import { Button } from '@/ds/components/Button';
 import { CopyButton } from '@/ds/components/CopyButton';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 
@@ -119,3 +120,6 @@ export function ComparisonSideCell({
     </div>
   );
 }
+
+/** One experiment's side of an item row while the host loads the experiments' results. */
+export const ComparisonSideCellSkeleton = () => <SkeletonRows label="Loading result" className="h-32 justify-center" />;

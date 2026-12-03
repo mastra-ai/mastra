@@ -107,7 +107,7 @@ const ModelPicker = ({ disabled = false }: ModelPickerProps) => {
   );
 
   if (isLoading) {
-    return <TwoPanePickerSkeleton testId="model-card-picker-loading" />;
+    return <TwoPanePickerSkeleton label="Loading models" testId="model-card-picker-loading" />;
   }
 
   const provider = cleanProviderId(model?.provider ?? '');

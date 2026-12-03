@@ -266,15 +266,9 @@ export interface ObservationDetailViewProps {
   records: OMHistoryRecord[];
   selectedRecordId: string | null;
   onSelectRecord: (id: string | null) => void;
-  isLoading?: boolean;
 }
 
-export function ObservationDetailView({
-  records,
-  selectedRecordId,
-  onSelectRecord,
-  isLoading,
-}: ObservationDetailViewProps) {
+export function ObservationDetailView({ records, selectedRecordId, onSelectRecord }: ObservationDetailViewProps) {
   const [showDiff, setShowDiff] = useState(false);
 
   const sorted = useMemo(
@@ -292,16 +286,6 @@ export function ObservationDetailView({
       onSelectRecord(last.id);
     }
   }, [selectedRecordId, sorted, onSelectRecord]);
-
-  if (isLoading) {
-    return (
-      <div className="space-y-4 p-4">
-        <Skeleton className="h-6 w-40" />
-        <Skeleton className="h-32 w-full" />
-        <Skeleton className="h-32 w-full" />
-      </div>
-    );
-  }
 
   if (!selected) {
     return (

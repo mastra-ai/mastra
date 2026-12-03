@@ -14,3 +14,6 @@ export function ExperimentKpisCost({ usage }: { usage: ExperimentItemUsage }) {
     />
   );
 }
+
+/** The cost card while the host waits for the run's usage (the run still runs, or its usage loads). */
+export const ExperimentKpisCostSkeleton = () => <KpiCard label="Total cost" icon={IconCoins} value="—" isLoading />;

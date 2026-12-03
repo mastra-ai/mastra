@@ -1,8 +1,7 @@
 import { BOARD_CARD_LAYOUT_CLASS, BOARD_LIST_ROW_LAYOUT_CLASS } from './board-layout';
 import type { BoardLayout } from './board-layout';
 
-import { SkeletonRows } from './skeleton-rows';
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { cn } from '@/utils/cn';
 
 export function BoardItemsSkeleton({ label, layout, rows = 3 }: { label: string; layout: BoardLayout; rows?: number }) {

@@ -45,7 +45,13 @@ export function SpeechToTextKeys({ keys, scope }: { keys: VoiceKeyStatus[]; scop
   const [addOpen, setAddOpen] = useState(false);
   const [keyDialogProvider, setKeyDialogProvider] = useState<ProviderInfo>();
 
-  if (providersQuery.isPending) return <SpeechToTextKeysSkeleton />;
+  if (providersQuery.isPending) {
+    return (
+      <SettingsContainer>
+        <SettingsSkeleton variant="item" label="Loading providers" rows={2} />
+      </SettingsContainer>
+    );
+  }
 
   const options = keys.map(status => {
     const provider = speechProviderInfo(status, providersQuery.data);
@@ -107,13 +113,5 @@ export function SpeechToTextKeys({ keys, scope }: { keys: VoiceKeyStatus[]; scop
         />
       )}
     </>
-  );
-}
-
-export function SpeechToTextKeysSkeleton() {
-  return (
-    <SettingsContainer>
-      <SettingsSkeleton variant="item" label="Loading providers" rows={2} />
-    </SettingsContainer>
   );
 }

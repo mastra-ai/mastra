@@ -7,6 +7,7 @@ import { summarizeExperiments } from './helpers';
 import type { DatasetExperimentRef } from './helpers';
 import { Button } from '@/ds/components/Button';
 import { DataList } from '@/ds/components/DataList';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { useLinkComponent } from '@/lib/framework';
 
 export interface DatasetsListExperimentsSummaryProps {
@@ -43,5 +44,14 @@ export function DatasetsListExperimentsSummary({ dataset, experiments }: Dataset
     >
       {badge}
     </Button>
+  );
+}
+
+/** The Experiments cell while the host loads the experiments. */
+export function DatasetsListExperimentsSummarySkeleton({ dataset }: { dataset: DatasetRecord }) {
+  return (
+    <DataList.Cell role="status" aria-label={`Loading experiment summary for ${dataset.name}`}>
+      <SkeletonText className="w-16" />
+    </DataList.Cell>
   );
 }

@@ -1,4 +1,5 @@
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -170,7 +171,7 @@ export function BrowserViewFrame({ className, onStatusChange, onUrlChange, onFir
       {isReconnecting && (
         <div className="absolute inset-0 flex items-center justify-center bg-sidebar/80">
           <div className="flex flex-col items-center gap-2">
-            <div className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+            <Spinner size="sm" />
             <Txt as="span" tone="muted">
               Reconnecting...
             </Txt>

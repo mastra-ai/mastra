@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
+import { SidebarEmptyNote, SidebarLoadError } from './sidebar-list-states';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -63,7 +63,7 @@ export function FactoryBoardsNav({
           </li>
         ) : !boards ? (
           <li>
-            <SidebarNavigationSkeleton label="Loading boards" rows={2} />
+            <Sidebar.NavSkeleton label="Loading boards" rows={2} />
           </li>
         ) : boards.length === 0 ? (
           <li>

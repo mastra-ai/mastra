@@ -13,7 +13,6 @@ import { Code } from '@mastra/playground-ui/components/Code';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@mastra/playground-ui/components/Collapsible';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { MessageMetadata } from '@mastra/playground-ui/domains/chat';
 import { MessageText } from '@mastra/playground-ui/domains/chat/messages/renderers/message-text';
@@ -360,22 +359,6 @@ export const ErrorMessage = ({ error, onRetry }: { error: ParsedStreamError; onR
         )
       )}
     </Card>
-  );
-};
-
-export const MessagesSkeleton = ({ testId }: { testId?: string }) => {
-  return (
-    <div className="flex flex-col gap-4" data-testid={testId}>
-      <div className="flex justify-end">
-        <Skeleton className="h-10 w-56 rounded-2xl" />
-      </div>
-      <Skeleton className="h-6 w-[70%] rounded-full" />
-      <Skeleton className="h-6 w-[55%] rounded-full" />
-      <div className="flex justify-end">
-        <Skeleton className="h-10 w-40 rounded-2xl" />
-      </div>
-      <Skeleton className="h-6 w-[65%] rounded-full" />
-    </div>
   );
 };
 

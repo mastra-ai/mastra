@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Card, CardContent, CardHeader } from '@/ds/components/Card';
+import { DataPanel } from '@/ds/components/DataPanel';
 
 export interface DatasetItemVersionsSideProps {
   /** The version picker: `DatasetItemVersionsPageLayout.VersionSelect` or its skeleton. */
@@ -17,3 +18,6 @@ export function DatasetItemVersionsSide({ select, children }: DatasetItemVersion
     </Card>
   );
 }
+
+/** A column's details while the host loads that version. */
+export const DatasetItemVersionLoading = () => <DataPanel.LoadingData>Loading version</DataPanel.LoadingData>;

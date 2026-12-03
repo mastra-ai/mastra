@@ -19,3 +19,6 @@ export function ExperimentKpisAvgScore({
     />
   );
 }
+
+/** The average score card while the host loads the scores. */
+export const ExperimentKpisAvgScoreSkeleton = () => <KpiCard label="Avg score" icon={IconGauge} value="—" isLoading />;

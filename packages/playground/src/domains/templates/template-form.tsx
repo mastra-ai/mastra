@@ -2,7 +2,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { Field, FieldContent, FieldError, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
 import { IconPackage } from '@mastra/playground-ui/icons/central/IconPackage';
@@ -78,20 +78,12 @@ export function TemplateForm({
             </Txt>
             <div className="grid grid-cols-[1fr_1fr] items-start gap-4">
               {isLoadingEnvVars ? (
-                <div
-                  className={cn(
-                    'text-muted-foreground',
-                    'col-span-2 flex items-center justify-center gap-4',
-                    '[&_svg]:h-[1.1em] [&_svg]:w-[1.1em] [&_svg]:opacity-50',
-                    'animate-in duration-300 fade-in',
-                  )}
-                >
-                  <Spinner />
-                  <Txt as="span" variant="caption" className="block">
-                    {' '}
-                    Loading variables...
-                  </Txt>
-                </div>
+                <SkeletonRows
+                  label="Loading variables"
+                  rows={4}
+                  rowClassName="h-control-md"
+                  className="col-span-2 grid grid-cols-subgrid gap-4"
+                />
               ) : (
                 Object.entries(variables).map(([key, value]) => (
                   <Fragment key={key}>

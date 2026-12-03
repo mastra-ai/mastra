@@ -8,7 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { DataList } from '@/ds/components/DataList';
 
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -85,7 +85,7 @@ export function BoardListGroup({
               {label}
             </Txt>
             {loading ? (
-              <Skeleton className="h-4 w-5 rounded-sm" />
+              <SkeletonText line="text-meta" className="h-3 w-5" />
             ) : (
               <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
                 {count}

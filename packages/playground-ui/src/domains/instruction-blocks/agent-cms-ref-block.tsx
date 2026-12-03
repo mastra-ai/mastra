@@ -10,7 +10,7 @@ import { Badge } from '@/ds/components/Badge';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
@@ -171,10 +171,13 @@ const RefBlockContent = ({
   return (
     <BlockShell label={label} dragHandleProps={dragHandleProps} inset readOnly={readOnly} actions={actions}>
       {isLoading ? (
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Spinner className="size-4" />
-          <Txt variant="caption">Loading prompt block...</Txt>
-        </div>
+        <SkeletonRows
+          label="Loading prompt block"
+          rows={2}
+          className="gap-1"
+          rowClassName="h-3.5"
+          widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
+        />
       ) : promptBlock ? (
         <>
           <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">

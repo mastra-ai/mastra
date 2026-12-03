@@ -119,7 +119,6 @@ export function MemoryStudioPanel({
               records={visibleRecords}
               selectedRecordId={selectedOMRecordId}
               onSelectRecord={setManualOMRecordId}
-              isLoading={isLoading}
             />
           </div>
           <div className="border-t border-border">

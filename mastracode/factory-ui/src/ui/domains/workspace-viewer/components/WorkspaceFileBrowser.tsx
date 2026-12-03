@@ -122,7 +122,7 @@ export function WorkspaceFileBrowser({
   let content: ReactNode;
   if (root.isLoading) {
     content = (
-      <SkeletonRows label="Loading files" rows={8} className="gap-0 p-1.5">
+      <SkeletonRows label="Loading files" rows={8} className="w-full gap-0 p-1.5">
         <div aria-hidden className="flex h-7 items-center gap-1.5 px-1">
           <Skeleton className="size-icon-sm shrink-0 rounded-sm" />
           <Skeleton className="h-3 w-1/2" />

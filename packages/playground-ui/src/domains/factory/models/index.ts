@@ -6,7 +6,6 @@ export * from './model-pack-set';
 export * from './model-packs';
 export * from './model-picker-catalog';
 export * from './model-routes';
-export * from './model-routing-skeleton';
 export * from './model-routing-switch';
 export * from './model-routing-view';
 export * from './provider-brand-icon';

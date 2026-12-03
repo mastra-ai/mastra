@@ -50,3 +50,17 @@ export function DatasetPicker({ datasets, value, onValueChange, onCreateDataset 
 }
 
 export const CREATE_DATASET_VALUE = '__create-dataset__';
+
+/** The dataset field while the host loads the datasets. */
+export function DatasetPickerSkeleton() {
+  return (
+    <Field>
+      <FieldLabel required>Dataset</FieldLabel>
+      <Select value={null} disabled>
+        <SelectTrigger>
+          <SelectValue placeholder="Loading datasets..." />
+        </SelectTrigger>
+      </Select>
+    </Field>
+  );
+}

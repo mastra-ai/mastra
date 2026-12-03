@@ -1,7 +1,7 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { AgentConfigSurface } from '@mastra/playground-ui/domains/agents/config/agent-config-surface';
 import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
@@ -157,11 +157,13 @@ function AgentOverviewSections({ agentId }: AgentOverviewPanelProps) {
 
   if (isLoading) {
     return (
-      <div className="flex flex-col gap-3 p-4" data-testid="agent-overview-panel-skeleton">
-        <Skeleton className="h-6 w-1/2" />
-        <Skeleton className="h-16" />
-        <Skeleton className="h-6 w-1/3" />
-        <Skeleton className="h-24" />
+      <div role="status" aria-label="Loading agent" data-testid="agent-overview-panel-skeleton">
+        {['w-16', 'w-20'].map(width => (
+          <div key={width} className="flex flex-col gap-3 p-4">
+            <SkeletonText line="text-label" className={width} />
+            <Skeleton className="h-control-md" />
+          </div>
+        ))}
       </div>
     );
   }

@@ -34,7 +34,7 @@ export default function AgentBuilderAgentView() {
   if (!agentId) return null; // dead branch, agentId is forced to exist in this specific oute
 
   if (isStoredAgentLoading || isCurrentUserLoading) {
-    return <AgentBuilderAgentViewSkeleton />;
+    return <BrandLoader fill />;
   }
   if (!storedAgent) {
     return <Navigate to="/agent-builder/agents" replace />;
@@ -110,5 +110,3 @@ const ViewTopBarSlot = () => {
     />
   );
 };
-
-const AgentBuilderAgentViewSkeleton = () => <BrandLoader fill />;

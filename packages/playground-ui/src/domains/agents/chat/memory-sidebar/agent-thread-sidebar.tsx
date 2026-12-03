@@ -79,13 +79,17 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
   );
 }
 
-function MemorySidebarSkeleton() {
+export function MemorySidebarSkeleton() {
   return (
-    <div data-testid="memory-sidebar-skeleton" className="flex size-full min-h-0 flex-col gap-2.5 p-3">
-      <Skeleton className="h-3 w-28" />
-      <Skeleton className="h-3 w-20" />
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="h-3 w-16" />
+    <div
+      role="status"
+      aria-label="Loading memory"
+      data-testid="memory-sidebar-skeleton"
+      className="flex size-full min-h-0 flex-col gap-2.5 p-3"
+    >
+      {['w-28', 'w-20', 'w-24', 'w-16'].map(width => (
+        <Skeleton key={width} aria-hidden className={cn('h-3', width)} />
+      ))}
     </div>
   );
 }

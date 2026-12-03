@@ -1,5 +1,5 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import type { useLiveKitRecording } from '../hooks/use-livekit-recording';
 import { LiveKitRecordingPlayer } from './livekit-recording-player';
 
@@ -9,7 +9,8 @@ type RecordingStateProps = Pick<
 >;
 
 export function LiveKitRecordingState({ data, isFetching, isError, dataUpdatedAt }: RecordingStateProps) {
-  if (isFetching) return <Txt role="status">Loading recording…</Txt>;
+  if (isFetching)
+    return <Skeleton role="status" aria-label="Loading recording" className="h-13.5 w-full rounded-full" />;
   if (isError) {
     return (
       <Notice variant="destructive">

@@ -13,7 +13,13 @@ import type { StackedDiffsHandle } from './diffs/StackedDiffs';
 const StackedDiffs = lazy(() => import('./diffs/StackedDiffs').then(({ StackedDiffs }) => ({ default: StackedDiffs })));
 
 const changesSkeleton = (
-  <SkeletonRows label="Loading changes" rows={8} className="min-h-0 flex-1 gap-2 p-4" rowClassName="h-3.5 w-2/3" />
+  <SkeletonRows
+    label="Loading changes"
+    rows={8}
+    className="min-h-0 flex-1 gap-2 p-4"
+    rowClassName="h-3.5"
+    widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
+  />
 );
 
 interface ChangesBodyProps {

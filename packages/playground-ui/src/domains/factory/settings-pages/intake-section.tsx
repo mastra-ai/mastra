@@ -1,14 +1,13 @@
 import { Fragment } from 'react';
 import type { ReactNode } from 'react';
 
-import { SkeletonRows } from '../board/skeleton-rows';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
 import { useFactorySettingsSlice } from './factory-settings-host';
 import type { IntakeSourceListing } from './intake-source-listing';
 
 import { Button } from '@/ds/components/Button';
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';

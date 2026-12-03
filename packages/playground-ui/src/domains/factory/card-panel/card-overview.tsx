@@ -3,7 +3,6 @@ import type { InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { PullRequestSubscription } from '..';
 import {
   CardOverview as SharedCardOverview,
-  OverviewSkeleton as SharedOverviewSkeleton,
   boardOf,
   changeRequestsNoun,
   ownChangeRequest,
@@ -12,6 +11,9 @@ import {
   genericExternalWorkItemUrl,
   SectionLoadError,
 } from '..';
+import { SourceDescriptionLines } from '../session/card-description';
+import { WorkspaceSectionSkeleton } from '../session/frame/workspace-section/workspace-section';
+import { overviewSectionClass } from '../session/session-layout';
 
 import { CardPanelDescription } from './card-description';
 import { CardPanelMovesGraph } from './card-moves-graph';
@@ -25,9 +27,16 @@ import { RelatedCards } from './related-cards';
 import { toMinute } from './stage-stays';
 import { useClock } from '@/hooks/use-clock';
 
+/** The overview while it loads, with the workspace section's placeholder when the panel shows one. */
 export function CardPanelOverviewSkeleton({ workspace = false }: { workspace?: boolean }) {
-  const host = useCardPanelHost();
-  return <SharedOverviewSkeleton workspace={workspace ? (host.workspaceSkeleton ?? null) : null} />;
+  return (
+    <>
+      <section role="status" aria-label="Loading overview" className={overviewSectionClass}>
+        <SourceDescriptionLines />
+      </section>
+      {workspace && <WorkspaceSectionSkeleton />}
+    </>
+  );
 }
 
 export function CardPanelOverview({

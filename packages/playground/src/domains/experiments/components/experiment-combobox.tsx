@@ -58,11 +58,12 @@ export function ExperimentCombobox({
       options={options}
       value={value ?? (allOption ? ALL_EXPERIMENTS : '')}
       onValueChange={onValueChange}
-      placeholder={isLoading ? 'Loading experiments...' : isError ? 'Failed to load experiments' : 'Select experiment'}
+      placeholder={isError ? 'Failed to load experiments' : 'Select experiment'}
+      isLoading={isLoading}
       searchPlaceholder="Search experiments"
       emptyText="No experiments found."
       className={className}
-      disabled={isLoading || isError}
+      disabled={isError}
       variant={variant}
     />
   );

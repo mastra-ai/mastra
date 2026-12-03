@@ -16,7 +16,6 @@ export * from './inline-work-item-composer';
 export * from './intake-icon';
 export * from './load-more-sentinel';
 export * from './properties-menu';
-export * from './skeleton-rows';
 export * from './virtual-board-items';
 export * from './virtual-board-window';
 export * from './board-filter-fields';

@@ -1,5 +1,4 @@
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -31,12 +30,12 @@ export function Processor() {
   return (
     <PageLayout variant="page" body={ready ? 'fixed' : 'scroll'} breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
       <h1 className="sr-only">{processorId}</h1>
-      <ProcessorBody processorId={processorId!} isLoading={isLoading} error={error} />
+      <ProcessorBody processorId={processorId!} error={error} />
     </PageLayout>
   );
 }
 
-function ProcessorBody({ processorId, isLoading, error }: { processorId: string; isLoading: boolean; error: unknown }) {
+function ProcessorBody({ processorId, error }: { processorId: string; error: unknown }) {
   // 401 check - session expired
   if (error && is401UnauthorizedError(error)) {
     return <SessionExpired variant="fill" />;
@@ -45,15 +44,6 @@ function ProcessorBody({ processorId, isLoading, error }: { processorId: string;
   // 403 check - permission denied for processors
   if (error && is403ForbiddenError(error)) {
     return <PermissionDenied variant="fill" resource="processors" />;
-  }
-
-  if (isLoading) {
-    return (
-      <div className="flex flex-col gap-6">
-        <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-32 w-full" />
-      </div>
-    );
   }
 
   return (

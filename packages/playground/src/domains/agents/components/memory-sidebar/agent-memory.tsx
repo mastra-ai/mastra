@@ -1,4 +1,4 @@
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useAgentThreadInput } from '@mastra/playground-ui/domains/agents/chat';
 import { getRecentMessagesSettings } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/recent-messages';
@@ -118,10 +118,11 @@ export function AgentMemory({ agentId, threadId, memoryType }: AgentMemoryProps)
 
   if (isConfigLoading) {
     return (
-      <div className="flex h-full flex-col gap-4 p-4">
-        <Skeleton className="h-12 w-full" />
-        <Skeleton className="h-32 w-full" />
-        <Skeleton className="h-48 w-full" />
+      <div role="status" aria-label="Loading memory" className="border-b border-border p-4">
+        <Txt as="h3" variant="subheading" tone="ink">
+          Recent Messages
+        </Txt>
+        <SkeletonText line="text-caption mt-1" className="w-56 max-w-full" />
       </div>
     );
   }

@@ -1,7 +1,6 @@
 import { DatasetItemsEmpty } from './dataset-items-empty';
 import { DatasetItemsError } from './dataset-items-error';
-import { DatasetItemsList } from './dataset-items-list';
-import { DatasetItemsListSkeleton } from './dataset-items-list-skeleton';
+import { DatasetItemsList, DatasetItemsListSkeleton } from './dataset-items-list';
 import { DatasetItemsLoadMoreError } from './dataset-items-load-more-error';
 import { DatasetItemsLoadingMore } from './dataset-items-loading-more';
 import { DatasetItemsNewItemMenu } from './dataset-items-new-item-menu';

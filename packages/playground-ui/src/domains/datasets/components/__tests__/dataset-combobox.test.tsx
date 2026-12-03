@@ -4,9 +4,8 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { DatasetCombobox } from '../dataset-combobox';
+import { DatasetCombobox, DatasetComboboxSkeleton } from '../dataset-combobox';
 import { DatasetComboboxError } from '../dataset-combobox-error';
-import { DatasetComboboxSkeleton } from '../dataset-combobox-skeleton';
 import { buildDataset, buildListDatasetsResponse } from './fixtures/datasets';
 import { TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
@@ -92,7 +91,7 @@ describe('DatasetCombobox', () => {
       renderWithProviders(<DatasetComboboxSkeleton aria-label="Switch dataset" />);
 
       expect(picker('Switch dataset').disabled).toBe(true);
-      expect(picker('Switch dataset').textContent).toContain('Loading datasets...');
+      expect(picker('Switch dataset').textContent).toContain('Loading…');
     });
   });
 

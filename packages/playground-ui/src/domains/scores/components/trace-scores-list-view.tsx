@@ -3,7 +3,7 @@ import { Fragment } from 'react';
 import { DataList } from '@/ds/components/DataList';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 import { ScorersIcon } from '@/ds/icons/ScorersIcon';
@@ -29,9 +29,12 @@ export function TraceScoresListView({
 }: TraceScoresListViewProps) {
   if (isLoading) {
     return (
-      <div className="flex justify-center py-3">
-        <Spinner size="md" variant="pulse" className="text-subtle-foreground" />
-      </div>
+      <SkeletonRows label="Loading scores" rows={2} className="gap-1">
+        <div aria-hidden className="flex min-h-6 items-center justify-between gap-4">
+          <SkeletonText className="w-32" />
+          <SkeletonText className="w-8" />
+        </div>
+      </SkeletonRows>
     );
   }
 

@@ -1,6 +1,6 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { useParams } from 'react-router';
+import { useParams, useSearchParams } from 'react-router';
 import type { InstalledBoardInfo } from '../../api/types';
 import { ConnectRepositoryEmptyState } from '../domains/factory/components/ConnectRepositoryEmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -8,10 +8,14 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import { BoardNavigationProvider, BoardContent } from '@mastra/playground-ui/domains/factory';
+import {
+  BoardContent,
+  BoardLoadingSkeleton,
+  BoardNavigationProvider,
+  boardLayoutFromParams,
+} from '@mastra/playground-ui/domains/factory';
 import { useBoardHost } from './board/useBoardHost';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
-import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
 
 /**
@@ -44,8 +48,9 @@ function BoardLayout({ kind }: { kind: string }) {
 
 function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) {
   const catalog = useBoardCatalog(factory.id);
+  const [params] = useSearchParams();
   if (catalog.isPending) {
-    return <BoardLoadingSkeleton />;
+    return <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />;
   }
   if (catalog.isError) {
     return (

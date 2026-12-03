@@ -28,7 +28,6 @@ function AnalysisSkeletons() {
 export function SignalsFrameLoadingSkeleton() {
   return (
     <section aria-label="Loading snapshot flow" className="space-y-5" role="status">
-      <span className="sr-only">Loading snapshot flow</span>
       <AnalysisSkeletons />
     </section>
   );
@@ -42,7 +41,6 @@ export function SignalsLoadingSkeleton() {
       data-testid="signals-loading-skeleton"
       role="status"
     >
-      <span className="sr-only">Loading trace intelligence</span>
       <div className="space-y-3">
         <Skeleton className="h-5 w-24" />
         <Skeleton className="h-7 w-96 max-w-full" />

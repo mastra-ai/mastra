@@ -11,7 +11,7 @@ import {
 } from '@/ds/components/Dialog';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { SearchInput } from '@/ds/components/SearchInput';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 
 import { IconFileText } from '@/ds/icons/central/IconFileText';
@@ -87,10 +87,12 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
         </DialogHeader>
         <DialogBody>
           {isLoading ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-5 text-muted-foreground">
-              <Spinner />
-              <Txt variant="caption">Loading prompt blocks...</Txt>
-            </div>
+            <SkeletonRows label="Loading prompt blocks" className="gap-1">
+              <div aria-hidden className="flex flex-col gap-0.5 px-3 py-2">
+                <SkeletonText line="text-column" className="h-3 w-40" />
+                <SkeletonText line="text-meta" className="h-2.5 w-64 max-w-full" />
+              </div>
+            </SkeletonRows>
           ) : filtered.length === 0 ? (
             <EmptyState
               iconSlot={<IconFileText />}

@@ -37,7 +37,7 @@ export function BreakdownCard({ onRowClick }: BreakdownCardProps) {
   if (traceGate.status === 'loading' || spanGate.status === 'loading') {
     return (
       <ChartCard title={BREAKDOWN_TITLE} bodyHeight="fit">
-        <MetricsCard.Loading />
+        <MetricsCard.Loading kind="table" />
       </ChartCard>
     );
   }

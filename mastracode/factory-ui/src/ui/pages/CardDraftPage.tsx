@@ -91,8 +91,8 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
   }
   if (!item || !factory) {
     return (
-      <div className={draftPageClass} aria-busy="true">
-        <Skeleton aria-label="Loading card" className="h-8 w-2/3" />
+      <div role="status" aria-label="Loading card" className={draftPageClass}>
+        <Skeleton className="h-8 w-2/3" />
         <Skeleton className="h-36 w-full rounded-xl" />
       </div>
     );

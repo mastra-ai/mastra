@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 
-import { SourceDescriptionLines } from './card-description';
 import { overviewSectionClass } from './session-layout';
 import { Txt } from '@/ds/components/Txt';
 
@@ -9,18 +8,6 @@ export function SectionLoadError({ children }: { children: string }) {
     <Txt variant="caption" tone="muted" className="m-0 px-2">
       {children}
     </Txt>
-  );
-}
-
-/** The overview while it loads; `workspace` is the host's placeholder for its workspace section. */
-export function OverviewSkeleton({ workspace }: { workspace?: ReactNode }) {
-  return (
-    <>
-      <section role="status" aria-label="Loading overview" className={overviewSectionClass}>
-        <SourceDescriptionLines />
-      </section>
-      {workspace}
-    </>
   );
 }
 

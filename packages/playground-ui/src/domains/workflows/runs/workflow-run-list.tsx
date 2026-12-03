@@ -9,7 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Metadata } from '@/ds/components/Metadata';
 import { ScrollArea } from '@/ds/components/ScrollArea';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Spinner } from '@/ds/components/Spinner';
 import { ThreadList, ThreadListEmpty, ThreadListItem, ThreadListItems } from '@/ds/components/ThreadList';
 import { Txt } from '@/ds/components/Txt';
@@ -123,9 +123,15 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
         <CollapsibleContent keepMounted fill className="flex min-h-0 flex-col">
           <ScrollArea className="min-h-0 w-full flex-1" mask={{ top: false }}>
             {isLoading ? (
-              <div className="p-4">
-                <Skeleton className="h-32" />
-              </div>
+              <SkeletonRows label="Loading runs" className="gap-1 p-1">
+                <div aria-hidden className="flex items-center gap-2.5 px-4 py-1">
+                  <Skeleton className="size-icon-sm shrink-0 rounded-full" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <SkeletonText line="text-column" className="h-3 w-4/5" />
+                    <SkeletonText line="text-meta" className="h-2.5 w-1/2" />
+                  </div>
+                </div>
+              </SkeletonRows>
             ) : (
               <ThreadList aria-label="Workflow runs" embedded>
                 {runList.length === 0 ? (

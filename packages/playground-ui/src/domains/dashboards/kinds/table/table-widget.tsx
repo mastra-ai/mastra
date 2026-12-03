@@ -20,7 +20,7 @@ export function TableWidget(props: WidgetKindProps<TableOptions>) {
         actions={props.actions}
         bodyHeight="fit"
       >
-        <MetricsCard.Loading />
+        <MetricsCard.Loading kind="table" />
       </ChartCard>
     );
   }

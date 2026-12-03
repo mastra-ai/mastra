@@ -1,3 +1,4 @@
+import { TraceMessagesSkeleton } from '../trace-messages-skeleton';
 import { ThreadTraceRoot } from './thread-trace-root';
 import { ThreadTraceRow } from './thread-trace-row';
 import { ThreadTraceSpanDetail } from './thread-trace-span-detail';
@@ -8,12 +9,7 @@ import {
   ThreadTraceOlderTurnsError,
   ThreadTraceSkeleton,
 } from './thread-trace-states';
-import {
-  ThreadTraceTraceLink,
-  ThreadTraceTurnMessages,
-  ThreadTraceTurnMessagesError,
-  ThreadTraceTurnMessagesSkeleton,
-} from './thread-trace-turn';
+import { ThreadTraceTraceLink, ThreadTraceTurnMessages, ThreadTraceTurnMessagesError } from './thread-trace-turn';
 
 /**
  * A memory thread rendered as its traces: one row per agent turn (oldest first), with the active view on
@@ -64,7 +60,8 @@ export const ThreadTrace = Object.assign(ThreadTraceRoot, {
   SpansSkeleton: ThreadTraceSpansSkeleton,
   SpanDetail: ThreadTraceSpanDetail,
   TurnMessages: ThreadTraceTurnMessages,
-  TurnMessagesSkeleton: ThreadTraceTurnMessagesSkeleton,
+  /** The turn's messages while the host loads its spans: same layout as `TurnMessages` once they arrive. */
+  TurnMessagesSkeleton: TraceMessagesSkeleton,
   TurnMessagesError: ThreadTraceTurnMessagesError,
   TraceLink: ThreadTraceTraceLink,
   Skeleton: ThreadTraceSkeleton,

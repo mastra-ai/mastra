@@ -1,2 +1,1 @@
-export { WorkspaceSection, WorkspaceSectionSkeleton } from '@mastra/playground-ui/domains/factory';
-export type { WorkspaceBranch } from '@mastra/playground-ui/domains/factory';
+export { WorkspaceSection } from '@mastra/playground-ui/domains/factory';

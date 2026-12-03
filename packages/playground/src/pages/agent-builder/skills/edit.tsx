@@ -30,7 +30,7 @@ export default function AgentBuilderSkillsEdit() {
   const isReady = Boolean(id) && !isStoredSkillLoading && !isOwnershipLoading;
 
   if (!isReady) {
-    return <AgentBuilderSkillEditSkeleton />;
+    return <BrandLoader fill />;
   }
 
   if (!storedSkill) {
@@ -43,8 +43,6 @@ export default function AgentBuilderSkillsEdit() {
 
   return <AgentBuilderSkillEditPage id={id!} storedSkill={storedSkill} initialUserMessage={initialUserMessage} />;
 }
-
-const AgentBuilderSkillEditSkeleton = () => <BrandLoader fill />;
 
 interface PageProps {
   id: string;

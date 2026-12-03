@@ -39,8 +39,6 @@ export interface CardPanelHost {
   ): CardSourceDescriptionQuery | undefined;
   /** What the card's board run says it is doing; absent where the app can't read it. */
   cardRunState?(item: WorkItem, boards: readonly InstalledBoardInfo[] | undefined): ReactNode;
-  /** Shown in place of the workspace section while the panel loads. */
-  workspaceSkeleton?: ReactNode;
 }
 
 export const CardPanelHostContext = createContext<CardPanelHost | undefined>(undefined);

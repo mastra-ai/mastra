@@ -65,3 +65,8 @@ export function DatasetVersions({
     />
   );
 }
+
+/** The version picker while the host loads the versions. */
+export const DatasetVersionsSkeleton = ({ size = 'md', ...trigger }: PickerTriggerProps) => (
+  <Combobox {...trigger} size={size} options={[]} isLoading />
+);

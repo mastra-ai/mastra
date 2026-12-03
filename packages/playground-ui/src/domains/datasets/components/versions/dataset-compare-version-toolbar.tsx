@@ -82,3 +82,20 @@ export function DatasetCompareVersionToolbar({
     </Column.Toolbar>
   );
 }
+
+/** The version pickers while the host loads the versions. */
+export function DatasetCompareVersionToolbarSkeleton() {
+  return (
+    <Column.Toolbar className="grid w-full grid-cols-[1fr_1fr_1fr_10rem] gap-4">
+      <div />
+      {['Version A', 'Version B'].map(label => (
+        <Select key={label} value={null} disabled>
+          <SelectTrigger aria-label={label} size="md">
+            <SelectValue placeholder="Loading versions..." />
+          </SelectTrigger>
+        </Select>
+      ))}
+      <div />
+    </Column.Toolbar>
+  );
+}

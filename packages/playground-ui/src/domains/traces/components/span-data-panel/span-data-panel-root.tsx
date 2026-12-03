@@ -125,11 +125,7 @@ export function SpanDataPanelNotFound() {
 
 /** Stands in for the tabs while the host loads the span record: pass it as the root's `fallback`. */
 export function SpanDataPanelSkeleton() {
-  return (
-    <div role="status" aria-label="Loading span details">
-      <DataPanel.LoadingData>Loading span details...</DataPanel.LoadingData>
-    </div>
-  );
+  return <DataPanel.LoadingData>Loading span details</DataPanel.LoadingData>;
 }
 
 export interface SpanDataPanelErrorProps {

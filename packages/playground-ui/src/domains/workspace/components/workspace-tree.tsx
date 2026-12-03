@@ -15,7 +15,7 @@ import { buildWorkspaceTreeRows } from './workspace-tree-rows';
 import type { WorkspaceFolderListing } from './workspace-tree-rows';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button/Button';
-import { Skeleton } from '@/ds/components/Skeleton/skeleton';
+import { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { VirtualTree } from '@/ds/components/VirtualTree/virtual-tree';
 import { IconExclamationCircle } from '@/ds/icons/central/IconExclamationCircle';
@@ -30,7 +30,9 @@ export function WorkspaceTree() {
   const [creatingIn, setCreatingIn] = useState<string>();
   const [pendingDelete, setPendingDelete] = useState<WorkspaceEntryRef>();
 
-  if (isLoading) return <TreeSkeleton />;
+  if (isLoading) {
+    return <SkeletonRows label="Loading files" className="gap-2 py-2 pl-[18px]" rowClassName="h-4 w-2/3" />;
+  }
   // A failed background refetch keeps showing the last listing.
   if (!data) return <WorkspaceError error={error ?? undefined} fallback="Could not load files." className="m-2" />;
 
@@ -144,15 +146,5 @@ function DeleteDialog({ entry, onClose }: { entry?: WorkspaceEntryRef; onClose: 
         </AlertDialog.Footer>
       </AlertDialog.Content>
     </AlertDialog>
-  );
-}
-
-function TreeSkeleton() {
-  return (
-    <div data-testid="workspace-tree-skeleton" aria-busy="true" className="flex flex-col gap-2 py-2 pl-[18px]">
-      <Skeleton className="h-4 w-3/4" />
-      <Skeleton className="h-4 w-1/2" />
-      <Skeleton className="h-4 w-2/3" />
-    </div>
   );
 }

@@ -1,4 +1,3 @@
-import { ProviderRowsSkeleton } from '../providers/ProviderRows';
 import { MODEL_DEFAULTS_ANCHORS, ModelRoutingView } from '@mastra/playground-ui/domains/factory';
 import type { ModelRoutingViewProps } from '@mastra/playground-ui/domains/factory';
 import { useLocation } from 'react-router';
@@ -56,7 +55,6 @@ export function useFactoryModelRouting(factoryId: string): ModelRoutingViewProps
     error: error?.message,
     onPickScope: pickScope,
     openedDefaults,
-    providersSkeleton: <ProviderRowsSkeleton />,
     personal: { packs: <PersonalModelPacks />, providers: <ProviderList credentialScope="user" /> },
     factory: {
       packs: <FactoryModelPacks factoryId={factoryId} />,

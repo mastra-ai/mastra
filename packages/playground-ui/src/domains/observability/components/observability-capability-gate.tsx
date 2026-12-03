@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react';
+import { TracesPageSkeleton } from '@/domains/traces/components/traces-page-skeleton';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
-import { Spinner } from '@/ds/components/Spinner';
-import { Txt } from '@/ds/components/Txt';
 
 export type ObservabilityCapabilityGateProps = {
   /** The store declares the capability the page needs. */
@@ -38,17 +37,12 @@ export function ObservabilityCapabilityGate({
 
 export type ObservabilityCapabilityGateSkeletonProps = Pick<ObservabilityCapabilityGateProps, 'heading'>;
 
-/** The page while the host loads the store's capabilities. */
+/** The page while the host loads the store's capabilities: the list page's toolbar and rows, so it does not jump. */
 export function ObservabilityCapabilityGateSkeleton({ heading }: ObservabilityCapabilityGateSkeletonProps) {
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
-      <div className="flex h-full items-center justify-center gap-2">
-        <Spinner aria-label="Loading storage capabilities" />
-        <Txt as="span" variant="caption" tone="muted">
-          Loading storage capabilities
-        </Txt>
-      </div>
+      <TracesPageSkeleton label={`Loading ${heading.toLowerCase()}`} />
     </>
   );
 }

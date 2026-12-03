@@ -32,6 +32,5 @@ export const TraceColumnsMenu = Object.assign(TraceColumnsMenuRoot, {
   Reset: TraceColumnsMenuReset,
 });
 
-export { TraceColumnsMenuSkeleton } from './trace-columns-menu-skeleton';
 export type { TraceColumnsMenuProps } from './trace-columns-menu-root';
 export type { TraceColumnsMenuMetadataDialogProps } from './trace-columns-menu-metadata-dialog';

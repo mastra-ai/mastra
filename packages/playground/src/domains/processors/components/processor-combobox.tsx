@@ -72,11 +72,12 @@ export function ProcessorCombobox({
       options={processorOptions}
       value={value}
       onValueChange={handleValueChange}
-      placeholder={isLoading ? 'Loading processors...' : placeholder}
+      placeholder={placeholder}
+      isLoading={isLoading}
       searchPlaceholder={searchPlaceholder}
       emptyText={emptyText}
       className={className}
-      disabled={disabled || isLoading || isError}
+      disabled={disabled || isError}
       variant={variant}
       size={size}
       popupWidth={popupWidth}

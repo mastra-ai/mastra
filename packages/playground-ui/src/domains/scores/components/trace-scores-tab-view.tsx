@@ -4,7 +4,7 @@ import { DataList } from '@/ds/components/DataList';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Metadata } from '@/ds/components/Metadata';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
-import { Spinner } from '@/ds/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { getShortId } from '@/ds/components/Text';
 import { Txt } from '@/ds/components/Txt';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -32,9 +32,15 @@ export function TraceScoresTabView({
 }: TraceScoresTabViewProps) {
   if (isLoading) {
     return (
-      <div className="flex justify-center py-6">
-        <Spinner size="md" variant="pulse" className="text-subtle-foreground" />
-      </div>
+      <SkeletonRows label="Loading scores" rows={2} className="gap-3">
+        <MetricsKpiCard>
+          <div className="grid gap-1">
+            <SkeletonText line="text-subheading" className="w-32" />
+            <MetricsKpiCard.ValueRow isLoading />
+            <SkeletonText line="text-meta" className="h-2.5 w-40" />
+          </div>
+        </MetricsKpiCard>
+      </SkeletonRows>
     );
   }
 

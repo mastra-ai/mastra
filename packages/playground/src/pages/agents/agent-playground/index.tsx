@@ -1,5 +1,7 @@
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { AgentChatLoadingSkeleton } from '@mastra/playground-ui/domains/agents/chat/agent-loading-skeletons';
+import { SidebarPanel } from '@mastra/playground-ui/domains/agents/chat/sidebar-panel';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
@@ -9,6 +11,7 @@ import { useAgent, useAgentVersions, useAgentVersion, useStoredAgent } from '@ma
 import { useMemory } from '@mastra/react/hooks/memory';
 import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
+import { AgentLayout } from '@/domains/agents/components/agent-layout';
 import { AgentOverviewPanel } from '@/domains/agents/components/agent-overview-panel/agent-overview-panel';
 import { AgentPlaygroundView } from '@/domains/agents/components/agent-playground/agent-playground-view';
 import { AgentEditFormProvider } from '@/domains/agents/context/agent-edit-form-context';
@@ -143,7 +146,19 @@ function AgentPlayground() {
   }
 
   if (isLoading) {
-    return <Spinner fill />;
+    return (
+      <AgentLayout
+        agentId={agentId!}
+        leftDrawerLabel="Open configuration"
+        leftSlot={
+          <SidebarPanel>
+            <SkeletonRows label="Loading agent" rows={4} rowClassName="h-control-md w-full" className="gap-3 p-4" />
+          </SidebarPanel>
+        }
+      >
+        <AgentChatLoadingSkeleton />
+      </AgentLayout>
+    );
   }
 
   // A 404 is authoritative even if a previous fetch left stale data in the cache.

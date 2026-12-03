@@ -1,11 +1,10 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton, SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { ReactNode } from 'react';
 
 import type { WorkspaceChangeStatus } from '@internal/factory-contract';
-import { SkeletonRows } from '../../../../ui/SkeletonRows';
 import { ChangeStatusLetter } from '../changes/ChangeStatusLetter';
 import { WakeSandbox } from '../WakeSandbox';
 import { getFileIcon } from './file-icons';

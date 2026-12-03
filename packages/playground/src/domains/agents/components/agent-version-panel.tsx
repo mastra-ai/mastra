@@ -1,5 +1,6 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
+import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -41,11 +42,12 @@ export function AgentVersionPanel({
 
       <ScrollArea className="min-h-0 flex-1">
         {isLoading ? (
-          <div className="px-3 py-4">
-            <Txt variant="meta" tone="faint">
-              Loading versions...
-            </Txt>
-          </div>
+          <SkeletonRows label="Loading versions" className="gap-0">
+            <div aria-hidden className="border-l-2 border-transparent px-3 py-2.5">
+              <SkeletonText line="text-caption" className="w-8" />
+              <SkeletonText line="text-meta mt-0.5" className="w-28" />
+            </div>
+          </SkeletonRows>
         ) : (
           <ul className="flex flex-col">
             {versions.map(version => {

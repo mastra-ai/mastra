@@ -1,17 +1,17 @@
 import { SPAN_TREE_INDENT, SPAN_TREE_PAD_Y } from './span-tree-rail';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
 
 /** `[depth, name width]` per row: a root span, then a couple of nested levels, like a typical agent run. */
 const ROWS: Array<[number, string]> = [
-  [0, '55%'],
-  [1, '40%'],
-  [1, '60%'],
-  [2, '35%'],
-  [2, '50%'],
-  [1, '45%'],
-  [2, '30%'],
-  [1, '65%'],
+  [0, 'w-11/20'],
+  [1, 'w-2/5'],
+  [1, 'w-3/5'],
+  [2, 'w-7/20'],
+  [2, 'w-1/2'],
+  [1, 'w-9/20'],
+  [2, 'w-3/10'],
+  [1, 'w-13/20'],
 ];
 
 export interface TraceSpanTreeSkeletonProps {
@@ -20,7 +20,7 @@ export interface TraceSpanTreeSkeletonProps {
 
 /**
  * Same boxes as the resolved tree — one `TimelineNameCol` row per span
- * (24px per level, badge centred on the name line, name stacked over the duration, `w-8` toggle slot) —
+ * (24px per level, badge centred on the name line, body-sm name stacked over the caption duration, `w-8` toggle slot) —
  * so nothing jumps when the spans land.
  */
 export function TraceSpanTreeSkeleton({ className }: TraceSpanTreeSkeletonProps) {
@@ -33,13 +33,8 @@ export function TraceSpanTreeSkeleton({ className }: TraceSpanTreeSkeletonProps)
               <Skeleton className="size-5 rounded-md" />
             </div>
             <div className="flex min-w-0 flex-1 flex-col pl-2">
-              {/* Line boxes of the body-sm name (20px) and caption duration (16px). */}
-              <div className="flex h-5 items-center">
-                <Skeleton className="h-3" style={{ width }} />
-              </div>
-              <div className="flex h-4 items-center">
-                <Skeleton className="h-2.5 w-10" />
-              </div>
+              <SkeletonText className={cn('h-3', width)} />
+              <SkeletonText line="text-caption" className="h-2.5 w-10" />
             </div>
           </div>
           <div className="w-8 shrink-0" />

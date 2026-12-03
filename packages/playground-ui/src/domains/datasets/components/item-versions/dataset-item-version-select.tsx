@@ -1,9 +1,10 @@
 import type { DatasetItemVersion } from '@mastra/react/hooks/datasets';
-import { DatasetItemVersionSelectFrame } from './dataset-item-version-select-frame';
+import type { ReactNode } from 'react';
 import { Badge } from '@/ds/components/Badge';
 import { Metadata } from '@/ds/components/Metadata';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Txt } from '@/ds/components/Txt';
+import { IconHistory } from '@/ds/icons/central/IconHistory';
 import { formatDate } from '@/utils/date-format';
 
 export interface DatasetItemVersionSelectProps {
@@ -61,6 +62,28 @@ export function DatasetItemVersionSelect({
             </SelectItem>
           ))}
         </SelectContent>
+      </Select>
+    </DatasetItemVersionSelectFrame>
+  );
+}
+
+function DatasetItemVersionSelectFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[auto_1fr] items-center gap-4">
+      <IconHistory className="size-icon-md opacity-50" />
+      {children}
+    </div>
+  );
+}
+
+/** The version picker while the host loads the versions. */
+export function DatasetItemVersionSelectSkeleton({ label }: Pick<DatasetItemVersionSelectProps, 'label'>) {
+  return (
+    <DatasetItemVersionSelectFrame>
+      <Select value={null} disabled>
+        <SelectTrigger aria-label={label} className="w-full">
+          <SelectValue placeholder="Loading versions..." className="flex-1" />
+        </SelectTrigger>
       </Select>
     </DatasetItemVersionSelectFrame>
   );

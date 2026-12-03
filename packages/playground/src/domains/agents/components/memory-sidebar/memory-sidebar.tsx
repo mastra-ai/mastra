@@ -1,7 +1,7 @@
 import type { StorageThreadType } from '@mastra/core/memory';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { MemorySidebarSkeleton } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/agent-thread-sidebar';
 import { getObservationWindowTokens } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
 import type { OmAgentConfig } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
 import { useMemoryFeatureFlags } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/use-memory-feature-flags';
@@ -169,16 +169,5 @@ export function MemorySidebarBody({
       memorySlot={<AgentMemory agentId={agentId} threadId={threadId} memoryType={memoryType} />}
       footerSlot={<AgentCapabilitiesFooter agentId={agentId} />}
     />
-  );
-}
-
-function MemorySidebarSkeleton() {
-  return (
-    <div data-testid="memory-sidebar-skeleton" className="flex h-full min-h-0 w-full flex-col gap-2.5 p-3">
-      <Skeleton className="h-3 w-28" />
-      <Skeleton className="h-3 w-20" />
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="h-3 w-16" />
-    </div>
   );
 }

@@ -18,7 +18,7 @@ import {
   PlanTitle,
 } from '@/ds/components/ai/plan';
 import { Button } from '@/ds/components/Button';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Textarea } from '@/ds/components/Textarea';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
@@ -188,11 +188,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
         </PlanIntro>
         <PlanMain>
           {isLoading ? (
-            <div className="space-y-3" aria-label="Loading submitted plan">
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-4/5" />
-              <Skeleton className="h-4 w-2/3" />
-            </div>
+            <SkeletonRows label="Loading submitted plan" className="gap-3" rowClassName="h-4 w-4/5" />
           ) : null}
           {isError ? (
             <Txt as="p" variant="caption" tone="muted">

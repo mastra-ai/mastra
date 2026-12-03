@@ -1,6 +1,7 @@
 import { Button } from '@/ds/components/Button';
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Field, FieldLabel } from '@/ds/components/Field';
+import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 
@@ -37,11 +38,15 @@ export function StoredSkillsPicker({
   return (
     <div className="h-full min-h-0 overflow-y-auto py-2">
       {isLoading ? (
-        <div role="status" className="flex items-center justify-center py-8">
-          <Txt variant="caption" tone="muted">
-            Loading skills…
-          </Txt>
-        </div>
+        <SkeletonRows label="Loading skills" className="gap-0">
+          <div aria-hidden className="flex items-start gap-3 p-4">
+            <Skeleton className="mt-0.5 size-4 shrink-0" />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <SkeletonText line="text-column" className="h-3 w-32" />
+              <SkeletonText line="text-meta" className="h-2.5 w-48" />
+            </div>
+          </div>
+        </SkeletonRows>
       ) : availableSkills.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-8">
           <Txt variant="caption" tone="muted">

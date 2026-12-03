@@ -1,6 +1,6 @@
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Link, useParams } from 'react-router';
 
@@ -29,7 +29,7 @@ export function SidebarSettingsLink() {
           <div aria-hidden className="pointer-events-none">
             <Skeleton className="size-icon-md shrink-0 rounded-full" />
             <Sidebar.NavLabel>
-              <Skeleton className="h-3 w-24 max-w-full" />
+              <SkeletonText line="text-label" className="h-3 w-24 max-w-full" />
             </Sidebar.NavLabel>
           </div>
         }

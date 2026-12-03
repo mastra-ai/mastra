@@ -163,8 +163,7 @@ export const ToolkitConnectionControl = ({
 
   // Any selected tool in this toolkit means the toolkit's connections are used.
   const providerConfig = useWatch({ name: `toolProviders.${providerId}` }) as
-    | ToolProvidersFormValue[string]
-    | undefined;
+    ToolProvidersFormValue[string] | undefined;
   const hasSelectedTool = useMemo(
     () => Object.values(providerConfig?.tools ?? {}).some(tool => tool?.toolkit === toolkit),
     [providerConfig?.tools, toolkit],
@@ -219,7 +218,7 @@ export const ToolkitConnectionControl = ({
   // Until the connections query settles, show a skeleton so the Connect button
   // doesn't flash before a possible cog/manage control.
   if (connectionsQuery.isPending) {
-    return <Skeleton className="h-7 w-20" data-testid={`toolkit-connection-loading-${testIdSuffix}`} />;
+    return <Skeleton className="h-control-sm w-20" data-testid={`toolkit-connection-loading-${testIdSuffix}`} />;
   }
 
   if (activeConnections.length === 0) {

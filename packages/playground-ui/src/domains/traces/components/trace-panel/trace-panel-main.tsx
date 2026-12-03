@@ -9,7 +9,6 @@ import { getSignalLabel, getSpanSignal } from '../../utils/span-signal';
 import { formatHierarchicalSpans } from '../format-hierarchical-spans';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
-import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
 import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
@@ -220,11 +219,6 @@ export function TracePanelSpans({
       {hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
     </>
   );
-}
-
-/** The spans while the host loads the trace: render it in the main column's `spans` slot. */
-export function TracePanelSpansSkeleton() {
-  return <TraceSpanTreeSkeleton />;
 }
 
 export interface TracePanelSpansErrorProps {

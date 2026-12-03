@@ -6,6 +6,8 @@ import { Skeleton } from '@/ds/components/Skeleton';
 
 export type TracesPageSkeletonProps = {
   columnPreferences?: TraceColumnPreferences;
+  /** Announced while loading. */
+  label?: string;
 };
 
 /**
@@ -13,7 +15,10 @@ export type TracesPageSkeletonProps = {
  * toolbar controls (time range and filter input, then columns menu and auto-refresh) stand in
  * for the action row, spaced from the list skeleton as the action row is from the list.
  */
-export function TracesPageSkeleton({ columnPreferences = DEFAULT_TRACE_COLUMN_PREFERENCES }: TracesPageSkeletonProps) {
+export function TracesPageSkeleton({
+  columnPreferences = DEFAULT_TRACE_COLUMN_PREFERENCES,
+  label = 'Loading traces',
+}: TracesPageSkeletonProps) {
   const columns = traceListColumns(columnPreferences)
     .map(column => column.width)
     .join(' ');
@@ -21,7 +26,7 @@ export function TracesPageSkeleton({ columnPreferences = DEFAULT_TRACE_COLUMN_PR
     <div
       className="flex h-full min-h-0 flex-col gap-4"
       role="status"
-      aria-label="Loading traces"
+      aria-label={label}
       data-testid="traces-page-skeleton"
     >
       <div className="flex min-h-control-md flex-wrap items-center justify-between gap-2">

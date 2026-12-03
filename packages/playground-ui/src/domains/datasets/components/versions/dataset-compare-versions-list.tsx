@@ -4,6 +4,7 @@ import { CompareVersionsEmptyCell } from './compare-versions-empty-cell';
 import { CompareVersionsLinkCell } from './compare-versions-link-cell';
 import { versionInfoConfig } from './version-info-config';
 import type { VersionInfoVariant } from './version-info-config';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconMathEquals } from '@/ds/icons/central/IconMathEquals';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
@@ -154,3 +155,8 @@ export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB 
     </div>
   );
 }
+
+/** The list's place while the host loads the items of both versions. */
+export const DatasetCompareVersionsListSkeleton = () => (
+  <SkeletonRows label="Loading items" className="gap-3 p-3" rowClassName="h-4 w-full" />
+);

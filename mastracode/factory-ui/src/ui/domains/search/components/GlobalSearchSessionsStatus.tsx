@@ -1,6 +1,5 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
-import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 
 function LoadingSessionsRow() {
@@ -11,9 +10,6 @@ function LoadingSessionsRow() {
         <SkeletonText line="text-label" className="h-3 w-40 max-w-full" />
         <SkeletonText line="text-meta" className="h-2.5 w-64 max-w-full" />
       </div>
-      <Txt as="span" variant="meta" className="sr-only">
-        Loading sessions
-      </Txt>
     </div>
   );
 }

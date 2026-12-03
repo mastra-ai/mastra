@@ -25,3 +25,8 @@ export function ExperimentKpisTokens({ usage }: { usage: ExperimentItemUsage }) 
     />
   );
 }
+
+/** The tokens card while the host waits for the run's usage. */
+export const ExperimentKpisTokensSkeleton = () => (
+  <KpiCard label="Total tokens" icon={IconHashtag} value="—" isLoading />
+);

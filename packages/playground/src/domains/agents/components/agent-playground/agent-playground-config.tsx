@@ -2,7 +2,7 @@ import { Badge } from '@mastra/playground-ui/components/Badge';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -306,8 +306,9 @@ function RefBlockPreview({ promptBlockId }: { promptBlockId: string }) {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center py-4">
-        <Spinner className="h-4 w-4" />
+      <div role="status" aria-label="Loading prompt block" className="rounded-md bg-nested p-3">
+        <SkeletonText line="text-meta mb-1" className="w-24" />
+        <SkeletonText line="text-caption" className="w-3/4" />
       </div>
     );
   }
@@ -616,9 +617,7 @@ function ReadOnlyConfigWithDiff({
 
   if (isLoadingCompare) {
     return (
-      <div className="flex items-center justify-center py-5">
-        <Spinner className="h-5 w-5" />
-      </div>
+      <SkeletonRows label="Loading version comparison" rows={4} rowClassName="h-control-md w-full" className="p-4" />
     );
   }
 

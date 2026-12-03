@@ -7,9 +7,9 @@ import { ChatThreadMessagesContext } from './ChatThreadMessagesContext';
 import type { ChatThreadMessagesApi } from './ChatThreadMessagesContext';
 import { useChatMessagePreparation } from './useChatMessagePreparation';
 import { useChatSessionContext } from './useChatSessionContext';
-import { SkeletonRows } from '@/domains/factory';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 
 /** Limits delayed thread-history feedback to the transcript content region. */
 export function ChatMessageBoundary({

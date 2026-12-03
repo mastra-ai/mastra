@@ -1,12 +1,9 @@
-import { ComparisonSideCell } from './comparison-side-cell';
-import { ComparisonSideCellSkeleton } from './comparison-side-cell-skeleton';
+import { ComparisonSideCell, ComparisonSideCellSkeleton } from './comparison-side-cell';
 import { ExperimentsComparisonEmpty } from './experiments-comparison-empty';
 import { ExperimentsComparisonError } from './experiments-comparison-error';
-import { ExperimentsComparisonRoot } from './experiments-comparison-root';
+import { ExperimentsComparisonRoot, ExperimentsComparisonSkeleton } from './experiments-comparison-root';
 import { ExperimentsComparisonRows } from './experiments-comparison-rows';
-import { ExperimentsComparisonSkeleton } from './experiments-comparison-skeleton';
-import { ExperimentsComparisonSummary } from './experiments-comparison-summary';
-import { ExperimentsComparisonSummarySkeleton } from './experiments-comparison-summary-skeleton';
+import { ExperimentsComparisonSummary, ExperimentsComparisonSummarySkeleton } from './experiments-comparison-summary';
 import { ExperimentsComparisonTitles } from './experiments-comparison-titles';
 
 /**

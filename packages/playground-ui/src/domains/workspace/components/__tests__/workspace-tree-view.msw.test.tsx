@@ -97,7 +97,7 @@ describe('WorkspaceTreeView', () => {
 
       renderView();
 
-      expect(await screen.findByTestId('workspace-tree-skeleton')).toBeTruthy();
+      expect(await screen.findByRole('status', { name: 'Loading files' })).toBeTruthy();
     });
   });
 

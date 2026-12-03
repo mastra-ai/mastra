@@ -6,7 +6,7 @@ import { formatModelName } from '@mastra/playground-ui/utils/model';
 import { useDefaultModelQuery, useSetPersonalModelPacks } from '../../../../../../hooks/use-default-model';
 import { useScopeModelCatalogQuery } from '../../../../../../hooks/useAvailableModels';
 import { ModelPackList } from './ModelPackList';
-import { ModelPackListSkeleton } from './ModelPackListSkeleton';
+import { ModelPackListSkeleton } from '@mastra/playground-ui/domains/factory';
 
 export function PersonalModelPacks() {
   const defaultsQuery = useDefaultModelQuery();

@@ -1,10 +1,9 @@
 import { EditDatasetFormRoot } from './edit-dataset-form-root';
 import { EditDatasetFormSchemas } from './edit-dataset-form-schemas';
-import { EditDatasetFormScorers } from './edit-dataset-form-scorers';
+import { EditDatasetFormScorers, EditDatasetFormScorersSkeleton } from './edit-dataset-form-scorers';
 import { EditDatasetFormScorersError } from './edit-dataset-form-scorers-error';
-import { EditDatasetFormScorersSkeleton } from './edit-dataset-form-scorers-skeleton';
 import { SchemaConfigSectionError } from './schema-config/schema-config-section-error';
-import { SchemaConfigSectionSkeleton } from './schema-config/schema-config-section-skeleton';
+import { SchemaConfigSectionSkeleton } from './schema-config/schema-config-section-trigger';
 
 /**
  * The dataset edit form as a compound component that never fetches.

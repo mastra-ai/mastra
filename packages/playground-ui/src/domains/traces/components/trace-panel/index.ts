@@ -1,3 +1,4 @@
+import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
 import { TracePanelBody } from './trace-panel-body';
 import { TracePanelFrame } from './trace-panel-frame';
 import {
@@ -25,7 +26,6 @@ import {
   TracePanelRootError,
   TracePanelSearch,
   TracePanelSpans,
-  TracePanelSpansSkeleton,
   TracePanelSpansError,
   TracePanelSpansToolbar,
   TracePanelSpanViewSwitch,
@@ -148,7 +148,8 @@ export const TracePanel = Object.assign(TracePanelRoot, {
   Search: TracePanelSearch,
   SpanViewSwitch: TracePanelSpanViewSwitch,
   Spans: TracePanelSpans,
-  SpansSkeleton: TracePanelSpansSkeleton,
+  /** The spans while the host loads the trace: render it in the main column's `spans` slot. */
+  SpansSkeleton: TraceSpanTreeSkeleton,
   SpansError: TracePanelSpansError,
   RootError: TracePanelRootError,
   UnavailableFeaturesNotice: TracePanelUnavailableFeaturesNotice,

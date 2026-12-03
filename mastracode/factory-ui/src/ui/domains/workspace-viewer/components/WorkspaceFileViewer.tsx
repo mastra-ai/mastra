@@ -72,7 +72,13 @@ export function WorkspaceFileViewer({
       ) : null}
 
       {isLoading ? (
-        <SkeletonRows label="Loading file" rows={8} className="min-h-0 flex-1 gap-2 p-4" rowClassName="h-3.5 w-2/3" />
+        <SkeletonRows
+          label="Loading file"
+          rows={8}
+          className="min-h-0 flex-1 gap-2 p-4"
+          rowClassName="h-3.5"
+          widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
+        />
       ) : null}
       {error ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center">

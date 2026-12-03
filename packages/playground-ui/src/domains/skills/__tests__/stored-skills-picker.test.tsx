@@ -63,7 +63,7 @@ describe('StoredSkillsPicker', () => {
       <StoredSkillsPicker availableSkills={[]} selectedSkillIds={[]} isLoading onAttach={vi.fn()} onRemove={vi.fn()} />,
     );
 
-    expect(screen.getByRole('status').textContent).toContain('Loading skills');
+    expect(screen.getByRole('status', { name: 'Loading skills' })).toBeTruthy();
     expect(screen.queryByText('No skills available in this project.')).toBeNull();
   });
 

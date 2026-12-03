@@ -6,7 +6,7 @@ import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Input } from '@/ds/components/Input';
 import { Metadata } from '@/ds/components/Metadata';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { FileIcon, Icon, SearchIcon, SkillIcon } from '@/ds/icons';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
@@ -95,12 +95,7 @@ export function WorkspaceSearchResults() {
     return <EmptyState titleSlot="Search files and skills" descriptionSlot="Type to find matching content." />;
   }
   if (isLoading) {
-    return (
-      <div aria-busy="true" className="flex flex-col gap-2 p-2">
-        <Skeleton className="h-4 w-3/4" />
-        <Skeleton className="h-4 w-2/3" />
-      </div>
-    );
+    return <SkeletonRows label="Searching" rows={2} className="gap-2 p-2" rowClassName="h-4 w-2/3" />;
   }
   if (isError) return <WorkspaceError error={error ?? undefined} fallback="Search failed." className="m-2" />;
   if (!data?.length) return <EmptyState titleSlot="No results" />;

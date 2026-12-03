@@ -6,6 +6,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@mastra/playground-ui/components/Select';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { LucideIcon } from 'lucide-react';
@@ -20,7 +21,6 @@ import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout
 import { LoadMoreSentinel } from '../domains/factory/components/LoadMoreSentinel';
 import { DayHeading, RailRow, RAIL_LIST, RAIL_MARK_TONE, RAIL_ROW_BODY } from '../domains/factory/components/Timeline';
 import type { FactoryDecisionStatus, FactoryDecisionSummary } from '@internal/factory-contract';
-import { RuleDecisionsSkeleton } from '../domains/factory/components/RuleDecisionsSkeleton';
 import { RULE_DECISION_GROUPS, ruleDecisionGroup } from '../domains/factory/ruleDecisionGroups';
 import type { RuleDecisionGroupKey } from '../domains/factory/ruleDecisionGroups';
 import { IconCircleBanSign } from '@mastra/playground-ui/icons/central/IconCircleBanSign';
@@ -197,6 +197,31 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
         </ScrollArea>
       )}
     </section>
+  );
+}
+
+function RuleDecisionsSkeleton() {
+  return (
+    <div role="status" aria-label="Loading rule decisions">
+      <div aria-hidden className="flex flex-col gap-5 pt-2 pr-1">
+        <DayHeading>
+          <SkeletonText line="text-meta" className="w-16" />
+        </DayHeading>
+        <ul className={RAIL_LIST}>
+          {Array.from({ length: 4 }, (_, index) => (
+            <RailRow key={index} connected={index < 3} mark={<Skeleton className="size-3.5 rounded-full" />}>
+              <div className={cn('flex min-h-7 min-w-0 items-center gap-2 py-0.5', RAIL_ROW_BODY)}>
+                <SkeletonText line="text-column" className="w-32" />
+                <Skeleton className="h-4.5 w-16" />
+                <div className="ml-auto shrink-0 pl-2">
+                  <SkeletonText line="text-meta" className="w-12" />
+                </div>
+              </div>
+            </RailRow>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 

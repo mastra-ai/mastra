@@ -1,6 +1,6 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconPlugin1 } from '@mastra/playground-ui/icons/central/IconPlugin1';
 import { toast } from '@mastra/playground-ui/utils/toast';
@@ -20,8 +20,10 @@ export const AgentChannels = ({ agentId }: AgentChannelsProps) => {
 
   if (isLoading) {
     return (
-      <div className="space-y-2">
-        <Skeleton className="h-9 w-full" />
+      <div role="status" aria-label="Loading channels" className="flex items-center gap-3 py-2.5">
+        <Skeleton className="size-5" />
+        <SkeletonText line="text-body flex-1" className="w-24" />
+        <Skeleton className="h-control-sm w-20" />
       </div>
     );
   }
@@ -98,7 +100,9 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
         </Badge>
       ) : null}
 
-      {isLoading ? null : activeInstallation ? (
+      {isLoading ? (
+        <Skeleton className="h-control-sm w-20" />
+      ) : activeInstallation ? (
         <Button
           icon={<Unplug />}
           size="sm"

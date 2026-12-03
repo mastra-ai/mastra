@@ -18,7 +18,6 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import {
@@ -548,7 +547,7 @@ export function DatasetReview({
     return (
       <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={toolbar}>
         <h1 className="sr-only">Review Queue</h1>
-        <Spinner fill />
+        <ExperimentResultsList.Skeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
       </PageLayout>
     );
   }
@@ -687,7 +686,7 @@ export function DatasetReview({
       <div className="grid h-full min-h-0 w-full grid-cols-1 gap-6 overflow-hidden">
         <div className="min-h-0 w-full overflow-hidden">
           {isLoadingDisplay || (displayItems.length === 0 && displayQuery.hasNextPage) ? (
-            <Spinner fill />
+            <ExperimentResultsList.Skeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
           ) : displayItems.length === 0 ? (
             <EmptyState
               titleSlot={showCompleted ? 'No completed reviews yet' : 'No items to review'}

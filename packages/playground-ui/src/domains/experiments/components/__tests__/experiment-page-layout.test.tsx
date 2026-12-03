@@ -2,8 +2,7 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ExperimentBreadcrumbs } from '../experiment-breadcrumbs';
-import { ExperimentBreadcrumbsSkeleton } from '../experiment-breadcrumbs-skeleton';
+import { ExperimentBreadcrumbs, ExperimentBreadcrumbsSkeleton } from '../experiment-breadcrumbs';
 import { ExperimentHeaderActions } from '../experiment-header-actions';
 import { ExperimentPageLayout } from '../experiment-page-layout';
 import {

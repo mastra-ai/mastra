@@ -1,10 +1,9 @@
 import { Metadata } from '@mastra/playground-ui/components/Metadata';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton, SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { RadioGroup, RadioGroupItem } from '@mastra/playground-ui/components/RadioGroup';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 
-import { SkeletonRows } from '../../../../ui/SkeletonRows';
 import type { SourceControlRepository } from '../../services/github';
 import type { SourceControlHost } from '../../services/sourceControlHosts';
 

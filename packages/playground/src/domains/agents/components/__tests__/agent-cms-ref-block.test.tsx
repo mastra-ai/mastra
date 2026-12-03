@@ -175,10 +175,10 @@ describe('AgentCMSRefBlock', () => {
 
       renderRefBlock(refBlock('slow-block'));
 
-      expect(await screen.findByText('Loading prompt block...')).not.toBeNull();
+      expect(await screen.findByRole('status', { name: 'Loading prompt block' })).not.toBeNull();
 
       resolveBlock();
-      await waitFor(() => expect(screen.queryByText('Loading prompt block...')).toBeNull());
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading prompt block' })).toBeNull());
     });
   });
 

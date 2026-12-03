@@ -1,11 +1,8 @@
-import { ExperimentKpisAvgScore } from './experiment-kpis-avg-score';
-import { ExperimentKpisAvgScoreSkeleton } from './experiment-kpis-avg-score-skeleton';
-import { ExperimentKpisCost } from './experiment-kpis-cost';
-import { ExperimentKpisCostSkeleton } from './experiment-kpis-cost-skeleton';
+import { ExperimentKpisAvgScore, ExperimentKpisAvgScoreSkeleton } from './experiment-kpis-avg-score';
+import { ExperimentKpisCost, ExperimentKpisCostSkeleton } from './experiment-kpis-cost';
 import { ExperimentKpisRoot } from './experiment-kpis-root';
 import { ExperimentKpisRunDuration } from './experiment-kpis-run-duration';
-import { ExperimentKpisTokens } from './experiment-kpis-tokens';
-import { ExperimentKpisTokensSkeleton } from './experiment-kpis-tokens-skeleton';
+import { ExperimentKpisTokens, ExperimentKpisTokensSkeleton } from './experiment-kpis-tokens';
 
 /**
  * A run's headline numbers as a compound component that never fetches and takes no loading flag: the host

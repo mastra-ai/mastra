@@ -3,7 +3,7 @@ import { DatasetItemCells } from './dataset-item-cells';
 import { COLUMNS, datasetItemsGridColumns } from './dataset-items-columns';
 import type { DatasetItemsSortKey } from './dataset-items-columns';
 import { useDatasetItemsContext } from './dataset-items-context';
-import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 import type { ListSort } from '@/lib/sort/sort-by';
 
 export interface DatasetItemsListProps {
@@ -110,3 +110,8 @@ export function DatasetItemsList({
     </DataList>
   );
 }
+
+/** The list's place while the host loads the items: the same columns, skeleton rows. */
+export const DatasetItemsListSkeleton = () => (
+  <DataListSkeleton label="Loading items" columns={datasetItemsGridColumns(false)} fit="container" />
+);

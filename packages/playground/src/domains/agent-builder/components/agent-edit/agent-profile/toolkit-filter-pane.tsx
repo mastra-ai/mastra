@@ -2,7 +2,7 @@ import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { ScrollArea, ScrollAreaViewport } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -138,10 +138,13 @@ const ProviderToolkitSection = ({
   if (isLoading) {
     return (
       <div className="flex flex-col gap-1 px-2">
-        <Skeleton className="h-4 w-20" />
-        {Array.from({ length: Math.min(provider.presentSlugs.length, 3) }).map((_, i) => (
-          <Skeleton key={i} className="h-7 w-full" />
-        ))}
+        <SkeletonText className="w-20" />
+        <SkeletonRows
+          label="Loading toolkits"
+          rows={Math.min(provider.presentSlugs.length, 3)}
+          rowClassName="h-control-sm w-full"
+          className="gap-1"
+        />
       </div>
     );
   }
@@ -285,11 +288,7 @@ export const ToolkitFilterPane = ({
             ))}
 
             {isProvidersLoading && (
-              <div className="flex flex-col gap-1 px-2">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <Skeleton key={i} className="h-7 w-full" />
-                ))}
-              </div>
+              <SkeletonRows label="Loading providers" rowClassName="h-control-sm w-full" className="gap-1 px-2" />
             )}
           </div>
         </ScrollAreaViewport>

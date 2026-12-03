@@ -3,8 +3,7 @@ import type { GetScorersResponse } from '@mastra/client-js';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ScorerSelector } from '../scorer-selector';
-import { ScorerSelectorSkeleton } from '../scorer-selector-skeleton';
+import { ScorerSelector, ScorerSelectorSkeleton } from '../scorer-selector';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders } from '@/test/render';
 
@@ -61,7 +60,7 @@ describe('ScorerSelector', () => {
       expect(screen.getByText('Scored on every run')).toBeTruthy();
       const picker = screen.getByRole<HTMLInputElement>('combobox', { name: 'Default scorers' });
       expect(picker.disabled).toBe(true);
-      expect(picker.placeholder).toBe('Loading scorers...');
+      expect(picker.placeholder).toBe('Loading…');
     });
   });
 });

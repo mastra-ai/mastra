@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { DatasetsListContext } from './datasets-list-context';
 import type { DatasetsListContextValue } from './datasets-list-context';
 import { DATASETS_LIST_COLUMNS } from './helpers';
-import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 
 export type DatasetsListProps = Pick<DatasetsListContextValue, 'sort' | 'onSortChange'> & {
   /** The datasets to list, in order. Narrow them first with `filterDatasets` and `filterByExperiments`. */
@@ -26,3 +26,6 @@ export function DatasetsListRoot({ datasets, sort, onSortChange, keyboardGlobal 
     </DatasetsListContext.Provider>
   );
 }
+
+/** The list's place while the host loads the first page: the same columns, skeleton rows. */
+export const DatasetsListSkeleton = () => <DataListSkeleton label="Loading datasets" columns={DATASETS_LIST_COLUMNS} />;

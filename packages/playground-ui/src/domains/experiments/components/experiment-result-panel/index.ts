@@ -13,8 +13,7 @@ import { ExperimentResultPanelRoot } from './experiment-result-panel-root';
 import { ExperimentResultPanelScores } from './experiment-result-panel-scores';
 import { ExperimentResultPanelTags } from './experiment-result-panel-tags';
 import { ExperimentResultPanelTraceButton } from './experiment-result-panel-trace-button';
-import { ExperimentResultPanelUsage } from './experiment-result-panel-usage';
-import { ExperimentResultPanelUsageSkeleton } from './experiment-result-panel-usage-skeleton';
+import { ExperimentResultPanelUsage, ExperimentResultPanelUsageSkeleton } from './experiment-result-panel-usage';
 
 /**
  * An experiment result (or a review item) as a compound component that never fetches and takes no loading flag.

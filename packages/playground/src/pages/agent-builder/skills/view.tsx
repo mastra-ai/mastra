@@ -24,7 +24,7 @@ export default function AgentBuilderSkillsView() {
   const isReady = Boolean(id) && !isStoredSkillLoading && !isOwnershipLoading;
 
   if (!isReady) {
-    return <AgentBuilderSkillViewSkeleton />;
+    return <BrandLoader fill />;
   }
 
   if (!storedSkill) {
@@ -37,8 +37,6 @@ export default function AgentBuilderSkillsView() {
 
   return <AgentBuilderSkillViewPage skill={storedSkill} />;
 }
-
-const AgentBuilderSkillViewSkeleton = () => <BrandLoader fill />;
 
 interface PageProps {
   skill: NonNullable<ReturnType<typeof useStoredSkill>['data']>;

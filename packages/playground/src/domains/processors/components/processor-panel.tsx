@@ -5,7 +5,7 @@ import { codeFoldGutter, useCodemirrorTheme } from '@mastra/playground-ui/compon
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconPlay } from '@mastra/playground-ui/icons/central/IconPlay';
@@ -54,9 +54,11 @@ export function ProcessorPanel({ processorId }: ProcessorPanelProps) {
 
   if (isLoading) {
     return (
-      <div className="p-4">
-        <Skeleton className="mb-4 h-8 w-48" />
-        <Skeleton className="h-32 w-full" />
+      <div role="status" aria-label="Loading processor" className="h-full w-[22rem] border-r border-border">
+        <div className="border-b border-border px-5 pt-5 pb-4">
+          <SkeletonText line="text-heading mb-2" className="w-40" />
+          <SkeletonText line="text-meta mt-3" className="w-28" />
+        </div>
       </div>
     );
   }

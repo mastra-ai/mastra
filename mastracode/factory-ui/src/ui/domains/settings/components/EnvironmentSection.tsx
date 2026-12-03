@@ -1,5 +1,4 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsContainer, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
@@ -37,19 +36,7 @@ export function EnvironmentSkeleton({ label }: { label: string }) {
   return (
     <SettingsSubsection scope="factory" title="Environment">
       <SettingsContainer>
-        <SettingsSkeleton
-          label={label}
-          rows={3}
-          placeholder={
-            <SettingsRow
-              aria-hidden
-              label={<SkeletonText line="text-label" className="w-28" />}
-              description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
-            >
-              <Skeleton className="h-control-sm w-55 max-w-full rounded-full" />
-            </SettingsRow>
-          }
-        />
+        <SettingsSkeleton label={label} rows={3} />
       </SettingsContainer>
     </SettingsSubsection>
   );

@@ -1,7 +1,7 @@
 import { ACTIVITY_KINDS, slotWhen, totalOf } from './activity-format';
 import type { ActivitySlot, RunsState } from './activity-model';
 
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
@@ -56,7 +56,7 @@ export function ActivitySlotCard({
               <Icon className={cn('size-4', active ? 'text-foreground' : 'text-muted-foreground')} />
               <div className="flex flex-col gap-0.5">
                 {kind === 'ran' && runs.status === 'pending' ? (
-                  <Skeleton aria-label="Loading runs" className="h-7 w-8" />
+                  <SkeletonText line="text-title leading-none" className="h-4 w-8" />
                 ) : (
                   <Txt
                     as="span"

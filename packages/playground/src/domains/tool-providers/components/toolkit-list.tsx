@@ -1,5 +1,5 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -21,11 +21,11 @@ export function ToolkitList({ providerId, selectedToolkit, onSelectToolkit, sele
 
   if (isLoading) {
     return (
-      <div className="flex flex-col gap-1 p-3">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <Skeleton key={i} className="h-8 w-full" />
-        ))}
-      </div>
+      <SkeletonRows label="Loading toolkits" rows={6} className="gap-0.5 p-3">
+        <div aria-hidden className="px-3 py-2">
+          <SkeletonText line="text-column" className="w-24" />
+        </div>
+      </SkeletonRows>
     );
   }
 

@@ -33,7 +33,6 @@ import { SessionGroupMenu } from './SessionGroupMenu';
 import { SessionListItem } from './SessionListItem';
 import { SidebarEmptyNote, SidebarLoadError } from '../../../ui/LoadErrorState';
 import { PropertiesMenu } from '../../../ui/PropertiesMenu';
-import { SidebarNavigationSkeleton } from '../../../ui/SidebarNavigationSkeleton';
 import {
   SESSION_SORT_MENU_OPTIONS,
   SESSION_STATUS_MENU_OPTIONS,
@@ -220,7 +219,7 @@ export function SessionsSection() {
       </Sidebar.NavHeader>
 
       <div className="flex flex-col gap-4">
-        {!response && !loadFailed && <SidebarNavigationSkeleton label="Loading sessions" description={!view.compact} />}
+        {!response && !loadFailed && <Sidebar.NavSkeleton label="Loading sessions" description={!view.compact} />}
         {groups.map(group => (
           <SessionGroupList
             key={group.key}

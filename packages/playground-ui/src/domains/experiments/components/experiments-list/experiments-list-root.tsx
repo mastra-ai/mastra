@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ExperimentsListContext } from './experiments-list-context';
 import type { ExperimentsListContextValue } from './experiments-list-context';
 import { experimentsListColumns } from './helpers';
-import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 
 export type ExperimentsListProps = Pick<ExperimentsListContextValue, 'sort' | 'onSortChange' | 'selection'> & {
   /**
@@ -40,3 +40,13 @@ export function ExperimentsListRoot({
     </ExperimentsListContext.Provider>
   );
 }
+
+export interface ExperimentsListSkeletonProps {
+  /** Whether the list will show the usage columns, so the skeleton keeps their place. */
+  showUsage?: boolean;
+}
+
+/** The list's place while the host loads the first page: the same columns, skeleton rows. */
+export const ExperimentsListSkeleton = ({ showUsage = false }: ExperimentsListSkeletonProps) => (
+  <DataListSkeleton label="Loading experiments" columns={experimentsListColumns({ showUsage })} />
+);

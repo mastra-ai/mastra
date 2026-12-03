@@ -7,7 +7,7 @@ import type {
   ExperimentResultsListItem,
   ExperimentResultsListSelection,
 } from './experiment-results-list-types';
-import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 
 export interface ExperimentResultsListProps {
   /** The results to list, in order. */
@@ -23,7 +23,7 @@ export interface ExperimentResultsListProps {
 /** The results the host loaded, as a list of the columns it composes. It never fetches. */
 export function ExperimentResultsListRoot({ results, columns, selection, children }: ExperimentResultsListProps) {
   const { containerRef, getRowProps } = useDataListKeyboard({ count: results.length });
-  const tracks = [selection ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
+  const tracks = gridTracks(columns, Boolean(selection));
 
   return (
     <ExperimentResultsListContext.Provider value={{ results, columns, selection, getRowProps }}>
@@ -33,3 +33,22 @@ export function ExperimentResultsListRoot({ results, columns, selection, childre
     </ExperimentResultsListContext.Provider>
   );
 }
+
+const gridTracks = (columns: ExperimentResultsListColumn[], selectable: boolean) =>
+  [selectable ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
+
+export interface ExperimentResultsListSkeletonProps {
+  /** The columns the list will show, so the skeleton keeps their place. */
+  columns: ExperimentResultsListColumn[];
+  /** Whether the rows get a leading checkbox. */
+  selectable?: boolean;
+  /** Announced to assistive tech, e.g. `Loading results`. */
+  label?: string;
+}
+
+/** The list's place while the host loads its first page: the same columns, skeleton rows. */
+export const ExperimentResultsListSkeleton = ({
+  columns,
+  selectable = false,
+  label = 'Loading results',
+}: ExperimentResultsListSkeletonProps) => <DataListSkeleton label={label} columns={gridTracks(columns, selectable)} />;

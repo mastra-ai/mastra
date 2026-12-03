@@ -9,12 +9,12 @@ import type { ReactNode } from 'react';
 import { useWorkspaceContext } from './use-workspace-context';
 import { WorkspaceCode } from './workspace-code';
 import { WorkspaceError } from './workspace-error';
-import { WorkspaceFileSkeleton } from './workspace-file-skeleton';
 import { WorkspaceJsonPreview } from './workspace-json-preview';
 import { WorkspaceMarkdownImage } from './workspace-markdown-image';
 import { WorkspaceMarkdownPreview } from './workspace-markdown-preview';
 import { languageForPath } from '@/ds/components/CodeEditor/highlight';
 import { EmptyState } from '@/ds/components/EmptyState';
+import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 
 export interface WorkspaceFilePreview {
@@ -86,7 +86,7 @@ export function WorkspaceActiveFileContent({ renderPreview }: { renderPreview?: 
   });
 
   if (!activeFilePath) return null;
-  if (isLoading) return <WorkspaceFileSkeleton />;
+  if (isLoading) return <SkeletonRows label="Loading file" className="gap-2 p-4" rowClassName="h-4 w-2/3" />;
   // A failed background refetch keeps showing the last content.
   if (!data) return <WorkspaceError error={error ?? undefined} fallback="Could not load file." className="m-4" />;
 

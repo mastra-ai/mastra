@@ -20,11 +20,11 @@ export { ExperimentRowCells } from './components/experiment-row-cells';
 export type { ExperimentRowCellsProps, ExperimentSelectionRole } from './components/experiment-row-cells';
 export { ExperimentReviewCell } from './components/experiment-review-cell';
 export { ExperimentReviewCellError } from './components/experiment-review-cell-error';
-export { ExperimentReviewCellSkeleton } from './components/experiment-review-cell-skeleton';
+export { ExperimentReviewCellSkeleton } from './components/experiment-review-cell';
 export type { ExperimentReviewSummary } from './components/experiment-review-cell';
 export { ExperimentUsageCells } from './components/experiment-usage-cells';
 export { ExperimentUsageCellsError } from './components/experiment-usage-cells-error';
-export { ExperimentUsageCellsSkeleton } from './components/experiment-usage-cells-skeleton';
+export { ExperimentUsageCellsSkeleton } from './components/experiment-usage-cells';
 export type { ExperimentUsageCellsProps } from './components/experiment-usage-cells';
 export { ExperimentDescriptionLabel, ExperimentNameLabel } from './components/experiment-name-label';
 export { ExperimentsPageError, ExperimentsPageLayout } from './components/experiments-page';
@@ -52,9 +52,9 @@ export { ExperimentNotFound } from './components/experiment-not-found';
 export { ExperimentPageError } from './components/experiment-page-error';
 export type { ExperimentNotFoundProps, ExperimentPageErrorProps } from './components/experiment-page-error';
 export { ExperimentBreadcrumbs } from './components/experiment-breadcrumbs';
-export { ExperimentBreadcrumbsSkeleton } from './components/experiment-breadcrumbs-skeleton';
+export { ExperimentBreadcrumbsSkeleton } from './components/experiment-breadcrumbs';
 export type { ExperimentBreadcrumbsProps } from './components/experiment-breadcrumbs';
-export type { ExperimentBreadcrumbsSkeletonProps } from './components/experiment-breadcrumbs-skeleton';
+export type { ExperimentBreadcrumbsSkeletonProps } from './components/experiment-breadcrumbs';
 export { ExperimentItemPanelProvider, useExperimentItemPanel } from './context/experiment-item-panel-context';
 export type {
   ExperimentItemPanelContextValue,
@@ -179,7 +179,7 @@ export type { ComparisonDatasetVersionProps } from './components/comparison/comp
 export { ComparisonItemPayload } from './components/comparison/comparison-item-payload';
 export type { ComparisonItemPayloadProps } from './components/comparison/comparison-item-payload';
 export { ComparisonSideCell } from './components/comparison/comparison-side-cell';
-export { ComparisonSideCellSkeleton } from './components/comparison/comparison-side-cell-skeleton';
+export { ComparisonSideCellSkeleton } from './components/comparison/comparison-side-cell';
 export type { ComparisonSideCellProps } from './components/comparison/comparison-side-cell';
 export { useCompareMetricPreferences } from './components/comparison/use-compare-metric-preferences';
 export type { CompareMetricKey } from './components/comparison/use-compare-metric-preferences';

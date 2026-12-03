@@ -3,6 +3,7 @@ import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowBoxRight } from '@mastra/playground-ui/icons/central/IconArrowBoxRight';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -56,7 +57,11 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
   const [password, setPassword] = useState('');
 
   if (isLoadingCapabilities) {
-    return <div className="text-muted-foreground">Loading...</div>;
+    return (
+      <LoginLayout title={initialMode === 'signup' ? 'Create your account' : 'Sign in to Mastra Studio'}>
+        <SkeletonRows label="Loading sign-in options" rows={3} rowClassName="h-control-md w-full" className="gap-4" />
+      </LoginLayout>
+    );
   }
 
   if (!capabilities?.enabled || !capabilities?.login) {

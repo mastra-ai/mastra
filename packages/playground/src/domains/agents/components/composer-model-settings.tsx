@@ -5,7 +5,7 @@ import { Entry } from '@mastra/playground-ui/components/Entry';
 import { FieldItem, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Popover, PopoverContent, PopoverTrigger } from '@mastra/playground-ui/components/Popover';
 import { RadioGroup, RadioGroupItem } from '@mastra/playground-ui/components/RadioGroup';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Slider } from '@mastra/playground-ui/components/Slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -177,7 +177,12 @@ export const ComposerModelSettings = ({ agentId }: ComposerModelSettingsProps) =
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 p-4">
           {isLoading || isMemoryLoading ? (
-            <Skeleton className="h-40 w-full" data-testid="composer-model-settings-skeleton" />
+            <SkeletonRows
+              label="Loading model settings"
+              rows={4}
+              rowClassName="h-control-md w-full"
+              className="gap-5"
+            />
           ) : (
             <section className="@container space-y-5">
               <Entry label="Chat Method">
