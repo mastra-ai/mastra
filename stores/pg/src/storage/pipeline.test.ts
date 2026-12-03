@@ -50,6 +50,16 @@ async function checkedOutPipeline(config: PostgresStoreConfig): Promise<boolean>
 }
 
 describe('the pipeline option of PostgresStore', () => {
+  // The connector configs below have no `host` (it would select the host branch), so pg reads PGHOST.
+  const previousPgHost = process.env.PGHOST;
+  beforeAll(() => {
+    process.env.PGHOST = host.host;
+  });
+  afterAll(() => {
+    if (previousPgHost === undefined) delete process.env.PGHOST;
+    else process.env.PGHOST = previousPgHost;
+  });
+
   it('pipelines the connections of a pool built from a connection string', async () => {
     expect(await checkedOutPipeline({ id: 'pipeline-url', connectionString, pipeline: true })).toBe(true);
     expect(await checkedOutPipeline({ id: 'plain-url', connectionString })).toBe(false);
