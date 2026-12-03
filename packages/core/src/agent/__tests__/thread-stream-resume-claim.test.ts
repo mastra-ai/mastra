@@ -286,6 +286,22 @@ function drain(output: { fullStream: AsyncIterable<any> }) {
   return { parts, done, text: () => parts.filter(part => part.type === 'text-delta').map(part => part.payload.text) };
 }
 
+/** Follow the thread from `agent`'s process with run statuses, keeping every part a session would show. */
+async function follow(agent: any, threadId: string) {
+  const subscription = await agent.subscribeToThread({ resourceId: RESOURCE, threadId, withRunStatus: true });
+  const parts: any[] = [];
+  void (async () => {
+    for await (const part of subscription.stream) parts.push(part);
+  })();
+  onTestFinished(() => subscription.unsubscribe());
+  return {
+    parts,
+    statuses: () => parts.filter(part => part.type === 'thread-run-status').map(part => part.payload.status),
+    texts: () => parts.filter(part => part.type === 'text-delta').map(part => part.payload?.text),
+    errors: () => parts.filter(part => part.type === 'error'),
+  };
+}
+
 /** Start a run of the agent on the thread and read it in the background. */
 async function startRun(agent: any, threadId: string) {
   const output = await agent.stream(PROMPT, { memory: { thread: threadId, resource: RESOURCE } });
@@ -524,22 +540,45 @@ describe('thread identity on durable execution claims', () => {
   }, 30_000);
 
   // The resume dispatches only once its thread stream is registered. A registration that fails therefore fails the
-  // resume with that error, nothing of the resumed segment runs, and the run stays parked for the next resume.
+  // resume with that error, nothing of the resumed segment runs, and the run stays parked for the next resume. The
+  // failure stays with the resume's caller: a follower keeps showing the run parked, then sees the next resume finish
+  // it. (COR-1707)
   it('a resume whose thread registration fails runs nothing and leaves the run resumable', async () => {
     const c = await cluster({ approval: true });
     const api = await c.boot('api', { workers: false });
     await c.boot('worker', { workers: true });
+    const observer = await c.boot('observer', { workers: false });
+    const follower = await follow(observer.agent, c.threadId);
     const { runId } = await parkRun(c, api);
+    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended']), { timeout: 5_000 });
 
     const resumer = await c.boot('resumer', { workers: false });
     const refused = new Error('the broker refused the registration');
     resumer.connection.failThreadEvent = { type: 'run-registered', error: refused };
     await expect(resumer.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(refused.message);
     expect(await c.runStatus(runId)).toBe('suspended');
+    // The resumer ends its stream as one that never ran, and puts nothing of it on the thread or the run's stream.
+    await vi.waitFor(() =>
+      expect(c.published.filter(event => event.process === 'resumer').map(event => event.type)).toContain(
+        'run-discarded',
+      ),
+    );
+    expect(
+      c.published
+        .filter(event => event.process === 'resumer' && event.type !== 'run-discarded')
+        .map(event => `${event.topic} ${event.type}`),
+    ).toEqual([]);
+    expect(follower.statuses()).toEqual(['suspended']);
+    expect(follower.errors()).toEqual([]);
 
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
     await resumed.done;
     expect(resumed.text()).toEqual([ANSWER]);
+    await vi.waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'success']), { timeout: 5_000 });
+    // Not yet exactly once: the parked stream lost its continuation (see below) but its reader still relays the run, so
+    // the resumed segment reaches followers on that stream and on the one this resume registered.
+    expect(follower.texts()).toContain(ANSWER);
+    expect(follower.errors()).toEqual([]);
     // `step` ran once, under the resume that succeeded. The failed registration had already taken the thread lease, so
     // the parked run lost it and this resume registered a new stream instead of continuing the parked one.
     expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);

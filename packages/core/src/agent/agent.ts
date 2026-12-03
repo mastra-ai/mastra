@@ -16292,6 +16292,9 @@ export class Agent<
     let streamCleanup: (() => void) | undefined;
     // Set when a concurrent resume ran the run first: the topic is that resume's.
     let lostResumeRace = false;
+    // Set when the resume's thread registration failed before anything was dispatched. The run stays parked for its
+    // next resume, which reads the same topic.
+    let registrationFailure: { error: unknown } | undefined;
 
     // Single cleanup path for both the auto-cleanup timer and the explicit
     // cleanup(). Revokes continuation before unsubscribing the pubsub reader,
@@ -16311,6 +16314,7 @@ export class Agent<
             if (
               !this.#unverifiedReaderFences.has(executionFence) &&
               !lostResumeRace &&
+              !registrationFailure &&
               (globalEntryForAbort?.executionFence ?? executionFence).ownsRunTopics()
             ) {
               this.clearPubsubTopic(runId, globalEntryForAbort);
@@ -16503,7 +16507,10 @@ export class Agent<
         },
       );
       return registered?.streamId;
-    })();
+    })().catch(error => {
+      registrationFailure = { error };
+      throw error;
+    });
 
     const workflowExecution = executionFence.run(() =>
       Promise.all([ready, threadRegistration])
@@ -16607,11 +16614,21 @@ export class Agent<
             detachResumeStream();
           }
         })
-        .catch(error =>
-          this.settleExecution(runId, executionFence, {
+        .catch(async error => {
+          if (registrationFailure?.error === error) {
+            // Nothing was dispatched and the run is still parked. Release the claim without writing run state and fail
+            // only this caller's stream: a run-level error would tell the run's followers that it failed, although its
+            // next resume can still finish it.
+            await executionFence.settle(async () => {});
+            const failure = error instanceof Error ? error : new Error(String(error));
+            for (const span of ownResumeSpans) span?.error({ error: failure, endSpan: true });
+            await failResumeStream(failure);
+            return;
+          }
+          return this.settleExecution(runId, executionFence, {
             error: this.executionEngine.workflowExecutionError(error, 'Workflow resume failed'),
-          }),
-        )
+          });
+        })
         .finally(detachExternalAbort),
     );
     const trackedResumeEntry = getRunRegistryEntry(runId, this.#mastra);

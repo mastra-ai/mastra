@@ -920,6 +920,12 @@ type AgentThreadRuntimeState = {
    * shutdown published its terminal event and released its lease: nothing more goes out for it.
    */
   shutdownStreams: Map<string, 'ending' | 'ended'>;
+  /**
+   * Streams whose `run-registered` publish failed. Followers never learned of them, so their parts stay off the
+   * thread, and their end is announced as `run-discarded`: a `run-completed` would end the run for followers,
+   * although a resume whose registration failed leaves the run parked.
+   */
+  unregisteredStreamIds: Set<string>;
   threadEventListeners: Set<ThreadEventListenerRegistration>;
   threadControlSubscriptions: Map<string, ThreadControlSubscription>;
   /**
@@ -1221,6 +1227,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     leaseRetakes: new Map(),
     leaseLostRunIds: new Set(),
     shutdownStreams: new Map(),
+    unregisteredStreamIds: new Set(),
     threadEventListeners: new Set(),
     threadControlSubscriptions: new Map(),
     runStreamReaders: new Map(),
@@ -4377,12 +4384,14 @@ export class AgentThreadStreamRuntime {
       if ((part as { type?: string } | null | undefined)?.type === 'start') startPart = part;
       const partType = (part as { type?: string } | null | undefined)?.type;
       if (partType === 'error') failurePart = part;
+      // A stream whose registration failed is unknown to followers; its parts would show them a run they never saw.
+      const unregistered = runtime.#getState(pubsub).unregisteredStreamIds.has(streamId);
       const deliveredSignalId = userMessageSignalId(part);
-      if (deliveredSignalId) {
+      if (deliveredSignalId && !unregistered) {
         await runtime.#publishAndWait(pubsub, key, { type: 'user-message-delivered', signalId: deliveredSignalId });
       }
       // Shutdown already announced this run's end; a later part would make observers track the stream again.
-      if (runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
+      if (!unregistered && runtime.#getState(pubsub).shutdownStreams.get(streamId) !== 'ended') {
         await runtime.#publishAndWait(pubsub, key, {
           type: 'stream-part',
           runId: output.runId,
@@ -6738,6 +6747,10 @@ export class AgentThreadStreamRuntime {
         agentId: agent.id,
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
+      }).catch(error => {
+        // Marked before the broadcast starts (it starts once this settles), so none of the stream's parts go out.
+        state.unregisteredStreamIds.add(streamId);
+        throw error;
       });
       return { streamId };
     })();
@@ -7031,29 +7044,40 @@ export class AgentThreadStreamRuntime {
       void Promise.resolve(record.broadcastFinished).then(() => {
         // A run shutdown hands back gets its terminal event and lease release from shutdown.
         if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) return;
-        // Suspended runs save their messages too, so their parts are backed by
-        // storage; only a successful run leaves nothing actionable to trim.
-        const persisted = record.output.status === 'success' || record.output.status === 'suspended';
-        void this.#publishAndWait(pubsub, key, {
-          type: 'run-completed',
-          runId: record.runId,
-          streamId: record.streamId,
-          // Origin-side truth for replay filtering: only a successful run flushed
-          // its messages to storage, so only its retained chunks are backed by a
-          // persisted message and safe to replay to fresh subscribers.
-          persisted,
-          status: record.output.status,
-          superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
-          ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
-        })
-          .then(() =>
-            record.output.status === 'success'
-              ? this.#trimSavedRun(pubsub, key, record)
-              : record.output.status !== 'suspended'
-                ? this.#trimRunLater(pubsub, key, record.runId)
-                : undefined,
-          )
-          .catch(() => {});
+        if (state.unregisteredStreamIds.delete(record.streamId)) {
+          // Followers never saw this stream start, and the run it belongs to may still be parked for another
+          // resume. `run-discarded` ends the stream as one that never ran, and leaves the run's other streams alone.
+          // Nothing of it was published, so there is nothing to trim.
+          void this.#publishAndWait(pubsub, key, {
+            type: 'run-discarded',
+            runId: record.runId,
+            streamId: record.streamId,
+          }).catch(() => {});
+        } else {
+          // Suspended runs save their messages too, so their parts are backed by
+          // storage; only a successful run leaves nothing actionable to trim.
+          const persisted = record.output.status === 'success' || record.output.status === 'suspended';
+          void this.#publishAndWait(pubsub, key, {
+            type: 'run-completed',
+            runId: record.runId,
+            streamId: record.streamId,
+            // Origin-side truth for replay filtering: only a successful run flushed
+            // its messages to storage, so only its retained chunks are backed by a
+            // persisted message and safe to replay to fresh subscribers.
+            persisted,
+            status: record.output.status,
+            superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+            ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
+          })
+            .then(() =>
+              record.output.status === 'success'
+                ? this.#trimSavedRun(pubsub, key, record)
+                : record.output.status !== 'suspended'
+                  ? this.#trimRunLater(pubsub, key, record.runId)
+                  : undefined,
+            )
+            .catch(() => {});
+        }
         if (record.ownershipLost?.()) {
           // The execution that took the run over holds its lease under the same
           // runId, so neither release it nor hand it to queued work here. Queued
