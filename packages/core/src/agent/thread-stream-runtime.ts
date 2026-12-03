@@ -4362,6 +4362,9 @@ export class AgentThreadStreamRuntime {
         if ((rawPart as { type?: string } | null | undefined)?.type === 'error') {
           failed = true;
           resolveBroadcastFinished();
+          // A session that attached while the registration was pending learns the stream failed now, not only once the
+          // source stream ends.
+          wake();
         }
         return;
       }
