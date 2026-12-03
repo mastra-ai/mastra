@@ -334,7 +334,7 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
   return async ({ c, address, target }) => {
     const session = await controller.getSession?.(address.sessionId);
     const thread = session?.thread;
-    if (!session?.model.switch || !thread?.setSettingOn) {
+    if (!session?.model.switch || !thread?.setSettingsOn) {
       return {
         response: c.json(
           { error: 'session_not_running', message: 'This session is not running yet. Try again once it has started.' },
@@ -354,19 +354,27 @@ function liveSessionModelWriter(controller: ModelCatalog): SessionModelWriter {
         ),
       };
     }
-    const previous = (await thread.getById?.({ threadId }))?.metadata?.[FACTORY_MODEL_SELECTION_SETTING];
-    await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: target.stored });
+    const metadata = (await thread.getById?.({ threadId }))?.metadata;
+    // A pick is a fresh start: the route runs from its first model, whatever fell back before.
+    // One write, so the pick and the reset land together or not at all, and a rejected write fails the pick.
+    await thread.setSettingsOn({
+      threadId,
+      settings: { [FACTORY_MODEL_SELECTION_SETTING]: target.stored, [MODEL_FALLBACK_STATE_KEY]: undefined },
+    });
     try {
       await (target.thinkingLevel
         ? session.model.switch(target.modelId, { thinkingLevel: target.thinkingLevel })
         : session.model.switch(target.modelId));
     } catch (error) {
-      await thread.setSettingOn({ threadId, key: FACTORY_MODEL_SELECTION_SETTING, value: previous });
+      await thread.setSettingsOn({
+        threadId,
+        settings: {
+          [FACTORY_MODEL_SELECTION_SETTING]: metadata?.[FACTORY_MODEL_SELECTION_SETTING],
+          [MODEL_FALLBACK_STATE_KEY]: metadata?.[MODEL_FALLBACK_STATE_KEY],
+        },
+      });
       throw error;
     }
-    // A pick is a fresh start: the route runs from its first model, whatever fell back before.
-    // Cleared only once the switch succeeded, so a rejected pick keeps the fallback it was running on.
-    await thread.setSettingOn({ threadId, key: MODEL_FALLBACK_STATE_KEY, value: undefined });
   };
 }
 
