@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { PubSub } from '../../events/pubsub';
@@ -19,11 +19,12 @@ import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-p
 import { Agent } from '../agent';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { AgentThreadLeaseConflictError, agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
+import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
 import { createEventedAgent } from './create-evented-agent';
 import {
   executionEndStatus,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   settleEventedDurableExecution,
   stopAbandonedDurableExecution,
@@ -43,6 +44,7 @@ import {
   getExecutionOwnershipGuard,
   getExecutionClaimScope,
   isStorageFencedExecution,
+  setExecutionClaim,
   withExecutionFence,
   executionLeaseKey,
   MASTRA_DURABLE_EXECUTIONS_KEY,
@@ -2714,6 +2716,73 @@ it.each([
     },
     'canceled',
   ],
+  [
+    'a workflow that ended failed after an answer',
+    {
+      type: 'workflow.end',
+      data: { workflowStatus: 'failed', prevResult: { status: 'success', output: { stepResult: { reason: 'stop' } } } },
+    },
+    'failed',
+  ],
+  ['a canceled last step', { type: 'workflow.end', data: { prevResult: { status: 'canceled' } } }, 'canceled'],
 ])('reports the outcome of %s', (_, event, status) => {
   expect(executionEndStatus(event as unknown as Event)).toBe(status);
+});
+
+describe('publishProducedRunEnd', () => {
+  const runId = 'run-end';
+  const produced = {
+    executionId: 'execution-1',
+    generation: 3,
+    agentId: 'agent',
+    threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
+  };
+
+  /** A root terminal event of the run carrying `claim` the way workflow events carry it. */
+  function terminal(type: string, claim: object | undefined, prevResult: object = { status: 'success' }) {
+    const context = new RequestContext();
+    if (claim) setExecutionClaim(context, runId, claim as never);
+    return {
+      type,
+      runId,
+      data: { workflowId: DurableStepIds.AGENTIC_LOOP, requestContext: context.toJSON(), prevResult },
+    } as unknown as Event;
+  }
+
+  /** What `publishProducedRunEnd` reads of Mastra: an early return reads nothing of it. */
+  async function readsOfMastra(event: Event) {
+    const reads: PropertyKey[] = [];
+    const mastra = new Proxy(
+      {},
+      {
+        get: (_target, prop) => {
+          reads.push(prop);
+          return () => undefined;
+        },
+      },
+    );
+    await publishProducedRunEnd(mastra as never, event).catch(() => {});
+    return reads;
+  }
+
+  it('goes on to write the end of a produced run that ended, even a failure followers must not retry', async () => {
+    expect(await readsOfMastra(terminal('workflow.end', produced))).not.toEqual([]);
+    const rejected = { status: 'failed', error: { message: 'stopped', code: DURABLE_STOP_WHEN_ERROR_ID } };
+    expect(await readsOfMastra(terminal('workflow.fail', produced, rejected))).not.toEqual([]);
+  });
+
+  it.each([
+    ['a parked run', terminal('workflow.suspend', produced)],
+    ['a run without a claim', terminal('workflow.end', undefined)],
+    ['a relayed run', terminal('workflow.end', { ...produced, threadStream: { streamId: 'stream-1' } })],
+    [
+      'an execution that lost the run',
+      terminal('workflow.fail', produced, {
+        status: 'failed',
+        error: { message: 'lost', id: EXECUTION_SUPERSEDED_ERROR_ID },
+      }),
+    ],
+  ])('ends nothing for %s', async (_, event) => {
+    expect(await readsOfMastra(event)).toEqual([]);
+  });
 });
