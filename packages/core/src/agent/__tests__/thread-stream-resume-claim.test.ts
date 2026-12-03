@@ -824,6 +824,9 @@ describe('thread identity on durable execution claims', () => {
       const session = await follow(joiner.agent, c.threadId, { withInitialHistory });
       await vi.waitFor(() => expect(session.statuses()).toEqual(['suspended']), { timeout: 5_000 });
       expect(session.parts.map(part => part.type)).toContain('tool-call-approval');
+      // The parked run's own start, once, and nothing of the discarded stream; with initial history the history read
+      // stands for the run so far, and only the pending prompt replays.
+      expect(session.parts.filter(part => part.type === 'start')).toHaveLength(withInitialHistory ? 0 : 1);
       expect(session.errors()).toEqual([]);
     },
     30_000,
