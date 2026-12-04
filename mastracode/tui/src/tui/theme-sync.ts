@@ -64,8 +64,8 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
     if (!detection || disposed || currentThemePreference() !== pref) return;
 
     const before = { mode: getThemeMode(), bg: getContrastBg() };
-    const result = await applyThemePreference(pref, { detect: async () => detection });
-    if (result.stale || disposed) return;
+    await applyThemePreference(pref, { detection });
+    if (disposed) return;
     if (getThemeMode() !== before.mode || getContrastBg() !== before.bg) repaintTheme(state);
   }
 

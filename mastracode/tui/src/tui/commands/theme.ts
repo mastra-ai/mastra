@@ -40,22 +40,23 @@ export function normalizeThemePreference(pref: string): string {
  * custom theme (after falling back to auto-detection so the UI is never left
  * unstyled).
  *
- * `options.detect` replaces the default startup detector. Once the TUI owns
- * stdin, detection must go through the TUI's own terminal queries instead.
+ * `options.detection` is a detection the caller already made through the
+ * TUI's own terminal queries. It applies right away and takes no request id,
+ * so it never cancels a /theme command that is still detecting.
  */
 export async function applyThemePreference(
   pref: string,
-  options: { detect?: () => Promise<ThemeDetectionResult> } = {},
+  options: { detection?: ThemeDetectionResult } = {},
 ): Promise<{ applied: string; error?: string; stale?: boolean }> {
-  const requestId = ++applyRequestId;
+  const requestId = options.detection ? applyRequestId : ++applyRequestId;
   if (pref === 'dark' || pref === 'light') {
     applyThemeMode(pref);
     return { applied: pref };
   }
 
-  let detection: ThemeDetectionResult | undefined;
+  let detection = options.detection;
   const detect = async (): Promise<ThemeDetectionResult | undefined> => {
-    detection ??= await (options.detect ?? detectTerminalTheme)();
+    detection ??= await detectTerminalTheme();
     return requestId === applyRequestId ? detection : undefined;
   };
 

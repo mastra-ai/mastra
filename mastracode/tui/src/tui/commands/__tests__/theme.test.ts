@@ -281,14 +281,24 @@ describe('isDetectionDependentPreference', () => {
 });
 
 describe('applyThemePreference', () => {
-  it('uses a provided detection instead of querying the terminal itself', async () => {
-    const detect = vi.fn().mockResolvedValue({ mode: 'light', detectedBgHex: '#fafafa' });
-
-    const result = await applyThemePreference('auto', { detect });
+  it('applies a detection made by the caller without querying the terminal itself', async () => {
+    const result = await applyThemePreference('auto', { detection: { mode: 'light', detectedBgHex: '#fafafa' } });
 
     expect(result).toEqual({ applied: 'auto (detected: light)' });
-    expect(detect).toHaveBeenCalledTimes(1);
     expect(mocks.detectTerminalTheme).not.toHaveBeenCalled();
     expect(mocks.applyThemeMode).toHaveBeenCalledWith('light', '#fafafa');
+  });
+
+  it('lets a theme command still detecting win over a detection applied meanwhile', async () => {
+    let finishDetection: (detection: { mode: 'dark'; detectedBgHex: string }) => void = () => {};
+    mocks.detectTerminalTheme.mockReturnValue(new Promise(resolve => (finishDetection = resolve)));
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'Catppuccin Mocha', appearance: 'dark' } });
+
+    const command = applyThemePreference('catppuccin-latte/catppuccin-mocha');
+    await applyThemePreference('auto', { detection: { mode: 'light', detectedBgHex: '#fafafa' } });
+    finishDetection({ mode: 'dark', detectedBgHex: '#101010' });
+
+    expect(await command).toEqual({ applied: 'Catppuccin Mocha (dark)' });
+    expect(mocks.applyThemeMode).toHaveBeenLastCalledWith('dark', '#101010', undefined);
   });
 });
