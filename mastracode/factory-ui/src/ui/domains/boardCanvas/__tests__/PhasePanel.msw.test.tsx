@@ -1,3 +1,4 @@
+import { useBoardPhaseRunners } from '@mastra/react/hooks/factory';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -63,6 +64,7 @@ function Board({
   draft.phases = phases;
   const [unfinished, setUnfinished] = useState<Partial<Record<RuleField, boolean>>>({});
   draft.unfinished = unfinished;
+  const runners = useBoardPhaseRunners(FACTORY_ID, { phaseOpen: true });
   const phase = phases.find(candidate => candidate.key === phaseKey);
   if (!phase) return null;
 
@@ -74,7 +76,7 @@ function Board({
       kindLocked={kindLocked}
       skills={SKILLS}
       skillsEditable={skillsEditable}
-      factoryId={FACTORY_ID}
+      runners={runners}
       boardId="work"
       disabled={disabled}
       total={111}
@@ -138,7 +140,7 @@ describe('Given a working phase selected on the canvas', () => {
     renderPanel({ phaseKey: 'plan' });
 
     const planning = panel('Planning');
-    await user.click(planning.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(planning.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(planning.getByRole('button', { name: 'Add condition' }));
     expect(draft.unfinished.autoStartWhen).toBe(true);
 
@@ -170,7 +172,7 @@ describe('Given a working phase selected on the canvas', () => {
     renderPanel({ phaseKey: 'plan' });
 
     const starts = within(screen.getByRole('region', { name: 'Starts' }));
-    const toggle = starts.getByRole('switch', { name: 'Planning: start on its own' });
+    const toggle = starts.getByRole('switch', { name: 'Planning: start automatically' });
     await user.click(toggle);
     expect(phaseOf('plan')?.autoStart).toBe(true);
     expect(starts.getByText('Leave empty to start every card on its own.')).toBeInTheDocument();
@@ -195,7 +197,7 @@ describe('Given a working phase selected on the canvas', () => {
     renderPanel({ phaseKey: 'plan' });
 
     const starts = within(screen.getByRole('region', { name: 'Starts' }));
-    await user.click(starts.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(starts.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(starts.getByRole('button', { name: 'Add condition' }));
 
     expect(draft.unfinished.autoStartWhen).toBe(true);
@@ -208,7 +210,7 @@ describe('Given a working phase selected on the canvas', () => {
     renderPanel({ phaseKey: 'plan' });
 
     const starts = within(screen.getByRole('region', { name: 'Starts' }));
-    await user.click(starts.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(starts.getByRole('switch', { name: 'Planning: start automatically' }));
     await user.click(starts.getByRole('button', { name: 'Add condition' }));
     await user.click(starts.getByRole('combobox', { name: 'Field' }));
     await user.click(await screen.findByRole('option', { name: 'Title' }));
@@ -411,7 +413,7 @@ describe('Given who may change the phase', () => {
     expect(planning.queryByRole('textbox', { name: 'Phase name' })).not.toBeInTheDocument();
     expect(planning.getByText('Planning')).toBeInTheDocument();
     expect(planning.queryByRole('combobox', { name: 'Phase kind' })).not.toBeInTheDocument();
-    expect(planning.getByRole('switch', { name: 'Planning: start on its own' })).toBeDisabled();
+    expect(planning.getByRole('switch', { name: 'Planning: start automatically' })).toBeDisabled();
     expect(planning.getByRole('textbox', { name: 'Planning exit tool' })).toBeDisabled();
     expect(planning.getByRole('switch', { name: 'Planning: approve submit_plan on its own' })).toBeDisabled();
     expect(planning.queryByRole('button', { name: 'Add condition' })).not.toBeInTheDocument();

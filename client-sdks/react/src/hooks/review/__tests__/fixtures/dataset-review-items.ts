@@ -1,4 +1,4 @@
-import type { DatasetExperiment, DatasetExperimentResult } from '@mastra/client-js';
+import type { ClientScoreRowData, DatasetExperiment, DatasetExperimentResult } from '@mastra/client-js';
 import type { PaginationInfo } from '@mastra/core/storage';
 
 export const DATASET_ID = 'ds-1';
@@ -77,4 +77,25 @@ export const manyResults = (
 export const updatedResultResponse = (comment: string | null): DatasetExperimentResult => ({
   ...needsReviewResultWithComment,
   comment,
+});
+
+export const scoreRow = (scorerId: string, score: number, entityId = 'item-1'): ClientScoreRowData => ({
+  id: `score-${scorerId}-${entityId}`,
+  runId: EXPERIMENT_ID,
+  entityId,
+  scorerId,
+  scorer: { name: scorerId },
+  entity: {},
+  output: null,
+  score,
+  source: 'TEST',
+  createdAt: '2026-07-21T00:00:20.000Z',
+  updatedAt: null,
+});
+
+export const scoresResponse = (
+  scores: ClientScoreRowData[],
+): { scores: ClientScoreRowData[]; pagination: PaginationInfo } => ({
+  scores,
+  pagination: { ...pagination, total: scores.length },
 });

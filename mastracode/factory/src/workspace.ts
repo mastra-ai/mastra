@@ -134,6 +134,7 @@ export function resolveLocalFactorySkillsPath(cwd: string = process.cwd()): stri
 }
 export const FACTORY_SKILLS_MOUNT = path.resolve(path.parse(process.cwd()).root, '__mastracode_factory_skills__');
 export const FACTORY_SKILL_NAMES = new Set([
+  'alert-triage',
   'configure-factory-rules',
   'factory-build',
   'factory-gitlab-rereview',
@@ -224,6 +225,34 @@ export interface FactorySkillOverride {
   content: string;
   updatedAt: Date;
   created?: boolean;
+  /**
+   * The skill's other files by skill-relative path, for a created skill or an edit that has its own copy of the
+   * files. `null` serves the original's bytes for that path (binary files, which the project can't edit). An edit
+   * without `files` keeps its original's files.
+   */
+  files?: Readonly<Record<string, string | null>>;
+}
+
+type OwnedSkillEntry = { content: string } | { original: true } | { entries: SkillSourceEntry[] };
+
+/**
+ * What `inner` names inside a skill folder the project owns (`''` for the folder): a file's content, a file the
+ * original serves, a folder's entries, or nothing.
+ */
+function ownedSkillEntry(override: FactorySkillOverride, inner: string): OwnedSkillEntry | undefined {
+  const files: Record<string, string | null> = { ...override.files, 'SKILL.md': override.content };
+  if (Object.hasOwn(files, inner)) {
+    const content = files[inner];
+    return content === null ? { original: true } : { content: content! };
+  }
+  const prefix = inner === '' ? '' : `${inner}/`;
+  const entries = new Map<string, SkillSourceEntry>();
+  for (const filePath of Object.keys(files)) {
+    if (!filePath.startsWith(prefix)) continue;
+    const [name, ...deeper] = filePath.slice(prefix.length).split('/');
+    entries.set(name!, { name: name!, type: deeper.length > 0 ? 'directory' : 'file' });
+  }
+  return inner === '' || entries.size > 0 ? { entries: [...entries.values()] } : undefined;
 }
 
 const NO_SKILL_OVERRIDES: ReadonlyMap<string, FactorySkillOverride> = new Map();
@@ -302,7 +331,7 @@ export class FactorySkillSource implements SkillSource {
     return this.#bundledSource.exists(skillFile);
   }
 
-  /** Names of the skills the project created that no layer serves; each is a directory holding only its SKILL.md. */
+  /** Names of the skills the project created that no layer serves; each is a directory of its SKILL.md and files. */
   async #createdSkillNames(): Promise<string[]> {
     const names: string[] = [];
     for (const [name, override] of await this.skillOverrides()) {
@@ -311,37 +340,45 @@ export class FactorySkillSource implements SkillSource {
     return names;
   }
 
-  /** The created skill this mount-relative path is in (its directory or its SKILL.md), when no layer serves it. */
-  async #createdSkillAt(relativePath: string): Promise<{ file: boolean; override: FactorySkillOverride } | undefined> {
-    const [skillName, file, ...rest] = relativePath.split(path.sep);
-    if (!skillName || rest.length > 0 || (file !== undefined && file !== 'SKILL.md')) return undefined;
+  /**
+   * The skill folder the project owns that this mount-relative path is in, with the path inside it: a created skill
+   * no layer serves, or an edit with its own copy of the files. The project then owns the whole folder, so files
+   * the app has in a folder of that name never mix in.
+   */
+  async #ownedSkillOf(relativePath: string): Promise<{ override: FactorySkillOverride; inner: string } | undefined> {
+    const [skillName, ...rest] = relativePath.split(path.sep);
+    if (!skillName) return undefined;
     const override = (await this.skillOverrides()).get(skillName);
-    if (!override?.created || (await this.#servedByLayer(skillName))) return undefined;
-    return { file: file !== undefined, override };
+    if (!override) return undefined;
+    const served = await this.#servedByLayer(skillName);
+    if (override.created ? served : !override.files || !served) return undefined;
+    return { override: await this.#withoutMissingOriginals(skillName, override), inner: rest.join('/') };
   }
 
-  /** A created skill's folder: its SKILL.md, plus whatever an app skill left in a folder of the same name. */
-  async #createdSkillEntries(relativePath: string): Promise<SkillSourceEntry[]> {
-    const entries = new Map<string, SkillSourceEntry>();
-    for (const source of [this.#bundledSource, this.#localSource]) {
-      try {
-        for (const entry of (await source?.readdir(relativePath)) ?? []) entries.set(entry.name, entry);
-      } catch {
-        // Nothing under the name in this layer, or a file rather than a folder.
-      }
+  /** Drops files an edit serves from the original once the original no longer has them, so listings match reads. */
+  async #withoutMissingOriginals(skillName: string, override: FactorySkillOverride): Promise<FactorySkillOverride> {
+    if (!override.files || override.created) return override;
+    const files: Record<string, string | null> = {};
+    for (const [filePath, content] of Object.entries(override.files)) {
+      const relative = path.join(skillName, ...filePath.split('/'));
+      if (content !== null || (await (await this.#layerFor(relative)).exists(relative))) files[filePath] = content;
     }
-    entries.set('SKILL.md', { name: 'SKILL.md', type: 'file' });
-    return [...entries.values()];
+    return { ...override, files };
   }
 
   async exists(skillPath: string): Promise<boolean> {
     if (!this.#isFactoryPath(skillPath)) return this.fallback.exists(skillPath);
     const relative = this.#factoryPath(skillPath);
     if (await this.#isHiddenReviewPath(relative)) return false;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).exists(relative);
+      return entry !== undefined;
+    }
     if (await this.#ownedByCode(relative)) return this.#codeSource!.exists(relative);
     if (this.#localSource && (await this.#localSource.exists(relative))) return true;
-    if (await this.#bundledSource.exists(relative)) return true;
-    return (await this.#createdSkillAt(relative)) !== undefined;
+    return this.#bundledSource.exists(relative);
   }
 
   async stat(skillPath: string): Promise<SkillSourceStat> {
@@ -358,14 +395,19 @@ export class FactorySkillSource implements SkillSource {
         modifiedAt: override.updatedAt,
       };
     }
-    const created = await this.#createdSkillAt(relative);
-    if (created) {
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (!entry) throw skillSourceEnoent(skillPath);
+      if ('original' in entry) return (await this.#layerFor(relative)).stat(relative);
+      const { updatedAt } = owned.override;
       return {
-        name: relative,
-        type: 'directory',
-        size: 0,
-        createdAt: created.override.updatedAt,
-        modifiedAt: created.override.updatedAt,
+        name: path.basename(relative),
+        ...('content' in entry
+          ? { type: 'file' as const, size: Buffer.byteLength(entry.content) }
+          : { type: 'directory' as const, size: 0 }),
+        createdAt: updatedAt,
+        modifiedAt: updatedAt,
       };
     }
     return (await this.#layerFor(relative)).stat(relative);
@@ -377,6 +419,13 @@ export class FactorySkillSource implements SkillSource {
     if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
     const override = await this.#overrideFor(relative);
     if (override) return override.content;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).readFile(relative);
+      if (entry && 'content' in entry) return entry.content;
+      throw skillSourceEnoent(skillPath);
+    }
     return (await this.#layerFor(relative)).readFile(relative);
   }
 
@@ -384,12 +433,13 @@ export class FactorySkillSource implements SkillSource {
     if (this.#isFactoryPath(skillPath)) {
       const relative = this.#factoryPath(skillPath);
       if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
-      if (relative !== '' && (await this.#ownedByCode(relative))) return this.#codeSource!.readdir(relative);
-      const created = relative === '' ? undefined : await this.#createdSkillAt(relative);
-      if (created) {
-        if (created.file) throw skillSourceEnoent(skillPath);
-        return this.#createdSkillEntries(relative);
+      const owned = await this.#ownedSkillOf(relative);
+      if (owned) {
+        const entry = ownedSkillEntry(owned.override, owned.inner);
+        if (!entry || !('entries' in entry)) throw skillSourceEnoent(skillPath);
+        return entry.entries;
       }
+      if (relative !== '' && (await this.#ownedByCode(relative))) return this.#codeSource!.readdir(relative);
       const [bundledExists, localExists] = await Promise.all([
         this.#bundledSource.exists(relative),
         this.#localSource?.exists(relative) ?? Promise.resolve(false),
@@ -1320,7 +1370,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               o =>
                 [
                   o.skillName,
-                  { content: o.content, updatedAt: o.updatedAt, ...(o.kind === 'created' ? { created: true } : {}) },
+                  {
+                    content: o.content,
+                    updatedAt: o.updatedAt,
+                    ...(o.kind === 'created' ? { created: true } : {}),
+                    ...(o.files ? { files: o.files } : {}),
+                  },
                 ] as const,
             ),
           ),

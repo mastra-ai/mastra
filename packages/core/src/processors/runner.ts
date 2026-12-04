@@ -4,7 +4,12 @@ import type { Agent } from '../agent';
 import type { MastraDBMessage, MessageInput } from '../agent/message-list';
 import { MessageList, messagesAreEqual } from '../agent/message-list';
 import type { AgentStateSignalInput } from '../agent/signals';
-import { applyStateSignal, getStateSignalsMetadata, resolveStateSignalHistory } from '../agent/state-signals';
+import {
+  applyStateSignal,
+  getStateSignalsMetadata,
+  resolveStateSignalHistory,
+  StateSignalStepBatch,
+} from '../agent/state-signals';
 import { TripWire } from '../agent/trip-wire';
 import type { TripWireOptions } from '../agent/trip-wire';
 import { isSupportedLanguageModel, supportedLanguageModelSpecifications } from '../agent/utils';
@@ -14,6 +19,7 @@ import type { IMastraLogger } from '../logger';
 import { latestProcessedModelOutput } from '../loop/shared/steps/tool-result-commit-core';
 import type { MastraMemory } from '../memory/memory';
 import { parseMemoryRequestContext } from '../memory/types';
+import type { StorageThreadType } from '../memory/types';
 import {
   EntityType,
   InternalSpans,
@@ -257,6 +263,16 @@ export function findOwnModelStepSpan(span: AnySpan | undefined): AnySpan | undef
 /** Chunk types that end the model step an output stream processor span sits under. */
 const STEP_END_CHUNK_TYPES = new Set(['step-finish', 'error', 'abort']);
 
+/**
+ * Fewest state processors in one step for the step to share one thread read and one tracking write.
+ * Unbatched, `P` state processors with `N` changed signals cost `P` reads and `N` `saveThread`
+ * calls; batched, one read plus, when `N > 0`, one `updateThreadMetadata`. On `@mastra/pg` without
+ * a run fence that is `P + N` round trips against `1 + 4` (the update is a locked transaction), so
+ * with one changed signal the batch is only as cheap from `P = 4` on. LibSQL needs `P = 3`, a fenced
+ * pg write `P = 2`; 4 is the value where no adapter pays more than today.
+ */
+const MIN_STATE_PROCESSORS_TO_BATCH = 4;
+
 function endStoredOutputStreamSpan(state: Record<string, unknown>, processorId: string, totalChunks: number): void {
   const spanKey = `__outputStreamSpan_${processorId}`;
   const hookDurationKey = `${OUTPUT_STREAM_HOOK_DURATION_KEY_PREFIX}${processorId}`;
@@ -493,6 +509,7 @@ export class ProcessorRunner {
     retryCount,
     rotateResponseMessageId,
     observabilityContext,
+    stateSignalBatch,
   }: {
     processor: Processor;
     messageList: MessageList;
@@ -509,6 +526,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal;
     retryCount: number;
     rotateResponseMessageId?: () => string;
+    stateSignalBatch?: StateSignalStepBatch;
   }): Promise<void> {
     const computeStateSignal = processor.computeStateSignal?.bind(processor);
     if (!computeStateSignal) return;
@@ -534,11 +552,13 @@ export class ProcessorRunner {
       return;
     }
 
-    const loadedThread = (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
+    const loadedThread = stateSignalBatch
+      ? await stateSignalBatch.getThread()
+      : ((await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread);
     if (!loadedThread) {
       throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
     }
-    let thread = {
+    let thread: StorageThreadType = {
       ...loadedThread,
       id: resolvedThreadId,
       resourceId: loadedThread.resourceId ?? resolvedResourceId,
@@ -581,6 +601,20 @@ export class ProcessorRunner {
       deltasSinceSnapshot,
       tracking,
       sendStateSignal: async stateSignal => {
+        // Also after the step ended: the batch then writes at once, merged after the step's own write.
+        if (stateSignalBatch) {
+          const batchResult = await stateSignalBatch.publish({
+            input: stateSignal,
+            messageList,
+            defaultId: stateId,
+            beforeAddSignal: beforeAddStateSignal,
+            writeSignal: signal => writer?.custom(signal.toDataPart()),
+          });
+          if (!batchResult) {
+            throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
+          }
+          return batchResult.skipped ? batchResult : batchResult.signal;
+        }
         const sendResult = await applyStateSignal({
           input: stateSignal,
           memory: resolvedMemory,
@@ -603,18 +637,28 @@ export class ProcessorRunner {
 
     if (!result) return;
 
-    await applyStateSignal({
-      input: result,
-      memory: resolvedMemory,
-      thread,
-      resourceId: resolvedResourceId,
-      threadId: resolvedThreadId,
-      memoryConfig: memoryContext?.memoryConfig,
-      messageList,
-      defaultId: stateId,
-      beforeAddSignal: beforeAddStateSignal,
-      writeSignal: signal => writer?.custom(signal.toDataPart()),
-    });
+    if (stateSignalBatch) {
+      await stateSignalBatch.publish({
+        input: result,
+        messageList,
+        defaultId: stateId,
+        beforeAddSignal: beforeAddStateSignal,
+        writeSignal: signal => writer?.custom(signal.toDataPart()),
+      });
+    } else {
+      await applyStateSignal({
+        input: result,
+        memory: resolvedMemory,
+        thread,
+        resourceId: resolvedResourceId,
+        threadId: resolvedThreadId,
+        memoryConfig: memoryContext?.memoryConfig,
+        messageList,
+        defaultId: stateId,
+        beforeAddSignal: beforeAddStateSignal,
+        writeSignal: signal => writer?.custom(signal.toDataPart()),
+      });
+    }
 
     // Record the emission as an event: a signal is a point-in-time fact about
     // what entered the model's context, and the work of computing it is already
@@ -647,6 +691,7 @@ export class ProcessorRunner {
     retryCount,
     rotateResponseMessageId,
     observabilityContext,
+    stateSignalBatch,
   }: {
     workflow: ProcessorWorkflow;
     messageList: MessageList;
@@ -661,6 +706,7 @@ export class ProcessorRunner {
     abortSignal?: AbortSignal;
     retryCount: number;
     rotateResponseMessageId?: () => string;
+    stateSignalBatch?: StateSignalStepBatch;
   }): Promise<void> {
     for (const processor of workflow.__stateSignalProcessors ?? []) {
       const abort = <TMetadata = unknown>(reason?: string, options?: TripWireOptions<TMetadata>): never => {
@@ -683,6 +729,7 @@ export class ProcessorRunner {
         abortSignal,
         retryCount,
         rotateResponseMessageId,
+        stateSignalBatch,
       });
     }
   }
@@ -1851,7 +1898,6 @@ export class ProcessorRunner {
    * @returns The processed MessageList
    */
   async runProcessInputStep(args: RunProcessInputStepArgs): Promise<RunProcessInputStepResult> {
-    const { messageList, stepNumber, steps, requestContext, writer } = args;
     const observabilityContext = resolveObservabilityContext(args);
 
     // Initialize with all provided values - processors will modify this object in order
@@ -1871,6 +1917,34 @@ export class ProcessorRunner {
       stepInput.model && needsTrailingAssistantGuard(stepInput.model, this.inputProcessors)
         ? [...this.inputProcessors, new TrailingAssistantGuard()]
         : this.inputProcessors;
+
+    const stateSignalBatch = this.createStateSignalStepBatch(args, processors);
+
+    // Signals already published need their tracking stored before the model request, on every exit.
+    try {
+      await this.runInputStepProcessors(args, processors, stepInput, observabilityContext, stateSignalBatch);
+    } catch (error) {
+      await stateSignalBatch?.flush().catch(flushError => {
+        this.logger.error('Failed to save state signal tracking after an input step processor failed', {
+          error: flushError,
+        });
+      });
+      throw error;
+    }
+    await stateSignalBatch?.flush();
+
+    return stepInput;
+  }
+
+  /** Runs the input step processors in order, applying what each returns to `stepInput`. */
+  private async runInputStepProcessors(
+    args: RunProcessInputStepArgs,
+    processors: ProcessorOrWorkflow[],
+    stepInput: RunProcessInputStepResult,
+    observabilityContext: ObservabilityContext,
+    stateSignalBatch: StateSignalStepBatch | undefined,
+  ): Promise<void> {
+    const { messageList, stepNumber, steps, requestContext, writer } = args;
 
     // Run through all input processors that have processInputStep
     for (const [index, processorOrWorkflow] of processors.entries()) {
@@ -1927,6 +2001,7 @@ export class ProcessorRunner {
                 return nextMessageId;
               }
             : undefined,
+          stateSignalBatch,
         });
         continue;
       }
@@ -2051,6 +2126,21 @@ export class ProcessorRunner {
                 `[Processor:${processor.id}] sendStateSignal requires Mastra memory with an active resourceId and threadId`,
               );
             }
+            if (stateSignalBatch) {
+              const batchResult = await stateSignalBatch.publish({
+                input: stateSignal,
+                messageList,
+                defaultId: processor.stateId ?? processor.id,
+                beforeAddSignal: rotateResponseMessageId,
+                writeSignal: signal => writer?.custom(signal.toDataPart()),
+              });
+              if (!batchResult) {
+                throw new Error(
+                  `[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`,
+                );
+              }
+              return batchResult.skipped ? batchResult : batchResult.signal;
+            }
             const loadedThread =
               (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
             if (!loadedThread) {
@@ -2114,6 +2204,7 @@ export class ProcessorRunner {
           abortSignal: args.abortSignal,
           retryCount: args.retryCount ?? 0,
           rotateResponseMessageId,
+          stateSignalBatch,
         });
 
         // Stop recording and get mutations for this processor
@@ -2154,8 +2245,41 @@ export class ProcessorRunner {
         throw error;
       }
     }
+  }
 
-    return stepInput;
+  /**
+   * A batch for the step's state-signal tracking, or `undefined` to keep one read and one write per
+   * processor: too few state processors (see {@link MIN_STATE_PROCESSORS_TO_BATCH}), or no memory
+   * thread, in which case each processor keeps reporting the problem itself.
+   */
+  private createStateSignalStepBatch(
+    args: RunProcessInputStepArgs,
+    processors: ProcessorOrWorkflow[],
+  ): StateSignalStepBatch | undefined {
+    const stateProcessorCount = processors.reduce(
+      (count, processor) =>
+        count +
+        (isProcessorWorkflow(processor)
+          ? (processor.__stateSignalProcessors?.length ?? 0)
+          : processor.computeStateSignal
+            ? 1
+            : 0),
+      0,
+    );
+    if (stateProcessorCount < MIN_STATE_PROCESSORS_TO_BATCH) return undefined;
+
+    const memoryContext = parseMemoryRequestContext(args.requestContext);
+    const threadId = args.threadId ?? memoryContext?.thread?.id;
+    const resourceId = args.resourceId ?? memoryContext?.resourceId;
+    if (!args.memory || !threadId || !resourceId) return undefined;
+
+    return new StateSignalStepBatch({
+      memory: args.memory,
+      threadId,
+      resourceId,
+      memoryConfig: memoryContext?.memoryConfig,
+      fallbackThread: memoryContext?.thread,
+    });
   }
 
   /**

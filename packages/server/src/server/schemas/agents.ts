@@ -866,6 +866,10 @@ export const sendToolApprovalBodySchema = z.object({
 
 export const abortAgentThreadResponseSchema = z.object({
   aborted: z.boolean(),
+  // Set only when an abort could not stop anything because the target run has
+  // already finished. Clients stop retrying on this marker instead of polling
+  // an abort that can never be acknowledged. Absent on every other response.
+  reason: z.literal('finished').optional(),
 });
 
 /**

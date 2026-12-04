@@ -400,3 +400,23 @@ describe('json-schema standard-schema adapter', () => {
     });
   });
 });
+
+// On Cloudflare Workers the `workerd` export condition swaps Ajv for an interpreter (see
+// validation-runtime.test.ts and deployers/cloudflare/src/workerd-json-schema-validation.test.ts).
+// Everywhere else Ajv must stay the validator.
+describe('validator choice in Node', () => {
+  it('validates with Ajv and honours ajvOptions', async () => {
+    // The Workers interpreter accepts both of these; Ajv rejects them.
+    const multipleOf = await toStandardSchema({ type: 'number', multipleOf: 0.1 })['~standard'].validate(0.3);
+    expect(multipleOf.issues?.[0]?.message).toBe('must be multiple of 0.1');
+    const email = await toStandardSchema({ type: 'string', format: 'email' })['~standard'].validate('a@b');
+    expect(email.issues?.[0]?.message).toBe('must match format "email"');
+
+    const withOptions = toStandardSchema(
+      { type: 'string', format: 'even' },
+      { ajvOptions: { formats: { even: /^\d*[02468]$/ } } },
+    );
+    expect((await withOptions['~standard'].validate('3')).issues?.[0]?.message).toBe('must match format "even"');
+    expect(withOptions.getAjv().constructor.name).toBe('Ajv');
+  });
+});

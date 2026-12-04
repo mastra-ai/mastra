@@ -127,4 +127,14 @@ describe('KeywordCoverageMetric', () => {
       matchedKeywordsLength: 3,
     });
   });
+
+  it('reads the first turn of a multi-turn run the same when it is a list of messages', async () => {
+    const question = 'What is the capital of France and its population?';
+    const output = [createTestMessage({ content: 'Paris is the capital of France.', role: 'assistant', id: 'o1' })];
+
+    const asText = await scorer.run({ input: question, output } as any);
+    const asMessages = await scorer.run({ input: [{ role: 'user', content: question }], output } as any);
+
+    expect(asMessages.analyzeStepResult).toEqual(asText.analyzeStepResult);
+  });
 });

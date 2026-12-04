@@ -24,7 +24,7 @@ const refBlock = (promptBlockId: string): RefInstructionBlock => ({
 // surrounding droppable/drag-drop context to mount.
 const renderRefBlock = (
   block: RefInstructionBlock,
-  props: Pick<AgentCMSRefBlockProps, 'onBlockChange' | 'schema' | 'readOnly'> = {},
+  props: Pick<AgentCMSRefBlockProps, 'onBlockChange' | 'onDelete' | 'onDereference' | 'schema' | 'readOnly'> = {},
 ) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -190,6 +190,50 @@ describe('AgentCMSRefBlock', () => {
       renderRefBlock(refBlock('missing-block'));
 
       expect(await screen.findByText('Prompt block not found (ID: missing-block)')).not.toBeNull();
+    });
+  });
+
+  describe('its actions menu', () => {
+    const openMenu = async () => {
+      server.use(
+        http.get(`${BASE_URL}/api/stored/agents`, () =>
+          HttpResponse.json({
+            ...emptyStoredAgents,
+            agents: [{ id: 'triage', name: 'Triage bot', instructions: [{ type: 'prompt_block_ref', id: 'tone' }] }],
+            total: 1,
+          }),
+        ),
+        http.get(`${BASE_URL}/api/stored/prompt-blocks/tone`, () =>
+          HttpResponse.json(
+            promptBlock({ id: 'tone', name: 'Tone', description: 'How we sound', activeVersionId: 'v1' }),
+          ),
+        ),
+      );
+      const onDelete = vi.fn();
+      const onDereference = vi.fn();
+      renderRefBlock(refBlock('tone'), { onDelete, onDereference });
+      fireEvent.click(await screen.findByRole('button', { name: 'Open actions for Tone' }));
+      await screen.findByRole('menu');
+      return { onDelete, onDereference };
+    };
+
+    it('names the prompt, who uses it, and offers plain actions', async () => {
+      await openMenu();
+
+      expect(screen.getByText('How we sound')).not.toBeNull();
+      expect(await screen.findByText('Used by Triage bot')).not.toBeNull();
+      expect(screen.getByRole('menuitem', { name: 'Open prompt' })).not.toBeNull();
+      expect(screen.getByRole('menuitem', { name: 'Copy text into instructions' })).not.toBeNull();
+      expect(screen.getByRole('menuitem', { name: 'Remove from instructions' })).not.toBeNull();
+    });
+
+    it('copies the prompt text into the instructions', async () => {
+      const { onDereference } = await openMenu();
+      const item = screen.getByRole('menuitem', { name: 'Copy text into instructions' });
+      fireEvent.pointerDown(item, { pointerType: 'mouse', button: 0 });
+      fireEvent.click(item, { detail: 1 });
+
+      await waitFor(() => expect(onDereference).toHaveBeenCalledWith(0, 'Block content.'));
     });
   });
 });

@@ -39,7 +39,12 @@ import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-owners
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DurableStepIds } from './constants';
 import { ExecutionOwnershipGuard } from './execution-ownership-guard';
-import { executionTransport, withExecutionStreamProducer } from './execution-stream-publisher';
+import {
+  executionLost,
+  executionTransport,
+  lostCheckOf,
+  withExecutionStreamProducer,
+} from './execution-stream-publisher';
 import { currentRunFenceScope, runInRunFenceScope } from './run-fence-scope';
 import { getRunRegistryEntry } from './run-registry';
 
@@ -272,8 +277,53 @@ export interface DurableExecutionClaim {
   /** The existing thread lease to renew with this run's claim. */
   threadId?: string;
   resourceId?: string;
+  /**
+   * The thread stream the process that took this claim registered for its output. It travels with the claim for
+   * processes that handle the run's deliveries but hold no record of the stream, which only the registering process
+   * has.
+   */
+  threadStream?: ClaimThreadStream;
 }
 
+/**
+ * The thread stream a claim's execution writes to. `mode: 'produced'` means every process that publishes the run's
+ * output also writes it to the thread stream, and the registering process relays nothing; a stream without a mode
+ * is relayed by the process that registered it. A produced stream also names its thread, because processes that
+ * execute the run may hold no record of it, and the claim's own `threadId` is set only where workers renew the lease.
+ */
+export interface ClaimThreadStream {
+  streamId: string;
+  mode?: 'produced';
+  threadId?: string;
+  resourceId?: string;
+}
+
+/** The thread a produced stream writes to, or `undefined` for a relayed stream or one that names no thread. */
+export function producedThreadStream(
+  claim: Pick<DurableExecutionClaim, 'threadStream'> | undefined,
+): (ClaimThreadStream & { mode: 'produced'; threadId: string }) | undefined {
+  const stream = claim?.threadStream;
+  if (stream?.mode !== 'produced' || stream.threadId === undefined) return undefined;
+  return stream as ClaimThreadStream & { mode: 'produced'; threadId: string };
+}
+
+/** Keep only the well-formed fields of a thread stream read from a claim that may have crossed a process as JSON. */
+function readClaimThreadStream(value: unknown): ClaimThreadStream | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { streamId, mode, threadId, resourceId } = value as Partial<ClaimThreadStream>;
+  if (typeof streamId !== 'string') return undefined;
+  return {
+    streamId,
+    ...(mode === 'produced' ? { mode } : {}),
+    ...(typeof threadId === 'string' ? { threadId } : {}),
+    ...(typeof resourceId === 'string' ? { resourceId } : {}),
+  };
+}
+
+/**
+ * The claim `requestContext` carries for `runId`, keeping only well-formed fields: the context may have crossed a
+ * process boundary as JSON, so a field of the wrong shape is dropped rather than trusted.
+ */
 export function getExecutionClaim(
   requestContext: RequestContext | undefined,
   runId: string,
@@ -282,14 +332,16 @@ export function getExecutionClaim(
   if (!executions || typeof executions !== 'object') return undefined;
   const claim = (executions as Record<string, unknown>)[runId];
   if (!claim || typeof claim !== 'object') return undefined;
-  const { executionId, generation, memoryFenced, agentId, threadId, resourceId } =
+  const { executionId, generation, memoryFenced, agentId, threadId, resourceId, threadStream } =
     claim as Partial<DurableExecutionClaim>;
   if (typeof executionId !== 'string') return undefined;
+  const stream = readClaimThreadStream(threadStream);
   return {
     executionId,
     ...(typeof agentId === 'string' ? { agentId } : {}),
     ...(typeof threadId === 'string' ? { threadId } : {}),
     ...(typeof resourceId === 'string' ? { resourceId } : {}),
+    ...(stream ? { threadStream: stream } : {}),
     ...(typeof generation === 'number' ? { generation } : {}),
     ...(memoryFenced === true ? { memoryFenced } : {}),
   };
@@ -1585,6 +1637,11 @@ export function fencePubSub(pubsub: PubSub, fence: Pick<ExecutionFence, 'isLost'
         const transport: PubSub | undefined = Reflect.get(target, executionTransport);
         return transport ? fencePubSub(transport, fence) : undefined;
       }
+      // A producer that rewraps this bus reads it, so its thread writes stop once this fence, or one below it, is lost.
+      if (property === executionLost) {
+        const inner = lostCheckOf(target);
+        return () => fence.isLost() || inner?.() === true;
+      }
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
       if (property === 'publish') {
@@ -1825,11 +1882,21 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
     execute: async (params: any) => {
       // The iteration workflow's init data carries the durable run's ids;
       // `params.runId` belongs to the nested workflow run and may differ.
-      const initData = params.getInitData?.() as { runId?: string; agentId?: string } | undefined;
+      const initData = params.getInitData?.() as
+        | { runId?: string; agentId?: string; threadTripwire?: boolean }
+        | undefined;
       const runId = initData?.runId;
       const agentId = initData?.agentId;
       const claim = runId && getExecutionClaim(params.requestContext, runId);
       if (!runId || !agentId || !claim) return execute(params);
+      // The iteration state says whether an earlier iteration already wrote a tripwire part, and the step's input says
+      // whether an earlier step of this iteration did (the mapping output carries what the model step and the tool
+      // calls reported). A step that writes one now reports it on its output, so the loop's later steps, which may
+      // run in other processes, write nothing more.
+      const closedBefore =
+        initData?.threadTripwire === true ||
+        (params.inputData as { threadTripwire?: boolean } | undefined)?.threadTripwire === true;
+      const threadState = { closed: closedBefore };
       const guard = createOwnershipGuard({ runId, agentId, mastra: params.mastra }, claim);
       const scope = params.mastra?.__createRunScope(runId) ?? createRunScope();
       const key = createRunScopeKey<ExecutionOwnershipGuard>('durable-step-ownership');
@@ -1855,6 +1922,8 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
                     agentId,
                     mastra: params.mastra,
                     claim,
+                    threadState,
+                    isLost: () => guard.isLost(),
                   }),
               },
               writer: {
@@ -1901,6 +1970,11 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
           ),
         );
         await checkUnlessAborted(guard, signal());
+        // Carried on from the input too, so a step between the one that wrote the tripwire and the loop's next
+        // iteration keeps the thread closed for the steps after it.
+        if (threadState.closed && output && typeof output === 'object' && !Array.isArray(output)) {
+          (output as { threadTripwire?: boolean }).threadTripwire = true;
+        }
         return output;
       } catch (error) {
         guard.throwIfLost();

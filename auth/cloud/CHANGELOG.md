@@ -1,5 +1,12 @@
 # @mastra/auth-cloud
 
+## 1.2.11-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/auth@1.2.2-alpha.0
+
 ## 1.2.10
 
 ### Patch Changes

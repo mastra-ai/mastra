@@ -5,6 +5,7 @@ import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
+import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -32,6 +33,7 @@ import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
 import { managedAgentTranscript } from './managedAgentTranscript';
+import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
 import type { PendingImage } from '@/domains/chat/transcript';
 import { createLocalMessageId } from '@/domains/chat/transcript/services/transcript';
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
@@ -185,6 +187,7 @@ export function ManagedAgentSessionProvider({
       const sendModelId = sendModel.modelId ?? activeModelId;
       await chat.sendMessage({
         message: outgoing.text,
+        ...browserTimeZoneAttributes(),
         threadId: sendThreadId,
         onChunk,
         ...(sendModel.modelId ? { model: sendModel.modelId } : {}),
@@ -347,8 +350,19 @@ export function ManagedAgentSessionProvider({
 
   const { modelId: pickedModelId, thinkingLevel } = threadModel;
   const saveModel = saveThreadModel.mutateAsync;
+  const { catalog } = useChatModelCatalogRead({
+    factoryId: undefined,
+    kind: 'user',
+    // A draft has no session to read a session catalog for, so it reads the settings catalog.
+    draftSessionId: threadId ? undefined : 'draft',
+    sessionId: threadId ?? '',
+    resourceId,
+    threadId: threadId ?? '',
+    resourceReady: true,
+  });
   const models = useMemo<ChatModelsApi>(
     () => ({
+      catalog,
       activeModelId: modelId,
       modelPacks: [],
       defaultModelPack: undefined,
@@ -368,7 +382,16 @@ export function ManagedAgentSessionProvider({
             )
         : undefined,
     }),
-    [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadQuery.isPending, threadId, saveModel],
+    [
+      modelId,
+      pickedModelId,
+      thinkingLevel,
+      saveThreadModel.isPending,
+      threadQuery.isPending,
+      threadId,
+      saveModel,
+      catalog,
+    ],
   );
 
   const threadsLoaded = !threadsQuery.isPending;
@@ -399,7 +422,12 @@ export function ManagedAgentSessionProvider({
     createThread: createThreadMutation.mutateAsync,
     switchingThread: false,
     followUp: threadId
-      ? text => client.getAgent(agentId).queueMessage({ message: text, resourceId, threadId })
+      ? text => {
+          const { attributes } = browserTimeZoneAttributes();
+          return client
+            .getAgent(agentId)
+            .queueMessage({ message: attributes ? { contents: text, attributes } : text, resourceId, threadId });
+        }
       : undefined,
     goal: threadId
       ? {

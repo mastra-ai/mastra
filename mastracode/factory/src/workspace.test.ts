@@ -397,6 +397,7 @@ describe('bundled Factory skill assets', () => {
     const assetNames = (await fs.readdir(assetRoot)).sort();
 
     expect(assetNames).toEqual([
+      'alert-triage',
       'configure-factory-rules',
       'factory-build',
       'factory-gitlab-rereview',
@@ -1779,6 +1780,40 @@ describe('GitHub session workspace preparation', () => {
       ).toBeFalsy();
       expect(await resolver({ requestContext: reusedContext })).toBe(reused);
       expect(await reused.skills?.get('release-notes')).toBeFalsy();
+    });
+
+    it("gives sessions a created skill's stored files, and the files a later save replaces them with", async () => {
+      const { skillOverrides } = await createFactoryStorageForTests();
+      const { resolver } = await createLocalFactory(undefined, undefined, skillOverrides);
+      addProject();
+      for (const id of ['session-1', 'session-2']) addSession({ id });
+      const scope = { orgId: 'org-1', projectId: 'project-1', skillName: 'release-notes', updatedBy: 'admin-1' };
+      const content = '---\nname: release-notes\ndescription: Write release notes\n---\n\n# Release notes\n';
+      await skillOverrides.create({
+        ...scope,
+        content,
+        files: { 'references/checks/preflight.md': '- tests pass', 'scripts/tag.sh': 'git tag "$1"' },
+      });
+
+      const first = (await resolver({ requestContext: createGithubRequestContext('project-1', 'session-1') }))!;
+      await first.skills?.maybeRefresh();
+      expect(await first.skills?.get('release-notes')).toMatchObject({
+        references: ['checks/preflight.md'],
+        scripts: ['tag.sh'],
+      });
+      await expect(first.skills?.getReference('release-notes', 'references/checks/preflight.md')).resolves.toBe(
+        '- tests pass',
+      );
+      await expect(first.skills?.getScript('release-notes', 'scripts/tag.sh')).resolves.toBe('git tag "$1"');
+
+      await skillOverrides.updateCreated({ ...scope, content, files: { 'assets/template.md': '## Highlights' } });
+      const second = (await resolver({ requestContext: createGithubRequestContext('project-1', 'session-2') }))!;
+      await second.skills?.maybeRefresh();
+      expect(await second.skills?.get('release-notes')).toMatchObject({
+        references: [],
+        scripts: [],
+        assets: ['template.md'],
+      });
     });
 
     it('serves the original skills while edits cannot be read, and the edit once they can', async () => {
@@ -3967,6 +4002,7 @@ describe('FactorySkillSource layering', () => {
     const source = new FactorySkillSource(fallbackStub, [], undefined);
     const names = (await source.readdir(mount)).map(entry => entry.name).sort();
     expect(names).toEqual([
+      'alert-triage',
       'configure-factory-rules',
       'factory-build',
       'factory-gitlab-rereview',
@@ -3987,7 +4023,13 @@ describe('FactorySkillSource layering', () => {
     const reviewSkill = path.join(mount, 'factory-review', 'SKILL.md');
 
     const hiddenNames = (await source.readdir(mount)).map(entry => entry.name).sort();
-    expect(hiddenNames).toEqual(['configure-factory-rules', 'factory-build', 'factory-plan', 'factory-triage']);
+    expect(hiddenNames).toEqual([
+      'alert-triage',
+      'configure-factory-rules',
+      'factory-build',
+      'factory-plan',
+      'factory-triage',
+    ]);
     for (const name of REVIEW_ONLY_FACTORY_SKILLS) {
       expect(await source.exists(path.join(mount, name, 'SKILL.md'))).toBe(false);
       await expect(source.readdir(path.join(mount, name))).rejects.toThrow('ENOENT');
@@ -4057,10 +4099,11 @@ describe('FactorySkillSource layering', () => {
       );
     });
 
-    it('serves a created skill whose name only a folder without a SKILL.md uses', async () => {
+    it('serves a created skill whose name only a folder without a SKILL.md uses, without the folder’s files', async () => {
       const localRoot = await makeLocalRoot({});
       // The app removed its release-notes skill but left the folder behind.
       await fs.mkdir(path.join(localRoot, 'release-notes', 'references'), { recursive: true });
+      await fs.writeFile(path.join(localRoot, 'release-notes', 'references', 'stale.md'), 'the app’s old notes');
       const content = '---\nname: release-notes\ndescription: notes\n---\n\n# Ours\n';
       const source = new FactorySkillSource(
         repoFallback([]),
@@ -4073,9 +4116,102 @@ describe('FactorySkillSource layering', () => {
       const skillDir = path.join(FACTORY_SKILLS_MOUNT, 'release-notes');
 
       expect((await source.readdir(FACTORY_SKILLS_MOUNT)).map(entry => entry.name)).toContain('release-notes');
-      expect((await source.readdir(skillDir)).map(entry => entry.name).sort()).toEqual(['SKILL.md', 'references']);
+      expect((await source.readdir(skillDir)).map(entry => entry.name)).toEqual(['SKILL.md']);
       expect(await source.exists(path.join(skillDir, 'SKILL.md'))).toBe(true);
       expect(String(await source.readFile(path.join(skillDir, 'SKILL.md')))).toBe(content);
+      expect(await source.exists(path.join(skillDir, 'references', 'stale.md'))).toBe(false);
+      await expect(source.readFile(path.join(skillDir, 'references', 'stale.md'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it("serves a created skill's files as its folder, nested folders included", async () => {
+      const content = '---\nname: release-notes\ndescription: notes\n---\n\n# Ours\n';
+      const files = {
+        'references/checks/preflight.md': '- tests pass',
+        'references/style.md': 'Short sentences.',
+        'scripts/tag.sh': 'git tag "$1"',
+      };
+      const source = new FactorySkillSource(
+        repoFallback([]),
+        [repoRoot],
+        undefined,
+        async () => true,
+        [],
+        async () => new Map([['release-notes', { content, updatedAt: new Date(), created: true, files }]]),
+      );
+      const at = (...parts: string[]) => path.join(FACTORY_SKILLS_MOUNT, 'release-notes', ...parts);
+
+      expect(await source.readdir(at())).toEqual([
+        { name: 'references', type: 'directory' },
+        { name: 'scripts', type: 'directory' },
+        { name: 'SKILL.md', type: 'file' },
+      ]);
+      expect(await source.readdir(at('references'))).toEqual([
+        { name: 'checks', type: 'directory' },
+        { name: 'style.md', type: 'file' },
+      ]);
+      expect(String(await source.readFile(at('references', 'checks', 'preflight.md')))).toBe('- tests pass');
+      expect(await source.stat(at('scripts', 'tag.sh'))).toMatchObject({ name: 'tag.sh', type: 'file', size: 12 });
+      expect(await source.stat(at('references', 'checks'))).toMatchObject({ type: 'directory' });
+      expect(await source.exists(at('assets'))).toBe(false);
+      await expect(source.readdir(at('scripts', 'tag.sh'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(source.readFile(at('references'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it("serves an edit's own copy of an app skill's files, with binary files from the original", async () => {
+      const original = '---\nname: release-notes\ndescription: notes\n---\n\n# App\n';
+      const localRoot = await makeLocalRoot({ 'release-notes': original });
+      const dir = path.join(localRoot, 'release-notes');
+      await fs.mkdir(path.join(dir, 'references'));
+      await fs.mkdir(path.join(dir, 'assets'));
+      await fs.writeFile(path.join(dir, 'references', 'style.md'), 'App style.');
+      const logo = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+      await fs.writeFile(path.join(dir, 'assets', 'logo.png'), logo);
+      const content = '---\nname: release-notes\ndescription: notes\n---\n\n# Ours\n';
+      const files = { 'scripts/tag.sh': 'git tag "$1"', 'assets/logo.png': null };
+      const source = new FactorySkillSource(
+        repoFallback([]),
+        [repoRoot],
+        localRoot,
+        async () => true,
+        [],
+        async () => new Map([['release-notes', { content, updatedAt: new Date(), files }]]),
+      );
+      const at = (...parts: string[]) => path.join(FACTORY_SKILLS_MOUNT, 'release-notes', ...parts);
+
+      expect(await source.readdir(at())).toEqual([
+        { name: 'scripts', type: 'directory' },
+        { name: 'assets', type: 'directory' },
+        { name: 'SKILL.md', type: 'file' },
+      ]);
+      expect(String(await source.readFile(at('SKILL.md')))).toBe(content);
+      expect(String(await source.readFile(at('scripts', 'tag.sh')))).toBe('git tag "$1"');
+      expect(await source.readFile(at('assets', 'logo.png'))).toEqual(logo);
+      expect(await source.stat(at('assets', 'logo.png'))).toMatchObject({ type: 'file', size: 6 });
+      // The original's text files are replaced by the copy.
+      expect(await source.exists(at('references', 'style.md'))).toBe(false);
+      await expect(source.readFile(at('references', 'style.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      // Without its own files, an edit keeps the original's.
+      const following = new FactorySkillSource(
+        repoFallback([]),
+        [repoRoot],
+        localRoot,
+        async () => true,
+        [],
+        async () => new Map([['release-notes', { content, updatedAt: new Date() }]]),
+      );
+      expect(String(await following.readFile(at('references', 'style.md')))).toBe('App style.');
+      expect(String(await following.readFile(at('SKILL.md')))).toBe(content);
+
+      // A file the copy serves from the original drops out of listings once the original deletes it.
+      await fs.rm(path.join(dir, 'assets', 'logo.png'));
+      expect(await source.readdir(at())).toEqual([
+        { name: 'scripts', type: 'directory' },
+        { name: 'SKILL.md', type: 'file' },
+      ]);
+      expect(await source.exists(at('assets', 'logo.png'))).toBe(false);
     });
 
     it('serves a created skill whose name a stray file in the app skills folder uses', async () => {

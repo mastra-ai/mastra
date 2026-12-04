@@ -1,4 +1,5 @@
 import type { MastraMessageContentV2 } from '../../../agent';
+import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
 import type { RunFence } from '../../run-fencing';
 import { runFencingNotSupportedError } from '../../run-fencing';
@@ -30,6 +31,18 @@ import type {
   UpdateObservationalMemoryConfigInput,
 } from '../../types';
 import { StorageDomain } from '../base';
+
+function observationalMemoryNotSupportedError(adapter: string): MastraError {
+  return new MastraError({
+    id: 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED',
+    domain: ErrorDomain.STORAGE,
+    category: ErrorCategory.USER,
+    text:
+      `Observational memory is enabled, but the storage adapter ${adapter} does not support it. ` +
+      'Use a storage adapter that supports observational memory, or disable observational memory.',
+    details: { adapter },
+  });
+}
 
 function isPlainObj(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -81,19 +94,11 @@ export abstract class MemoryStorage extends StorageDomain {
    * Whether this adapter keeps pending agent signals in the messages table and
    * implements `setSignalRun`, `getSignalRun`, `enqueuePendingSignal`,
    * `claimPendingSignals`, `closeSignalRun`, `cancelPendingSignals` and
-   * `listPendingSignals`. Adapters that set it must pass the pending-signals
-   * conformance suite.
+   * `listPendingSignals`, including `queued: true` on `enqueuePendingSignal`.
+   * Adapters that set it must pass the pending-signals conformance suite.
    * @experimental
    */
   readonly supportsPendingSignals?: boolean = false;
-
-  /**
-   * Whether this adapter accepts `queued: true` on `enqueuePendingSignal` and
-   * keeps queued rows out of claims until the signal run that was current at
-   * enqueue ends. Requires `supportsPendingSignals`.
-   * @experimental
-   */
-  readonly supportsQueuedSignals?: boolean = false;
 
   /**
    * Whether every process of a deployment reads and writes the same pending
@@ -317,9 +322,10 @@ export abstract class MemoryStorage extends StorageDomain {
   // ============================================
   // Pending Agent Signals
   //
-  // A queued signal is the signal's message row, stored with no `resourceId`
+  // A signal row is the signal's message row, stored with no `resourceId`
   // under a reserved thread id (see `queue-thread.ts`). The thread id is the
-  // row's state. For a thread T:
+  // row's state; "queue row" means a row under any of these reserved ids, and
+  // "queued" only the queued state. For a thread T:
   // - pending: under `pendingQueueThreadId(T)`, sent and not taken.
   // - taken: under `takenQueueThreadId(T)`, taken by a run of T and not yet
   //   saved or given back by a close of T's signal run.
@@ -339,12 +345,12 @@ export abstract class MemoryStorage extends StorageDomain {
   // - `saveMessages` saves an existing id under the given thread, as for any
   //   message. A row moved from one of T's reserved ids into T takes the saved
   //   message's `createdAt`.
-  // - Reads by thread or by resource never match a queued row. Reads by
+  // - Reads by thread or by resource never match a queue row. Reads by
   //   message id, `listMessages` include targets among them, return whatever
   //   row has the id; an include without a resource also returns the other
   //   rows under the same reserved id as its neighbors.
-  // - `updateMessages` treats a queued row as a missing id.
-  // - `deleteMessages` deletes nothing for a queued row's id;
+  // - `updateMessages` treats a queue row as a missing id.
+  // - `deleteMessages` deletes nothing for a queue row's id;
   //   `cancelPendingSignals` removes a pending signal.
   // - `copyThread` and `cloneThread` copy only T's rows. The copy has no
   //   signal run.
@@ -392,15 +398,16 @@ export abstract class MemoryStorage extends StorageDomain {
   //   SQL to tell them apart, and the layout has neither. A delete or update
   //   could test the thread id it read, but would then skip a write that races
   //   an ordinary move of the message to another thread, so it writes by id.
-  // - No store filters queued rows out of reads by message id. A caller that
+  // - No store filters queue rows out of reads by message id. A caller that
   //   must not treat one as a message checks
   //   `isQueueThreadId(message.threadId)`, as `dbMessagesToStateSignals` does.
   // ============================================
 
   /**
    * Record `runId` as the thread's signal run, replacing any previous one.
-   * When it replaces a different run, the thread's queued rows move to
-   * pending, since the run they waited for is gone. Changes no message.
+   * When the recorded run is not `runId`, none included, the thread's queued
+   * rows move to pending, since the run they waited for is gone. Recording
+   * the same run again leaves them queued. Changes no message.
    * Records nothing when the thread does not exist.
    * @experimental
    */
@@ -433,10 +440,10 @@ export abstract class MemoryStorage extends StorageDomain {
    * message's `createdAt` and without its `resourceId`. Both cases answer
    * `accepted`.
    *
-   * With `queued` (requires `supportsQueuedSignals`), the row is inserted as
-   * queued when the thread has a signal run, and as pending otherwise. A
-   * queued row is not claimed; it moves to pending when that run closes or
-   * another run replaces it, so it waits for the run in flight to end.
+   * With `queued`, the row is inserted as queued when the thread has a
+   * signal run, and as pending otherwise. A queued row is not claimed; it
+   * moves to pending when that run closes or another run replaces it, so it
+   * waits for the run in flight to end.
    * @experimental
    */
   async enqueuePendingSignal(_args: {
@@ -466,7 +473,12 @@ export abstract class MemoryStorage extends StorageDomain {
   }
 
   /**
-   * Delete the thread's taken rows whose id is in `consumedIds`. Then, if the
+   * Delete the thread's taken rows whose id is in `consumedIds`. A consumed
+   * id never names a queued row: a run consumes a row by claiming it or by
+   * starting with it, a claim never returns a queued row, and a run that
+   * keeps its signals here named itself the signal run through
+   * `setSignalRun` before it started, which made the thread's queued rows
+   * pending. Then, if the
    * thread's signal run is still `runId`, move its other taken rows and its
    * queued rows to pending and clear the signal run. A close that comes after another run
    * became the signal run deletes only what it consumed and leaves the other
@@ -763,7 +775,7 @@ export abstract class MemoryStorage extends StorageDomain {
     _threadId: string | null,
     _resourceId: string,
   ): Promise<ObservationalMemoryRecord | null> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -776,7 +788,7 @@ export abstract class MemoryStorage extends StorageDomain {
     _limit?: number,
     _options?: ObservationalMemoryHistoryOptions,
   ): Promise<ObservationalMemoryRecord[]> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -784,7 +796,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when starting observations for a new thread/resource.
    */
   async initializeObservationalMemory(_input: CreateObservationalMemoryInput): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -796,7 +808,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * committed one. Use {@link commitActiveObservations} to get the outcome instead.
    */
   async updateActiveObservations(_input: UpdateActiveObservationsInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -827,7 +839,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * was skipped.
    */
   async updateBufferedObservations(_input: UpdateBufferedObservationsInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -860,7 +872,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Returns info about what was activated for UI feedback.
    */
   async swapBufferedToActive(_input: SwapBufferedToActiveInput): Promise<SwapBufferedToActiveResult> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -874,7 +886,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * decides the carried state, and how superseded or rewritten records are handled.
    */
   async createReflectionGeneration(_input: CreateReflectionGenerationInput): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -882,7 +894,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when reflection runs asynchronously via `bufferTokens`.
    */
   async updateBufferedReflection(_input: UpdateBufferedReflectionInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -898,21 +910,21 @@ export abstract class MemoryStorage extends StorageDomain {
   async swapBufferedReflectionToActive(
     _input: SwapBufferedReflectionToActiveInput,
   ): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Set the isReflecting flag.
    */
   async setReflectingFlag(_id: string, _isReflecting: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Set the isObserving flag.
    */
   async setObservingFlag(_id: string, _isObserving: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -925,7 +937,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * A superseded `id` is redirected to the head generation.
    */
   async setBufferingObservationFlag(_id: string, _isBuffering: boolean, _lastBufferedAtTokens?: number): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -933,7 +945,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when async reflection buffering starts (true) or ends/fails (false).
    */
   async setBufferingReflectionFlag(_id: string, _isBuffering: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -941,7 +953,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Used by thread cloning to copy OM state with remapped IDs.
    */
   async insertObservationalMemoryRecord(_record: ObservationalMemoryRecord): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -949,7 +961,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Removes all records and history.
    */
   async clearObservationalMemory(_threadId: string | null, _resourceId: string): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -959,7 +971,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * A superseded `id` is redirected to the head generation.
    */
   async setPendingMessageTokens(_id: string, _tokenCount: number): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -967,7 +979,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * The provided config is deep-merged into the record's existing config.
    */
   async updateObservationalMemoryConfig(_input: UpdateObservationalMemoryConfigInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**

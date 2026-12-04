@@ -165,7 +165,6 @@ export class MemoryLibSQL extends MemoryStorage {
   readonly supportsObservationalMemory = true;
   readonly supportsObservationalMemoryHistorySearch = true;
   override readonly supportsPendingSignals: boolean = true;
-  override readonly supportsQueuedSignals: boolean = true;
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return this.#sharedAcrossProcesses;
@@ -1641,9 +1640,8 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
-    const thread = await this.getThreadById({ threadId: id });
-    if (!thread) {
-      throw new MastraError({
+    const notFound = () =>
+      new MastraError({
         id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
@@ -1653,9 +1651,50 @@ export class MemoryLibSQL extends MemoryStorage {
           threadId: id,
         },
       });
-    }
+    const updateFailed = (error: unknown) =>
+      new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Failed to update thread ${id}`,
+          details: { threadId: id },
+        },
+        error,
+      );
 
     const now = new Date();
+    if (metadata === undefined) {
+      // Leave the metadata column alone: rewriting it from an earlier read would
+      // drop a metadata write that landed in between.
+      let row: Record<string, unknown> | undefined;
+      try {
+        const result = await this.#fencedWrite('updateThread', check, writer =>
+          writer.execute({
+            sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), updatedAt = ? WHERE id = ?
+                  RETURNING id, resourceId, title, json(metadata) AS metadata, createdAt`,
+            args: [title ?? null, now.toISOString(), id],
+          }),
+        );
+        row = result.rows[0];
+      } catch (error) {
+        if (isRunFenceConflictError(error)) throw error;
+        throw updateFailed(error);
+      }
+      if (!row) throw notFound();
+      return {
+        id: row.id as string,
+        resourceId: row.resourceId as string,
+        title: row.title as string,
+        // Base spread a NULL column into {}; keep returning an object.
+        metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : ((row.metadata as any) ?? {}),
+        createdAt: new Date(row.createdAt as string),
+        updatedAt: now,
+      };
+    }
+
+    const thread = await this.getThreadById({ threadId: id });
+    if (!thread) throw notFound();
     const updatedThread = {
       ...thread,
       title: title ?? thread.title,
@@ -1678,16 +1717,7 @@ export class MemoryLibSQL extends MemoryStorage {
       return updatedThread;
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
-      throw new MastraError(
-        {
-          id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'FAILED'),
-          domain: ErrorDomain.STORAGE,
-          category: ErrorCategory.THIRD_PARTY,
-          text: `Failed to update thread ${id}`,
-          details: { threadId: id },
-        },
-        error,
-      );
+      throw updateFailed(error);
     }
   }
 
@@ -1908,14 +1938,15 @@ export class MemoryLibSQL extends MemoryStorage {
   async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     try {
-      // A run replacing a different one releases the rows queued behind it; the move reads the
+      // Any change of the recorded run releases the queued rows, also from none: a store that
+      // predates queued rows clears the run on close without releasing them. The move reads the
       // previous run before the second statement replaces it.
       await this.#write('setSignalRun', () =>
         this.#client.batch(
           [
             {
               sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
-                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT NULL AND "signalRunId" <> ?)`,
+                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT ?)`,
               args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
             },
             { sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`, args: [runId, threadId] },

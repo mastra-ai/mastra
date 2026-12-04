@@ -12,9 +12,11 @@ import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import type { UpdateFactoryProjectInput } from '../storage/domains/projects/base.js';
 import { SkillOverridesStorage } from '../storage/domains/skill-overrides/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { BoardAgent } from './board-agents.js';
+import { projectModelPacksOf } from './board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './board-writes.js';
 import type { BoardWriter } from './board-writes.js';
 import { defineBoard } from './define-board.js';
@@ -49,7 +51,9 @@ async function refusal(write: () => Promise<unknown>): Promise<BoardWriteError> 
 }
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on %s', backend => {
-  async function setup(host: { agents?: ProjectAgents['list']; codeBoards?: readonly InstalledBoard[] } = {}) {
+  async function setup(
+    host: { agents?: ProjectAgents['list']; codeBoards?: readonly InstalledBoard[]; servesModelPacks?: false } = {},
+  ) {
     let url = ':memory:';
     if (backend === 'libsql') {
       const dir = mkdtempSync(join(tmpdir(), 'factory-board-writes-'));
@@ -76,6 +80,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
       projects,
       projectSkills: projectSkillNamesOf(skillOverrides),
       ...(host.agents ? { projectAgents: { list: host.agents } } : {}),
+      // As MastraFactory wires it: a phase names a pack of the set the project's runs route on.
+      ...(host.servesModelPacks === false ? {} : { projectModelPacks: projectModelPacksOf(projects) }),
       recheckMs: 0,
       warn: () => {},
     });
@@ -83,7 +89,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     const writer: BoardWriter = { id: 'admin', audit: async input => void audits.push(input) };
     const writes = new BoardWrites({ storage, boards, workItems });
     const served = async (key: string) => (await boards.describe(scope)).registry.get(key);
-    return { storage, workItems, skillOverrides, scope, boards, writes, writer, audits, served };
+    const updateProject = (input: UpdateFactoryProjectInput) => projects.update({ orgId, id: project.id, input });
+    return { storage, workItems, skillOverrides, scope, boards, writes, writer, audits, served, updateProject };
   }
 
   const supportBugs = {
@@ -183,6 +190,153 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board writes on
     await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'support-agent' is listed twice.");
     agents = [{ id: 'Code-Agent' }];
     await expect(writes.create(scope, bugs, writer)).rejects.toThrow("Project agent 'Code-Agent' is not an agent id.");
+  });
+
+  const strong = {
+    id: 'strong',
+    name: 'Strong',
+    models: [{ modelId: 'anthropic/claude-opus-4-6', thinkingLevel: 'high' as const }],
+  };
+  const cheap = {
+    id: 'cheap',
+    name: 'Cheap',
+    models: [{ modelId: 'deepseek/deepseek-flash', thinkingLevel: 'medium' as const }],
+  };
+  const cheapBugs = {
+    ...bugs,
+    phases: bugs.phases.map(phase =>
+      phase.key === 'fixing'
+        ? { ...phase, runner: { context: 'work', model: { kind: 'pack', packId: cheap.id } } }
+        : phase,
+    ),
+  };
+  const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+  const flashBugs = {
+    ...bugs,
+    phases: bugs.phases.map(phase =>
+      phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model: flash } } : phase,
+    ),
+  };
+  const NO_SUCH_PACK =
+    "Board 'bugs' phase 'fixing' names model pack 'cheap', which this project doesn't have: its runs use the default pack.";
+
+  it('refuses a board that names a model pack its project does not have, on create and on edit', async () => {
+    const { writes, writer, scope, storage, updateProject } = await setup();
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+
+    const created = await refusal(() => writes.create(scope, cheapBugs, writer));
+    expect(created).toMatchObject({ status: 422, code: 'unknown_model_pack', message: NO_SUCH_PACK });
+    // Checked for no project, as `upsertBoard()` checks a board before it reaches any: packs are a project's own.
+    expect(() => writes.validate({ ...cheapBugs, key: 'chores' })).toThrow(/names model pack 'cheap'/);
+    expect(await storage.get(scope, 'bugs')).toBeNull();
+
+    await writes.create(scope, bugs, writer);
+    const { key: _key, ...definition } = cheapBugs;
+    expect(
+      await refusal(() => writes.replace(scope, 'bugs', definition, { expectedRevision: 1, writer })),
+    ).toMatchObject({ status: 422, code: 'unknown_model_pack' });
+    expect((await storage.get(scope, 'bugs'))?.revision).toBe(1);
+  });
+
+  it("stores a board that names one of its project's model packs, and flags it once the pack is deleted", async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup();
+    await updateProject({ modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } });
+
+    await writes.create(scope, cheapBugs, writer);
+    const kept = await boards.describe(scope);
+    expect(kept.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual({ kind: 'pack', packId: 'cheap' });
+    expect(kept.details.get('bugs')?.problems).toEqual([]);
+    // The board names the pack by id; the packs it offers carry their models for the picker.
+    expect(kept.modelPacks).toEqual({ modelPacks: [strong, cheap], defaultModelPackId: 'strong' });
+
+    // Renamed, the phase still names it; no board is written in between.
+    await updateProject({
+      modelPackSet: { modelPacks: [strong, { ...cheap, name: 'Budget' }], defaultModelPackId: strong.id },
+    });
+    const renamed = await boards.describe(scope);
+    expect(renamed.details.get('bugs')?.problems).toEqual([]);
+    expect(renamed.modelPacks?.modelPacks[1]).toEqual({ ...cheap, name: 'Budget' });
+
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+    const lost = await boards.describe(scope);
+    expect(lost.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual({ kind: 'pack', packId: 'cheap' });
+    expect(lost.details.get('bugs')?.problems).toEqual([NO_SUCH_PACK]);
+  });
+
+  it('stores a phase on a single model without checking it against the packs', async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup();
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+
+    await writes.create(scope, flashBugs, writer);
+    const described = await boards.describe(scope);
+    expect(described.registry.get('bugs')?.phases.fixing?.runner?.model).toEqual(flash);
+    expect(described.details.get('bugs')?.problems).toEqual([]);
+  });
+
+  it("names no pack on a phase where the project's runs use each person's own packs", async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup();
+    await updateProject({ modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } });
+    await writes.create(scope, cheapBugs, writer);
+
+    await updateProject({ modelScope: 'user' });
+    const personal = await boards.describe(scope);
+    // Empty, not null: null is a host that serves no phase packs, which can't say the project has none.
+    expect(personal.modelPacks).toEqual({ modelPacks: [], defaultModelPackId: null });
+    expect(personal.details.get('bugs')?.problems).toEqual([NO_SUCH_PACK]);
+    expect(
+      await refusal(() => writes.create(scope, { ...cheapBugs, key: 'chores', name: 'Chores' }, writer)),
+    ).toMatchObject({ status: 422, code: 'unknown_model_pack' });
+    expect(
+      await refusal(() => writes.create(scope, { ...flashBugs, key: 'chores', name: 'Chores' }, writer)),
+    ).toMatchObject({
+      status: 422,
+      code: 'unknown_model_pack',
+      message: expect.stringContaining("names model 'deepseek/deepseek-flash'"),
+    });
+
+    // Taking the pack off the phase is the edit that clears the problem.
+    const { key: _key, ...withoutPack } = bugs;
+    await writes.replace(scope, 'bugs', withoutPack, { expectedRevision: 1, writer });
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
+  });
+
+  it('saves boards as before on a host that serves no phase packs, and refuses one naming a pack', async () => {
+    // Platform's host today: its projects have packs, but it doesn't pass them to the boards.
+    const { writes, writer, scope, boards, storage, updateProject } = await setup({ servesModelPacks: false });
+    await updateProject({ modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } });
+
+    await writes.create(scope, bugs, writer);
+    const served = await boards.describe(scope);
+    expect(served.modelPacks).toBeNull();
+    expect(served.details.get('bugs')?.problems).toEqual([]);
+
+    // Nothing here can check the pack against a set, so the board can't name one.
+    expect(
+      await refusal(() => writes.create(scope, { ...cheapBugs, key: 'chores', name: 'Chores' }, writer)),
+    ).toMatchObject({ status: 422, code: 'unknown_model_pack', message: NO_SUCH_PACK.replace("'bugs'", "'chores'") });
+    expect(await storage.get(scope, 'chores')).toBeNull();
+  });
+
+  it('keeps saving a board whose phase moved to another agent after its pack was deleted', async () => {
+    const { writes, writer, scope, boards, updateProject } = await setup({
+      agents: async () => [{ id: 'support-agent', name: 'Support' }],
+    });
+    await updateProject({ modelPackSet: { modelPacks: [strong], defaultModelPackId: strong.id } });
+    // The code agent's pack stays stored, ignored, for a switch back.
+    const supportBugs = {
+      ...bugs,
+      phases: bugs.phases.map(phase =>
+        phase.key === 'fixing'
+          ? {
+              ...phase,
+              runner: { context: 'work', agentId: 'support-agent', model: { kind: 'pack', packId: cheap.id } },
+            }
+          : phase,
+      ),
+    };
+
+    await writes.create(scope, supportBugs, writer);
+    expect((await boards.describe(scope)).details.get('bugs')?.problems).toEqual([]);
   });
 
   it('stores the code agent as the default it is, when a board names it', async () => {

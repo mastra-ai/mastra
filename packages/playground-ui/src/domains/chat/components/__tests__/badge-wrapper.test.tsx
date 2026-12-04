@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ChatRunningContext } from '../../context/chat-context';
@@ -8,6 +9,42 @@ import { BadgeWrapper } from '../badge-wrapper';
 afterEach(() => cleanup());
 
 describe('BadgeWrapper', () => {
+  it('stays open when clicked in the moment after it first appears, before React ran its effects', async () => {
+    // A badge streamed in commits outside act(); a click can land before that commit's effects run,
+    // as a test or a fast user does. Render the same way, with React's own scheduler.
+    const actEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      const appeared = new Promise<void>(resolve => {
+        const observer = new MutationObserver(() => {
+          const trigger = container.querySelector('button');
+          if (!trigger) return;
+          observer.disconnect();
+          // Same microtask as the commit: the effects have not run yet.
+          trigger.click();
+          resolve();
+        });
+        observer.observe(container, { childList: true, subtree: true });
+      });
+      root.render(
+        <BadgeWrapper title="Ran tool">
+          <span>tool output</span>
+        </BadgeWrapper>,
+      );
+      await appeared;
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(container.textContent).toContain('tool output');
+    } finally {
+      root.unmount();
+      container.remove();
+      globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
+  });
+
   it('reveals the body when the trigger is clicked', () => {
     render(
       <BadgeWrapper title="Ran tool">

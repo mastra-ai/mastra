@@ -9,7 +9,7 @@ description: "Browse CloudFerro Sherlock model IDs, capabilities, context window
 
 Access 5 CloudFerro Sherlock models through Mastra's model router. Authentication is handled automatically using the `CLOUDFERRO_SHERLOCK_API_KEY` environment variable.
 
-Learn more in the [CloudFerro Sherlock documentation](https://docs.sherlock.cloudferro.com/).
+Learn more in the [CloudFerro Sherlock documentation](https://docs.cloudferro.com/en/latest/sherlock/sherlock.html).
 
 ```bash title=".env"
 CLOUDFERRO_SHERLOCK_API_KEY=your-api-key
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [CloudFerro Sherlock documentation](https://docs.sherlock.cloudferro.com/) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [CloudFerro Sherlock documentation](https://docs.cloudferro.com/en/latest/sherlock/sherlock.html) for details.
 
 :::
 
@@ -120,6 +120,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api-sherlock.cloudferro.com/openai/v1/",
     id: "cloudferro-sherlock/MiniMaxAI/MiniMax-M2.5",
@@ -139,8 +140,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "cloudferro-sherlock/zai-org/GLM-5.3"
       : "cloudferro-sherlock/MiniMaxAI/MiniMax-M2.5";

@@ -39,7 +39,7 @@ import { Mastra } from '@mastra/core'
 import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
 
 export const mastra = new Mastra({
-  storage: new D1Store({ binding: env.DB }),
+  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
   deployer: new CloudflareDeployer({
     name: 'my-worker',
     d1_databases: [
@@ -72,7 +72,7 @@ type Env = {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const mastra = new Mastra({
-      storage: new D1Store({ binding: env.DB }),
+      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
     })
 
     const agent = mastra.getAgent('my-agent')
@@ -91,6 +91,7 @@ For non-Workers environments (Node.js, serverless functions, etc.), use the REST
 import { D1Store } from '@mastra/cloudflare-d1'
 
 const storage = new D1Store({
+  id: 'd1-storage',
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, // Cloudflare Account ID
   databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!, // D1 Database ID
   apiToken: process.env.CLOUDFLARE_API_TOKEN!, // Cloudflare API Token
@@ -168,6 +169,7 @@ The storage implementation handles schema creation and updates automatically. It
 
 - `threads`: Stores conversation threads
 - `messages`: Stores individual messages
+- `resources`: Stores resource-scoped working memory
 - `metadata`: Stores additional metadata for threads and messages
 
 ### Initialization
@@ -186,6 +188,7 @@ type Env = {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const storage = new D1Store({
+      id: 'd1-storage',
       binding: env.DB,
     })
 

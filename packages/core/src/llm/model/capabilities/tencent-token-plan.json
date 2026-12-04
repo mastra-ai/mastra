@@ -3,6 +3,7 @@
     "deepseek-v4.1-flash-1017",
     "deepseek/deepseek-flash",
     "glm-5.3-flash",
+    "glm-5.4",
     "hy4",
     "hy4-flash",
     "kimi-k2.7-code",
@@ -11,7 +12,9 @@
     "mimo-v2.6-flash",
     "minimax-m-3-0",
     "minimax-m3",
-    "minimax-m3.1-flash"
+    "minimax-m3.1-flash",
+    "minimax-m4",
+    "step-5"
   ],
   "temperature": [
     "deepseek-v4-pro-0813",
@@ -32,7 +35,8 @@
     "mimo-v2.6-flash",
     "minimax-m-3-0",
     "minimax-m3",
-    "minimax-m3.1-flash"
+    "minimax-m3.1-flash",
+    "step-5"
   ],
   "structuredOutput": [
     "deepseek-v4-pro-0813",
@@ -53,19 +57,26 @@
     "kimi-k2.7-code",
     "kimi-k3",
     "kimi-k3.1-pro",
-    "mimo-v2.6-flash"
+    "mimo-v2.6-flash",
+    "step-5"
   ],
   "reasoning": {
-    "minimax-m3.1-flash": [
+    "step-5": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "hy4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ],
     "hy3": [
@@ -74,7 +85,46 @@
         "values": ["none", "low", "high"]
       }
     ],
-    "glm-5-3": [
+    "minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "hy4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "hy3-202608": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "hy4-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "deepseek-v4-pro-0813": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -89,9 +139,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "minimax-m-3-0": [
+    "glm-5-3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.2": [
@@ -103,13 +154,21 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek-v4-pro-0813": [
-      {
-        "type": "toggle"
-      },
+    "kimi-k3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax-m4": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "minimax-m-3-0": [
+      {
+        "type": "toggle"
       }
     ],
     "mimo-v2.6-flash": [
@@ -117,7 +176,12 @@
         "type": "toggle"
       }
     ],
-    "kimi-k3": [
+    "minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -130,53 +194,6 @@
       {
         "type": "effort",
         "values": ["high", "max"]
-      }
-    ],
-    "hy3-202608": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "hy4-preview": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "glm-5.4": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "minimax-m3": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "hy4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
       }
     ],
     "deepseek/deepseek-v4-pro": [

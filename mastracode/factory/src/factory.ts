@@ -65,6 +65,7 @@ import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
+import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -78,6 +79,8 @@ import {
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
 import { intakeEvaluatorFrom } from './boards/intake-routing.js';
+import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
+import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
@@ -125,6 +128,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
@@ -269,7 +273,7 @@ import {
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
-import type { FactoryReporting } from './tools/reports.js';
+import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -329,6 +333,12 @@ export interface MastraFactoryConfig {
    * Omitted → `{ name: 'mastra-platform[bot]' }`.
    */
   coAuthor?: MastraCodeConfig['coAuthor'];
+  /**
+   * Experimental. Give the mounted code agent Code Mode: an `execute` tool that runs a program
+   * calling the session's tools, each nested call gated by the session's approval rules.
+   * Default: false.
+   */
+  experimentalCodeMode?: boolean;
   /**
    * Vector store instance for recall search — `PgVector` (`@mastra/pg`) on
    * the same database as `storage`. Omitted → the SDK mount's default vector
@@ -521,6 +531,16 @@ export interface MastraFactoryConfig {
   includeDefaultBoards?: boolean;
 
   /**
+   * Stores new runs of Factory's own workflows (the board engine's `factory-board` workflow and the
+   * environment build workflow) in workflow storage version 2, a run header plus per-step entries,
+   * so each write sends only what changed. Runs already stored keep the version they started on.
+   * Needs a storage adapter that supports it (`@mastra/pg`, `@mastra/libsql`). Default: `false`.
+   *
+   * @experimental
+   */
+  experimentalWorkflowStorageV2?: boolean;
+
+  /**
    * Platform-specific overrides.
    */
   platform?: {
@@ -570,6 +590,8 @@ const CONTROLLER_ID = 'code';
 const SWEEP_INTERVAL_MS = 60_000;
 /** How long shutdown waits for a sweep going to finish. */
 const SWEEP_DRAIN_MS = 10_000;
+/** How often an engine that adopts cards walks every open card again, past the walk at boot. */
+const ADOPTION_INTERVAL_MS = 5 * 60_000;
 
 /**
  * Providers whose sandbox a session's agent may recreate itself. Each needs
@@ -715,6 +737,7 @@ export class MastraFactory {
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
     | undefined;
+  #boardSetup: IntegrationBoardSetup | undefined;
   readonly #skills: readonly InlineSkill[];
   readonly #configVersion: string;
   /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
@@ -820,9 +843,11 @@ export class MastraFactory {
    * so the definition is checked as an edit is; a new key gets none (no tool, source-closed or
    * event rules). The board is validated as the boards API validates it; a runner may name a skill a
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
-   * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
-   * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * project must have it, while a board for `'all'` projects may only run the app's skills. A board written
+   * here names no model pack and no model (`runner.model`): a phase's model is the project's own, picked
+   * in its board editor or through the boards API. Each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`.
+   * Refusals throw a `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_model_pack`,
+   * `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -942,6 +967,16 @@ export class MastraFactory {
     const publicOrigin = (this.#config.publicUrl ?? 'http://localhost:4111').replace(/\/+$/, '');
     const allowedOrigins = (this.#config.allowedOrigins ?? []).map(o => o.replace(/\/+$/, '')).filter(Boolean);
     const storage = instrumentAsyncMethods(this.#config.storage, 'storage');
+    // Core only refuses storage v2 when a run starts; fail at boot instead of on the first card or build.
+    if (this.#config.experimentalWorkflowStorageV2) {
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (workflows && !workflows.supportsRunJournal()) {
+        throw new Error(
+          "MastraFactory: 'experimentalWorkflowStorageV2' needs a storage adapter that supports workflow storage v2, " +
+            "such as PgFactoryStorage from '@mastra/pg' or LibSQLFactoryStorage from '@mastra/libsql'.",
+        );
+      }
+    }
     const vector = this.#config.vector;
     // Every Memory over these vectors must embed with the same model, or recall would compare
     // vectors from different models.
@@ -1033,6 +1068,10 @@ export class MastraFactory {
       if (!integrations.some(integration => integration.id === 'vanta')) {
         const { PlatformVantaIntegration } = await import('./integrations/platform/vanta/integration.js');
         integrations.push(new PlatformVantaIntegration());
+      }
+      if (!integrations.some(integration => integration.id === 'mastra-alerts')) {
+        const { PlatformAlertsIntegration } = await import('./integrations/platform/alerts/integration.js');
+        integrations.push(new PlatformAlertsIntegration());
       }
     }
     // Never let the key be a silent no-op: it only applies to the integration
@@ -1225,6 +1264,8 @@ export class MastraFactory {
         storage: storedBoardsStorage,
         projects: factoryProjectsStorage,
         codeSkills: this.#skills,
+        // A phase runs on a pack of the set the project's work-item runs route on, or on a single model.
+        projectModelPacks: projectModelPacksOf(factoryProjectsStorage),
         // Runners may also name the skills a project created in Settings › Skills.
         ...(storage.isDomainReady('skill-overrides')
           ? { projectSkills: projectSkillNamesOf(skillOverridesStorage) }
@@ -1250,6 +1291,25 @@ export class MastraFactory {
         projects: factoryProjectsStorage,
         audit: auditDomain,
       };
+      this.#boardSetup = createIntegrationBoardSetup({
+        writes: this.#boardStore.writes,
+        boards: projectBoards,
+        storage: storedBoardsStorage,
+        audit: async (scope, entry) => {
+          await auditDomain.record({ orgId: scope.orgId, actorId: 'factory', actorType: 'system', ...entry });
+        },
+        // Factory's own setup writes are few per project, so the newest page holds any it made.
+        audited: async (scope, action, targetId) => {
+          const { events } = await auditDomain.list({
+            orgId: scope.orgId,
+            factoryProjectId: scope.factoryProjectId,
+            actions: [action],
+            actorId: 'factory',
+            limit: 100,
+          });
+          return events.some(event => event.targets.some(target => target.id === targetId));
+        },
+      });
       await timedPhase('prepare.boards.preload', () =>
         projectBoards
           .preload()
@@ -1525,10 +1585,20 @@ export class MastraFactory {
           }),
       };
     };
+    const integrationsRunEnd = async (input: FactoryRunEndInput) => {
+      await Promise.all(
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
+      );
+    };
     const sessionReports = {
       sessions: sourceControlSessions,
       workItems: workItemsStorage,
       reporting: factoryReporting,
+      onRunEnd: integrationsRunEnd,
     };
     const reportSessionRunEnd = createSessionRunEndReporter(sessionReports);
     // Repeated attempts of one delivery send one report: identical failures to
@@ -1656,12 +1726,16 @@ export class MastraFactory {
             : {}),
         })
       : undefined;
+    const workflowStorageVersion = this.#config.experimentalWorkflowStorageV2 ? 2 : 1;
+    let boardEngineEra: string | undefined;
     const boardEngine = transitionService
       ? (this.#config.boardEngine ?? createDispatcherBoardEngine)({
           transitionService,
           workItems: workItemsStorage,
           boards,
+          workflowStorageVersion,
           audit: auditDomain,
+          era: () => boardEngineEra,
           // `this.#dispatcher` is created with the runtime below; before it, no run can be in flight.
           runs: {
             inFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
@@ -1694,17 +1768,24 @@ export class MastraFactory {
           },
         })
       : undefined;
+    // An engine that adopts cards keeps records of them; a boot that switches between such an engine
+    // and one that keeps none starts a new era, and the records of the one before no longer count.
+    if (boardEngine) boardEngineEra = await workItemsStorage.enterBoardEngineEra(boardEngine.adopt !== undefined);
     this.#boardEngineWorkflows = boardEngine?.workflows;
     this.#boardEngine = boardEngine;
     if (boardEngine?.adopt && storage.isDomainReady('projects')) {
-      this.#adoptOpenCards = signal =>
-        adoptOpenCards({
+      this.#adoptOpenCards = async signal => {
+        // A process booted since may have started another era. Every walk takes up the deployment's
+        // current one, so replicas booted in different eras stop taking each other's cards on.
+        boardEngineEra = (await workItemsStorage.readBoardEngineEra()) ?? boardEngineEra;
+        return adoptOpenCards({
           engine: boardEngine,
           projects: factoryProjectsStorage,
           workItems: workItemsStorage,
           boards,
           signal,
         });
+      };
     }
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
@@ -1760,6 +1841,7 @@ export class MastraFactory {
           },
           {
             getMastra: () => this.#prepared?.base.controller.getMastra(),
+            storageVersion: workflowStorageVersion,
             // Only sessions whose command was refused for the build hear how it ended.
             notifySession: createEnvironmentBuildNotifier({
               reporting: factoryReporting,
@@ -1913,6 +1995,7 @@ export class MastraFactory {
       sourceControl: sourceControlSessions,
       workItems: workItemsStorage,
       modelDefaults: modelDefaultsStorage,
+      boards,
     };
     const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
       resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);
@@ -2192,6 +2275,8 @@ export class MastraFactory {
         // rather than following the host's Mastra Code settings toggle.
         knowledge: this.#config.knowledge ?? false,
         scopes: this.#config.scopes,
+        // Like Knowledge, the host's Mastra Code setting must not turn this on for hosted sessions.
+        experimentalCodeMode: this.#config.experimentalCodeMode ?? false,
         // The environment signal tells the agent which repositories its
         // sandbox holds and where; the phase and work-item signals, when work
         // items are on, come after it.
@@ -2264,6 +2349,7 @@ export class MastraFactory {
                 requestContext,
                 providers: sourceControlToolProviders,
                 audit: auditDomain,
+                workItems: workItemsStorage,
                 ...(workItemsStorage
                   ? {
                       workItem: {
@@ -2607,6 +2693,14 @@ export class MastraFactory {
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
+                beforeSkillRun: async ({ item, binding, session }) => {
+                  for (const integration of integrations) {
+                    if (!integration.beforeWorkItemRun) continue;
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
+                  }
+                },
                 ...(githubIntegration
                   ? {
                       dismissStaleReviews: async decision => {
@@ -2635,6 +2729,7 @@ export class MastraFactory {
                 reportRunEnd: createWorkItemRunEndReporter({
                   workItems: storage.getDomain<WorkItemsStorage>('work-items'),
                   reporting: factoryReporting,
+                  onRunEnd: integrationsRunEnd,
                 }),
                 resolveLinkedWorkItemParentId: async ({ orgId, factoryProjectId, decision }) => {
                   if (decision.source !== 'github-pr') return null;
@@ -2963,6 +3058,7 @@ export class MastraFactory {
             ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
             // Only with the boards domain ready, as intake routes are.
             ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
+            ...(this.#boardSetup ? { boardSetup: this.#boardSetup } : {}),
             factoryReady,
             domains,
             // The Platform GitHub lane only receives pushes through its polling worker.
@@ -3036,6 +3132,8 @@ export class MastraFactory {
     this.#dispatcher?.start();
     this.#sessionUnloader?.start();
     this.#startSweeps();
+    // After the dispatcher starts, so the walk reads its runs and queued decisions as they are; a
+    // card it moves meanwhile is checked again inside the card's run, which reads the card afresh.
     this.#startAdoption();
     this.#startMetrics();
     // Outside the Mastra logger, which production runs at WARN. Under
@@ -3079,25 +3177,39 @@ export class MastraFactory {
     };
   }
 
-  /** In the background, cards filed under another engine before this boot get board runs. */
+  /**
+   * In the background, cards filed under another engine get board runs: at boot, then every few
+   * minutes, which takes on the cards processes on an engine that keeps no records moved or filed
+   * meanwhile (the replicas a rolling deploy onto this engine hasn't replaced yet).
+   */
   #startAdoption(): void {
     const adopt = this.#adoptOpenCards;
     this.#adoptOpenCards = undefined;
     if (!adopt) return;
     const stopped = new AbortController();
-    const adopting = adopt(stopped.signal)
-      .then(({ adopted, skipped, failed }) => {
-        if (adopted > 0 || failed > 0) {
-          console.info(
-            `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
-          );
-        }
-      })
-      .catch(error =>
-        console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
-      );
-    // Shutdown adopts no further card, and waits for the ones being adopted.
+    let adopting: Promise<void> | undefined;
+    const walk = () => {
+      // A walk slower than the interval isn't stacked up behind by the next.
+      if (adopting || stopped.signal.aborted) return;
+      adopting = adopt(stopped.signal)
+        .then(({ adopted, skipped, failed }) => {
+          if (adopted > 0 || failed > 0) {
+            console.info(
+              `[factory] adopted ${adopted} open card(s) onto board runs (${skipped} skipped, ${failed} failed)`,
+            );
+          }
+        })
+        .catch(error =>
+          console.warn(`[factory] adopting open cards failed: ${error instanceof Error ? error.message : error}`),
+        )
+        .finally(() => (adopting = undefined));
+    };
+    walk();
+    const timer = setInterval(walk, ADOPTION_INTERVAL_MS);
+    timer.unref();
+    // Shutdown starts no walk and adopts no further card, and waits for the ones being adopted.
     this.#stopAdoption = async () => {
+      clearInterval(timer);
       stopped.abort();
       await adopting;
     };
