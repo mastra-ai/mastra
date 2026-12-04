@@ -14,13 +14,6 @@ import { STUDIO_TRACES_FEATURES } from '@/pages/traces/features';
 
 const tracesCrumb = navCrumb('/traces');
 
-// The views Studio's features offer; the store's capabilities may still take some away once they load.
-const EXPECTED_VIEWS: ObservabilityView[] = [
-  'traces',
-  ...(STUDIO_TRACES_FEATURES.spanQuery ? (['spans'] as const) : []),
-  ...(STUDIO_TRACES_FEATURES.threadQuery ? (['threads'] as const) : []),
-];
-
 function viewFromPathname(pathname: string): ObservabilityView {
   if (pathname.startsWith('/spans')) return 'spans';
   if (pathname.startsWith('/threads')) return 'threads';
@@ -41,7 +34,7 @@ export function ObservabilityLayout({ children }: { children: ReactNode }) {
       breadcrumbs={<PageBreadcrumbs crumbs={label ? [tracesCrumb, { id: current, label }] : [tracesCrumb]} />}
       viewSwitch={
         views.isLoading ? (
-          <TracesSpansSwitchSkeleton current={current} views={EXPECTED_VIEWS} />
+          <TracesSpansSwitchSkeleton />
         ) : (
           views.showSwitch && (
             <TracesSpansSwitch current={current} views={views.views} onViewChange={view => navigate(`/${view}`)} />

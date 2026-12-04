@@ -69,7 +69,6 @@ const tabNames = () => screen.getAllByRole('tab').map(tab => tab.textContent);
 afterEach(() => {
   cleanup();
   navigateSpy.mockReset();
-  localStorage.clear();
 });
 
 describe('WorkflowPageTabs', () => {
@@ -115,6 +114,7 @@ describe('WorkflowPageTabs', () => {
       server.use(...commonHandlers());
       const { queryClient } = renderLayout();
 
+      await screen.findByRole('tab', { name: 'Schedules' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.status).toBe('success'),
       );
@@ -129,6 +129,7 @@ describe('WorkflowPageTabs', () => {
       server.use(...commonHandlers());
       const { queryClient } = renderLayout();
 
+      await screen.findByRole('tab', { name: 'Schedules' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.status).toBe('success'),
       );
@@ -157,7 +158,7 @@ describe('WorkflowPageTabs', () => {
   });
 
   describe('when the schedules query is pending', () => {
-    it('holds the Schedules slot with an inert disabled button until availability is known', async () => {
+    it('keeps the Schedules tab enabled until availability is known', async () => {
       server.use(
         http.get(`${BASE_URL}/api/schedules`, async () => {
           await new Promise<void>(() => {});
@@ -167,37 +168,11 @@ describe('WorkflowPageTabs', () => {
       );
       const { queryClient } = renderLayout();
 
-      await screen.findByRole('tab', { name: 'Graph' });
+      const schedules = await screen.findByRole('tab', { name: 'Schedules' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.fetchStatus).toBe('fetching'),
       );
-      expect(screen.queryByRole('tab', { name: 'Schedules' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Schedules' }).closest('[inert]')).not.toBeNull();
-    });
-  });
-
-  describe('when whether the server records traces is not known yet', () => {
-    it('holds the Traces tab in place, disabled, until the packages load', async () => {
-      let releasePackages: () => void = () => {};
-      server.use(
-        ...commonHandlers(),
-        http.get(`${BASE_URL}/api/system/packages`, async () => {
-          await new Promise<void>(resolve => {
-            releasePackages = resolve;
-          });
-          return HttpResponse.json(packagesWithObservability);
-        }),
-      );
-      renderLayout(`/workflows/${WORKFLOW_ID}/graph`);
-
-      const pending = await screen.findByRole('tab', { name: 'Traces' });
-      expect(pending.getAttribute('aria-disabled')).toBe('true');
-      expect(screen.queryByRole('button', { name: 'Traces' })).toBeNull();
-
-      releasePackages();
-      await waitFor(() =>
-        expect(screen.getByRole('tab', { name: 'Traces' }).getAttribute('aria-disabled')).not.toBe('true'),
-      );
+      expect(schedules.getAttribute('aria-disabled')).not.toBe('true');
     });
   });
 

@@ -1,13 +1,12 @@
 import type { McpServerInfo } from '@mastra/client-js';
 import { Card, CardContent, CardHeader, CardTitle } from '@mastra/playground-ui/components/Card';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useState } from 'react';
 import { McpServerEventsList } from './mcp-server-events-list';
 import { McpServerTasksList } from './mcp-server-tasks-list';
-import { McpServerToolsList, McpServerToolsListSkeleton } from './mcp-server-tools-list';
+import { McpServerToolsList } from './mcp-server-tools-list';
 
 export interface MCPDetailProps {
   isLoading: boolean;
@@ -45,7 +44,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
     setUrls({ sseUrl, httpStreamUrl });
   }, [server]);
 
-  if (isLoading) return <MCPDetailSkeleton />;
+  if (isLoading) return null;
 
   if (!server)
     return (
@@ -126,49 +125,3 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
     </div>
   );
 };
-
-const SKELETON_ENDPOINTS = [
-  { value: 'http', label: 'HTTP' },
-  { value: 'cli', label: 'CLI' },
-];
-
-/**
- * The detail while the servers load: the Connect card with its endpoint switch (HTTP and CLI, what current servers
- * offer) disabled and the HTTP endpoint's description, the URL as a skeleton, and the tools list, in place.
- */
-function MCPDetailSkeleton() {
-  return (
-    <div className="flex flex-col gap-6">
-      <Card>
-        <Tabs defaultTab="http">
-          <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 border-b border-border">
-            <CardTitle className="shrink-0">Connect</CardTitle>
-            <div inert className="min-w-0">
-              <TabList variant="pill-ghost" size="sm">
-                {SKELETON_ENDPOINTS.map(endpoint => (
-                  <Tab key={endpoint.value} value={endpoint.value} disabled>
-                    {endpoint.label}
-                  </Tab>
-                ))}
-              </TabList>
-            </div>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            <Txt tone="muted">Use for stateless HTTP transport with streamable responses.</Txt>
-            <div
-              role="status"
-              aria-label="Loading the server"
-              className="flex items-center justify-between gap-3 rounded-lg bg-muted py-2 pr-2 pl-3"
-            >
-              <SkeletonText line="text-body" className="w-96 max-w-full" />
-              <span inert>
-                <CopyButton content="" />
-              </span>
-            </div>
-          </CardContent>
-        </Tabs>
-      </Card>
-      <McpServerToolsListSkeleton />
-    </div>
-  );
-}

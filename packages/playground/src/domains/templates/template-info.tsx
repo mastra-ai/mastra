@@ -1,7 +1,6 @@
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { KeyValueList } from '@mastra/playground-ui/components/KeyValueList';
 import type { KeyValueListItemData } from '@mastra/playground-ui/components/KeyValueList';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 import { IconCircleInfo } from '@mastra/playground-ui/icons/central/IconCircleInfo';
@@ -27,33 +26,36 @@ export function TemplateInfo({ title, description, githubUrl, isLoading, infoDat
   return (
     <>
       <div className="mt-5 grid items-center">
-        <div className={cn('flex items-center gap-3', '[&>svg]:h-[1.2em] [&>svg]:w-[1.2em] [&>svg]:opacity-50')}>
+        <div
+          className={cn('flex items-center gap-3', '[&>svg]:h-[1.2em] [&>svg]:w-[1.2em] [&>svg]:opacity-50', {
+            '[&>svg]:opacity-20': isLoading,
+          })}
+        >
           <IconPackage />
-          <h2 className="min-w-0 flex-1">
-            {isLoading ? (
-              <SkeletonText line="text-title" className="h-5 w-1/2" />
-            ) : (
-              <Txt as="span" variant="title" className="block">
-                {title}
-              </Txt>
-            )}
+          <h2
+            className={cn({
+              'flex min-w-[50%] rounded-lg bg-muted': isLoading,
+            })}
+          >
+            <Txt as="span" variant="title" className="block">
+              {isLoading ? <>&nbsp;</> : title}
+            </Txt>
           </h2>
         </div>
       </div>
       <div className="grid gap-x-24 lg:grid-cols-[1fr_1fr]">
         <div className="grid">
-          {isLoading ? (
-            <div className="mt-2 mb-4">
-              <SkeletonText line="text-body" className="w-3/4" />
-            </div>
-          ) : (
-            <Txt tone="muted" className="mt-2 mb-4">
-              {description}
-            </Txt>
-          )}
+          <Txt
+            tone="muted"
+            className={cn('mt-2 mb-4', {
+              'rounded-lg bg-muted': isLoading,
+            })}
+          >
+            {isLoading ? <>&nbsp;</> : description}
+          </Txt>
 
           {/* Git Branch Notice */}
-          {templateSlug && (
+          {!isLoading && templateSlug && (
             <div className={cn('mb-4 rounded-lg bg-nested p-4', 'flex items-start gap-3')}>
               <div className="mt-0.5 shrink-0">
                 <IconCircleInfo className="h-[1.1em] w-[1.1em] text-info-indicator" />

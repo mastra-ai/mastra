@@ -97,7 +97,7 @@ describe('WorkspaceTreeView', () => {
 
       renderView();
 
-      expect(await screen.findByRole('status', { name: 'Loading files' })).toBeTruthy();
+      expect(await screen.findByTestId('workspace-tree-skeleton')).toBeTruthy();
     });
   });
 
@@ -144,7 +144,7 @@ describe('WorkspaceTreeView', () => {
       expect([...paths]).toEqual(['.', 'src']);
     });
 
-    it('shows a loading row under the folder while its files load', async () => {
+    it('shows a spinner next to the folder instead of skeleton rows while it loads', async () => {
       server.use(
         http.get(`${WORKSPACE_URL}/fs/list`, async ({ request }) => {
           if (new URL(request.url).searchParams.get('path') === 'src') await delay('infinite');
@@ -155,9 +155,9 @@ describe('WorkspaceTreeView', () => {
 
       fireEvent.click(await screen.findByRole('treeitem', { name: /^src/ }));
 
-      const loadingRow = (await screen.findByRole('status', { name: 'Loading src' })).closest('[role="treeitem"]');
-      expect(loadingRow?.getAttribute('aria-level')).toBe('2');
-      expect(screen.getByRole('treeitem', { name: /^src/ }).getAttribute('aria-expanded')).toBe('true');
+      const folder = screen.getByRole('treeitem', { name: /^src/ });
+      expect(await within(folder).findByRole('status', { name: 'Loading src' })).toBeTruthy();
+      expect(screen.queryByTestId('workspace-folder-skeleton')).toBeNull();
     });
   });
 
@@ -277,17 +277,6 @@ describe('WorkspaceTreeView', () => {
 
       expect(await screen.findByText('1 File')).toBeTruthy();
       expect(screen.getByText('1 Skill')).toBeTruthy();
-    });
-  });
-
-  describe('when the skills are still loading', () => {
-    it('holds the skill count in place', async () => {
-      server.use(listHandler({ '.': rootListing }));
-
-      renderView({ skillCount: 'loading' });
-
-      expect(await screen.findByRole('status', { name: 'Loading skills' })).toBeTruthy();
-      expect(screen.queryByText(/Skill/)).toBeNull();
     });
   });
 

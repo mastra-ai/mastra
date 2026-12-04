@@ -6,7 +6,7 @@ import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Input } from '@/ds/components/Input';
 import { Metadata } from '@/ds/components/Metadata';
-import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { FileIcon, Icon, SearchIcon, SkillIcon } from '@/ds/icons';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
@@ -44,24 +44,9 @@ function AsideTitle() {
     <Txt as="span" variant="label" tone="muted" className="block min-w-0">
       <Metadata singleLine>
         <Metadata.Item>{fileCount === undefined ? 'Files' : countLabel(fileCount, 'File')}</Metadata.Item>
-        {skillCount === 'loading' ? (
-          <Metadata.Item>
-            <SkillCountSkeleton />
-          </Metadata.Item>
-        ) : skillCount === undefined ? null : (
-          <Metadata.Item>{countLabel(skillCount, 'Skill')}</Metadata.Item>
-        )}
+        {skillCount === undefined ? null : <Metadata.Item>{countLabel(skillCount, 'Skill')}</Metadata.Item>}
       </Metadata>
     </Txt>
-  );
-}
-
-/** The `N Skills` count while the skills load, at its usual width. */
-export function SkillCountSkeleton() {
-  return (
-    <span role="status" aria-label="Loading skills" className="inline-flex">
-      <SkeletonText line="text-label" className="w-12" />
-    </span>
   );
 }
 
@@ -110,7 +95,12 @@ export function WorkspaceSearchResults() {
     return <EmptyState titleSlot="Search files and skills" descriptionSlot="Type to find matching content." />;
   }
   if (isLoading) {
-    return <SkeletonRows label="Searching" rows={2} className="gap-2 p-2" rowClassName="h-4 w-2/3" />;
+    return (
+      <div aria-busy="true" className="flex flex-col gap-2 p-2">
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
+    );
   }
   if (isError) return <WorkspaceError error={error ?? undefined} fallback="Search failed." className="m-2" />;
   if (!data?.length) return <EmptyState titleSlot="No results" />;

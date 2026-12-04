@@ -77,10 +77,7 @@ function GitLabConnectionRows() {
   const status = query.data;
   const gitlab = platformIntegration('gitlab');
 
-  // Connect and Connect self-hosted, the row a GitLab without accounts shows.
-  if (query.isPending) {
-    return <IntegrationItemSkeleton provider={gitlab.provider} name={gitlab.name} actions={['w-24', 'w-40']} />;
-  }
+  if (query.isPending) return <IntegrationItemSkeleton provider={gitlab.provider} name={gitlab.name} />;
   if (query.isError || status?.reason === 'unavailable') {
     return (
       <RetryRow

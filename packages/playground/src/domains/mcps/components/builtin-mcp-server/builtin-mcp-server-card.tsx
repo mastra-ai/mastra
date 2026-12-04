@@ -7,7 +7,6 @@ import { CodeBlock } from '@mastra/playground-ui/components/CodeBlock';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
@@ -24,14 +23,12 @@ type EnabledDescriptor = Extract<Descriptor, { enabled: true }>;
 type DisabledDescriptor = Extract<Descriptor, { enabled: false }>;
 
 /**
- * The built-in server card. Its skeleton while loading, so the list below doesn't move when it arrives. Hidden
- * on 404 (servers that predate the descriptor route) and on 401/403 (callers without `mcp:read`); any other
- * failure shows an error in the card.
+ * The built-in server card. Hidden while loading, on 404 (servers that predate the descriptor route) and on
+ * 401/403 (callers without `mcp:read`); any other failure shows an error in the card.
  */
 export function BuiltinMcpServerSection() {
-  const { data, error, isPending } = useBuiltinMcpServer();
+  const { data, error } = useBuiltinMcpServer();
   if (data) return <BuiltinMcpServerCard descriptor={data} />;
-  if (isPending) return <BuiltinMcpServerSkeleton />;
   if (!error || is401UnauthorizedError(error) || is403ForbiddenError(error) || is404NotFoundError(error)) return null;
   return (
     <BuiltinMcpServerFrame>
@@ -54,45 +51,9 @@ export function BuiltinMcpServerCard({ descriptor }: { descriptor: Descriptor })
   );
 }
 
-/** The card while the descriptor loads: the enabled server's layout (endpoint, toolsets, connect snippet). */
-export function BuiltinMcpServerSkeleton() {
+function BuiltinMcpServerFrame({ status, children }: { status?: ReactNode; children: ReactNode }) {
   return (
-    <BuiltinMcpServerFrame loading status={<SkeletonText className="w-28" />}>
-      <div role="status" aria-label="Loading the built-in MCP server" className="flex flex-col gap-4">
-        <div aria-hidden className="flex flex-col gap-2">
-          <SkeletonText line="text-label" className="w-16" />
-          <SkeletonText line="" className="h-11 w-full rounded-lg" />
-        </div>
-        <div aria-hidden className="flex flex-col gap-2">
-          <SkeletonText line="text-label" className="w-16" />
-          <div className="flex flex-wrap gap-2">
-            <SkeletonText line="" className="h-5 w-16" />
-            <SkeletonText line="" className="h-5 w-20" />
-            <SkeletonText line="" className="h-5 w-14" />
-          </div>
-        </div>
-        <div aria-hidden className="flex flex-col gap-2">
-          <SkeletonText line="text-label" className="w-28" />
-          <SkeletonText line="" className="h-36 w-full rounded-lg" />
-          <SkeletonText className="w-2/3" />
-        </div>
-      </div>
-    </BuiltinMcpServerFrame>
-  );
-}
-
-function BuiltinMcpServerFrame({
-  status,
-  loading = false,
-  children,
-}: {
-  status?: ReactNode;
-  /** The skeleton's frame: the same card, named as a region only once it holds the server. */
-  loading?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <Card role={loading ? undefined : 'region'} aria-label={loading ? undefined : 'Mastra (built-in) MCP server'}>
+    <Card role="region" aria-label="Mastra (built-in) MCP server">
       <CardHeader className="flex-row flex-wrap items-center gap-3 space-y-0 border-b border-border">
         <CardTitle className="shrink-0">Mastra (built-in)</CardTitle>
         {status}

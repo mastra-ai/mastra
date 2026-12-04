@@ -1,5 +1,4 @@
 export { WorkspaceTreeView } from './components/workspace-tree-view';
-export { WorkspaceTreeViewSkeleton } from './components/workspace-tree-view-skeleton';
 export type { WorkspaceTreeViewProps } from './components/workspace-tree-view';
 export { Workspace } from './components/workspace';
 export type { WorkspaceRootProps } from './components/workspace';

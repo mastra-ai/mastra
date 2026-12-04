@@ -49,3 +49,19 @@ export function BrowserFrameSkeleton() {
 export function CallRecordingSkeleton() {
   return <Skeleton role="status" aria-label="Loading recording" className="h-13.5 w-full rounded-full" />;
 }
+
+/** The memory sidebar while the agent's memory settings load: a few lines where its sections go. */
+export function MemorySidebarSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading memory"
+      data-testid="memory-sidebar-skeleton"
+      className="flex size-full min-h-0 flex-col gap-2.5 p-3"
+    >
+      {['w-28', 'w-20', 'w-24', 'w-16'].map(width => (
+        <Skeleton key={width} aria-hidden className={`h-3 ${width}`} />
+      ))}
+    </div>
+  );
+}

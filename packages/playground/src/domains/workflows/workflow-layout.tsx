@@ -57,7 +57,7 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
     requestContext: useEntityRequestContext('workflow', workflowId!)[0],
     queryOptions: { enabled: Boolean(workflowId) },
   });
-  const { hasObservability, isLoading: isObservabilityLoading } = useHasObservability();
+  const { hasObservability } = useHasObservability();
 
   const activeTab: WorkflowPageTab | 'none' = isWorkflowPageTab(tabMatch?.params.tab) ? tabMatch.params.tab : 'none';
   const crumbs: CrumbDef[] = [
@@ -89,12 +89,7 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
     >
       <h1 className="sr-only">{workflowId}</h1>
       <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-        <WorkflowPageTabs
-          workflowId={workflowId}
-          activeTab={activeTab}
-          showObservability={hasObservability}
-          observabilityPending={isObservabilityLoading}
-        />
+        <WorkflowPageTabs workflowId={workflowId} activeTab={activeTab} showObservability={hasObservability} />
         {content}
       </div>
     </PageLayout>

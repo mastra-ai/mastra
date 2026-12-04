@@ -40,7 +40,6 @@ export * from './board-card-rows';
 export * from './phase-setup';
 export * from './related-links';
 export * from './board-loading-skeleton';
-export * from './board-empty-state-skeleton';
 export * from './work-item-list-cells';
 export * from './board-navigation';
 export * from './board-navigation-provider';

@@ -1,7 +1,7 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { KnowledgePageExplorerSkeleton } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorerSkeleton';
+import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
@@ -80,7 +80,7 @@ function KnowledgeContent({ factoryProjectId }: { factoryProjectId: string }) {
     setSearchParams(next);
   };
 
-  if (graph.isPending) return <KnowledgePageExplorerSkeleton />;
+  if (graph.isPending) return <KnowledgeGraphLoader />;
   if (graph.isError) {
     return (
       <div className="p-4">

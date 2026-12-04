@@ -5,7 +5,6 @@ import { Skeleton } from '@/ds/components/Skeleton';
 import { SettingsItem, SettingsItemIcon } from '@/ds/new/settings';
 
 import type { SettingsItemProps } from '@/ds/new/settings';
-import { cn } from '@/lib/utils';
 
 export type IntegrationProvider = ComponentProps<typeof SettingsIntegrationIcon>['provider'];
 
@@ -51,25 +50,13 @@ function IntegrationError({ description, error }: { description: ReactNode; erro
 }
 
 /**
- * A connection's row while its status loads: the integration's logo and name are known, so they show; its actions
- * hold their places. `actions` gives each button's width, as the provider's row draws them (one Connect by default).
+ * A connection's row while its status loads: the integration's logo and name are known, so they show; its action
+ * holds its place.
  */
-export function IntegrationItemSkeleton({
-  provider,
-  name,
-  actions = DEFAULT_ACTIONS,
-}: {
-  provider: IntegrationProvider;
-  name: string;
-  actions?: readonly string[];
-}) {
+export function IntegrationItemSkeleton({ provider, name }: { provider: IntegrationProvider; name: string }) {
   return (
     <IntegrationItem role="status" aria-label={`Loading ${name} connection`} provider={provider} name={name}>
-      {actions.map((width, index) => (
-        <Skeleton key={index} aria-hidden className={cn('h-control-sm rounded-full', width)} />
-      ))}
+      <Skeleton aria-hidden className="h-control-sm w-24 rounded-full" />
     </IntegrationItem>
   );
 }
-
-const DEFAULT_ACTIONS = ['w-24'];

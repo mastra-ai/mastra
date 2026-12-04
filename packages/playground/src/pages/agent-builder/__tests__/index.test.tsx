@@ -51,7 +51,7 @@ const deferred = () => {
 };
 
 describe('AgentBuilderRoot', () => {
-  it('renders the empty builder frame while the stored-agents requests are pending', async () => {
+  it('holds an announced, empty page while the stored-agents requests are pending', async () => {
     const gate = deferred();
     server.use(
       http.get(`${BASE_URL}/api/stored/agents`, async () => {

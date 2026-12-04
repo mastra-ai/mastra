@@ -27,7 +27,7 @@ export interface WorkspaceContextValue {
   searchFiles: boolean;
   searchSkills: boolean;
   fileCount?: number;
-  skillCount?: number | 'loading';
+  skillCount?: number;
   addSkill?: WorkspaceAddSkillOptions;
   /** Expanded folders; the active file's parents are added whenever it changes. */
   openFolders: ReadonlySet<string>;

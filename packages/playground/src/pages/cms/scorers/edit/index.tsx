@@ -16,7 +16,6 @@ import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { AgentEditLayout } from '@/domains/agents/components/agent-edit-page/agent-edit-layout';
 import { CmsEditHeaderActions } from '@/domains/cms/components/cms-edit-header-actions';
-import { CmsEditPageSkeleton } from '@/domains/cms/components/cms-edit-page-skeleton';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { useStoredScorer, useStoredScorerMutations } from '@/domains/scores';
 import { ScorerEditMain } from '@/domains/scores/components/scorer-edit-page/scorer-edit-main';
@@ -253,23 +252,11 @@ function CmsScorersEditPage() {
     setSearchParams({});
   }, [setSearchParams]);
 
-  const actions = (
-    <CmsEditHeaderActions hasDraft={hasDraft}>
-      <ScorerVersionCombobox
-        scorerId={scorerId ?? ''}
-        value={selectedVersionId ?? ''}
-        onValueChange={handleVersionSelect}
-        variant="ghost"
-        activeVersionId={activeVersionId}
-      />
-    </CmsEditHeaderActions>
-  );
-
   if (isLoading) {
     return (
-      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>
+      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scorerId}</h1>
-        <CmsEditPageSkeleton label="Loading scorer" />
+        <div role="status" aria-label="Loading scorer" className="h-full" />
       </PageLayout>
     );
   }
@@ -284,6 +271,18 @@ function CmsScorersEditPage() {
       </PageLayout>
     );
   }
+
+  const actions = (
+    <CmsEditHeaderActions hasDraft={hasDraft}>
+      <ScorerVersionCombobox
+        scorerId={scorerId}
+        value={selectedVersionId ?? ''}
+        onValueChange={handleVersionSelect}
+        variant="ghost"
+        activeVersionId={activeVersionId}
+      />
+    </CmsEditHeaderActions>
+  );
 
   return (
     <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>

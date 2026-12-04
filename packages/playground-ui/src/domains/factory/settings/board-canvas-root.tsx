@@ -344,18 +344,11 @@ export function BoardCanvasRoot({
 
 /** The canvas while the board, the catalog and the rules load: its tabs, header and phases as placeholders. */
 export function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
-  const focus = readCanvasFocus(useBoardSettingsHost().searchParams);
   return (
     <CanvasFrame
       label="Board settings"
       tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
       header={<BoardHeaderSkeleton />}
-      // The test bar in its place from the start, holding a subject the URL names; it takes input once the board loads.
-      bar={
-        <CanvasToolbar>
-          <TestInput defaultValue={focus && 'test' in focus ? focus.test : undefined} disabled onTest={() => {}} />
-        </CanvasToolbar>
-      }
     >
       <PhaseFlowSkeleton />
     </CanvasFrame>

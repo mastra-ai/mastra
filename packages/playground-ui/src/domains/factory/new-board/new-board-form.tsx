@@ -10,9 +10,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@/ds/components
 import { Input } from '@/ds/components/Input';
 import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/ds/components/Select';
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import type { LinkComponent } from '@/ds/types/link-component';
-import { cn } from '@/lib/utils';
 
 const STARTER = '__starter__';
 
@@ -205,31 +203,4 @@ export function NewBoardForm({
 /** Shown instead of the form to someone the server would refuse a board to. */
 export function NewBoardAdminOnlyNotice() {
   return <Notice variant="info">Only organization admins can create boards.</Notice>;
-}
-
-/** The New board form while the host checks who may create one: its fields and actions in place. */
-export function NewBoardFormSkeleton() {
-  return (
-    <div role="status" aria-label="Loading new board form" className="flex flex-col gap-6">
-      <div aria-hidden className="contents">
-        <FieldSkeleton control="h-control-md w-full" />
-        <FieldSkeleton control="h-control-md w-full" description="w-80" />
-        <FieldSkeleton control="h-control-sm w-48" description="w-72" />
-        <div className="flex justify-end gap-2">
-          <Skeleton className="h-control-md w-18 rounded-full" />
-          <Skeleton className="h-control-md w-28 rounded-full" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function FieldSkeleton({ control, description }: { control: string; description?: string }) {
-  return (
-    <div className="grid gap-2">
-      <SkeletonText line="text-label" className="h-3 w-24" />
-      <Skeleton className={cn(control, 'rounded-full')} />
-      {description && <SkeletonText line="-mt-1 text-caption" className={cn('h-3 max-w-full', description)} />}
-    </div>
-  );
 }

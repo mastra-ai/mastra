@@ -1,4 +1,4 @@
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
@@ -39,11 +39,12 @@ export function TemplatesList({ templates, linkComponent, className, isLoading }
 
   if (isLoading) {
     return (
-      <div role="status" aria-label="Loading templates" className={cn('grid gap-y-4', className)}>
-        {['w-48', 'w-40', 'w-56', 'w-44', 'w-52', 'w-36'].map(width => (
-          <TemplateCardSkeleton key={width} titleWidth={width} />
-        ))}
-      </div>
+      <SkeletonRows
+        label="Loading templates"
+        rows={5}
+        rowClassName="h-16 rounded-lg"
+        className={cn('gap-y-4', className)}
+      />
     );
   }
 
@@ -70,7 +71,7 @@ export function TemplatesList({ templates, linkComponent, className, isLoading }
               {template.imageURL && (
                 <div className="overflow-hidden">
                   <div
-                    className="thumb transition-scale h-full w-full bg-muted bg-cover duration-150"
+                    className="thumb transition-scale h-full w-full bg-cover duration-150"
                     style={{
                       backgroundImage: `url(${template.imageURL})`,
                     }}
@@ -165,28 +166,6 @@ export function TemplatesList({ templates, linkComponent, className, isLoading }
           </article>
         );
       })}
-    </div>
-  );
-}
-
-/** A template card while the list loads: thumbnail, title, description and the GitHub pill in the card's own grid. */
-function TemplateCardSkeleton({ titleWidth }: { titleWidth: string }) {
-  return (
-    <div aria-hidden className={cn(raisedSurfaceStyle, 'grid w-full grid-cols-[1fr_auto] overflow-hidden rounded-lg')}>
-      <div className="grid grid-cols-[8rem_1fr] lg:grid-cols-[12rem_1fr]">
-        {/* The loaded thumbnail's own placeholder fill. */}
-        <div className="h-full min-h-16 bg-muted" />
-        <div className="grid w-full gap-0.5 px-4 py-3">
-          <SkeletonText line="text-body" className={titleWidth} />
-          <SkeletonText line="text-body" className="w-3/4 max-w-120" />
-          <div className="mt-3 hidden 2xl:flex">
-            <SkeletonText line="text-body" className="w-40" />
-          </div>
-        </div>
-      </div>
-      <div className="ml-auto hidden items-center pr-4 lg:flex">
-        <SkeletonText line="text-body" className="h-7 w-36 rounded" />
-      </div>
     </div>
   );
 }

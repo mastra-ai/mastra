@@ -167,6 +167,10 @@ export default function Scorer() {
     [setSearchParams],
   );
 
+  if (!scorer) {
+    return null;
+  }
+
   const isUnauthorized =
     is401UnauthorizedError(scorerError) ||
     is401UnauthorizedError(agentsError) ||
@@ -176,9 +180,7 @@ export default function Scorer() {
 
   const hasOtherError = !isUnauthorized && !isForbidden && (scorerError || agentsError || workflowsError);
 
-  // Until the scorer arrives the page shows its frame and loading rows, never the empty state.
-  const isLoadingList = !scorer || isLoadingScores;
-  const hasNoScores = !isLoadingList && scores.length === 0;
+  const hasNoScores = !isLoadingScores && scores.length === 0;
   const hasFilterApplied = selectedEntityOption?.value !== 'all';
 
   const isStoredScorer = scorer?.source === 'stored';
@@ -280,7 +282,7 @@ export default function Scorer() {
       <h1 className="sr-only">{scorerId}</h1>
       <ScoresList
         scores={scores}
-        isLoading={isLoadingList}
+        isLoading={isLoadingScores}
         selectedScoreId={selectedScoreId}
         isFetchingNextPage={isFetchingNextPage}
         hasNextPage={hasNextPage}

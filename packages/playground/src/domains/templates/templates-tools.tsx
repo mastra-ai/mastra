@@ -14,7 +14,6 @@ type TemplatesToolsProps = {
   onSearchChange: (value: string) => void;
   onReset?: () => void;
   className?: string;
-  /** Tags and providers are still loading: the selects stay in place, disabled on "Any". */
   isLoading?: boolean;
 };
 
@@ -31,6 +30,20 @@ export function TemplatesTools({
   className,
   isLoading,
 }: TemplatesToolsProps) {
+  if (isLoading) {
+    return (
+      <div
+        className={cn(
+          'flex h-[6.5rem] items-center gap-5',
+          '[&>div]:h-8 [&>div]:w-48 [&>div]:animate-pulse [&>div]:bg-card',
+          className,
+        )}
+      >
+        <div /> <div /> <div />
+      </div>
+    );
+  }
+
   return (
     <div className={cn('sticky top-0 mx-auto flex flex-wrap gap-1.5 bg-background py-5', className)}>
       <SearchInput
@@ -40,7 +53,7 @@ export function TemplatesTools({
         value={searchTerm}
         onValueChange={onSearchChange}
       />
-      <Select value={selectedTag} onValueChange={onTagChange} disabled={isLoading}>
+      <Select value={selectedTag} onValueChange={onTagChange}>
         <SelectTrigger aria-label="Search by tag" size="sm" className="w-auto">
           <SelectValue placeholder="Select an option" />
         </SelectTrigger>
@@ -52,7 +65,7 @@ export function TemplatesTools({
           ))}
         </SelectContent>
       </Select>
-      <Select value={selectedProvider} onValueChange={onProviderChange} disabled={isLoading}>
+      <Select value={selectedProvider} onValueChange={onProviderChange}>
         <SelectTrigger aria-label="Search by provider" size="sm" className="w-auto">
           <SelectValue placeholder="Select an option" />
         </SelectTrigger>

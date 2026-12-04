@@ -1,6 +1,6 @@
 import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { useParams, useSearchParams } from 'react-router';
+import { useParams } from 'react-router';
 import type { InstalledBoardInfo } from '../../api/types';
 import { ConnectRepositoryEmptyState } from '../domains/factory/components/ConnectRepositoryEmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
@@ -8,16 +8,11 @@ import { useSidebarHeaderSlots } from '../domains/chat/components/useSidebarHead
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
-import {
-  BoardEmptyStateSkeleton,
-  BoardLoadingSkeleton,
-  BoardNavigationProvider,
-  boardLayoutFromParams,
-} from '@mastra/playground-ui/domains/factory';
+import { BoardNavigationProvider } from '@mastra/playground-ui/domains/factory';
 import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
+import { BoardLoadingSkeleton } from '../domains/factory/components/BoardLoadingSkeleton';
 import { LoadErrorState } from '../ui/LoadErrorState';
-import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 
 /**
  * Factory › Board: an org-wide grouped list of the repository's work items. The
@@ -49,12 +44,8 @@ function BoardLayout({ kind }: { kind: string }) {
 
 function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) {
   const catalog = useBoardCatalog(factory.id);
-  const [params] = useSearchParams();
   if (catalog.isPending) {
-    // Without a repository an installed board asks for one: hold that state's place, not a board's that won't come.
-    // It shows with the catalog, together with the sidebar's boards.
-    if (factory.repositories.length === 0) return <BoardEmptyStateSkeleton icon={<IconBranch />} />;
-    return <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />;
+    return <BoardLoadingSkeleton />;
   }
   if (catalog.isError) {
     return (

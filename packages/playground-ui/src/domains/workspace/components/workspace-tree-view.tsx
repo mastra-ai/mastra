@@ -23,8 +23,8 @@ export interface WorkspaceTreeViewProps {
   searchSkills?: boolean;
   /** Total files, shown as `N Files` in the aside title. Omit to show a plain `Files`. */
   fileCount?: number;
-  /** Total skills, shown as `N Skills` next to the files; `'loading'` holds its place while they load. Omit to hide. */
-  skillCount?: number | 'loading';
+  /** Total skills, shown as `N Skills` next to the files. Omit to hide. */
+  skillCount?: number;
   /** Extra icon buttons rendered in the aside header, after search and new folder. */
   asideActions?: ReactNode;
   /** Enables the "Add skill" action (aside header and empty state) with its skills.sh dialog. Omit to hide it. */

@@ -6,20 +6,14 @@ import { formatModelName } from '@mastra/playground-ui/utils/model';
 import { useDefaultModelQuery, useSetPersonalModelPacks } from '../../../../../../hooks/use-default-model';
 import { useScopeModelCatalogQuery } from '../../../../../../hooks/useAvailableModels';
 import { ModelPackList } from './ModelPackList';
-import { useLastKnownPackCount } from './useLastKnownPackCount';
-import { ModelPackListSkeleton } from '@mastra/playground-ui/domains/factory';
+import { ModelPackListSkeleton } from './ModelPackListSkeleton';
 
 export function PersonalModelPacks() {
   const defaultsQuery = useDefaultModelQuery();
   const catalogQuery = useScopeModelCatalogQuery('user');
   const { mutateAsync: savePacks } = useSetPersonalModelPacks();
-  const packs = useLastKnownPackCount({ scope: 'user' }, defaultsQuery.data?.modelPacks.length);
 
-  // The catalog names the start model and each pack's models: the list waits for it, so it settles once. A catalog
-  // read that failed once stops holding it: the list shows without it while it retries.
-  if (defaultsQuery.isPending || (catalogQuery.isPending && catalogQuery.failureCount === 0)) {
-    return <ModelPackListSkeleton label="Loading your model packs" packs={packs} />;
-  }
+  if (defaultsQuery.isPending) return <ModelPackListSkeleton label="Loading your model packs" />;
   if (defaultsQuery.error) {
     return (
       <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">

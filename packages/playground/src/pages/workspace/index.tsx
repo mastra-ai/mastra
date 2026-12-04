@@ -5,7 +5,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { WorkspaceTreeView, WorkspaceTreeViewSkeleton } from '@mastra/playground-ui/domains/workspace';
+import { WorkspaceTreeView } from '@mastra/playground-ui/domains/workspace';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -114,11 +114,7 @@ export default function Workspace() {
 
   // Skills are only shown in the file tree. Waiting for capabilities keeps the skills route,
   // which can call a filesystem resolver, from running for resolver-backed workspaces.
-  const {
-    data: skillsData,
-    isLoading: isLoadingSkills,
-    refetch: refetchSkills,
-  } = useWorkspaceSkills({
+  const { data: skillsData, refetch: refetchSkills } = useWorkspaceSkills({
     workspaceId: effectiveWorkspaceId,
     queryOptions: { enabled: !!effectiveWorkspaceId && hasFilesystem },
   });
@@ -224,35 +220,12 @@ export default function Workspace() {
     ? ['.']
     : (mounts ?? []).filter(m => m.readOnly).map(m => m.path.replace(/^\/+|\/+$/g, '') || '.');
 
-  // Holds the "Update skills" button's place while the skills that decide it load.
-  const updateSkillsPlaceholder = (
-    <Button variant="ghost" size="icon-sm" aria-label="Update skills" disabled>
-      <IconArrowRotateClockwise />
-    </Button>
-  );
-  const skillsPending = hasSkills && isLoadingSkills;
-
-  // The page's own frame while the workspace list and the selected workspace load: the workspace picker and the
-  // file view, with the tree as skeleton rows. The view keeps that skeleton until its files arrive.
-  if (isLoadingWorkspaces || isLoadingInfo) {
+  // Show loading while fetching workspace list
+  if (isLoadingWorkspaces) {
     return (
-      <PageLayout
-        variant="page"
-        body="fixed"
-        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-        headerActions={
-          <Combobox
-            aria-label="Workspace"
-            variant="ghost"
-            className="w-auto"
-            options={[]}
-            isLoading
-            placeholder="Select workspace"
-          />
-        }
-      >
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <WorkspaceTreeViewSkeleton asideActions={updateSkillsPlaceholder} />
+        <div role="status" aria-label="Loading workspaces" className="h-full" />
       </PageLayout>
     );
   }
@@ -385,7 +358,7 @@ export default function Workspace() {
               activeFilePath={selectedFile}
               onActiveFileChange={setSelectedFile}
               readOnlyPaths={readOnlyPaths}
-              skillCount={skillsPending ? 'loading' : hasSkills && skillsData ? skills.length : undefined}
+              skillCount={hasSkills && skillsData ? skills.length : undefined}
               searchFiles={canSearchFiles}
               searchSkills={canSearchSkills}
               onCreateDirectory={
@@ -405,11 +378,7 @@ export default function Workspace() {
                   : undefined
               }
               asideActions={
-                skillsPending && canWrite ? (
-                  <span inert className="flex">
-                    {updateSkillsPlaceholder}
-                  </span>
-                ) : canManageSkills && skills.some(s => s.path?.includes('.agents/skills/')) ? (
+                canManageSkills && skills.some(s => s.path?.includes('.agents/skills/')) ? (
                   <Button
                     variant="ghost"
                     size="icon-sm"

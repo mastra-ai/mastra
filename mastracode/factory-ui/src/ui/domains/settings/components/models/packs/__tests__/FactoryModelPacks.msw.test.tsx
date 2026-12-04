@@ -39,11 +39,9 @@ interface StubOptions {
   packSet: ModelPackSet;
   orgKeyAdmin?: boolean;
   patchStatus?: number;
-  /** The model catalog's read fails. */
-  catalogFails?: boolean;
 }
 
-function renderPacks({ packSet, orgKeyAdmin = true, patchStatus, catalogFails = false }: StubOptions) {
+function renderPacks({ packSet, orgKeyAdmin = true, patchStatus }: StubOptions) {
   const patches: unknown[] = [];
   let project: FactoryProjectPayload = {
     id: FACTORY_ID,
@@ -54,9 +52,7 @@ function renderPacks({ packSet, orgKeyAdmin = true, patchStatus, catalogFails = 
   };
   server.use(
     http.get(`${TEST_BASE_URL}/web/config/providers`, () => HttpResponse.json({ providers: [], orgKeyAdmin })),
-    http.get(`${TEST_BASE_URL}/web/config/models`, () =>
-      catalogFails ? HttpResponse.json({ error: 'down' }, { status: 500 }) : HttpResponse.json({ models }),
-    ),
+    http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models })),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, () => HttpResponse.json({ project })),
     http.patch<never, ModelPackSet>(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, async ({ request }) => {
       const body = await request.json();
@@ -104,25 +100,6 @@ describe('FactoryModelPacks', () => {
     ).toBeInTheDocument();
     await user.click(otherPacks);
     expect(screen.queryByRole('listitem', { name: 'Quick' })).not.toBeInTheDocument();
-  });
-
-  it('loads in the shape the list had last time: the empty note first, the pack card once a pack was seen', async () => {
-    const empty = renderPacks({ packSet: { modelPacks: [], defaultModelPackId: null } });
-    const loading = await screen.findByRole('status', { name: 'Loading Factory model packs' });
-    // A first visit expects no packs, as a new Factory has: the note's line and the first pack's picker, no card.
-    expect(loading.querySelector('.bg-nested')).toBeNull();
-    await screen.findByText(/No model packs yet/);
-    empty.unmount();
-
-    renderPacks({ packSet: { modelPacks: [build], defaultModelPackId: 'build' } });
-    await packRow('Build');
-    expect(localStorage.getItem(`factory:${TEST_BASE_URL}:modelPacks:org:${FACTORY_ID}`)).toBe('1');
-  });
-
-  it('shows the packs without the model catalog once its read has failed, instead of waiting out its retries', async () => {
-    renderPacks({ packSet: { modelPacks: [build], defaultModelPackId: 'build' }, catalogFails: true });
-
-    expect(await packRow('Build')).toBeInTheDocument();
   });
 
   it('shows the packs read-only to someone who is not an organization admin', async () => {

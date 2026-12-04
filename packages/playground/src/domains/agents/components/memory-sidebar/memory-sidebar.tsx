@@ -1,12 +1,12 @@
 import type { StorageThreadType } from '@mastra/core/memory';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { MemorySidebarSkeleton } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/agent-thread-sidebar';
 import { getObservationWindowTokens } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
 import type { OmAgentConfig } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
 import { useMemoryFeatureFlags } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/use-memory-feature-flags';
 import { useMemorySidebarTab } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/use-memory-sidebar-tab';
 import { SidebarPanel } from '@mastra/playground-ui/domains/agents/chat/sidebar-panel';
+import { MemorySidebarSkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { MemorySidebarView } from '@mastra/playground-ui/domains/memory/components/memory-sidebar-view';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
@@ -117,7 +117,7 @@ export function MemorySidebarBody({
 
   // Mutually exclusive views, each an early return of bare content.
   if (isMemoryLoading) {
-    return <MemorySidebarSkeleton threadList={threadsSlot} />;
+    return <MemorySidebarSkeleton />;
   }
 
   if (showMemoryDetail) {

@@ -1,23 +1,15 @@
 import type { DatasetExperiment } from '@mastra/client-js';
-import { Button } from '@mastra/playground-ui/components/Button';
 import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DeleteExperimentDialog,
   ExperimentHeaderActions,
-  ExperimentKpis,
   ExperimentNotFound,
   ExperimentPageError,
   ExperimentPageLayout,
   ExperimentResultsBulkActions,
   ExperimentRunProgress,
-  durationColumn,
-  inputColumn,
-  itemIdColumn,
-  ExperimentResultsListSkeleton,
 } from '@mastra/playground-ui/domains/experiments';
-import { IconDotGrid1x3Vertical } from '@mastra/playground-ui/icons/central/IconDotGrid1x3Vertical';
-import { IconPlay } from '@mastra/playground-ui/icons/central/IconPlay';
 import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import {
   useDatasetExperiment,
@@ -138,40 +130,6 @@ function LoadedExperimentPage({ experiment, datasetId }: { experiment: DatasetEx
   );
 }
 
-/**
- * The page while the experiment loads: its actions, headline cards and results list in place, as for a settled
- * run (most runs a person opens have finished).
- */
-function ExperimentPageSkeleton() {
-  const { supportsMetrics } = useObservabilityStorageCapabilities();
-  return (
-    <ExperimentPageLayout
-      breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-      headerActions={
-        <>
-          <Button variant="primary" size="sm" disabled icon={<IconPlay />}>
-            Rerun
-          </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Experiment actions menu" disabled>
-            <IconDotGrid1x3Vertical />
-          </Button>
-        </>
-      }
-    >
-      <h1 className="sr-only">Experiment</h1>
-      <div className="grid content-start gap-6">
-        <ExperimentKpis>
-          {supportsMetrics && <ExperimentKpis.CostSkeleton />}
-          <ExperimentKpis.RunDurationSkeleton />
-          {supportsMetrics && <ExperimentKpis.TokensSkeleton />}
-          <ExperimentKpis.AvgScoreSkeleton />
-        </ExperimentKpis>
-        <ExperimentResultsListSkeleton columns={[itemIdColumn(), inputColumn(), durationColumn()]} selectable />
-      </div>
-    </ExperimentPageLayout>
-  );
-}
-
 function ExperimentPageErrorView({ error, experimentId }: { error: unknown; experimentId: string }) {
   return (
     <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
@@ -199,7 +157,8 @@ function ExperimentNotFoundView({ experimentId }: { experimentId: string }) {
 function DatasetExperimentRoute({ datasetId, experimentId }: { datasetId: string; experimentId: string }) {
   const experiment = useDatasetExperiment({ datasetId, experimentId });
 
-  if (experiment.isPending) return <ExperimentPageSkeleton />;
+  // Nothing until the experiment is known, so the page doesn't shift on a fast load.
+  if (experiment.isPending) return null;
   if (experiment.error && !experiment.data) {
     return <ExperimentPageErrorView error={experiment.error} experimentId={experimentId} />;
   }
@@ -211,7 +170,7 @@ function DatasetExperimentRoute({ datasetId, experimentId }: { datasetId: string
 function ExperimentRoute({ experimentId }: { experimentId: string }) {
   const resolved = useExperiment({ experimentId });
 
-  if (resolved.isPending) return <ExperimentPageSkeleton />;
+  if (resolved.isPending) return null;
   if (resolved.error && !resolved.data)
     return <ExperimentPageErrorView error={resolved.error} experimentId={experimentId} />;
   // The experiment has no dataset (orphaned by dataset deletion), or the fetch resolved empty.

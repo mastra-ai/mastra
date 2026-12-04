@@ -81,9 +81,11 @@ export function AgentThreadPage({
   );
   const body = isLoading ? (
     isNewThread ? (
-      <AgentLandingLoadingSkeleton threadId={actualThreadId} />
+      <AgentLandingLoadingSkeleton />
     ) : (
-      <AgentChatLoadingSkeleton threadId={actualThreadId} />
+      <div className="relative grid h-full overflow-y-auto pt-4" data-testid="agent-thread-skeleton" aria-busy="true">
+        <AgentChatLoadingSkeleton />
+      </div>
     )
   ) : (
     <AgentThreadContent threadId={actualThreadId}>

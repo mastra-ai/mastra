@@ -83,18 +83,3 @@ describe('MCPDetail connect card', () => {
     });
   });
 });
-
-describe('MCPDetail while the server loads', () => {
-  it('shows the HTTP and CLI endpoint switch, disabled, in the Connect card', () => {
-    renderWithProviders(
-      <TestLinkProvider>
-        <MCPDetail isLoading server={undefined} />
-      </TestLinkProvider>,
-    );
-
-    for (const name of ['HTTP', 'CLI']) {
-      expect(screen.getByRole('tab', { name }).getAttribute('aria-disabled')).toBe('true');
-    }
-    expect(screen.getByRole('status', { name: 'Loading the server' })).not.toBeNull();
-  });
-});

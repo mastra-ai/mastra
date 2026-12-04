@@ -8,7 +8,6 @@ import type { LinkComponentProviderProps } from '@mastra/playground-ui/lib/frame
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
-import { AgentBuilderBootFrame } from '../components/agent-builder-page-skeleton';
 import { useBuilderAgentAccess } from '../hooks/use-builder-agent-access';
 import { useRoleImpersonation } from '@/domains/auth/hooks/use-role-impersonation';
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
@@ -23,7 +22,7 @@ export const AgentBuilderRootLayout = ({ paths }: AgentBuilderRootLayoutProps) =
   const { data: authCapabilities, isLoading } = useAuthCapabilities();
 
   if (isLoading) {
-    return <AgentBuilderBootFrame />;
+    return <div role="status" aria-label="Loading agent builder" className="h-dvh" />;
   }
 
   if (authCapabilities?.enabled && !isAuthenticated(authCapabilities)) {
@@ -40,7 +39,7 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
   const { isLoading, denialReason, hasAgentFeature } = useBuilderAgentAccess();
 
   if (isLoading) {
-    return <AgentBuilderBootFrame />;
+    return <div role="status" aria-label="Loading agent builder" className="h-dvh" />;
   }
 
   if (denialReason === 'permission-denied') {

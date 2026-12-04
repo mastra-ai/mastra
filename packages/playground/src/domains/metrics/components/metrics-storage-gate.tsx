@@ -1,12 +1,13 @@
 import { Button } from '@mastra/playground-ui/components/Button';
+import { ChartSkeleton } from '@mastra/playground-ui/components/ChartSkeleton';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+import { ChartCardSkeleton, MetricsGrid } from '@mastra/playground-ui/domains/metrics/components';
 import { createMetricsFilterBarFields } from '@mastra/playground-ui/domains/metrics/metrics-filters';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import type { ReactNode } from 'react';
 import { metricsCrumbs } from '../metrics-crumbs';
 import { MetricsCapabilityError } from './metrics-capability-error';
-import { MetricsCardsSkeleton } from './metrics-cards-skeleton';
 import { MetricsPageLayout } from './metrics-page-layout';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
@@ -18,17 +19,24 @@ const filterFieldsWithoutDiscovery = createMetricsFilterBarFields({
   availableEnvironments: [],
 });
 
-/**
- * Keep dashboard queries unmounted until the observability store supports them. Meanwhile the page shows the
- * cards it will have, each in its loading state, so the dashboard only fills in.
- */
+/** Keep dashboard queries unmounted until the observability store supports them. */
 export function MetricsStorageGate({ children }: { children: ReactNode }) {
   const { supportsMetrics, isLoading, error } = useObservabilityStorageCapabilities();
 
   if (isLoading) {
     return (
       <MetricsPageLayout filterFields={filterFieldsWithoutDiscovery}>
-        <MetricsCardsSkeleton />
+        <div role="status" aria-label="Loading storage capabilities">
+          <MetricsGrid columns={2}>
+            {['Agent runs', 'Agent latency'].map(title => (
+              <MetricsGrid.Item key={title}>
+                <ChartCardSkeleton title={title}>
+                  <ChartSkeleton kind="bar" height="fill" />
+                </ChartCardSkeleton>
+              </MetricsGrid.Item>
+            ))}
+          </MetricsGrid>
+        </div>
       </MetricsPageLayout>
     );
   }

@@ -47,15 +47,8 @@ const renderExperimentPage = () => {
   );
 };
 
-// The page skeleton shows the menu button in place, disabled: wait for the loaded one.
 const openActionsMenu = async () =>
-  fireEvent.click(
-    await waitFor(() => {
-      const button = screen.getByRole('button', { name: 'Experiment actions menu' });
-      expect(button.hasAttribute('disabled')).toBe(false);
-      return button;
-    }),
-  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Experiment actions menu' }));
 
 afterEach(cleanup);
 

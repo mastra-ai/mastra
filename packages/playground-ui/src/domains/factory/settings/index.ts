@@ -31,6 +31,5 @@ export * from './use-board-draft';
 export * from './use-rule-writes';
 export * from './use-unfinished-fields';
 export * from './routing-page';
-export * from './routing-page-shape';
 export * from './routing-not-routed-card';
 export * from './lane-icon';

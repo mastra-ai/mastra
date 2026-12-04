@@ -37,25 +37,17 @@ export function ObservabilityCapabilityGate({
 }
 
 export type ObservabilityCapabilityGateSkeletonProps = Pick<ObservabilityCapabilityGateProps, 'heading'> &
-  Pick<TracesPageSkeletonProps, 'scope' | 'columnPreferences'>;
+  Pick<TracesPageSkeletonProps, 'columnPreferences'>;
 
-/**
- * The page while the host loads the store's capabilities: the list page's toolbar, histogram and rows under
- * the list's own headers, so it does not jump.
- */
+/** The page while the host loads the store's capabilities: the list page's skeleton instead of a spinner. */
 export function ObservabilityCapabilityGateSkeleton({
   heading,
-  scope,
   columnPreferences,
 }: ObservabilityCapabilityGateSkeletonProps) {
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
-      <TracesPageSkeleton
-        scope={scope}
-        columnPreferences={columnPreferences}
-        label={`Loading ${heading.toLowerCase()}`}
-      />
+      <TracesPageSkeleton columnPreferences={columnPreferences} />
     </>
   );
 }

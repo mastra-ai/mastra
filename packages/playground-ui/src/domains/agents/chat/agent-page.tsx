@@ -15,8 +15,7 @@ export interface AgentPageDock {
 }
 
 export interface AgentPageProps {
-  /** `name` is undefined until the agent loads; the crumb shows a skeleton in its place. */
-  agent: { id: string; name?: string };
+  agent: { id: string; name: string };
   overviewHref: string;
   switcher?: ReactNode;
   actions?: Omit<ComponentProps<typeof AgentHeaderActions>, 'configToggle'>;
@@ -36,7 +35,7 @@ export function AgentPage({ agent, overviewHref, switcher, actions, tabs, config
           <Crumb as={Link} href={overviewHref} icon={<AgentIcon />}>
             Agents
           </Crumb>
-          <Crumb as="span" isCurrent switcher={switcher} isLoading={agent.name === undefined}>
+          <Crumb as="span" isCurrent switcher={switcher}>
             {agent.name}
           </Crumb>
         </Breadcrumb>

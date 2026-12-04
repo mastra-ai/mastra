@@ -28,12 +28,6 @@ const BASE_URL = 'http://localhost:4111';
 afterEach(cleanup);
 beforeEach(() => localStorage.clear());
 
-/** The loaded form's Run button; the loading skeleton shows a disabled one in its place. */
-async function findRunButton() {
-  await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading workflow' })).toBeNull());
-  return screen.getByRole('button', { name: 'Run' });
-}
-
 function TriggerPanel() {
   return <WorkflowTrigger {...useContext(WorkflowRunContext)} {...TRIGGER_PROPS} />;
 }
@@ -84,7 +78,7 @@ describe('WorkflowTrigger resource attribution', () => {
     it('omits it from both requests', async () => {
       const bodies = renderTrigger();
 
-      fireEvent.click(await findRunButton());
+      fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
 
       await waitFor(() => expect(bodies.stream).toBeDefined());
       expect(bodies.createRun).toHaveLength(2);

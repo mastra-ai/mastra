@@ -152,7 +152,7 @@ const AgentSessionLoadingSkeleton = () => (
   <PageLayout variant="page" body="fixed">
     <h1 className="sr-only">Agent session</h1>
     <SessionHeader />
-    <div className="grid h-full min-h-0" data-testid="agent-session-skeleton" aria-busy="true">
+    <div className="relative grid h-full overflow-y-auto pt-4" data-testid="agent-session-skeleton" aria-busy="true">
       <AgentChatLoadingSkeleton />
     </div>
   </PageLayout>

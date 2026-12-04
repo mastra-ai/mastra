@@ -743,7 +743,7 @@ describe('Traces page view switch', () => {
   });
 
   describe('while the filter fields are still loading', () => {
-    it('keeps the Traces/Spans switch and shows the real filter bar', async () => {
+    it('keeps the Traces/Spans switch above the loading skeleton', async () => {
       setTracePageHandlers(traceQueryCapabilities);
       server.use(
         http.post(`${TEST_BASE_URL}/api/observability/traces/query/fields`, async () => {
@@ -755,7 +755,7 @@ describe('Traces page view switch', () => {
       renderPage();
 
       expect(await screen.findByRole('navigation', { name: 'Observability views' })).toBeTruthy();
-      expect(await screen.findByRole('group', { name: 'Trace filters' })).toBeTruthy();
+      expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
     });
   });
 
@@ -1915,7 +1915,7 @@ describe('Agent traces page opened from a conversation', () => {
 
 describe('Traces page metadata filter discovery', () => {
   describe('when field discovery is still pending', () => {
-    it('shows the page skeleton, its filter bar inert, until the explorer takes over', async () => {
+    it('shows the page skeleton instead of the filter bar and list', async () => {
       let releaseFields: () => void = () => {};
       const fieldsGate = new Promise<void>(resolve => {
         releaseFields = resolve;
@@ -1931,8 +1931,7 @@ describe('Traces page metadata filter discovery', () => {
       const { queryClient } = renderPage();
 
       expect(screen.getByTestId('traces-page-skeleton')).not.toBeNull();
-      expect(screen.getByRole('combobox', { name: 'Add filter' }).closest('[inert]')).not.toBeNull();
-      expect(screen.getByRole('group', { name: 'Time range' }).textContent).toContain('Last 7 days');
+      expect(screen.queryByRole('combobox', { name: 'Add filter' })).toBeNull();
 
       releaseFields();
       await waitFor(() => expect(screen.queryByTestId('traces-page-skeleton')).toBeNull());

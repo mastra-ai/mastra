@@ -336,6 +336,7 @@ function withinScope(pages: KnowledgePagePayload[], scopeId: string | null): Kno
 }
 
 const SKELETON_ROW_WIDTHS = ['w-32', 'w-24', 'w-40', 'w-28', 'w-36', 'w-20'];
+const skeletonBar = 'motion-reduce:before:animate-none';
 const CHILD_PAGES_CARD = cn('rounded-xl p-1', raisedSurfaceStyle);
 const CHILD_PAGES_TREE = 'rounded-lg bg-nested p-1';
 
@@ -349,8 +350,8 @@ function PageTreeSkeleton({ rows }: { rows: number }) {
           style={{ paddingLeft: `${(index % 3) * 12 + 4}px` }}
         >
           <span className="size-3 shrink-0" />
-          <Skeleton className="size-icon-sm shrink-0" />
-          <SkeletonText className={width} />
+          <Skeleton className={cn('size-icon-sm shrink-0', skeletonBar)} />
+          <SkeletonText className={cn(width, skeletonBar)} />
         </div>
       ))}
     </div>
@@ -363,8 +364,8 @@ function ChildPageRowsSkeleton({ rows, className }: { rows: number; className?: 
     <div role="status" aria-label="Loading pages" className={cn('flex flex-col', className)}>
       {SKELETON_ROW_WIDTHS.slice(0, rows).map(width => (
         <div key={width} className="flex h-7 items-center gap-1.5 pr-1" style={{ paddingLeft: indent }}>
-          <Skeleton className="size-icon-sm shrink-0" />
-          <SkeletonText line="text-caption" className={width} />
+          <Skeleton className={cn('size-icon-sm shrink-0', skeletonBar)} />
+          <SkeletonText line="text-caption" className={cn(width, skeletonBar)} />
         </div>
       ))}
     </div>

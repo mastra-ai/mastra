@@ -3,12 +3,12 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
-import { KnowledgePageExplorerSkeleton } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorerSkeleton';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
@@ -186,7 +186,7 @@ export default function KnowledgePage() {
           </select>
         ) : null}
         {!knowledgeKey || graph.isPending ? (
-          <KnowledgePageExplorerSkeleton />
+          <KnowledgeGraphLoader />
         ) : !graph.data ? (
           <EmptyState
             tone="error"

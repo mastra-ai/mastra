@@ -16,11 +16,9 @@ import type { WorkspaceFolderListing } from './workspace-tree-rows';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button/Button';
 import { Skeleton } from '@/ds/components/Skeleton/skeleton';
-import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { VirtualTree } from '@/ds/components/VirtualTree/virtual-tree';
 import { IconExclamationCircle } from '@/ds/icons/central/IconExclamationCircle';
-import { cn } from '@/lib/utils';
 
 const PENDING_LISTING: WorkspaceFolderListing = { isLoading: true };
 
@@ -32,7 +30,7 @@ export function WorkspaceTree() {
   const [creatingIn, setCreatingIn] = useState<string>();
   const [pendingDelete, setPendingDelete] = useState<WorkspaceEntryRef>();
 
-  if (isLoading) return <WorkspaceTreeSkeleton />;
+  if (isLoading) return <TreeSkeleton />;
   // A failed background refetch keeps showing the last listing.
   if (!data) return <WorkspaceError error={error ?? undefined} fallback="Could not load files." className="m-2" />;
 
@@ -72,13 +70,6 @@ export function WorkspaceTree() {
           if (row.kind === 'input') {
             return <WorkspaceNewFolderInput parent={row.parent} onDone={() => setCreatingIn(undefined)} />;
           }
-          if (row.kind === 'loading') {
-            return (
-              <span role="status" aria-label={row.label} className="flex min-w-0 items-center gap-1.5">
-                <TreeRowSkeleton />
-              </span>
-            );
-          }
           if (row.kind === 'error') {
             return (
               <>
@@ -98,32 +89,6 @@ export function WorkspaceTree() {
       />
       <DeleteDialog entry={pendingDelete} onClose={() => setPendingDelete(undefined)} />
     </>
-  );
-}
-
-const TREE_ROW_WIDTHS = ['w-28', 'w-20', 'w-32', 'w-24', 'w-16'] as const;
-
-/** A tree row's icon and name while they load. */
-function TreeRowSkeleton({ width = 'w-24' }: { width?: string }) {
-  return (
-    <>
-      <Skeleton aria-hidden className="size-icon-sm shrink-0 rounded-sm" />
-      <SkeletonText line="text-caption" className={cn('h-3', width)} />
-    </>
-  );
-}
-
-/** The file tree while the workspace's root listing loads: rows at the tree's own height, indent and icon size. */
-export function WorkspaceTreeSkeleton({ rows = 3 }: { rows?: number }) {
-  return (
-    <div role="status" aria-label="Loading files" className="mx-2 min-h-0 flex-1 overflow-hidden pt-2">
-      {Array.from({ length: rows }, (_, index) => (
-        <div key={index} aria-hidden className="flex h-7 min-w-0 items-center gap-1.5 pr-1">
-          <span className="size-3 shrink-0" />
-          <TreeRowSkeleton width={TREE_ROW_WIDTHS[index % TREE_ROW_WIDTHS.length]} />
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -179,5 +144,15 @@ function DeleteDialog({ entry, onClose }: { entry?: WorkspaceEntryRef; onClose: 
         </AlertDialog.Footer>
       </AlertDialog.Content>
     </AlertDialog>
+  );
+}
+
+function TreeSkeleton() {
+  return (
+    <div data-testid="workspace-tree-skeleton" aria-busy="true" className="flex flex-col gap-2 py-2 pl-[18px]">
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="h-4 w-2/3" />
+    </div>
   );
 }

@@ -7,7 +7,6 @@ import { useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
-import { AgentBuilderSkillSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { CopySkillDialog } from '@/domains/agent-builder/components/skill-list/copy-skill-dialog';
 import { SkillFavoriteButton } from '@/domains/agent-builder/components/skill-list/skill-favorite-button';
 import { useCopySkill } from '@/domains/agent-builder/hooks/use-copy-skill';
@@ -24,7 +23,7 @@ export default function AgentBuilderSkillsView() {
   const isReady = Boolean(id) && !isStoredSkillLoading && !isOwnershipLoading;
 
   if (!isReady) {
-    return <AgentBuilderSkillSkeleton />;
+    return <AgentBuilderSkillViewSkeleton />;
   }
 
   if (!storedSkill) {
@@ -37,6 +36,8 @@ export default function AgentBuilderSkillsView() {
 
   return <AgentBuilderSkillViewPage skill={storedSkill} />;
 }
+
+const AgentBuilderSkillViewSkeleton = () => <div role="status" aria-label="Loading skill" className="h-full" />;
 
 interface PageProps {
   skill: NonNullable<ReturnType<typeof useStoredSkill>['data']>;
