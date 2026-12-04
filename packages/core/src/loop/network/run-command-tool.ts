@@ -221,6 +221,36 @@ export function isPathAllowed(
   });
 }
 
+/**
+ * Characters that `cmd.exe` rewrites before it picks the program to run: `%VAR%`
+ * and `!VAR!` expand variables (`%COMSPEC%` launches `cmd.exe`) and `^` escapes
+ * the next character (`r^m` runs `rm`). Rejected on Windows in default mode so
+ * the command word we validate is the one the shell executes.
+ */
+const WINDOWS_SHELL_EXPANSION = /[%!^]/;
+
+/**
+ * Returns why `cmd.exe` could run a different program than the command word
+ * validation saw, or `undefined` when the command is safe to hand to it.
+ * Only applies on Windows; POSIX shells are covered by `DANGEROUS_PATTERNS`.
+ */
+export function findWindowsShellRewrite(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  if (platform !== 'win32') return undefined;
+  if (WINDOWS_SHELL_EXPANSION.test(command)) {
+    return 'contains cmd.exe expansion or escape characters (%, !, ^)';
+  }
+  // cmd.exe does not treat `'` as a quote and parses `"` differently from POSIX
+  // shells, so a quoted command word may not name the program we validated.
+  const firstWord = command.trim().split(/\s/, 1)[0] ?? '';
+  if (/["']/.test(firstWord)) {
+    return 'quotes in the command name are not permitted on Windows';
+  }
+  return undefined;
+}
+
 /** Matches a command that starts with a shell variable assignment such as `X=1 cmd`. */
 const LEADING_ASSIGNMENT = /^\s*[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
@@ -328,6 +358,21 @@ export function createRunCommandTool(options: RunCommandToolOptions = {}) {
               message: `Command rejected: contains potentially unsafe characters. Pattern: ${pattern.source}`,
             };
           }
+        }
+      }
+
+      // On Windows, `cmd.exe` expands and unescapes the command before choosing the
+      // program, so the word checked below must already be what it will run.
+      if (!allowUnsafeCharacters) {
+        const rewrite = findWindowsShellRewrite(command);
+        if (rewrite) {
+          return {
+            success: false,
+            exitCode: 1,
+            stdout: '',
+            stderr: '',
+            message: `Command rejected: ${rewrite}`,
+          };
         }
       }
 

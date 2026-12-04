@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createRunCommandTool, extractBaseCommand, isPathAllowed } from './run-command-tool';
+import { createRunCommandTool, extractBaseCommand, findWindowsShellRewrite, isPathAllowed } from './run-command-tool';
 
 const run = (tool: ReturnType<typeof createRunCommandTool>, input: { command: string; cwd?: string }) =>
   tool.execute!({ timeout: 10000, ...input } as any, {} as any) as Promise<any>;
@@ -57,6 +57,20 @@ describe('extractBaseCommand', () => {
   });
 });
 
+describe('findWindowsShellRewrite', () => {
+  it.each(['%COMSPEC% /c x', 'r^m x', '!X! y', '"rm" x', "'rm' x"])('flags %s on win32', command => {
+    expect(findWindowsShellRewrite(command, 'win32')).toBeDefined();
+  });
+
+  it.each(['echo hello', 'git status', 'echo "a b"', "node -e 'x'"])('allows %s on win32', command => {
+    expect(findWindowsShellRewrite(command, 'win32')).toBeUndefined();
+  });
+
+  it('never flags on POSIX', () => {
+    expect(findWindowsShellRewrite('%COMSPEC% /c x', 'linux')).toBeUndefined();
+  });
+});
+
 describe('createRunCommandTool', () => {
   describe('on win32', () => {
     const originalPlatform = process.platform;
@@ -89,6 +103,32 @@ describe('createRunCommandTool', () => {
     it.each(['SAFE.CMD x', 'safe.cmd. x'])('lets a safe.cmd allowlist entry permit %s', async command => {
       const tool = createRunCommandTool({ allowedCommands: ['safe.cmd'], allowedBasePaths: ['C:\\nowhere'] });
       const res = await run(tool, { command, cwd: 'C:\\elsewhere' });
+      expect(res.message).toContain('is not within allowed paths');
+    });
+
+    it.each(['%COMSPEC% /c echo launcher-ran', 'r^m x', '!COMSPEC! /c echo x', 'echo 100%', '"r"m x', "'echo' x"])(
+      'rejects %s before cmd.exe can rewrite the command word',
+      async command => {
+        const res = await run(createRunCommandTool(), { command });
+        expect(res.success).toBe(false);
+        expect(res.message).toMatch(/cmd\.exe expansion|quotes in the command name/);
+      },
+    );
+
+    it('still lets ordinary commands with quoted arguments through', async () => {
+      const tool = createRunCommandTool({ allowedCommands: ['echo'], allowedBasePaths: ['C:\\nowhere'] });
+      const res = await run(tool, { command: 'echo "hello world"', cwd: 'C:\\elsewhere' });
+      // Passing the Windows checks and the allowlist means the cwd check is what rejects it.
+      expect(res.message).toContain('is not within allowed paths');
+    });
+
+    it('leaves %, ! and ^ to the caller when allowUnsafeCharacters is set', async () => {
+      const tool = createRunCommandTool({
+        allowUnsafeCharacters: true,
+        allowedCommands: ['echo'],
+        allowedBasePaths: ['C:\\nowhere'],
+      });
+      const res = await run(tool, { command: 'echo 100%', cwd: 'C:\\elsewhere' });
       expect(res.message).toContain('is not within allowed paths');
     });
 
