@@ -423,7 +423,7 @@ await mastra.schedules.delete('pinger')
     name: 'nextFireAt',
     type: 'number',
     description:
-      'The stored time of the next occurrence, in milliseconds since the Unix epoch. When a claim completes a schedule, the field keeps a timestamp but the schedule doesn\'t fire again; check `status`. The in-process scheduler advances it when it claims an occurrence, before publishing the start event. For tenant schedules driven by `runScheduleTick()`, the host dispatches the occurrence first and the row advances after.',
+      "The stored time of the next occurrence, in milliseconds since the Unix epoch. When a claim completes a schedule, the field keeps a timestamp but the schedule doesn't fire again; check `status`. The in-process scheduler advances it when it claims an occurrence, before publishing the start event. For tenant schedules driven by `runScheduleTick()`, the host dispatches the occurrence first and the row advances after.",
   },
   {
     name: 'lastFireAt',
@@ -436,7 +436,7 @@ await mastra.schedules.delete('pinger')
     name: 'lastRunId',
     type: 'string',
     description:
-      'The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Manual fires from `run()` don\'t update it. Absent until the first automatic fire.',
+      "The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Manual fires from `run()` don't update it. Absent until the first automatic fire.",
     isOptional: true,
   },
   {
