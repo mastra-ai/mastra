@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 import type { DashboardQuery, DashboardWidget, MastraClient } from '@mastra/client-js';
+import { useDashboardRequests } from '@mastra/react/hooks/dashboards';
+import { AggregateLimiterProvider } from '@mastra/react/hooks/metrics';
 import { act, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { seedMetrics } from '../../metrics/components/__tests__/metrics-msw';
-import { AggregateLimiterProvider } from '../../metrics/hooks/aggregate-limiter-provider';
 import { MetricsProvider } from '../../metrics/hooks/use-metrics';
 import type { DatePreset } from '../../metrics/hooks/use-metrics';
 import { DashboardRenderer } from '../components/dashboard-renderer';
-import { useDashboardRequests } from '../hooks/use-dashboard-requests';
 import { buildRequest } from '../lib/requests';
 import type { DashboardPageContext } from '../lib/requests';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -82,7 +83,11 @@ function Page({ preset, environment }: PageState) {
   const tokens = environment ? [{ fieldId: 'environment', value: environment }] : NO_TOKENS;
   return (
     <MetricsProvider preset={preset} filterTokens={tokens} onPresetChange={noop} onFilterTokensChange={noop}>
-      <DashboardRenderer definition={{ schemaVersion: 1, rows: [{ widgets: [runsWidget] }] }} scope="project" />
+      <DashboardRenderer
+        renderWidget={widget => <DashboardHostWidget {...widget} />}
+        definition={{ schemaVersion: 1, rows: [{ widgets: [runsWidget] }] }}
+        scope="project"
+      />
     </MetricsProvider>
   );
 }

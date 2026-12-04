@@ -1,5 +1,18 @@
 # @mastra/pg
 
+## 1.40.0-alpha.1
+
+### Patch Changes
+
+- Fixed storage v2 runs on Postgres writing the whole workflow step graph again on every run update. The graph now lives in its own `step_graph` column of `mastra_workflow_runs` and is stored again only when it changes, so a durable agent run writes far less to the database ([#32427](https://github.com/mastra-ai/mastra/issues/32427)). ([#32453](https://github.com/mastra-ai/mastra/pull/32453))
+
+  `init()` adds the column to existing tables. If you run with `disableInit` and apply the output of `exportSchemas()` yourself, apply it again before deploying: it now adds the column.
+
+  Update every instance that shares the database at the same time. An older `@mastra/pg` reading a run written by this version sees an empty step graph for it: Studio shows no graph for that run, and canceling it does not find its nested runs.
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+
 ## 1.40.0-alpha.0
 
 ### Minor Changes

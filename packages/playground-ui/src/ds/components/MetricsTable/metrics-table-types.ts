@@ -53,6 +53,13 @@ export type MetricsTableProps<Row> = {
   empty?: ReactNode;
   /** Rows per page; past it, pagination under the table. Without it every row shows. */
   pageSize?: number;
+  /**
+   * Controlled page (zero-based), e.g. kept by a host that swaps the table for its skeleton while it
+   * reloads. Without it the table keeps its own.
+   */
+  page?: number;
+  /** Called from the pagination, and with `0` when the sort changes. */
+  onPageChange?: (page: number) => void;
   /** Skeleton rows under the real header, so the card keeps its height when data lands. */
   isLoading?: boolean;
   'aria-label'?: string;
