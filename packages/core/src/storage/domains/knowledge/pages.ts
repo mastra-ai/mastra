@@ -341,7 +341,7 @@ export function assertKnowledgeNoteTextWithinBound(text: string): void {
   }
 }
 
-export { KnowledgeInvalidCursorError } from '@internal/core/knowledge-compat';
+export { KnowledgeInvalidCursorError, KnowledgeInvalidSearchError } from '@internal/core/knowledge-compat';
 
 /** @experimental */
 export class KnowledgeMoveTooLargeError extends Error {
@@ -965,7 +965,14 @@ export interface KnowledgePageStore {
    * and the limit. The query is split on whitespace into lowercased, deduplicated words (an empty
    * query returns nothing); each word matches as a case-insensitive substring. A page hits when at
    * least one word appears in its name, description or body; a note hits when at least one word
-   * appears in its text. Scope pages are never returned. Pages are ranked by how many query words they contain (anywhere in the name, description or body), then by points (each matched word earns 3 if it is in the name, else 2 if in the description, else 1 if in the body). Results: pages whose canonical name contains the whole query (trimmed, lowercased, whitespace runs collapsed to one space), then the other page hits, each group most words matched first, then highest points, then newest `updatedAt`, then id ascending; then notes (most query words first, then newest `updatedAt`, then id descending), truncated to `limit`. No quoting or operators.
+   * appears in its text. Scope pages are never returned. Pages and notes are ranked together in one
+   * list: pages whose canonical name contains the whole query (trimmed, lowercased, whitespace runs
+   * collapsed to one space) first, then every other hit by score, where each matched word adds its
+   * rarity weight (its BM25 inverse document frequency over the readable pages and visible notes in
+   * the searched scopes, times 1000, rounded, at least 1; a rare word outweighs common ones); then most
+   * words matched; then points (each matched word earns 3 if it is in the name, else 2 if in the
+   * description, else 1 if in the body or a note's text); then newest `updatedAt`; then pages before
+   * notes; then id ascending. Truncated to `limit`. No quoting or operators.
    */
   searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]>;
   /**

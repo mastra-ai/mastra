@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import type { ComponentType, SVGProps } from 'react';
 import { DataListCell, DataListTextCell } from '../data-list-cells';
+import { formatStopReasonContextValue, getTraceOutcomeBadge } from './trace-outcome';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -30,9 +31,16 @@ export interface TracesDataListNameCellProps {
   /** When true, the leading level icon is wrapped in a Trace/Subtrace tooltip. Off by default —
    *  only meaningful in branches mode, where rows mix root traces and subtraces. */
   showLevelTooltip?: boolean;
+  /** Wrap a long name onto a second line instead of cutting it off, e.g. a span's `Agent › tool › skill` path. */
+  wrap?: boolean;
 }
 
-export function TracesDataListNameCell({ name, parentSpanId, showLevelTooltip }: TracesDataListNameCellProps) {
+export function TracesDataListNameCell({
+  name,
+  parentSpanId,
+  showLevelTooltip,
+  wrap = false,
+}: TracesDataListNameCellProps) {
   const isRoot = parentSpanId == null;
   const Icon = isRoot ? IconCodeTree : IconArrowCornerDownRight;
   const label = isRoot ? 'Trace' : 'Subtrace';
@@ -54,7 +62,9 @@ export function TracesDataListNameCell({ name, parentSpanId, showLevelTooltip }:
       ) : (
         icon
       )}
-      <span className="min-w-0 truncate">{name || '-'}</span>
+      <span className={cn('min-w-0', wrap ? 'line-clamp-2 break-words whitespace-normal' : 'truncate')}>
+        {name || '-'}
+      </span>
     </DataListCell>
   );
 }
@@ -177,19 +187,6 @@ export function TracesDataListStatusCell({ status }: TracesDataListStatusCellPro
 // OutcomeCell
 // ---------------------------------------------------------------------------
 
-const OUTCOME_CONFIG: Record<string, { label: string; variant: BadgeVariant }> = {
-  success: { label: 'OK', variant: 'success' },
-  error: { label: 'ERR', variant: 'destructive' },
-  abort: { label: 'Abort', variant: 'warning' },
-  interrupted: { label: 'Interrupted', variant: 'warning' },
-  limit: { label: 'Limit', variant: 'orange' },
-  blocked: { label: 'Blocked', variant: 'orange' },
-  suspend: { label: 'Suspend', variant: 'info' },
-  unknown: { label: 'Unknown', variant: 'neutral' },
-};
-
-const formatContextValue = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
-
 export interface TracesDataListOutcomeCellProps {
   outcome?: string | null;
   /** Error-based status, shown when no outcome was recorded. */
@@ -218,7 +215,7 @@ export function TracesDataListOutcomeCell({ outcome, status }: TracesDataListOut
     );
   }
 
-  const config = OUTCOME_CONFIG[outcome.toLowerCase()] ?? { label: outcome, variant: 'neutral' };
+  const config = getTraceOutcomeBadge(outcome);
   return (
     <DataListCell>
       <Badge size="xs" variant={config.variant}>
@@ -264,7 +261,7 @@ export function TracesDataListStopReasonCell({ stopReason, stopReasonContext }: 
             {contextEntries.map(([key, value]) => (
               <Fragment key={key}>
                 <dt>{key}</dt>
-                <dd>{formatContextValue(value)}</dd>
+                <dd>{formatStopReasonContextValue(value)}</dd>
               </Fragment>
             ))}
           </dl>

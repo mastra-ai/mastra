@@ -35,6 +35,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'gateways/cloudflare-ai-gateway',
+          label: 'Cloudflare AI Gateway',
+        },
+        {
+          type: 'doc',
           id: 'gateways/mastra',
           label: 'Mastra',
         },
@@ -261,6 +266,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
+        },
+        {
+          type: 'doc',
           id: 'providers/anonrouter',
           label: 'AnonRouter',
         },
@@ -403,11 +413,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/cloudferro-sherlock',
           label: 'CloudFerro Sherlock',
-        },
-        {
-          type: 'doc',
-          id: 'providers/cloudflare-ai-gateway',
-          label: 'Cloudflare AI Gateway',
         },
         {
           type: 'doc',
@@ -763,6 +768,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kilo',
           label: 'Kilo Gateway',
+        },
+        {
+          type: 'doc',
+          id: 'providers/kimchi',
+          label: 'Kimchi Inference',
         },
         {
           type: 'doc',
@@ -1167,7 +1177,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/privatemode-ai',
-          label: 'Privatemode AI',
+          label: 'Privatemode',
         },
         {
           type: 'doc',
@@ -1351,6 +1361,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/subq',
+          label: 'SubQ',
+        },
+        {
+          type: 'doc',
           id: 'providers/superbot-gg',
           label: 'superbot',
         },
@@ -1433,6 +1448,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/togetherai',
           label: 'Together AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tokenharbor',
+          label: 'Token Harbor',
         },
         {
           type: 'doc',

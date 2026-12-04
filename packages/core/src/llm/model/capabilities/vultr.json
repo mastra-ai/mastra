@@ -22,20 +22,14 @@
   ],
   "structuredOutput": ["deepseek-v4.1-flash", "glm-5.3", "glm-5.3-flash", "qwen3.8-27b", "qwen3.8-flash-next"],
   "reasoning": {
-    "mimo-v2.6-flash-rl": [
+    "mimo-v2.6-pro-rl": [
       {
         "type": "toggle"
       }
     ],
-    "nemotron-3.5-content-safety": [
+    "nemotron-3-nano-omni-30b-a3b-reasoning": [
       {
         "type": "toggle"
-      }
-    ],
-    "qwen3.8-flash-next": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
       }
     ],
     "qwen3.8-27b": [
@@ -47,26 +41,14 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "nemotron-3-nano-omni-30b-a3b-reasoning": [
+    "mimo-v2.6-flash-rl": [
       {
         "type": "toggle"
       }
     ],
-    "glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "mimo-v2.6-pro-rl": [
+    "nemotron-3.5-content-safety": [
       {
         "type": "toggle"
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -76,6 +58,24 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3.8-flash-next": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ]
   }

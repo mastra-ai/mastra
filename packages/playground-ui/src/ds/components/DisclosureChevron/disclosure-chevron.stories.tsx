@@ -6,7 +6,7 @@ import { DropdownMenu } from '../DropdownMenu';
 import { DisclosureChevron } from './disclosure-chevron';
 
 const meta: Meta<typeof DisclosureChevron> = {
-  title: 'Elements/DisclosureChevron',
+  title: 'Design System/Elements/DisclosureChevron',
   component: DisclosureChevron,
   parameters: {
     layout: 'centered',

@@ -3,6 +3,10 @@ import type { ModelPack, ModelPackSet, StoredModelSelection } from '@internal/fa
 import { RequestContext } from '@mastra/core/request-context';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { defineBoard } from '../boards/define-board.js';
+import { toBoardSource } from '../boards/project-boards.js';
+import { boardRegistryOf } from '../boards/registry.js';
+import { commitDecisions } from '../boards/test-utils.js';
 import type { FactoryModelScope } from '../storage/domains/projects/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { createSourceControlSessionLookup } from './factory-session.js';
@@ -329,6 +333,168 @@ describe('resolveSessionModelRoute', () => {
       input: { modelPackSet: { modelPacks: [factoryPack, edited], defaultModelPackId: factoryPack.id } },
     });
     expect(await route('anthropic/claude-opus-5.5')).toEqual(edited.models);
+  });
+
+  describe('on the thread of a run working a card', () => {
+    // Build and Review share the `work` context, so one session works the card in both.
+    const board = defineBoard({
+      id: 'work',
+      name: 'Work',
+      initialPhase: 'intake',
+      phases: {
+        intake: { name: 'Intake', kind: 'resting', nextPhases: ['triage', 'build', 'review', 'polish', 'audit'] },
+        triage: {
+          name: 'Triage',
+          kind: 'working',
+          runner: { context: 'triage', model: { kind: 'pack', packId: 'factory-review' } },
+          nextPhases: ['build'],
+        },
+        build: {
+          name: 'Build',
+          kind: 'working',
+          runner: { context: 'work', model: { kind: 'pack', packId: 'factory-review' } },
+          nextPhases: ['review'],
+        },
+        polish: {
+          name: 'Polish',
+          kind: 'working',
+          runner: { context: 'work', model: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' } },
+          nextPhases: ['done'],
+        },
+        // Another agent runs on its own models: the phase model configures the code agent only.
+        audit: {
+          name: 'Audit',
+          kind: 'working',
+          runner: { context: 'work', agentId: 'support-agent', model: { kind: 'pack', packId: 'factory-review' } },
+          nextPhases: ['done'],
+        },
+        review: { name: 'Review', kind: 'working', runner: { context: 'work' }, nextPhases: ['done'] },
+        done: { name: 'Done', kind: 'terminal' },
+      },
+    });
+
+    async function runSetup(
+      modelScope: FactoryModelScope = 'factory',
+      boards = toBoardSource(boardRegistryOf([board])),
+    ) {
+      const { project, deps, bindRunThread } = await setup(modelScope);
+      const packs = { modelPacks: [factoryPack, reviewPack], defaultModelPackId: factoryPack.id };
+      await deps.projects.update({ orgId: 'org-1', id: project.id, input: { modelPackSet: packs } });
+      const { item, binding } = await bindRunThread();
+      const settings = new Map<string, unknown>([['factoryModelSelection', { kind: 'default' }]]);
+      const moveTo = (stage: string) =>
+        commitDecisions(deps.workItems, { factoryProjectId: project.id, workItemId: item.id, stage, decisions: [] });
+      // Each run resolves its model under its own request context.
+      const route = (userId: string | null = 'owner') =>
+        resolveSessionModelRoute(
+          contextFor(
+            {
+              sessionId: 'session-1',
+              resourceId: 'session-1',
+              threadId: 'run-thread',
+              session: { modelId: 'deepseek/deepseek-flash' },
+              getState: () => ({ factoryProjectId: project.id }),
+              getThreadSetting: async (key: string) => settings.get(key),
+              setThreadSetting: async ({ key, value }: { key: string; value: unknown }) => {
+                settings.set(key, value);
+              },
+            },
+            userId,
+          ),
+          { ...deps, boards },
+        );
+      const select = (selection: StoredModelSelection) => settings.set('factoryModelSelection', selection);
+      return { project, deps, binding, packs, moveTo, route, select };
+    }
+
+    it("runs the phase's pack in order while the card sits in that phase", async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('build');
+      expect(await route()).toEqual(reviewPack.models);
+    });
+
+    it("runs the phase's single model at its thinking level", async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('polish');
+      expect(await route()).toEqual([{ modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' }]);
+    });
+
+    it('ignores the phase model where another agent works the phase', async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('audit');
+      expect(await route()).toEqual(factoryPack.models);
+    });
+
+    it('runs the default pack again once the card moves to a phase that names none, in the same session', async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('build');
+      expect(await route()).toEqual(reviewPack.models);
+      await moveTo('review');
+      expect(await route()).toEqual(factoryPack.models);
+    });
+
+    it('runs the default pack while the card rests or another context works it', async () => {
+      const { moveTo, route } = await runSetup();
+      expect(await route()).toEqual(factoryPack.models);
+      await moveTo('triage');
+      expect(await route()).toEqual(factoryPack.models);
+    });
+
+    it('keeps the pack or the model a person picked for the session over the phase pack', async () => {
+      const { moveTo, route, select } = await runSetup();
+      await moveTo('build');
+      select({ kind: 'pack', packId: factoryPack.id });
+      expect(await route()).toEqual(factoryPack.models);
+      select({ kind: 'model' });
+      expect(await route()).toEqual([]);
+    });
+
+    it('runs the default pack when the pack the phase names was deleted', async () => {
+      const { project, deps, moveTo, route } = await runSetup();
+      await moveTo('build');
+      await deps.projects.update({
+        orgId: 'org-1',
+        id: project.id,
+        input: { modelPackSet: { modelPacks: [factoryPack], defaultModelPackId: factoryPack.id } },
+      });
+      expect(await route()).toEqual(factoryPack.models);
+    });
+
+    it('follows the phase pack for a run with no signed-in user', async () => {
+      const { moveTo, route } = await runSetup();
+      await moveTo('build');
+      expect(await route(null)).toEqual(reviewPack.models);
+    });
+
+    it("ignores the phase pack where runs route on each person's own packs", async () => {
+      const { moveTo, route } = await runSetup('user');
+      await moveTo('build');
+      expect(await route()).toEqual(ownerPack.models);
+      expect(await route(null)).toEqual(factoryPack.models);
+    });
+
+    it('stops following the phase once the run no longer holds the card', async () => {
+      const { project, deps, binding, moveTo, route } = await runSetup();
+      await moveTo('build');
+      await deps.workItems.revokeRunBinding({
+        orgId: 'org-1',
+        factoryProjectId: project.id,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+      expect(await route()).toEqual(factoryPack.models);
+    });
+
+    it('runs the default pack when the boards cannot be read', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const unreadable = {
+        ...toBoardSource(boardRegistryOf([board])),
+        load: () => Promise.reject(new Error('boards are down')),
+      };
+      const { moveTo, route } = await runSetup('factory', unreadable);
+      await moveTo('build');
+      expect(await route()).toEqual(factoryPack.models);
+    });
   });
 
   it("runs no route for an exact model even when it is the default pack's first model", async () => {

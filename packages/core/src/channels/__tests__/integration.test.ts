@@ -705,6 +705,114 @@ describe('generative UI through the agent loop', () => {
 });
 
 describe('reply mode through the agent loop', () => {
+  it.each(['slack', 'teams', 'telegram'] as const)(
+    'wakes a persisted %s thread while channel initialization is pending',
+    async platform => {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const threadId = 'woken-thread';
+      const resourceId = 'owner';
+      const externalThreadId = `${platform}:C1:1700000000.000100`;
+      const memoryStore = await storage.getStore('memory');
+      await memoryStore!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: platform, channel_externalThreadId: externalThreadId },
+        },
+      });
+
+      let startInit!: () => void;
+      const initStarted = new Promise<void>(resolve => (startInit = resolve));
+      let releaseInit!: () => void;
+      const initGate = new Promise<void>(resolve => (releaseInit = resolve));
+      const adapter = createMockAdapter(platform);
+      adapter.initialize = async () => {
+        startInit();
+        await initGate;
+      };
+      adapter.postMessage = vi.fn(async () => ({ id: 'reply', text: '' }));
+      const isSlack = platform === 'slack';
+      const model = new MockLanguageModelV2({
+        doStream: async ({ tools }) => {
+          const reply =
+            model.doStreamCalls.length === 1 && isSlack && tools?.some(tool => tool.name === 'reply_in_thread');
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              ...(reply
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: 'reply',
+                      toolName: 'reply_in_thread',
+                      input: JSON.stringify({ text: 'Woke up' }),
+                    },
+                  ]
+                : []),
+              {
+                type: 'finish',
+                finishReason: reply ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              },
+            ]),
+          };
+        },
+      });
+      const agent = new Agent({
+        id: 'channel-wake',
+        name: 'Channel wake',
+        instructions: 'Reply to the thread.',
+        channels: { adapters: { [platform]: { adapter, replyMode: 'tool', streaming: false } } },
+        model,
+        memory,
+      });
+      const channels = agent.getChannels()!;
+      const rebuild = channels.buildChannelContextForThread.bind(channels);
+      if (isSlack) {
+        vi.spyOn(channels, 'buildChannelContextForThread').mockImplementation(id => {
+          const render = rebuild(id);
+          // Let the real lookup read persisted metadata and reach the readiness check first.
+          setImmediate(releaseInit);
+          return render;
+        });
+      }
+      const mastra = new Mastra({ agents: { agent }, storage, logger: false });
+      const initialization = channels.initialize(mastra);
+      try {
+        await initStarted;
+        expect(channels.sdk).toBeNull();
+        const { accepted } = agent.sendSignal(
+          { type: 'user-message', contents: 'Wake up' },
+          { resourceId, threadId, ifIdle: { behavior: 'wake', streamOptions: { untilIdle: false } } },
+        );
+        const wake = await accepted;
+        if (wake.action !== 'wake') throw new Error(`Expected a wake, got ${wake.action}`);
+        await wake.output.consumeStream({
+          onError: error => {
+            throw error;
+          },
+        });
+        expect(model.doStreamCalls.length).toBeGreaterThan(0);
+        const firstTools = model.doStreamCalls[0]?.tools?.map(tool => tool.name) ?? [];
+        if (isSlack) {
+          expect(firstTools).toContain('reply_in_thread');
+          expect(adapter.postMessage).toHaveBeenCalledExactlyOnceWith(externalThreadId, { markdown: 'Woke up' });
+        } else {
+          expect(channels.sdk).toBeNull();
+          expect(firstTools).not.toContain('reply_in_thread');
+          expect(adapter.postMessage).not.toHaveBeenCalled();
+        }
+      } finally {
+        releaseInit();
+        await initialization;
+      }
+    },
+  );
+
   /** Slack thread with reply text hidden: only `reply_in_thread` reaches it. */
   async function slackRun(steps: Array<'read' | 'reply' | { text: string }>) {
     const posted: unknown[] = [];

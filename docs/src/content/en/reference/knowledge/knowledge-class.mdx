@@ -418,7 +418,7 @@ do {
 reindexLinks(): Promise<number>
 ```
 
-Rebuilds the page link index from every page body, and resolves to how many pages it indexed. Writes keep the index current, so this is for pages that predate it or were written straight to the store, and for links a write left as they were. A write re-resolves at most 100 linking pages, and checks at most 99 pages sharing a name. Past either limit it logs a warning that names `reindexLinks()`. It needs no vector store.
+Rebuilds the page link index from every page body, and resolves to how many pages it indexed. Writes keep the index current, so this is for pages that predate it or were written straight to the store, and for links a write left as they were. A write re-resolves at most 100 linking pages, and checks at most 99 pages sharing a name. Past either limit it logs a warning that names `reindexLinks()`. An importer flush re-resolves up to 1,000 linking pages in batches of 100. Later flushes re-resolve the rest, and a run that ends with some left chains another run for them when it re-resolved any linking pages. A host whose settle budget is 0 or less doesn't chain for them. It needs no vector store.
 
 #### `renameScopeDeclaration()`
 

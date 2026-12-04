@@ -45,7 +45,7 @@ GOOGLE_WORKSPACE_ADMIN_EMAIL=admin@example.com
 
 :::note
 
-`GOOGLE_COOKIE_PASSWORD` encrypts session cookies. If omitted, an auto-generated value is used that doesn't survive server restarts. Set it explicitly for production.
+`GOOGLE_COOKIE_PASSWORD` encrypts session cookies and must be at least 32 characters. You can also pass the password as `session.cookiePassword`, which takes precedence over the environment variable. With SSO enabled, one of the two is required in production: `MastraAuthGoogle` throws at startup when `NODE_ENV` is `production` and no cookie password is set. In development, an auto-generated value is used that doesn't survive server restarts.
 
 `MastraAuthGoogle` reads the `GOOGLE_*` auth variables automatically. The service-account variables shown above are read by the configuration code you pass to `MastraRBACGoogle`.
 

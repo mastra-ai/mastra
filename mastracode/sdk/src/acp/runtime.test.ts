@@ -104,6 +104,12 @@ describe('ACP runtime factory', () => {
     await createAcpSession({ cwd: '/project', mcpServers: [] }, { coAuthor });
     expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ coAuthor }));
   });
+  it('leaves process signals to the ACP server instead of the MCP client', async () => {
+    const boot = bootResult();
+    vi.mocked(createMastraCode).mockResolvedValueOnce(boot as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ mcpProcessHooks: false }));
+  });
   it('boots in the requested cwd with client MCP servers and uses the wired session', async () => {
     const boot = bootResult();
     vi.mocked(createMastraCode).mockResolvedValueOnce(boot as never);
