@@ -11,7 +11,7 @@ export interface DatasetItemSidePanelProps {
 }
 
 const defaultInline = (panel: ReactNode) => (
-  <aside className="border-border min-h-0 w-md shrink-0 overflow-y-auto border-l">{panel}</aside>
+  <aside className="min-h-0 w-md shrink-0 overflow-y-auto border-l border-border">{panel}</aside>
 );
 
 /** Shows the item of the `items/:itemId` route: inline on desktop, as a drawer on mobile. */
