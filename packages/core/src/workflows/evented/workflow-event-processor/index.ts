@@ -761,6 +761,47 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Whether this worker runs a fresh top-level start. The caller wrote the run `pending` and settles a start whose
+   * dispatch publish rejected by moving it from `pending` to `failed` with a compare-and-set; this moves it from
+   * `pending` to `running` the same way, recording the start event, so a start is either run here or settled failed
+   * by its caller, never both. A broker can store a start and still reject its publish, or deliver it twice.
+   *
+   * A delivery of the start that took the run (an unacked redelivery, or a second copy of the event) runs it again
+   * only while no step has a result: then the first delivery got no further than writing the run. A run that went
+   * past its start, ended, or was taken by another start event is dropped. A run that isn't stored has nothing to
+   * race on and runs. On a store whose header updates are not atomic (`supportsConcurrentUpdates()` is false) there
+   * is no compare-and-set: only a run already ended or canceled is dropped.
+   * @param eventId - The delivered `workflow.start` event's id
+   */
+  async #admitStart(workflowId: string, runId: string, eventId: string): Promise<boolean> {
+    const store = await this.mastra.getStorage()?.getStore('workflows');
+    if (!store) return true;
+    const runStorage = this.#runStorage(workflowId, runId);
+    const atomic = store.supportsConcurrentUpdates();
+    if (
+      atomic &&
+      (await runStorage.updateHeader({ status: 'running', expectedStatus: 'pending', startEventId: eventId }))
+    ) {
+      return true;
+    }
+    const header = await runStorage.loadHeader();
+    if (!header) return true;
+    if (!atomic) return header.status === 'pending' || header.status === 'running';
+    if (header.status === 'running' && header.startEventId === eventId) {
+      const stored = await runStorage.loadForResume({ wait: false });
+      const started = Object.keys(stored?.context ?? {}).some(id => id !== 'input' && id !== '__state');
+      if (!started) return true;
+    }
+    this.mastra.getLogger()?.debug('Dropping a workflow start: the run was settled, ended or already started', {
+      workflowId,
+      runId,
+      eventId,
+      storedStatus: header.status,
+    });
+    return false;
+  }
+
+  /**
    * Applies the workflow's `pruneSnapshot` option to an already-persisted snapshot.
    *
    * The evented engine persists suspensions via merge operations
@@ -1411,6 +1452,11 @@ export class WorkflowEventProcessor extends EventProcessor {
               appliedTriggerTargetStartedBy: (timeTravel?.stepResults ?? stepResults)?.[targetId!]?.metadata?.startedBy,
             }
           : header?.appliedTriggerEventIds && { appliedTriggerEventIds: header.appliedTriggerEventIds }),
+        // Kept, or recorded for a start whose run wasn't stored before it (a scheduled fire), so a repeated delivery
+        // of this start is recognized (see `#admitStart`).
+        ...(header?.startEventId
+          ? { startEventId: header.startEventId }
+          : !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length && eventId && { startEventId: eventId }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),
@@ -6032,6 +6078,18 @@ export class WorkflowEventProcessor extends EventProcessor {
       scheduleTrigger
     ) {
       await this.#runScheduledDefaultWorkflow(workflow, workflowData, scheduleTrigger, currentState);
+      return;
+    }
+
+    // Before anything of the start is seen: a start the caller already settled as failed is dropped whole.
+    if (
+      type === 'workflow.start' &&
+      workflow &&
+      !workflowData.parentWorkflow &&
+      !workflowData.restart &&
+      !workflowData.timeTravel &&
+      !(await this.#admitStart(workflowData.workflowId, workflowData.runId, event.id))
+    ) {
       return;
     }
 

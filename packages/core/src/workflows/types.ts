@@ -478,6 +478,13 @@ export interface WorkflowRunState {
    * on storage v2 carries no step results, so a repeated delivery compares the stored step against this.
    */
   appliedTriggerTargetStartedBy?: string;
+  /**
+   * @internal The `workflow.start` event that took this run from `pending` to `running`. A start is
+   * written `pending` and dispatched; the evented start handler moves it with a compare-and-set, so a
+   * caller whose dispatch publish was rejected can still settle the run as failed only while no
+   * worker took it. A repeated delivery of this event finds it here.
+   */
+  startEventId?: string;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];

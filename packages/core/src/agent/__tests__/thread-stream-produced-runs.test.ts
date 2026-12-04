@@ -41,6 +41,13 @@ class ProcessConnection extends LeasingBrokerConnection {
   /** Rejects a publish this process makes when it returns true, before the broker gets it. */
   /** A string it returns is what the publish rejects with, as a broker that rejects with a bare value does. */
   failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean | string) | undefined;
+  /**
+   * The broker takes this process's publish, then the publish rejects once the returned promise settles, as after a
+   * lost reply: whatever the broker took is delivered all the same.
+   */
+  rejectAfterPublish:
+    | ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => Promise<unknown> | undefined)
+    | undefined;
   /** Holds the delivery of an event to this process until the returned promise settles. */
   holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
   /** Never delivers an event to this process when it returns true, as for a subscription made after it went out. */
@@ -70,7 +77,12 @@ class ProcessConnection extends LeasingBrokerConnection {
     const copy = JSON.parse(JSON.stringify(event)) as Omit<Event, 'id' | 'createdAt'>;
     const type = (copy.data as { type?: string } | undefined)?.type ?? copy.type;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: copy.data });
-    return super.publish(topic, copy, options);
+    const rejectAfter = this.rejectAfterPublish?.(topic, event);
+    await super.publish(topic, copy, options);
+    if (rejectAfter) {
+      await rejectAfter;
+      throw new Error(`the broker took a publish to ${topic}, and its reply was lost`);
+    }
   }
 
   /** Release a lease, and record it as a `lease-release` of the key, in order with this process's publishes. */
@@ -202,6 +214,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failTools = false,
       rewriteToolErrors = false,
       holdSuspension,
+      holdRunning,
       ownPubSub = false,
     }: {
       workers: boolean;
@@ -220,6 +233,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       rewriteToolErrors?: boolean;
       /** This process's writes that save a run as suspended wait for this promise. */
       holdSuspension?: Promise<void>;
+      /** This process's writes that save a run as running wait for `until`; `onHeld` is called as each is held. */
+      holdRunning?: { until: Promise<void>; onHeld?: () => void };
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
     },
@@ -286,7 +301,11 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const mastra = new Mastra({
       agents: { agent },
       ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
-      storage: holdSuspension ? holdingSuspension(process.storage, holdSuspension) : process.storage,
+      storage: holdSuspension
+        ? holdingStatusWrites(process.storage, holdSuspension, 'suspended')
+        : holdRunning
+          ? holdingStatusWrites(process.storage, holdRunning.until, 'running', holdRunning.onHeld)
+          : process.storage,
       pubsub: process.pubsub,
       cache: process.cache,
       ...(workers ? {} : { workers: false }),
@@ -338,10 +357,16 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
 }
 
 /**
- * The store with its workflows writes that save a run as suspended held until `gate` settles, as a slow save is: a
- * process reads the run's approval part before the suspension is in storage.
+ * The store with its workflows writes that save a run as `status` held until `gate` settles, as a slow save is: a
+ * process reads the run's approval part before the suspension is in storage, or a worker that took a start writes
+ * the run as running only after the process that started it acted.
  */
-function holdingSuspension<T extends object>(storage: T, gate: Promise<void>): T {
+function holdingStatusWrites<T extends object>(
+  storage: T,
+  gate: Promise<void>,
+  status: string,
+  onHeld?: () => void,
+): T {
   return new Proxy(storage, {
     get(target, prop) {
       if (prop === 'getStore') {
@@ -352,10 +377,11 @@ function holdingSuspension<T extends object>(storage: T, gate: Promise<void>): T
             get(object, key) {
               const value = Reflect.get(object, key, object);
               if (typeof value !== 'function') return value;
-              return (...args: unknown[]) =>
-                JSON.stringify(args).includes('"status":"suspended"')
-                  ? gate.then(() => value.apply(object, args))
-                  : value.apply(object, args);
+              return (...args: unknown[]) => {
+                if (!JSON.stringify(args).includes(`"status":"${status}"`)) return value.apply(object, args);
+                onHeld?.();
+                return gate.then(() => value.apply(object, args));
+              };
             },
           });
         };
@@ -1851,15 +1877,129 @@ describe('terminal errors published outside a step', () => {
       const follower = await follow(session.agent, c.threadId);
       api.connection.failPublish = topic => topic === 'workflows' && reject;
 
-      const { reader } = await startRun(api.agent, c.threadId);
+      const { runId, reader } = await startRun(api.agent, c.threadId);
       await reader.done;
       expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
       await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
       expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
       expect(c.threadEvents().filter(event => event.type === 'run-completed')).toHaveLength(1);
+      const workflows = await api.mastra.getStorage()!.getStore('workflows');
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
     },
     60_000,
   );
+});
+
+describe('a start lost with the process that started it', () => {
+  // The start is stored `pending` until a worker takes it. No worker got it and the starting process stopped before
+  // it could settle it, so the run stays `pending`; recovery finds it as it finds a run that stopped while running.
+  it('is recovered from pending, and the run finishes once', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    // Lost: no worker gets this start, and its publish never answers.
+    worker.connection.dropDelivery = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start' && !(event.data as { restart?: unknown }).restart;
+    api.connection.rejectAfterPublish = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start' ? new Promise(() => {}) : undefined;
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    await waitFor(() =>
+      expect(c.published.some(event => event.process === 'api' && event.topic === 'workflows')).toBe(true),
+    );
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('pending');
+    api.kill();
+    c.openTools();
+
+    const recoverer = await c.boot('recoverer', { workers: true });
+    // The starting process's claim on the run must lapse before another process can take the run.
+    await vi.waitFor(async () => expect((await recoverer.agent.recoverActiveRuns({ runId })).succeeded).toBe(1), {
+      timeout: 20_000,
+      interval: 50,
+    });
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('success'));
+    expect(c.executions).toHaveLength(1);
+  }, 60_000);
+});
+
+describe('a dispatch whose publish rejected after the broker took it', () => {
+  // The run is either settled failed by the process that started it or run by a worker, never both: a worker that
+  // already took the start keeps it, and the starting process reads the run as for any dispatch.
+  it('a worker already running it: the caller does not end it, and the run finishes once', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    let rejected = false;
+    api.connection.rejectAfterPublish = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start'
+        ? vi.waitFor(() => expect(c.executions).toHaveLength(1), { timeout: 20_000 }).then(() => (rejected = true))
+        : undefined;
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    // The publish rejects while the worker's tool runs.
+    await waitFor(() => expect(rejected).toBe(true));
+    c.openTools();
+
+    await reader.done;
+    expect(reader.parts.filter(part => part.type === 'error' || part.type === 'thrown')).toEqual([]);
+    expect(reader.parts.filter(part => part.type === 'finish')).toHaveLength(1);
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.texts()).toEqual([ANSWER]);
+    // Nothing reaches the thread after its end.
+    const events = c.threadEvents();
+    const end = events.findIndex(event => event.type === 'run-completed');
+    expect(events.slice(end + 1).filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(c.executions).toHaveLength(1);
+    // A finished run's settle deletes its record, as for any run that ended.
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    await waitFor(async () =>
+      expect(await workflows!.getWorkflowRunById({ runId, workflowName: 'durable-agentic-loop' })).toBeNull(),
+    );
+  }, 60_000);
+
+  // The worker got the start, but the starting process settled the run before the worker wrote anything of it: the
+  // worker then drops the start.
+  it('settled by the caller first: the worker drops the start, and nothing of it reaches the thread', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const settled = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const worker = await c.boot('worker', {
+      workers: true,
+      holdRunning: { until: settled.promise, onHeld: () => held.resolve() },
+    });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    // The publish rejects once the worker that got the start is about to write the run as running.
+    api.connection.rejectAfterPublish = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start' ? held.promise : undefined;
+    c.openTools();
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    await expectEnds(c, [['api', 'failed']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
+
+    const before = c.threadEvents().length;
+    settled.resolve();
+    await waitFor(() =>
+      expect(
+        worker.connection.handled.some(event => event.topic === 'workflows' && event.type === 'workflow.start'),
+      ).toBe(true),
+    );
+    expect(c.executions).toEqual([]);
+    expect(c.threadEvents().slice(before)).toEqual([]);
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
+  }, 60_000);
 });
 
 describe('a recovery that fails', () => {

@@ -84,6 +84,20 @@ const unfencedStoresWarned = new WeakSet<WorkflowsStorage | MemoryStorage>();
 // Bound hydrated snapshots independently of the caller's filtered result page (#21501).
 const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
 
+/**
+ * Whether a run's snapshot counts as active for recovery: `running`, or `pending` with the run's input. A start
+ * writes its run `pending` with the input until a worker takes it; a run created and never started has no input.
+ */
+function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
+  if (snapshot?.status === 'running') return true;
+  return (
+    snapshot?.status === 'pending' &&
+    snapshot.context != null &&
+    typeof snapshot.context === 'object' &&
+    Object.prototype.hasOwnProperty.call(snapshot.context, 'input')
+  );
+}
+
 export interface DurableWorkflowOptions {
   maxSteps?: number;
   workflowEngine: 'default' | 'evented';
@@ -343,37 +357,44 @@ export class DefaultAgentExecutionEngine {
     return { runs, total };
   }
 
+  /**
+   * The persisted snapshots of active runs: `running` ones, and `pending` ones whose start was written. An evented
+   * start is stored `pending` with the run's input until a worker takes it, so a start whose caller stopped before
+   * any worker took it or settled it stays `pending`; recovery restarts it like a run that stopped while running.
+   */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
-    for (let storagePage = 0; ; storagePage++) {
-      const { runs, total } = await workflowsStore.listWorkflowRuns({
-        workflowName: DurableStepIds.AGENTIC_LOOP,
-        status: 'running',
-        ...options,
-        perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
-        page: storagePage,
-      });
-      for (const run of runs) {
-        let snapshot = run.snapshot;
-        if (typeof snapshot === 'string') {
-          try {
-            snapshot = JSON.parse(snapshot) as WorkflowRunState;
-          } catch {
-            continue;
+    for (const status of ['running', 'pending'] as const) {
+      for (let storagePage = 0; ; storagePage++) {
+        const { runs, total } = await workflowsStore.listWorkflowRuns({
+          workflowName: DurableStepIds.AGENTIC_LOOP,
+          status,
+          ...options,
+          perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
+          page: storagePage,
+        });
+        for (const run of runs) {
+          let snapshot = run.snapshot;
+          if (typeof snapshot === 'string') {
+            try {
+              snapshot = JSON.parse(snapshot) as WorkflowRunState;
+            } catch {
+              continue;
+            }
           }
+          if (isActiveSnapshot(snapshot)) yield { run, snapshot };
         }
-        if (snapshot?.status === 'running') yield { run, snapshot };
+        // Stop also when an adapter ignores pagination and returns everything.
+        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
+        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
       }
-      // Stop also when an adapter ignores pagination and returns everything.
-      if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
-      if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
     }
   }
 
   /**
-   * Whether the run's persisted snapshot is still `running`. Without storage,
+   * Whether the run's persisted snapshot is still active (see {@link listRunningSnapshots}). Without storage,
    * or with an unreadable snapshot, answers true so `recover()` reports why.
    */
   async isRunningSnapshot(runId: string): Promise<boolean> {
@@ -381,9 +402,9 @@ export class DefaultAgentExecutionEngine {
     if (!workflowsStore) return true;
     const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
     if (!persisted) return false;
-    if (typeof persisted.snapshot !== 'string') return persisted.snapshot?.status === 'running';
+    if (typeof persisted.snapshot !== 'string') return isActiveSnapshot(persisted.snapshot);
     try {
-      return (JSON.parse(persisted.snapshot) as WorkflowRunState)?.status === 'running';
+      return isActiveSnapshot(JSON.parse(persisted.snapshot) as WorkflowRunState);
     } catch {
       return true;
     }
