@@ -8,10 +8,10 @@ import { useSidebar } from '@/ds/components/Sidebar';
  * Page header slots for while the desktop sidebar is collapsed: the sidebar trigger goes in front of the breadcrumbs.
  * On mobile the app's header holds the trigger.
  */
-export function useSidebarHeaderSlots({ breadcrumbs }: { breadcrumbs?: ReactNode } = {}): Pick<
-  PageLayoutPageProps,
-  'breadcrumbs'
-> {
+export function useSidebarHeaderSlots({
+  breadcrumbs,
+  triggerClassName,
+}: { breadcrumbs?: ReactNode; triggerClassName?: string } = {}): Pick<PageLayoutPageProps, 'breadcrumbs'> {
   const { isMobile, desktopState } = useSidebar();
   const showTrigger = !isMobile && desktopState === 'collapsed';
 
@@ -19,7 +19,7 @@ export function useSidebarHeaderSlots({ breadcrumbs }: { breadcrumbs?: ReactNode
     breadcrumbs:
       showTrigger || breadcrumbs ? (
         <>
-          {showTrigger && <ChatHeaderSidebarTrigger />}
+          {showTrigger && <ChatHeaderSidebarTrigger className={triggerClassName} />}
           {breadcrumbs}
         </>
       ) : undefined,

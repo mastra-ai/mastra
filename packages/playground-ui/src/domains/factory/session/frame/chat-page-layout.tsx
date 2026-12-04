@@ -50,7 +50,7 @@ export function ChatPageLayout({
               reservedSpaceClass.header,
               // Equal side tracks keep the center on the row's midline; each fits one capsule, so the center shrinks first.
               headerCenter
-                ? '[--capsule-height:calc(var(--spacing-control-sm)+--spacing(1))] grid-cols-[minmax(var(--capsule-height),1fr)_auto_minmax(var(--capsule-height),1fr)]'
+                ? 'grid-cols-[minmax(calc(var(--spacing-control-sm)+--spacing(1)),1fr)_auto_minmax(calc(var(--spacing-control-sm)+--spacing(1)),1fr)]'
                 : 'grid-cols-[minmax(0,1fr)_auto]',
             )}
           >
