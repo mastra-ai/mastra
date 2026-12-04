@@ -57,6 +57,11 @@ export function createFactorySandboxTools(
       }
     },
   });
+  // A running setup command makes commands slow on purpose, so scope the shared timeout advice to when none runs.
+  recreate.description = recreate.description.replace(
+    'errors like "onStart hook failed".',
+    'errors like "onStart hook failed". While your environment says a setup command is running, slow or timed-out commands are expected: wait for setup instead.',
+  );
 
   const portUrl = createTool({
     id: 'factory_sandbox_port_url',

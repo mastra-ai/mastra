@@ -69,6 +69,13 @@ describe('factory_recreate_sandbox', () => {
     expect(tool.description).toContain('not saved elsewhere may be lost');
   });
 
+  it('tells the agent to wait for a running setup command instead of recreating', () => {
+    const { tool } = recreateTool('reset');
+    expect(tool.description).toContain(
+      'errors like "onStart hook failed". While your environment says a setup command is running, slow or timed-out commands are expected: wait for setup instead.',
+    );
+  });
+
   it.each([
     ['not-found' as const, true, 'This session has no sandbox to recreate.'],
     ['reset' as const, false, 'This session has no sandbox to recreate.'],
