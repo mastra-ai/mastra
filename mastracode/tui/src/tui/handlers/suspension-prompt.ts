@@ -103,19 +103,55 @@ const EXPLICIT_EMPTY_STRING = '""';
 /** The label of the choice that leaves an optional enum or boolean field out of the answer. */
 export const SKIP_CHOICE = 'Skip (leave out)';
 
+/** The label of an empty-string enum value, which would otherwise be a blank row. */
+export const EMPTY_STRING_CHOICE = '"" (empty string)';
+
+export interface FieldChoices {
+  /** Option labels in list order, each unique. */
+  labels: string[];
+  /** The value each label stands for. */
+  valueByLabel: Map<string, Scalar>;
+  /** The label that leaves an optional field out. */
+  skipLabel?: string;
+}
+
+/** `base`, or `base #2`, `base #3`, ... when it is taken. */
+function uniqueLabel(base: string, taken: Set<string>): string {
+  let label = base;
+  for (let n = 2; taken.has(label); n++) label = `${base} #${n}`;
+  taken.add(label);
+  return label;
+}
+
 /**
- * The options of an enum or boolean field, `undefined` for a text field. An optional field lists a
- * skip choice first, so it is the highlighted default: Enter alone leaves the field out rather than
- * picking a value the user never chose. The list answers with the chosen label, so the skip label is
- * made unlike every value's label (`Skip (leave out) #2`, ...) when a value is spelled the same.
+ * The options of an enum or boolean field, `undefined` for a text field. The list answers with the
+ * chosen label, so every label is unique and maps back to its exact value (an empty string, a value
+ * with surrounding spaces, a number). An optional field lists a skip choice first, so it is the
+ * highlighted default: Enter alone leaves the field out rather than picking a value nobody chose.
  */
-export function getFieldChoices(field: ResumeField): { labels: string[]; skipLabel?: string } | undefined {
+export function getFieldChoices(field: ResumeField): FieldChoices | undefined {
   if (!field.values) return undefined;
-  const labels = field.values.map(String);
-  if (field.required) return { labels };
-  let skipLabel = SKIP_CHOICE;
-  for (let n = 2; labels.includes(skipLabel); n++) skipLabel = `${SKIP_CHOICE} #${n}`;
-  return { labels: [skipLabel, ...labels], skipLabel };
+  const taken = new Set<string>();
+  const valueByLabel = new Map<string, Scalar>();
+  const labels = field.values.map(value => {
+    const label = uniqueLabel(value === '' ? EMPTY_STRING_CHOICE : String(value), taken);
+    valueByLabel.set(label, value);
+    return label;
+  });
+  if (field.required) return { labels, valueByLabel };
+  const skipLabel = uniqueLabel(SKIP_CHOICE, taken);
+  return { labels: [skipLabel, ...labels], valueByLabel, skipLabel };
+}
+
+/** The answer for a chosen option label: its value, or leaving the field out for the skip choice. */
+export function resolveChoice(
+  choices: FieldChoices,
+  label: string,
+): { value: unknown } | { omit: true } | { error: string } {
+  if (label === choices.skipLabel) return { omit: true };
+  return choices.valueByLabel.has(label)
+    ? { value: choices.valueByLabel.get(label) }
+    : { error: `Unknown choice: ${label}` };
 }
 
 /**
@@ -353,8 +389,8 @@ export function handleGenericSuspension(
       const lines = index === 0 ? [...header, '', fieldLabel(field)] : [fieldLabel(field)];
       const choices = getFieldChoices(field);
       show(withError(lines, error), { choices: choices?.labels, retry }, answer => {
-        // The skip label never equals a value's label, so choosing it always leaves the field out.
-        const parsed = answer === choices?.skipLabel ? ({ omit: true } as const) : parseFieldAnswer(field, answer);
+        // A chosen option resolves through its label, before any empty-answer handling of text fields.
+        const parsed = choices ? resolveChoice(choices, answer) : parseFieldAnswer(field, answer);
         if ('error' in parsed) return askField(fields, index, parsed.error);
         if ('value' in parsed) values[field.name] = parsed.value;
         if (index + 1 < fields.length) askField(fields, index + 1);

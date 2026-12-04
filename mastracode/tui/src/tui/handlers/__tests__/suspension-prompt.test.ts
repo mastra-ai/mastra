@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TUIState } from '../../state.js';
 import {
   describeSuspension,
+  EMPTY_STRING_CHOICE,
   getFieldChoices,
   getResumeForm,
   handleGenericSuspension,
   parseFieldAnswer,
+  resolveChoice,
   resolveResumeSchema,
   SKIP_CHOICE,
 } from '../suspension-prompt.js';
@@ -125,18 +127,29 @@ describe('resume schema -> prompt', () => {
   it('puts a skip choice first only for optional select fields', () => {
     const field = (required: boolean, values: Array<string | number | boolean>) =>
       ({ name: 'f', kind: 'enum', values, required }) as const;
-    expect(getFieldChoices(field(false, ['a', 2]))).toEqual({
+    expect(getFieldChoices(field(false, ['a', 2]))).toMatchObject({
       labels: [SKIP_CHOICE, 'a', '2'],
       skipLabel: SKIP_CHOICE,
     });
-    expect(getFieldChoices(field(true, ['a', 2]))).toEqual({ labels: ['a', '2'] });
+    expect(getFieldChoices(field(true, ['a', 2]))?.labels).toEqual(['a', '2']);
+    expect(getFieldChoices(field(true, ['a', 2]))?.skipLabel).toBeUndefined();
     expect(getFieldChoices({ name: 'f', kind: 'string', required: false })).toBeUndefined();
+  });
+
+  it('gives every choice a unique label that resolves to its exact value', () => {
+    const field = (required: boolean, values: Array<string | number | boolean>) =>
+      ({ name: 'f', kind: 'enum', values, required }) as const;
     // A value spelled like the skip choice keeps its label; the skip choice takes one no value has.
-    expect(getFieldChoices(field(false, [SKIP_CHOICE, `${SKIP_CHOICE} #2`]))).toEqual({
-      labels: [`${SKIP_CHOICE} #3`, SKIP_CHOICE, `${SKIP_CHOICE} #2`],
-      skipLabel: `${SKIP_CHOICE} #3`,
-    });
-    expect(parseFieldAnswer(field(false, [SKIP_CHOICE]), SKIP_CHOICE)).toEqual({ value: SKIP_CHOICE });
+    const skip = getFieldChoices(field(false, [SKIP_CHOICE, `${SKIP_CHOICE} #2`]))!;
+    expect(skip.labels).toEqual([`${SKIP_CHOICE} #3`, SKIP_CHOICE, `${SKIP_CHOICE} #2`]);
+    expect(resolveChoice(skip, `${SKIP_CHOICE} #3`)).toEqual({ omit: true });
+    expect(resolveChoice(skip, SKIP_CHOICE)).toEqual({ value: SKIP_CHOICE });
+
+    // The empty string gets a readable label, disambiguated from a value that already uses it.
+    const values = [EMPTY_STRING_CHOICE, '', ' padded ', 1, '1', true];
+    const empty = getFieldChoices(field(true, values))!;
+    expect(empty.labels).toEqual([EMPTY_STRING_CHOICE, `${EMPTY_STRING_CHOICE} #2`, ' padded ', '1', '1 #2', 'true']);
+    expect(empty.labels.map(label => resolveChoice(empty, label))).toEqual(values.map(value => ({ value })));
   });
 
   it('sends an enum with null or non-scalar values to the JSON form', () => {
@@ -307,6 +320,34 @@ describe('handleGenericSuspension', () => {
       },
     );
     expect(screen()).toContain('Skip (leave out) #2');
+    for (const key of keys) state.activeInlineQuestion!.handleInput(key);
+    state.activeInlineQuestion!.handleInput('\r');
+    await done;
+    const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+    expect({ ...resumeData }).toStrictEqual(expected);
+  });
+
+  it.each([
+    // Optional lists put the skip choice first, so `''` is the second row there.
+    { name: 'optional, the empty string', required: [], keys: ['\x1b[B'], expected: { pick: '' } },
+    { name: 'optional, a padded value', required: [], keys: ['\x1b[B', '\x1b[B'], expected: { pick: '  spaced  ' } },
+    { name: 'optional, skip', required: [], keys: [], expected: {} },
+    { name: 'required, the empty string', required: ['pick'], keys: [], expected: { pick: '' } },
+    { name: 'required, a padded value', required: ['pick'], keys: ['\x1b[B'], expected: { pick: '  spaced  ' } },
+  ])('enum with an empty and a padded value: $name', async ({ required, keys, expected }) => {
+    const { ctx, state, screen } = createCtx();
+    const done = handleGenericSuspension(
+      ctx,
+      'call-11',
+      'pick',
+      {},
+      {
+        type: 'object',
+        properties: { pick: { enum: ['', '  spaced  '] } },
+        required,
+      },
+    );
+    expect(screen()).toContain('"" (empty string)');
     for (const key of keys) state.activeInlineQuestion!.handleInput(key);
     state.activeInlineQuestion!.handleInput('\r');
     await done;
