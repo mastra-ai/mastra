@@ -39,7 +39,7 @@
 // Usage:
 //   node publish-packages.mjs [--tag <dist-tag>] [--concurrency <n>] [--registry <url>]
 //                             [--pnpm-filter-prod <filter>]... [--only-prerelease <id>]
-//                             [--move-latest] [--dry-run]
+//                             [--pack-dir <dir>] [--move-latest] [--dry-run]
 //
 // --pnpm-filter-prod limits the release to the packages pnpm selects with
 // `--filter-prod` (for example '@mastra/playground-ui...' for a package and
@@ -52,6 +52,13 @@
 // one the run did not bump) are skipped, for a registry that should only get
 // the versions this run made.
 //
+// --pack-dir packs each package once into <dir> and uploads that tarball with
+// `npm publish <tarball>`. A later run with the same <dir> (for example against
+// a second registry) uploads the same file instead of packing again, so both
+// registries serve byte-identical tarballs and lockfiles work against either.
+// Packing twice is not enough: pnpm does not write dependency fields in a
+// fixed order, so two packs of one build can differ.
+//
 // Lifecycle scripts (prepack etc.) and env such as NPM_CONFIG_PROVENANCE
 // apply exactly as they do for `pnpm publish -r`.
 //
@@ -61,7 +68,7 @@
 // to send it as a bearer token on those reads.
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -87,6 +94,7 @@ function parseArgs(argv) {
     registry: undefined,
     pnpmFilters: [],
     onlyPrerelease: undefined,
+    packDir: undefined,
     moveLatest: false,
     dryRun: false,
   };
@@ -104,6 +112,7 @@ function parseArgs(argv) {
     else if (arg === '--registry') options.registry = value(++i).replace(/\/+$/, '');
     else if (arg === '--pnpm-filter-prod') options.pnpmFilters.push('--filter-prod', value(++i));
     else if (arg === '--only-prerelease') options.onlyPrerelease = value(++i);
+    else if (arg === '--pack-dir') options.packDir = path.resolve(value(++i));
     else if (arg === '--move-latest') options.moveLatest = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else {
@@ -261,15 +270,56 @@ function dependencyLevels(pending) {
   return levels;
 }
 
-function runPublish(pkg, options) {
-  const args = ['publish', '--access', 'public', '--no-git-checks'];
+// The package's tarball in `packDir`, packed on first use. Packed into a
+// temporary directory and renamed into place, so an interrupted pack never
+// leaves a partial tarball for a later run to upload.
+async function packOnce(pkg, packDir) {
+  const target = path.join(packDir, `${pkg.name.replace('/', '__')}@${pkg.version}`);
+  if (!existsSync(target)) {
+    mkdirSync(packDir, { recursive: true });
+    const staging = mkdtempSync(path.join(packDir, '.pack-'));
+    try {
+      await promisify(execFile)('pnpm', ['pack', '--pack-destination', staging], {
+        cwd: pkg.directory,
+        timeout: PUBLISH_TIMEOUT_MS,
+      });
+      renameSync(staging, target);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+  }
+  const tarballs = readdirSync(target).filter(file => file.endsWith('.tgz'));
+  if (tarballs.length !== 1) throw new Error(`Expected one tarball in ${target}, found ${tarballs.length}`);
+  return path.join(target, tarballs[0]);
+}
+
+async function runPublish(pkg, options) {
+  let command = 'pnpm';
+  let cwd = pkg.directory;
+  const args = ['publish'];
+  if (options.packDir) {
+    try {
+      args.push(await packOnce(pkg, options.packDir));
+    } catch (error) {
+      return { code: 1, output: `Packing failed: ${error.stderr || error.message}\n` };
+    }
+    // npm reads the workspace root's .npmrc from here, like pnpm does.
+    command = 'npm';
+    cwd = process.cwd();
+  } else {
+    args.push('--no-git-checks');
+  }
+  args.push('--access', 'public');
   if (options.tag) args.push('--tag', options.tag);
-  if (options.registry) args.push('--registry', options.registry);
+  // npm finds the registry's token by the URL's directory: without the
+  // trailing slash, `…/project/repo` is a file in `…/project/` and the
+  // `//…/project/repo/:_authToken` line never matches.
+  if (options.registry) args.push('--registry', command === 'npm' ? `${options.registry}/` : options.registry);
   if (options.dryRun) args.push('--dry-run');
   return new Promise(resolve => {
-    // Its own process group, so a timeout kills pnpm and everything it started
-    // (lifecycle scripts, the upload) instead of leaving them running.
-    const child = spawn('pnpm', args, { cwd: pkg.directory, env: process.env, detached: true });
+    // Its own process group, so a timeout kills the publish and everything it
+    // started (lifecycle scripts, the upload) instead of leaving them running.
+    const child = spawn(command, args, { cwd, env: process.env, detached: true });
     let output = '';
     const timer = setTimeout(() => {
       output += `\nTimed out after ${PUBLISH_TIMEOUT_MS / 1000}s; killed.\n`;

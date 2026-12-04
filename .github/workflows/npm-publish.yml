@@ -192,11 +192,72 @@ jobs:
         run: |
           echo "tag=alpha" >> $GITHUB_OUTPUT
 
+      # Alphas go to Google Artifact Registry first, then npm. Artifact
+      # Registry serves a version seconds after the upload; npm takes 1-25
+      # minutes. Both get the same tarball file (--pack-dir), so a lockfile
+      # works against either registry. Google is best effort: if it fails,
+      # npm still publishes.
+      #
+      # Tarballs packed by an earlier attempt of this run, so a re-run uploads
+      # the bytes Google may already have instead of a fresh pack.
+      - name: Restore packed tarballs
+        continue-on-error: true
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: prerelease-tarballs
+          path: ${{ runner.temp }}/tarballs
+
+      - name: Authenticate to Google Cloud
+        id: gcp
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
+          # A secret only to keep the project number out of the repo.
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: npm-publisher@mastra-cloud.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Publish packages to Google Artifact Registry
+        if: steps.gcp.outcome == 'success'
+        continue-on-error: true
+        env:
+          GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
+          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
+          # Packing runs prepack, so the tarballs npm gets are made here.
+          REQUIRE_PACKAGE_DOCS: 'true'
+          # With id-token: write, npm first tries an npm OIDC token exchange
+          # for every package; Artifact Registry takes no such token.
+          ACTIONS_ID_TOKEN_REQUEST_URL: ''
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
+        run: |
+          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          node .github/scripts/publish-packages.mjs \
+            --registry "$GAR_NPM_REGISTRY" \
+            --tag ${{ steps.determine-tag.outputs.tag }} \
+            --only-prerelease ${{ steps.determine-tag.outputs.tag }} \
+            --pack-dir "$RUNNER_TEMP/tarballs"
+
       - name: Publish packages
-        run: node .github/scripts/publish-packages.mjs --tag ${{ steps.determine-tag.outputs.tag }}
+        run: node .github/scripts/publish-packages.mjs --tag ${{ steps.determine-tag.outputs.tag }} --pack-dir "$RUNNER_TEMP/tarballs"
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
+
+      - name: Save packed tarballs for a re-run
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: prerelease-tarballs
+          path: ${{ runner.temp }}/tarballs
+          include-hidden-files: false
+          if-no-files-found: ignore
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
 
       - name: Get CLI version
         id: cli-version

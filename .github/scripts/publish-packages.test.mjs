@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,8 @@ async function startRegistry(
     latest = {},
     failDistTag = [],
     readToken,
+    // Serve under a path, like Google Artifact Registry's /<project>/<repo>/.
+    basePath = '',
   } = {},
 ) {
   const versions = new Set(published);
@@ -50,6 +53,12 @@ async function startRegistry(
     distTagPuts: [],
   };
   const server = createServer((req, res) => {
+    if (!req.url.startsWith(`${basePath}/`)) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end('{"error":"Not found"}');
+      return;
+    }
+    req.url = req.url.slice(basePath.length);
     let body = '';
     req.on('data', chunk => (body += chunk));
     req.on('end', () => {
@@ -86,7 +95,13 @@ async function startRegistry(
       }
       const packument = JSON.parse(body);
       const version = Object.keys(packument.versions)[0];
-      state.puts.push({ name, version, distTags: packument['dist-tags'] });
+      const attachment = Object.values(packument._attachments ?? {})[0];
+      state.puts.push({
+        name,
+        version,
+        distTags: packument['dist-tags'],
+        tarballSha512: attachment && createHash('sha512').update(Buffer.from(attachment.data, 'base64')).digest('hex'),
+      });
       if (hangs.get(name)) {
         // Never answer, like an upload that stalls.
         hangs.set(name, hangs.get(name) - 1);
@@ -140,7 +155,7 @@ async function startRegistry(
     server.close();
   });
   return {
-    url: `http://127.0.0.1:${server.address().port}`,
+    url: `http://127.0.0.1:${server.address().port}${basePath}`,
     state,
     allowDistTag: pkg => failDistTag.splice(failDistTag.indexOf(pkg), 1),
   };
@@ -464,4 +479,34 @@ test('a dry run packs every new version and uploads nothing', async t => {
     assert.match(output, new RegExp(`${name}@1\\.0\\.0`));
   }
   assert.doesNotMatch(output, /@fx\/stable@1\.0\.0/);
+});
+
+test('--pack-dir uploads the same tarball bytes to every registry it publishes to', async t => {
+  const google = await startRegistry(t, { dependencies: releaseDependencies, basePath: '/mastra-cloud/mastra-npm' });
+  const npm = await startRegistry(t, { dependencies: releaseDependencies });
+  const packages = releasePackages.filter(pkg => pkg.name !== '@fx/stable');
+  const cwd = makeWorkspace(t, google.url, packages);
+  appendFileSync(path.join(cwd, '.npmrc'), `${npm.url.replace(/^http:/, '')}/:_authToken=test-token\n`);
+  const packDir = path.join(cwd, 'tarballs');
+
+  const first = await run(cwd, google.url, ['--tag', 'alpha', '--pack-dir', packDir]);
+  assert.equal(first.status, 0, first.output);
+  // Anything that changes what a fresh pack would contain. The second registry
+  // must still get the first run's bytes.
+  writeFileSync(path.join(cwd, 'packages', '@fx-core', 'index.js'), 'export const rebuilt = true;\n');
+  const second = await run(cwd, npm.url, ['--tag', 'alpha', '--pack-dir', packDir]);
+  assert.equal(second.status, 0, second.output);
+
+  const uploads = registry =>
+    Object.fromEntries(registry.state.puts.map(put => [`${put.name}@${put.version}`, put.tarballSha512]));
+  assert.deepEqual(Object.keys(uploads(google)).sort(), [
+    '@fx/core@1.0.0',
+    '@fx/memory@1.0.0',
+    '@fx/server@1.0.0',
+    '@fx/voice@1.0.0',
+  ]);
+  for (const sha of Object.values(uploads(google))) assert.match(sha, /^[0-9a-f]{128}$/);
+  assert.deepEqual(uploads(npm), uploads(google));
+  assert.deepEqual(npm.state.publishedBeforeDependency, []);
+  for (const put of npm.state.puts) assert.deepEqual(put.distTags, { alpha: '1.0.0' });
 });
