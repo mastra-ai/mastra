@@ -44,13 +44,9 @@
         "type": "toggle"
       }
     ],
-    "zai-org/GLM-5.2": [
+    "evroc/roc": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "budget_tokens"
       }
     ],
     "openai/gpt-oss-120b": [
@@ -79,9 +75,13 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "evroc/roc": [
+    "zai-org/GLM-5.2": [
       {
-        "type": "budget_tokens"
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ]
   }

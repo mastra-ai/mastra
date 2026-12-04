@@ -356,6 +356,7 @@ const chartRows: TokenRow[] = [
   { token: 'chart-green', use: 'First scorer series, 2xx responses' },
   { token: 'chart-cyan', use: 'Standalone counts beside the status hues: cold starts' },
   { token: 'chart-purple', use: 'Cost, in tokens and currency' },
+  { token: 'chart-database', use: 'Database usage, pinned to its previous purple' },
   { token: 'chart-orange', use: 'Scorer datasets, fourth scorer series' },
   { token: 'chart-pink', use: 'Errors, stacked on chart-blue-deep' },
   { token: 'chart-red', use: 'Errors, stacked on chart-blue' },

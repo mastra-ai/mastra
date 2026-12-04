@@ -7,6 +7,7 @@ import { MAX_NOTIFICATION_DELIVERY_ATTEMPTS } from '../../notifications/delivery
 import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { InMemoryNotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
+import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable';
@@ -78,6 +79,39 @@ describe('Agent signals: state and notification signals', () => {
         }),
       }),
     );
+  });
+
+  // The request context still holds a copy of a thread someone deleted: the copy does not show the
+  // thread was never stored, so saving it would bring the thread back.
+  it('does not recreate a deleted thread from the copy in the request context', async () => {
+    const memory = new MockMemory();
+    const thread = await memory.createThread({
+      threadId: 'deleted-thread',
+      resourceId: 'state-user',
+      title: 'Before delete',
+    });
+    await memory.deleteThread('deleted-thread');
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread, resourceId: 'state-user' });
+    const agent = new Agent({
+      id: 'state-agent',
+      name: 'State Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('state response'),
+      memory,
+    });
+
+    const result = await agent.sendStateSignal(
+      { id: 'browser', cacheKey: 'browser:v1', mode: 'snapshot', contents: 'Browser is open' },
+      {
+        resourceId: 'state-user',
+        threadId: 'deleted-thread',
+        ifIdle: { behavior: 'persist', streamOptions: { requestContext } },
+      },
+    );
+    if (!result.skipped) await result.accepted.catch(() => undefined);
+
+    expect(await memory.getThreadById({ threadId: 'deleted-thread' })).toBeNull();
   });
 
   it('sends notifications from a registered durable agent fork', async () => {
