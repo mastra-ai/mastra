@@ -23,9 +23,9 @@ export function resumeSchemaOf(suspendPayload: unknown, recordSchema: unknown): 
   return fromPayload ?? parseResumeSchema(recordSchema);
 }
 
-/** The suspend payload as the question to show, without the schema it carries for the form. */
+/** The suspend payload as the question to show, without the schema it carries for the form; nothing when that was all it carried. */
 export function withoutResumeSchema(suspendPayload: unknown): unknown {
   if (!isObject(suspendPayload) || !('resumeSchema' in suspendPayload)) return suspendPayload;
   const { resumeSchema: _schema, ...question } = suspendPayload;
-  return question;
+  return Object.keys(question).length > 0 ? question : undefined;
 }

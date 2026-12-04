@@ -4,7 +4,13 @@ import type { MastraToolInvocationOptions, ToolExecutionContext } from '@mastra/
 import { makeCoreTool } from '@mastra/core/utils';
 import { Host } from 'psychoscript';
 import type { Json, Run } from 'psychoscript';
-import { beforeApprovalRejection, nestedCallNeedsApproval, rejectionMessage } from './approval';
+import {
+  beforeApprovalRejection,
+  hasFunctionPolicy,
+  nestedCallNeedsApproval,
+  rejectionMessage,
+  validateNestedInput,
+} from './approval';
 import type { ApprovalTool } from './approval';
 import { describeTool, searchCatalog, suggestNames, toolPath } from './catalog';
 import type { CatalogEntry } from './catalog';
@@ -15,6 +21,7 @@ import {
   createSemaphore,
   jsonBytes,
   safeStringify,
+  TRUNCATION_MARKER,
   utf8Length,
 } from './limits';
 import type { LogState } from './limits';
@@ -24,6 +31,7 @@ import type { CodeModeCallError, CodeModeProgressEvent, CodeModeToolCall } from 
 
 type ExecutableTool = ApprovalTool & {
   execute?: (args: unknown, options: MastraToolInvocationOptions) => Promise<unknown>;
+  toModelOutput?: (output: unknown) => unknown;
 };
 
 type OutputWriter = (chunk: unknown, options?: { messageId?: string }) => Promise<void>;
@@ -50,6 +58,11 @@ interface Row {
   error?: CodeModeCallError;
   startedAt: number;
   durationMs?: number;
+  /**
+   * Set for tools with `toModelOutput`: what the model may see of the output (capped), or `null`
+   * when that could not be computed. Used wherever a row can reach the model.
+   */
+  modelOutput?: unknown;
 }
 
 export interface CheckpointCounts {
@@ -106,6 +119,16 @@ interface SessionState {
   suspendPayloads: Record<string, unknown>;
   /** Sub-agent runs a nested call suspended, by call key. */
   delegatedRunIds: Record<string, string>;
+  /**
+   * The run had a function-form `requireToolApproval` when the program started, so a resume that
+   * can't read it fails closed (see `nestedCallNeedsApproval`).
+   */
+  functionPolicy?: boolean;
+  /**
+   * The tools the program could call when it started. A resumed `execute` is rebuilt without the
+   * step's `activeTools`, so a resume keeps to these.
+   */
+  tools?: string[];
   /** The suspension the run is parked on, set only in a suspension checkpoint. */
   pending?: PendingSuspension;
 }
@@ -125,6 +148,11 @@ interface InFlight {
 
 function isSessionState(value: unknown): value is SessionState {
   return typeof value === 'object' && value !== null && (value as { v?: unknown }).v === 1;
+}
+
+/** An error with its message cut to the marker, for a row too large to keep in full. */
+function bareError(error: CodeModeCallError): CodeModeCallError {
+  return { ...(error.name ? { name: error.name } : {}), message: TRUNCATION_MARKER };
 }
 
 function errorOf(error: unknown): CodeModeCallError {
@@ -172,13 +200,30 @@ class ToolOutputError extends Error {
 }
 
 /**
+ * What the program receives from a nested call: what the model would see had it called the tool
+ * directly. A tool's `toModelOutput` may leave data out of the model's view, and the program's
+ * return value reaches the model, so it applies here too. `json` and `text` results are unwrapped
+ * to their value; error results are thrown.
+ */
+async function programValue(tool: ExecutableTool, output: unknown): Promise<unknown> {
+  if (typeof tool.toModelOutput !== 'function') return output;
+  const mapped = await tool.toModelOutput(output);
+  if (!mapped || typeof mapped !== 'object' || !('type' in mapped)) return mapped;
+  const { type, value } = mapped as { type: unknown; value?: unknown };
+  if (type === 'error-text' || type === 'error-json') {
+    throw new ToolOutputError(typeof value === 'string' ? value : (safeStringify(value) ?? 'Tool error'));
+  }
+  return type === 'json' || type === 'text' || type === 'content' ? value : mapped;
+}
+
+/**
  * One execution of `execute`: the program's host globals, its nested calls, logs and progress
  * events. A periodic checkpoint suspends and resumes the program in place, so the session (and the
  * nested calls it has in flight) lives on across it; a resume in a new process restores it from the
  * run metadata.
  */
 export function createSession({
-  entries,
+  entries: available,
   settings,
   ctx,
   abortSignal,
@@ -201,8 +246,10 @@ export function createSession({
   /** Whether the approval the restored run is parked on was granted (see `runProgram`). */
   approvalGranted: boolean;
 }) {
-  const byName = new Map(entries.map(entry => [entry.name, entry]));
-  const names = entries.map(entry => entry.name);
+  // Narrowed on resume to the tools the program started with (see `restore`).
+  let entries = available;
+  let byName = new Map(entries.map(entry => [entry.name, entry]));
+  let names = entries.map(entry => entry.name);
   const semaphore = createSemaphore(settings.maxConcurrentCalls, abortSignal);
   const executables = new Map<string, ExecutableTool>();
   const inFlight = new Map<string, InFlight>();
@@ -217,6 +264,9 @@ export function createSession({
     resumeData: {},
     suspendPayloads: {},
     delegatedRunIds: {},
+    // A resumed run replaces these with what its first execution saw.
+    ...(hasFunctionPolicy(ctx) ? { functionPolicy: true } : {}),
+    tools: names,
   };
   let rowsByKey = new Map<string, Row>();
   let logs = createLogCollector(settings);
@@ -425,24 +475,39 @@ export function createSession({
     const attempt = async (): Promise<CallOutcome> => {
       try {
         return await semaphore.run(async (): Promise<CallOutcome> => {
-          if (abortSignal.aborted) throw abortSignal.reason;
+          // Waiting for a permit can outlast the call: the run ended or parked, or the call was cancelled.
+          if (signal.aborted) throw signal.reason;
           startRow(key, entry.name, input);
           const tool = executableFor(entry);
-          if (!state.approved.includes(key) && (await nestedCallNeedsApproval(tool, entry.name, input, ctx))) {
-            const rejection = await beforeApprovalRejection(tool, entry.name, input, key, ctx);
-            if (rejection) throw new ToolOutputError(rejectionMessage(entry.name, rejection.output));
-            if (!canSuspend) {
-              throw new Error(
-                `Tool "${entry.name}" requires approval, which a program can only request when an agent runs it. Call it directly.`,
-              );
+          if (!state.approved.includes(key)) {
+            // Validated once: the approval check, the hook and the approver all see the input as
+            // the tool's schema parses it. `execute` still gets the program's input and parses it
+            // itself, so a transforming schema isn't applied twice.
+            const validation = validateNestedInput(tool, input);
+            if ('error' in validation) throw new ToolOutputError(rejectionMessage(entry.name, validation.error));
+            const parsed = validation.data;
+            if (
+              await nestedCallNeedsApproval(tool, entry.name, parsed, ctx, {
+                hadFunctionPolicy: state.functionPolicy === true,
+              })
+            ) {
+              const rejection = await beforeApprovalRejection(tool, entry.name, parsed, key, ctx);
+              if (rejection) throw new ToolOutputError(rejectionMessage(entry.name, rejection.output));
+              if (!canSuspend) {
+                throw new Error(
+                  `Tool "${entry.name}" requires approval, which a program can only request when an agent runs it. Call it directly.`,
+                );
+              }
+              assertApprovalArgsSize(entry.name, parsed);
+              return {
+                kind: 'suspend',
+                request: { kind: 'approval', key, tool: entry.name, approval: { toolName: entry.name, args: parsed } },
+              };
             }
-            assertApprovalArgsSize(entry.name, input);
-            return {
-              kind: 'suspend',
-              request: { kind: 'approval', key, tool: entry.name, approval: { toolName: entry.name, args: input } },
-            };
           }
 
+          // The approval checks above are async: the run may have ended or parked meanwhile.
+          if (signal.aborted) throw signal.reason;
           let requested: PendingSuspension | undefined;
           const output = await runNested(entry, tool, input, key, signal, (payload, options) => {
             requested = suspensionFrom(entry, key, input, payload, options);
@@ -470,8 +535,15 @@ export function createSession({
               );
             }
           }
+          // The row keeps the tool's own output, as a direct call's stored result does; the program
+          // gets what the model would. The call succeeded even if that conversion fails.
           finishRow(key, 'success', { output, outputJson: json });
-          return { kind: 'ok', value: output };
+          if (typeof tool.toModelOutput !== 'function') return { kind: 'ok', value: output };
+          const row = rowsByKey.get(key);
+          if (row) row.modelOutput = null;
+          const value = await programValue(tool, output);
+          if (row) row.modelOutput = capValue(value, settings.maxEventValueBytes) ?? null;
+          return { kind: 'ok', value };
         });
       } catch (error) {
         return { kind: 'error', error };
@@ -611,6 +683,13 @@ export function createSession({
   const restore = (saved: SessionState) => {
     state = structuredClone(saved);
     state.delegatedRunIds ??= {};
+    if (hasFunctionPolicy(ctx)) state.functionPolicy = true;
+    if (state.tools) {
+      const allowed = new Set(state.tools);
+      entries = entries.filter(entry => allowed.has(entry.name));
+      byName = new Map(entries.map(entry => [entry.name, entry]));
+      names = entries.map(entry => entry.name);
+    }
     rowsByKey = new Map(state.rows.map(row => [row.key, row]));
     logs = createLogCollector(settings, state.logs);
     const pending = state.pending;
@@ -632,18 +711,22 @@ export function createSession({
 
   /**
    * Keeps the rows stored in the run metadata within `maxToolCallsBytes`, as the final `toolCalls`
-   * would be: finished rows past the budget lose their input and output.
+   * would be. Rows past the budget, running ones included, lose their input and output, then their
+   * error message. Rows themselves stay: a running call's row is where its result lands. A resumed
+   * call restarts from the input psychoscript saved, not from its row.
    */
   const capStoredRows = () => {
     let bytes = 2;
     for (const row of state.rows) {
       const size = jsonBytes(row) + 1;
-      if (row.status === 'running' || bytes + size <= settings.maxToolCallsBytes) {
+      if (bytes + size <= settings.maxToolCallsBytes) {
         bytes += size;
         continue;
       }
       delete row.input;
       delete row.output;
+      delete row.modelOutput;
+      if (row.error && bytes + jsonBytes(row) + 1 > settings.maxToolCallsBytes) row.error = bareError(row.error);
       bytes += jsonBytes(row) + 1;
     }
   };
@@ -758,17 +841,27 @@ export function createSession({
     logs: () => logs.logs(),
     flush: () => events,
 
-    /** `toolCalls` within `maxToolCallsBytes`, in start order, and how many calls were left out. */
-    toolCalls(): { toolCalls: CodeModeToolCall[]; omitted: number } {
+    /**
+     * `toolCalls` within `maxToolCallsBytes`, in start order, and how many calls were left out. A
+     * row that doesn't fit loses its input and output, then its error message, before it is left
+     * out. `modelFacing` rows can reach the model (the suspend payload): a tool's `toModelOutput`
+     * applies to them, as it does to the program.
+     */
+    toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): {
+      toolCalls: CodeModeToolCall[];
+      omitted: number;
+    } {
       const kept: CodeModeToolCall[] = [];
       let bytes = 2;
       let omitted = 0;
       for (const row of state.rows) {
         if (row.status === 'running') continue;
-        const { startedAt: _startedAt, status, ...rest } = row;
-        const full: CodeModeToolCall = { ...rest, status };
+        const { startedAt: _startedAt, status, modelOutput, output, ...rest } = row;
+        const shown = modelFacing && modelOutput !== undefined ? (modelOutput ?? undefined) : output;
+        const full: CodeModeToolCall = { ...rest, status, ...(shown !== undefined ? { output: shown } : {}) };
         const { input: _input, output: _output, ...bare } = full;
-        const candidate = [full, bare].find(item => bytes + jsonBytes(item) + 1 <= settings.maxToolCallsBytes);
+        const minimal = bare.error ? { ...bare, error: bareError(bare.error) } : bare;
+        const candidate = [full, bare, minimal].find(item => bytes + jsonBytes(item) + 1 <= settings.maxToolCallsBytes);
         if (!candidate) {
           omitted += 1;
           continue;

@@ -19,9 +19,12 @@ Requires Node.js 24 or later.
 
 ## Usage example
 
+`getOrder` and `refund` are the order tools defined in [Code mode on psychoscript](/docs/agents/psychoscript-code-mode#add-it-to-an-agent).
+
 ```typescript title="src/mastra/agents/support.ts"
 import { Agent } from '@mastra/core/agent'
 import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
 
 export const support = new Agent({
   id: 'support',
@@ -39,6 +42,7 @@ An input processor. On every step it adds the `execute` tool and a system prompt
 
 - The program can call every tool of the step that runs on the host and has an `execute` function. Provider-defined tools and `execute` itself are left out.
 - When the step sets `activeTools`, the program can call only those tools. If `activeTools` doesn't include `execute`, the processor adds nothing.
+- The checkpoint saves the names of the tools the program could call when it started, and a resumed program keeps to them. A program whose checkpoint expired starts over with the step's current tools.
 - When the step has no callable tools, the processor adds nothing.
 
 `options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit and an `Error` on Node.js older than 24.
@@ -195,8 +199,8 @@ Counts and durations must be positive integers. `maxResultBytes`, `maxOutputByte
 
 | Global | Description |
 | - | - |
-| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's raw output, without `toModelOutput`. |
-| `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings. Throws for an unknown name. |
+| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's output, or what its `toModelOutput` returns when it defines one. A `json` or `text` value is unwrapped, and an `error-text` or `error-json` value is thrown. |
+| `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings, and `output` is `unknown` for a tool with `toModelOutput`. Throws for an unknown name. |
 | `search(query, limit?)` | Returns `{ name, description }[]` for tools matching the keywords, best first. `limit` defaults to 10, at most 50. |
 | `console` | `log`, `info`, `debug`, `warn`, and `error` write to `logs`. `warn` and `error` lines start with `[warn]` and `[error]`. |
 
@@ -281,7 +285,7 @@ interface CodeModeSuspendPayload {
 - `call` is the nested call that suspended.
 - `suspendPayload` is what the nested tool passed to `suspend()`, capped at `maxEventValueBytes`.
 - `resumeSchema` is the JSON Schema of the resume data the nested tool expects. Absent for tools without a resume schema.
-- `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`.
+- `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`. The payload can reach the model, so the output of a tool with `toModelOutput` is what that function returns.
 
 Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `execute` call's `toolCallId`.
 
@@ -289,7 +293,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 
 | Error | When |
 | - | - |
-| `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or resume data arrives for a call with no checkpoint (for example through `autoResumeSuspendedTools`). |
+| `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or when resume data arrives for a call with no checkpoint: the checkpoint expired, or `autoResumeSuspendedTools` called the tool again under a new id. Also the result's `error.name` when the program can't be checkpointed to suspend. |
 | `PsychoscriptLimitError` | A program exceeds `maxCalls` or `maxResultBytes`. The result has `success: false` and this error, even when the program caught it. The class has `option` and `value`. |
 
 ## Exports

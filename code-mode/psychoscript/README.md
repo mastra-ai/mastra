@@ -30,6 +30,10 @@ Checkpoints go to Mastra's server cache. To resume after a restart or on another
 
 A checkpoint is taken right after each nested call to a tool that may change something, so a restart doesn't repeat it, and at least every 5 seconds for read-only calls. Tools without MCP annotations count as mutating. Annotate read-only tools with `mcp: { annotations: { readOnlyHint: true } }` to skip those checkpoints.
 
+Nested calls run at least once: a restart can run a call again. Make tools with side effects idempotent.
+
+For a tool that defines `toModelOutput`, a program receives what the model would see from a direct call, so it can't pass the model data the tool hides.
+
 ## Documentation
 
 - [Code Mode on psychoscript](https://mastra.ai/docs/agents/psychoscript-code-mode)

@@ -170,7 +170,8 @@ function renderChat() {
 const rows = () => within(screen.getByTestId('code-mode-calls')).getAllByTestId('code-mode-call');
 const statuses = () => rows().map(row => row.getAttribute('data-call-status'));
 
-describe('a @mastra/psychoscript call in Studio chat', () => {
+// @mastra/psychoscript refuses to build its tool on Node older than 24.
+describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a @mastra/psychoscript call in Studio chat', () => {
   it('shows each nested call as a row while the program runs and after it finishes', { timeout: 30_000 }, async () => {
     const { comments, issue } = serveCodeModeAgent();
     renderChat();
@@ -187,8 +188,8 @@ describe('a @mastra/psychoscript call in Studio chat', () => {
     // The second event for a key updates its row; a new key adds one; logs show while it runs.
     comments.open();
     await waitFor(() => expect(statuses()).toEqual(['success', 'running']), TURN);
-    // The program gets the raw output too, not what toModelOutput makes of it.
-    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 2');
+    // The program sees what toModelOutput makes of the result ('MODEL VIEW'), as the model would.
+    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 10');
 
     // Finished: the rows come from the result's toolCalls, next to the result.
     issue.open();

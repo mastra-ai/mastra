@@ -14,6 +14,8 @@ function inventoryTools() {
   const ran: string[] = [];
   let active = 0;
   let maxActive = 0;
+  let hangListening!: () => void;
+  const hanging = new Promise<void>(resolve => (hangListening = resolve));
   const tools = {
     getStock: createTool({
       id: 'getStock',
@@ -50,6 +52,7 @@ function inventoryTools() {
             ran.push('hang aborted');
             reject(new Error('aborted'));
           });
+          hangListening();
         }),
     }),
     bigReport: createTool({
@@ -59,7 +62,8 @@ function inventoryTools() {
       execute: async ({ size }) => ({ text: 'x'.repeat(size) }),
     }),
   };
-  return { tools, ran, maxActive: () => maxActive };
+  /** `hanging` resolves once `hang` listens for the abort. */
+  return { tools, ran, maxActive: () => maxActive, hanging };
 }
 
 async function run(
@@ -163,9 +167,9 @@ describe('concurrency and limits', () => {
   });
 
   it('stops a program waiting on a tool when the run is aborted, and aborts the tool', async () => {
-    const { tools, ran } = inventoryTools();
+    const { tools, ran, hanging } = inventoryTools();
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 100);
+    void hanging.then(() => controller.abort());
     const { result, events } = await run(
       `const s = await tools.getStock({ sku: 'a' }); return await tools.hang({})`,
       {},
@@ -271,6 +275,45 @@ describe('concurrency and limits', () => {
     expect(JSON.stringify(kept).length).toBeLessThanOrEqual(400);
   });
 
+  it('keeps a truncated value within maxEventValueBytes as JSON, escapes included', async () => {
+    const quotes = createTool({
+      id: 'quotes',
+      description: 'Returns text that JSON escapes',
+      inputSchema: z.object({}),
+      execute: async () => ({ text: '"\\'.repeat(500) }),
+    });
+    for (const maxEventValueBytes of [100, 5]) {
+      const { result, events } = await run(`await tools.quotes({}); return 1`, { maxEventValueBytes }, {
+        quotes,
+      } as never);
+      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'success') as { output?: unknown };
+      for (const output of [ended.output, result.toolCalls?.[0]?.output]) {
+        expect(Buffer.byteLength(JSON.stringify(output ?? ''))).toBeLessThanOrEqual(maxEventValueBytes);
+      }
+    }
+  });
+
+  it('keeps toolCalls within maxToolCallsBytes when calls fail with long errors', async () => {
+    const loud = createTool({
+      id: 'loud',
+      description: 'Fails with a long message',
+      inputSchema: z.object({ n: z.number() }),
+      execute: async () => {
+        throw new Error('x'.repeat(5000));
+      },
+    });
+    const { result } = await run(
+      `for (let n = 0; n < 5; n++) { try { await tools.loud({ n }) } catch {} } return 'done'`,
+      { maxToolCallsBytes: 300 },
+      { loud } as never,
+    );
+    const kept = result.toolCalls ?? [];
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length + (result.toolCallsOmitted ?? 0)).toBe(5);
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(300);
+    expect(kept[0]).toMatchObject({ tool: 'loud', status: 'error', error: { message: TRUNCATION_MARKER } });
+  });
+
   it('rejects invalid limits before anything runs', () => {
     const base = { tools: {} };
     expect(() => createPsychoscriptTool({ ...base, maxCalls: 0 })).toThrow(/maxCalls/);
@@ -279,23 +322,41 @@ describe('concurrency and limits', () => {
 });
 
 describe("a nested tool's toModelOutput", () => {
-  it('does not apply to the program, which gets the raw output, as core Code Mode does', async () => {
+  it("fails the program's use of the call, but keeps the call successful with its raw output, when it throws", async () => {
     const tools = {
-      lookupCustomer: createTool({
-        id: 'lookupCustomer',
-        description: 'Look up a customer',
-        inputSchema: z.object({ id: z.string() }),
-        outputSchema: z.object({ name: z.string(), tier: z.string() }),
-        execute: async () => ({ name: 'Ada', tier: 'gold' }),
-        toModelOutput: output => ({ type: 'json', value: { name: output.name } }),
+      brokenView: createTool({
+        id: 'brokenView',
+        description: 'Its model view throws',
+        inputSchema: z.object({}),
+        execute: async () => ({ raw: 1 }),
+        toModelOutput: () => {
+          throw new Error('view failed');
+        },
       }),
     };
     const { result } = await run(
-      `const c = await tools.lookupCustomer({ id: '1' }); return [c, describe('lookupCustomer').output]`,
+      `try { await tools.brokenView({}) } catch (e) { return e.message }`,
       {},
       tools as never,
     );
-    expect(result.result).toEqual([{ name: 'Ada', tier: 'gold' }, '{ name: string; tier: string }']);
+    expect(result.result).toBe('view failed');
+    expect(result.toolCalls).toEqual([
+      expect.objectContaining({ tool: 'brokenView', status: 'success', output: { raw: 1 } }),
+    ]);
+  });
+
+  it('throws an error-text model view in the program', async () => {
+    const tools = {
+      refusing: createTool({
+        id: 'refusing',
+        description: 'Its model view is an error',
+        inputSchema: z.object({}),
+        execute: async () => ({ raw: 1 }),
+        toModelOutput: () => ({ type: 'error-text', value: 'not for you' }),
+      }),
+    };
+    const { result } = await run(`try { await tools.refusing({}) } catch (e) { return e.message }`, {}, tools as never);
+    expect(result.result).toBe('not for you');
   });
 });
 

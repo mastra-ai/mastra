@@ -74,13 +74,22 @@ const pendingShellOutputs = new Map<string, PendingShellOutput>();
 
 /**
  * Rows of suspended calls the user answered. The parked run's end clears `pendingTools` before the
- * resumed call finishes, so its `tool_end` finds the row here instead.
+ * resumed call finishes, so later events for the call (another suspension or approval, its
+ * `tool_end`) find the row here instead. An entry is dropped once the call ends.
  */
 const resumedToolRows = new Map<string, IToolExecutionComponent>();
 
 /** Keeps a suspended call's row so the result of its resumed run is drawn on it. */
 export function keepToolRowForResume(toolCallId: string, row: IToolExecutionComponent | undefined): void {
   if (row) resumedToolRows.set(toolCallId, row);
+}
+
+/** A call's row, whether it is still running in this run or was resumed after a suspension. */
+export function findToolRow(
+  state: EventHandlerContext['state'],
+  toolCallId: string,
+): IToolExecutionComponent | undefined {
+  return state.pendingTools.get(toolCallId) ?? resumedToolRows.get(toolCallId);
 }
 
 export function clearPendingShellOutputs(): void {
@@ -377,13 +386,16 @@ export function handleToolApprovalRequired(
   // A nested tool's approval inside a Code Mode call arrives under the outer call's id with the
   // nested tool's name and args; show it as the call's waiting row until the prompt is answered.
   // The event carries no `parentToolName`, so this relies on isNestedApproval's comparison.
-  const pendingComponent = state.pendingTools.get(toolCallId);
+  const pendingComponent = findToolRow(state, toolCallId);
   const pendingCall = pendingComponent?.getToolCall?.();
   const showsNestedApproval =
     !!pendingCall && isCodeModeArgs(pendingCall.args) && isNestedApproval(pendingCall, { toolName, args });
   if (showsNestedApproval) pendingComponent?.setCodeModePause?.({ kind: 'approval', toolName, args });
   const clearNestedApproval = () => {
-    if (showsNestedApproval) pendingComponent?.setCodeModePause?.(undefined);
+    if (!showsNestedApproval) return;
+    pendingComponent?.setCodeModePause?.(undefined);
+    // The approved call may finish in a later run, after this run's rows are cleared.
+    keepToolRowForResume(toolCallId, pendingComponent);
   };
 
   // Compute category label for the dialog
@@ -461,7 +473,7 @@ export function handleToolApprovalRequired(
 export function handleCodeModeSuspended(ctx: EventHandlerContext, toolCallId: string, suspendPayload: unknown): void {
   const pause = parseCodeModeSuspension(suspendPayload);
   if (!pause) return;
-  const component = ctx.state.pendingTools.get(toolCallId);
+  const component = findToolRow(ctx.state, toolCallId);
   if (!component?.setCodeModePause) return;
   component.setCodeModePause(pause);
   reconcileToolBoundaries(ctx);
@@ -900,8 +912,7 @@ export function handleToolEnd(
     return;
   }
 
-  const component = state.pendingTools.get(toolCallId) ?? resumedToolRows.get(toolCallId);
-  resumedToolRows.delete(toolCallId);
+  const component = findToolRow(state, toolCallId);
   if (component) {
     const isPendingTaskTool = state.pendingTaskToolIds?.has(toolCallId) ?? false;
     const effectiveIsError = isError || isToolResultError(result);
@@ -923,6 +934,7 @@ export function handleToolEnd(
     if (!isBackgroundPlaceholder) {
       state.pendingTools.delete(toolCallId);
       state.pendingTaskToolIds?.delete(toolCallId);
+      resumedToolRows.delete(toolCallId);
     }
     flushRender(state);
   }

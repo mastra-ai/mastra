@@ -33,16 +33,21 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return decoder.decode(bytes.subarray(0, Math.max(0, maxBytes))).replace(/\uFFFD+$/, '');
 }
 
-/** A string cut to `maxBytes`, marker included, when it is longer. */
+/**
+ * A string cut to `maxBytes`, marker included, when it is longer. Empty when not even the marker
+ * fits.
+ */
 export function capString(text: string, maxBytes: number): string {
   if (utf8Length(text) <= maxBytes) return text;
   const room = maxBytes - utf8Length(TRUNCATION_MARKER);
-  return `${room > 0 ? truncateUtf8(text, room) : ''}${TRUNCATION_MARKER}`;
+  if (room < 0) return '';
+  return `${truncateUtf8(text, room)}${TRUNCATION_MARKER}`;
 }
 
 /**
- * The value itself when its JSON fits in `maxBytes`, otherwise its JSON cut to fit and ending in
- * {@link TRUNCATION_MARKER}. Values JSON can't represent become `undefined`.
+ * The value itself when its JSON fits in `maxBytes`, otherwise its JSON as a string, cut so that
+ * the string's own JSON (quotes and escapes included) fits and ending in {@link TRUNCATION_MARKER}.
+ * Values JSON can't represent, and any value when not even `""` fits, become `undefined`.
  */
 export function capValue(
   value: unknown,
@@ -51,7 +56,15 @@ export function capValue(
 ): unknown {
   if (value === undefined || json === undefined) return undefined;
   if (utf8Length(json) <= maxBytes) return value;
-  return capString(json, maxBytes);
+  if (maxBytes < 2) return undefined;
+  // Escapes make the encoded string longer than its text: shrink by the overshoot until it fits.
+  let room = maxBytes - 2;
+  for (;;) {
+    const cut = capString(json, room);
+    const overshoot = jsonBytes(cut) - maxBytes;
+    if (overshoot <= 0) return cut;
+    room -= overshoot;
+  }
 }
 
 /** Validates a numeric option before anything runs. Counts need at least 1; byte caps accept 0. */

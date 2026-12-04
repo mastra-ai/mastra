@@ -93,10 +93,11 @@ export const ToolBadge = ({
 
   const toolCalled = toolCalledProp ?? (result || toolOutput.length > 0);
   const needsApproval = awaitsToolApproval({ toolApprovalMetadata, toolCalled });
-  // A suspension that says what answer it takes gets a form; any other shows its payload as before.
-  const answerSchema =
-    suspendPayload !== undefined && onResume ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
-  const hasBody = toolCallHasBody(view) || Boolean(suspendPayload) || toolOutput.length > 0 || needsApproval;
+  // A suspension that says what answer it takes gets a form, payload or not; any other shows its payload as
+  // before. `onResume` is only set while this call is suspended.
+  const answerSchema = onResume ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
+  const hasBody =
+    toolCallHasBody(view) || Boolean(suspendPayload) || Boolean(answerSchema) || toolOutput.length > 0 || needsApproval;
 
   const deferred = isDeferredCall(backgroundTaskId, backgroundTaskStatus);
   const mcpTask = useMcpTaskProgress(result, status, { deferred, request: mcpInputRequest });
@@ -140,7 +141,7 @@ export const ToolBadge = ({
           </>
         ) : null
       }
-      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload)}
+      initialCollapsed={!(toolApprovalMetadata ?? suspendPayload ?? answerSchema)}
     >
       {hasBody && (
         <>

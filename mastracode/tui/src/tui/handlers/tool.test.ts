@@ -574,6 +574,59 @@ describe('paused Code Mode calls', () => {
     expect(output).not.toContain('◷ askHuman');
   });
 
+  it('finds a resumed row for its next suspension, approval and result', async () => {
+    const ctx = createToolHandlerContext();
+    Object.assign(ctx.state.session as any, {
+      respondToToolSuspension: vi.fn(async () => {}),
+      respondToToolApproval: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+    });
+    Object.assign(ctx.state as any, { pendingInlineQuestions: [], activeInlineQuestion: undefined });
+    const suspendOn = (key: string, tool: string) => ({
+      type: 'code-mode-suspended',
+      checkpoint: 'cp',
+      call: { key, tool },
+      resumeSchema: { type: 'object', properties: { ok: { type: 'string' } } },
+      toolCalls: [],
+    });
+    const screen = () => stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+
+    handleToolStart(ctx, 'exec-8', 'execute', { code });
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k1', 'first_wait'));
+    const first = handleGenericSuspension(ctx, 'exec-8', 'execute', suspendOn('k1', 'first_wait'));
+    ctx.state.activeInlineQuestion!.handleInput('\r');
+    await first;
+    await vi.waitFor(() => expect(ctx.state.activeInlineQuestion).toBeUndefined());
+    // The parked run ends, then the resumed run suspends again on another nested call.
+    clearPendingTools(ctx.state);
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k2', 'second_wait'));
+    expect(screen()).toMatch(/◷ second_wait\s+suspended/);
+
+    const second = handleGenericSuspension(ctx, 'exec-8', 'execute', suspendOn('k2', 'second_wait'));
+    ctx.state.activeInlineQuestion!.handleInput('\r');
+    await second;
+    await vi.waitFor(() => expect(ctx.state.activeInlineQuestion).toBeUndefined());
+    clearPendingTools(ctx.state);
+
+    // A nested approval in the next resumed run reaches the same row.
+    handleToolApprovalRequired(ctx, 'exec-8', 'save', { id: 1 });
+    expect(screen()).toMatch(/◷ save \[id=1\]\s+awaiting approval/);
+    ctx.state.activeInlineApproval!.handleInput('y');
+
+    // A background placeholder is not the end of the call: the row stays reachable.
+    ctx.state.options.backgroundToolsEnabled = true;
+    handleToolEnd(ctx, 'exec-8', 'Waiting', false, {
+      mastra: { backgroundTask: { taskId: 'bg-1', status: 'running' } },
+    });
+    ctx.state.pendingTools.delete('exec-8');
+    handleToolEnd(ctx, 'exec-8', { success: true, result: 'done', toolCalls: [] }, false);
+    expect(screen()).toContain('→ done');
+
+    // Once ended, later events for the id no longer reach the row.
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k3', 'late_wait'));
+    expect(screen()).not.toContain('late_wait');
+  });
+
   it('ignores suspend payloads that are not Code Mode suspensions', () => {
     const ctx = createToolHandlerContext();
     handleToolStart(ctx, 'exec-2', 'execute', { code });

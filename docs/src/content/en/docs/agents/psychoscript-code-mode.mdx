@@ -25,27 +25,47 @@ The package requires Node.js 24 or later and throws on older versions when the t
 
 Add `PsychoscriptCodeModeProcessor` to the agent's `inputProcessors`. On every step it adds `execute` over the tools the step resolved, including MCP, workspace, and request-scoped tools, and adds a paragraph to the system prompt that explains how to call them. The agent keeps its direct tools.
 
-```typescript title="src/mastra/agents/support.ts"
-import { Agent } from '@mastra/core/agent'
+The examples on this page use two order tools:
+
+```typescript title="src/mastra/tools/orders.ts"
 import { createTool } from '@mastra/core/tools'
-import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
 import { z } from 'zod'
 
-const getOrder = createTool({
+const ORDERS_API = 'https://api.example.com/orders'
+
+export const getOrder = createTool({
   id: 'getOrder',
   description: 'Look up an order by id',
   inputSchema: z.object({ id: z.string() }),
   outputSchema: z.object({ id: z.string(), total: z.number() }),
-  execute: async ({ id }) => fetchOrder(id),
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
 })
 
-const refund = createTool({
+export const refund = createTool({
   id: 'refund',
   description: 'Refund an order',
   inputSchema: z.object({ id: z.string(), amount: z.number() }),
+  outputSchema: z.object({ id: z.string(), refunded: z.number() }),
   requireApproval: true,
-  execute: async ({ id, amount }) => issueRefund(id, amount),
+  execute: async ({ id, amount }) => {
+    const response = await fetch(`${ORDERS_API}/${id}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    })
+    return response.json()
+  },
 })
+```
+
+Add the processor to the agent:
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
 
 export const support = new Agent({
   id: 'support',
@@ -74,6 +94,7 @@ The lookups run in parallel and the model receives the sum.
 ```typescript title="src/mastra/agents/support.ts"
 import { Agent } from '@mastra/core/agent'
 import { createInstructions, createPsychoscriptTool } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
 
 const execute = createPsychoscriptTool({ tools: { getOrder, refund } })
 
@@ -111,7 +132,7 @@ The tool result has `success`, `result`, `logs`, `error`, and `toolCalls`. A pro
 
 `toolCalls` has one row per nested call, with its input, output, status, and duration. Clients receive it and memory stores it, but the model gets the result without it.
 
-A tool's `toModelOutput` doesn't apply to nested calls: the program receives the tool's raw output, as in [`createCodeMode()`](/docs/agents/code-mode).
+For a tool that defines `toModelOutput`, the program receives what the model would see from a direct call, so it can't pass the model data the tool hides. `describe()` reports that tool's output as `unknown`, and the `toolCalls` rows keep the raw output.
 
 The [reference](/reference/tools/psychoscript-code-mode#result) lists every field and the progress events clients receive while a program runs.
 
@@ -134,7 +155,7 @@ For a nested `suspend()`, the `tool-call-suspended` chunk carries the nested too
 const stream = await agent.resumeStream({ size: 'L' }, { runId, toolCallId })
 ```
 
-`autoResumeSuspendedTools` isn't supported: it calls the tool again under a new id, so no checkpoint matches, and `execute` fails with an error.
+`autoResumeSuspendedTools` isn't supported: it calls the tool again under a new id, so no checkpoint matches, and `execute` fails with a `CheckpointError`.
 
 Before it pauses, the package gives the program's other running calls up to 30 seconds to finish and saves their results in the checkpoint. Calls still running after that are stopped and run again on resume. See [human-in-the-loop](/docs/agents/human-in-the-loop) for approval and resume on the client side.
 
@@ -158,7 +179,10 @@ export const mastra = new Mastra({
 
 The in-memory cache keeps at most 1,000 entries by default. Under heavy cache use it can evict a paused program's checkpoint before the approval or resume data arrives.
 
-A paused program's checkpoint expires after `suspendedCheckpointTtlMs` (7 days). An approval or resume after that starts the program over, and a nested call that needs approval asks again.
+A paused program's checkpoint expires after `suspendedCheckpointTtlMs` (7 days). What happens next depends on what the program waits for:
+
+- An approval answered after that starts the program over. Nested calls that finished before the pause run again, and a nested call that needs approval asks again.
+- Resume data for a nested `suspend()` sent after that makes `execute` fail with a `CheckpointError`. Resume data is never accepted without a checkpoint.
 
 ### Restart recovery
 
@@ -166,15 +190,19 @@ After a restart, a [durable agent](/docs/harness/durable-agents) reruns the inte
 
 With `checkpointOnMutation` (on by default), the package checkpoints right after a nested call to a tool that may change something finishes. Calls that finish together, such as a `Promise.all` batch, share one checkpoint. A tool counts as read-only only when its MCP annotations set `readOnlyHint: true` or `idempotentHint: true`. A tool without annotations counts as mutating. Read-only calls are covered by a checkpoint at least every `checkpointIntervalMs` (5 seconds) while calls keep finishing. When `mastra.shutdown()` aborts a running program, the package writes a final checkpoint.
 
-Annotate read-only tools to skip the extra checkpoints:
+Annotate read-only tools to skip the extra checkpoints. In `src/mastra/tools/orders.ts`, `getOrder` only reads:
 
-```typescript
-const getOrder = createTool({
+```typescript title="src/mastra/tools/orders.ts" {6}
+export const getOrder = createTool({
   id: 'getOrder',
   description: 'Look up an order by id',
   inputSchema: z.object({ id: z.string() }),
+  outputSchema: z.object({ id: z.string(), total: z.number() }),
   mcp: { annotations: { readOnlyHint: true } },
-  execute: async ({ id }) => fetchOrder(id),
+  execute: async ({ id }) => {
+    const response = await fetch(`${ORDERS_API}/${id}`)
+    return response.json()
+  },
 })
 ```
 
@@ -182,7 +210,7 @@ In a measured run, 200 unannotated calls took about 183 ms of checkpointing and 
 
 Nested calls are at-least-once. After a crash, a finished mutating call runs again only if the crash happens after the tool finishes and before its checkpoint is saved. Read-only calls that finished after the last checkpoint run again, and so do calls that were in flight, including every pending call of a `Promise.all`. Make tools with side effects idempotent.
 
-A checkpoint resumes only on the same psychoscript build and with the same tools. After you upgrade the package or remove a tool, a paused or interrupted program fails instead of resuming.
+A checkpoint resumes only on the same psychoscript build. After you upgrade the package, a paused or interrupted program fails instead of resuming. A resumed program can call only the tools it could call when it started. If one of them was removed, a call to it fails with an error the program can catch.
 
 ## Studio and Mastra Code
 
@@ -195,8 +223,8 @@ To answer a nested `suspend()`, each client shows a form built from the nested t
 - psychoscript has no memory limit. A program can grow the host's heap until the process fails.
 - A single regular expression match can't be interrupted, so it can block the event loop past `timeoutMs`. Run untrusted programs in a separate process or worker.
 - `timeoutMs` has no default. When set, it also counts the time the program waits on nested tools.
-- A function-form `requireToolApproval` set on the agent run isn't visible when a durable agent step runs on a different process than the one that started the run, so nested calls there aren't checked against it. A tool's own `requireApproval` works on every process.
-- On a durable agent, a crash after a nested approval request is handed to the run and before the workflow saves its snapshot can make recovery treat the approval as granted.
+- A function-form `requireToolApproval` set on the agent run can't be evaluated when a durable agent step runs on a different process than the one that started the run. A program resumed there asks for approval of every nested call. A tool's own `requireApproval` works on every process.
+- If storing a nested approval request fails (core logs a warning and still suspends) and the process then crashes before the workflow saves its snapshot, recovery can treat the approval as granted.
 - When another worker takes over a stalled durable run, the stalled execution's final checkpoint isn't fenced and can overwrite a newer one.
 - After a page reload, a program paused on a nested approval shows only the call it waits on, until the `execute` call ends.
 

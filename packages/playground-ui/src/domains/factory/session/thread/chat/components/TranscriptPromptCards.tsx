@@ -1,13 +1,11 @@
 import type { ComponentProps } from 'react';
 import { suspensionResumeSchema } from '../services/transcript';
-import type { SubagentEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
+import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
-import { ToolResume } from '@/domains/chat/tools/badges/tool-resume';
-import { withoutResumeSchema } from '@/domains/chat/tools/badges/tool-resume-schema';
-import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
 import { useTranscriptSlots } from '@/domains/chat/transcript/components/slots';
 import type { TranscriptSlots } from '@/domains/chat/transcript/components/slots';
+import { SuspensionResumeForm } from '@/domains/chat/transcript/components/SuspensionResumeForm';
 import * as AskUser from '@/ds/components/ai/ask-user';
 import type { AskUserAnswer, AskUserPayload } from '@/ds/components/ai/ask-user';
 
@@ -142,32 +140,10 @@ export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCa
   return <AskUserCard prompt={prompt} payload={payload} isSubmitting={isSubmitting} onRespond={onRespond} />;
 }
 
-/** Answer data a form can produce, in the shapes a suspended tool is resumed with. */
-function toResumeData(value: unknown): SuspensionResumeData {
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value) && value.every(item => typeof item === 'string')) return value;
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
-  throw new Error('This answer cannot be sent to the tool.');
-}
-
-function SchemaSuspensionCard({
-  prompt,
-  schema,
-  isSubmitting,
-  onRespond,
-}: SuspensionCardProps & { schema: Record<string, unknown> }) {
-  // A Code Mode program parks on its nested call: show that tool and what it asked.
-  const nested = getCodeModeSuspension(prompt.suspendPayload);
+function SchemaSuspensionCard(props: SuspensionCardProps & { schema: Record<string, unknown> }) {
   return (
-    <div className={promptCardSuspension} role="group" aria-label={`${prompt.toolName} is waiting for input`}>
-      <ToolResume key={prompt.id} tool={nested?.call.tool ?? prompt.toolName}>
-        <ToolResume.Question payload={nested ? nested.suspendPayload : withoutResumeSchema(prompt.suspendPayload)} />
-        <ToolResume.Answer
-          schema={schema}
-          disabled={isSubmitting}
-          onResume={async resumeData => onRespond(prompt.toolCallId, toResumeData(resumeData), prompt.id)}
-        />
-      </ToolResume>
+    <div className={promptCardSuspension} role="group" aria-label={`${props.prompt.toolName} is waiting for input`}>
+      <SuspensionResumeForm {...props} />
     </div>
   );
 }

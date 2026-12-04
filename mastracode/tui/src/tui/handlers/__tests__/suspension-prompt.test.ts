@@ -109,8 +109,22 @@ describe('resume schema -> prompt', () => {
     expect(parseFieldAnswer(field('integer'), '2.5')).toHaveProperty('error');
     expect(parseFieldAnswer(field('boolean', { values: [true, false] }), 'false')).toEqual({ value: false });
     expect(parseFieldAnswer(field('enum', { values: [1, 2] }), '2')).toEqual({ value: 2 });
-    expect(parseFieldAnswer(field('string'), '  ')).toHaveProperty('error');
+    // An empty answer is "" for a required string, leaves an optional field out, and is missing otherwise.
+    expect(parseFieldAnswer(field('string'), '')).toEqual({ value: '' });
     expect(parseFieldAnswer({ ...field('string'), required: false }, '')).toEqual({ omit: true });
+    expect(parseFieldAnswer(field('number'), '')).toEqual({ error: 'f is required' });
+    expect(parseFieldAnswer({ ...field('number'), required: false }, ' ')).toEqual({ omit: true });
+    expect(parseFieldAnswer(field('enum', { values: ['a'] }), '')).toEqual({ error: 'f is required' });
+  });
+
+  it('sends an enum with null or non-scalar values to the JSON form', () => {
+    const schema = (values: unknown[]) => ({ type: 'object', properties: { tier: { enum: values } } });
+    expect(getResumeForm(schema(['low', 'high', null]))).toMatchObject({ kind: 'json' });
+    expect(getResumeForm(schema([{ a: 1 }, 'low']))).toMatchObject({ kind: 'json' });
+    expect(getResumeForm(schema([1, true, 'low']))).toMatchObject({
+      kind: 'fields',
+      fields: [{ name: 'tier', kind: 'enum', values: [1, true, 'low'] }],
+    });
   });
 
   it('describes a Code Mode suspension by its nested tool and that tool own payload', () => {
@@ -137,8 +151,8 @@ describe('handleGenericSuspension', () => {
     suspendPayload: { question: 'Pick a color for Mug' },
     resumeSchema: {
       type: 'object',
-      properties: { color: { type: 'string' }, shade: { enum: ['light', 'dark'] } },
-      required: ['color', 'shade'],
+      properties: { color: { type: 'string' }, size: { type: 'integer' }, shade: { enum: ['light', 'dark'] } },
+      required: ['color', 'size', 'shade'],
     },
   };
 
@@ -149,9 +163,10 @@ describe('handleGenericSuspension', () => {
     expect(screen()).toContain('askHuman is waiting for input (in execute)');
     expect(screen()).toContain('question: Pick a color for Mug');
     expect(screen()).toContain('Esc to cancel the run');
-    type('');
-    expect(screen()).toContain('color is required');
     type('teal');
+    type('');
+    expect(screen()).toContain('size is required');
+    type('2');
     // The enum field is a list: move to the second option and pick it.
     state.activeInlineQuestion!.handleInput('\x1b[B');
     state.activeInlineQuestion!.handleInput('\r');
@@ -159,9 +174,79 @@ describe('handleGenericSuspension', () => {
 
     expect(state.session.respondToToolSuspension).toHaveBeenCalledWith({
       toolCallId: 'call-1',
-      resumeData: { color: 'teal', shade: 'dark' },
+      resumeData: { color: 'teal', size: 2, shade: 'dark' },
     });
-    expect(state.activeInlineQuestion).toBeUndefined();
+    await vi.waitFor(() => expect(state.activeInlineQuestion).toBeUndefined());
+  });
+
+  it.each([
+    { required: ['note'], expected: { note: '' } },
+    { required: [], expected: {} },
+  ])(
+    'submits an empty answer to a string field as $expected when required is $required',
+    async ({ required, expected }) => {
+      const { ctx, state, type } = createCtx();
+      const done = handleGenericSuspension(
+        ctx,
+        'call-6',
+        'note',
+        {},
+        {
+          type: 'object',
+          properties: { note: { type: 'string' } },
+          required,
+        },
+      );
+      type('');
+      await done;
+      const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+      expect({ ...resumeData }).toStrictEqual(expected);
+    },
+  );
+
+  it('keeps a field named __proto__ as an own property of the answer', async () => {
+    const { ctx, state, type } = createCtx();
+    // Parsed from JSON, as a schema arrives: an object literal would set the prototype instead.
+    const schema = JSON.parse('{"type":"object","properties":{"__proto__":{"type":"string"}}}');
+    const done = handleGenericSuspension(ctx, 'call-7', 'proto', {}, schema);
+    type('x');
+    await done;
+    const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+    expect(Object.prototype.hasOwnProperty.call(resumeData, '__proto__')).toBe(true);
+    expect(JSON.stringify(resumeData)).toBe('{"__proto__":"x"}');
+  });
+
+  it('keeps the prompt until the answer is accepted, and brings the form back if it is refused', async () => {
+    const { ctx, state, screen, type } = createCtx();
+    let reject!: (error: Error) => void;
+    (state.session.respondToToolSuspension as any).mockImplementationOnce(
+      () => new Promise((_resolve, rejectResume) => (reject = rejectResume)),
+    );
+    const done = handleGenericSuspension(ctx, 'call-8', 'execute', codeModePayload);
+    type('teal');
+    type('2');
+    state.activeInlineQuestion!.handleInput('\r');
+    // The queue moves on, but the answered prompt keeps the slot while the resume is in flight.
+    await done;
+    const answered = state.activeInlineQuestion;
+    expect(answered).toBeDefined();
+
+    reject(new Error('resume refused'));
+    await vi.waitFor(() => expect(ctx.showError).toHaveBeenCalledWith('Failed to resume execute: resume refused'));
+    // The form starts over from the schema's first field, showing the error.
+    expect(state.activeInlineQuestion).not.toBe(answered);
+    expect(screen()).toContain('Failed to resume execute: resume refused');
+    expect(screen()).toContain('color (string)');
+    expect(screen()).not.toContain('teal');
+
+    type('blue');
+    type('3');
+    state.activeInlineQuestion!.handleInput('\r');
+    await vi.waitFor(() => expect(state.activeInlineQuestion).toBeUndefined());
+    expect(state.session.respondToToolSuspension).toHaveBeenLastCalledWith({
+      toolCallId: 'call-8',
+      resumeData: { color: 'blue', size: 3, shade: 'light' },
+    });
   });
 
   it('falls back to a JSON input validated with JSON.parse', async () => {
@@ -221,6 +306,8 @@ describe('handleGenericSuspension', () => {
     expect(state.pendingInlineQuestions).toHaveLength(1);
     type('1');
     await first;
+    // The second prompt takes the slot once the first answer is accepted.
+    await vi.waitFor(() => expect(state.pendingInlineQuestions).toHaveLength(0));
     type('2');
     await second;
     expect(state.session.respondToToolSuspension).toHaveBeenNthCalledWith(1, {

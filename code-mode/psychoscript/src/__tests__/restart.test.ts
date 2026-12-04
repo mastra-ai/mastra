@@ -16,7 +16,9 @@ import { z } from 'zod/v4';
 import {
   createGate,
   createRestartScenario,
+  loadGraph,
 } from '../../../../packages/core/src/agent/durable/__tests__/restart-harness';
+import type { CoreGraph } from '../../../../packages/core/src/agent/durable/__tests__/restart-harness';
 import { PsychoscriptCodeModeProcessor } from '../processor';
 import { programModel, SharedTestCache, toolResultSentToModel } from '../test-utils';
 
@@ -28,8 +30,6 @@ const PROGRAM = `
   const d = await tools.step({ n: 3 });
   return [a.n, b.n, r, c, d.n];
 `;
-
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** No time-based checkpoint during a test: only the ones a finished mutation triggers. */
 const NO_INTERVAL = 3_600_000;
@@ -76,8 +76,14 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
               mcp: { annotations: { readOnlyHint: true } },
               execute: async () => {
                 lookupRuns.push(generation);
-                // Finishes after the checkpoint the second step triggered has been saved.
-                await sleep(50);
+                // In the first process, finishes only once the checkpoint the second step triggered
+                // is saved, so that checkpoint can't include this call.
+                if (generation === 1) {
+                  await vi.waitFor(
+                    () => expect(cache.writes.filter(write => write.phase === 'running')).toHaveLength(2),
+                    { timeout: 5_000 },
+                  );
+                }
                 return 'looked';
               },
             }),
@@ -204,5 +210,88 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
     expect(toolResultSentToModel(calls.at(-1), 'call-exec')).toMatchObject({
       value: { success: true, result: [1, 'resumed'] },
     });
+  });
+});
+
+describe('a function-form requireToolApproval on the durable engine', () => {
+  const graphs: Array<{ core: CoreGraph; mastra: any }> = [];
+  afterEach(async () => {
+    for (const { core, mastra } of graphs.splice(0)) {
+      await mastra.stopWorkers?.();
+      core.resetExecutionFences();
+      core.globalRunRegistry.clear();
+    }
+  });
+
+  it('still gates the next nested call after a fresh process resumes the program, where the policy is gone', async () => {
+    const cache = new SharedTestCache();
+    const ran: string[] = [];
+    const { model } = programModel(`
+      const a = await tools.firstWrite({});
+      const b = await tools.secondWrite({});
+      return [a, b];
+    `);
+    const memory = { thread: 'thread-policy-restart', resource: 'user-1' };
+    let storage: any;
+
+    /** One process: its own module graph (so its own run registry), over the shared storage and cache. */
+    const startProcess = async () => {
+      const core = await loadGraph();
+      // Loaded into the same graph, so the processor reads this process's run registry.
+      const { PsychoscriptCodeModeProcessor: Processor } = await import('../processor');
+      storage ??= new core.InMemoryStore();
+      const write = (id: string) =>
+        core.createTool({
+          id,
+          description: `Writes ${id}`,
+          inputSchema: z.object({}),
+          execute: async () => {
+            ran.push(id);
+            return id;
+          },
+        });
+      const agent = core.createDurableAgent({
+        agent: new core.Agent({
+          id: 'policy-agent',
+          name: 'policy-agent',
+          instructions: 'Run the program.',
+          model: model as any,
+          tools: { firstWrite: write('firstWrite'), secondWrite: write('secondWrite') },
+          memory: new core.MockMemory({ storage }),
+          inputProcessors: [new Processor({ cache })],
+        }),
+      });
+      const mastra = new core.Mastra({ agents: { 'policy-agent': agent }, storage, cache, logger: false });
+      graphs.push({ core, mastra });
+      return { agent, mastra };
+    };
+    const readUntil = async (stream: { fullStream: AsyncIterable<any> }, stop: (chunk: any) => boolean) => {
+      const chunks: any[] = [];
+      for await (const chunk of stream.fullStream) {
+        chunks.push(chunk);
+        if (stop(chunk)) break;
+      }
+      return chunks;
+    };
+    const settled = (chunk: any) => chunk.type === 'tool-call-approval' || chunk.type === 'finish';
+
+    const first = await startProcess();
+    const stream = await first.agent.stream('go', {
+      memory,
+      requireToolApproval: ({ toolName }: { toolName: string }) => toolName.endsWith('Write'),
+    });
+    const asked = await readUntil(stream, settled);
+    expect(asked.find(c => c.type === 'tool-call-approval')?.payload).toMatchObject({ toolName: 'firstWrite' });
+    await first.mastra.shutdown({ drainTimeout: 50 });
+
+    // Another process takes the approval: the run's policy function stayed behind in the first one.
+    const second = await startProcess();
+    const resumed = await readUntil(
+      await second.agent.approveToolCall({ runId: stream.runId, toolCallId: 'call-exec', memory }),
+      settled,
+    );
+
+    expect(ran).toEqual(['firstWrite']);
+    expect(resumed.find(c => c.type === 'tool-call-approval')?.payload).toMatchObject({ toolName: 'secondWrite' });
   });
 });

@@ -183,6 +183,8 @@ const REFUND_PROGRAM = `
   return refund;
 `;
 
+const DELEGATING_PROGRAM = 'return await tools.delegating({})';
+
 describe('nested approval', () => {
   /** Each call builds a fresh Agent and Mastra over the same storage and cache, as a restarted server would. */
   function shop(code: string, options: { memory?: boolean; model?: ReturnType<typeof programModel> } = {}) {
@@ -338,7 +340,12 @@ describe('nested approval', () => {
     const context = (suspend: (payload: unknown, options: unknown) => Promise<void>) =>
       ({
         runId: 'run-1',
-        agent: { toolCallId: 'call-exec', messages: [], getMessages: () => [], suspend },
+        agent: {
+          toolCallId: 'call-exec',
+          messages: [],
+          getMessages: () => conversation({ state: 'call', pendingApproval: false }),
+          suspend,
+        },
       }) as never;
 
     await expect(
@@ -438,15 +445,15 @@ describe('nested approval', () => {
       agent: {
         toolCallId: 'call-exec',
         messages: [],
-        getMessages: () => [],
+        getMessages: () => conversation({ state: 'call', pendingApproval: false, code: DELEGATING_PROGRAM }),
         suspend: async (_payload: unknown, options: unknown) => void suspends.push(options),
       },
     } as never;
 
-    await tool.execute!({ code: 'return await tools.delegating({})' }, context);
+    await tool.execute!({ code: DELEGATING_PROGRAM }, context);
     expect(suspends).toEqual([{ requireToolApproval: { toolName: 'innerWrite', args: { path: '/x' } } }]);
 
-    const result = await tool.execute!({ code: 'return await tools.delegating({})' }, context);
+    const result = await tool.execute!({ code: DELEGATING_PROGRAM }, context);
     expect(result).toMatchObject({ success: true, result: { delegated: { approved: true } } });
     expect(ran.delegating.map(call => call.resumeData)).toEqual([undefined, { approved: true }]);
   });
@@ -607,20 +614,64 @@ describe('checkpoints', () => {
   });
 
   it('takes one follow-up checkpoint for mutations that finish while one is being taken', async () => {
-    const { result, ran, writes } = await runInAgent(
-      `
-        const done = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => tools.write({ n })));
-        // Keeps the program running after the batch, so its checkpoint is needed.
-        await tools.slowRead({ n: 0 });
-        return done.length;
-      `,
-      NO_INTERVAL,
-    );
-    expect(result).toMatchObject({ success: true, result: 10 });
-    expect(ran.step).toHaveLength(10);
-    // Ten mutations, about two checkpoints.
-    expect(writes.length).toBeGreaterThanOrEqual(1);
-    expect(writes.length).toBeLessThanOrEqual(2);
+    let releaseSave!: () => void;
+    const saveReleased = new Promise<void>(resolve => (releaseSave = resolve));
+    let saveHeld!: () => void;
+    const saving = new Promise<void>(resolve => (saveHeld = resolve));
+    /** Holds the first checkpoint write until the test releases it. */
+    class HoldingCache extends SharedTestCache {
+      override async set(key: string, value: unknown, ttlMs?: number) {
+        if (key.startsWith('mastra:psychoscript:') && this.writes.length === 0) {
+          saveHeld();
+          await saveReleased;
+        }
+        await super.set(key, value, ttlMs);
+      }
+    }
+    const { tools, ran } = shopTools();
+    let releaseBatch!: () => void;
+    const batchReleased = new Promise<void>(resolve => (releaseBatch = resolve));
+    const held = createTool({
+      id: 'held',
+      description: 'A write that waits for the test',
+      inputSchema: z.object({ n: z.number() }),
+      execute: async ({ n }) => {
+        await batchReleased;
+        ran.step.push(n);
+        return { n };
+      },
+    });
+    const { model } = programModel(`
+      const first = tools.step({ n: 1 });
+      const batch = Promise.all([tools.held({ n: 2 }), tools.held({ n: 3 })]);
+      await first;
+      await batch;
+      // Keeps the program running after the batch, so its checkpoint is needed.
+      await tools.slowRead({ n: 0 });
+      return 'done';
+    `);
+    const cache = new HoldingCache();
+    const agent = new Agent({
+      id: 'coalesce',
+      name: 'coalesce',
+      instructions: 'Run.',
+      model,
+      tools: { ...tools, held },
+      inputProcessors: [new PsychoscriptCodeModeProcessor(NO_INTERVAL)],
+    });
+    new Mastra({ agents: { agent }, storage: new InMemoryStore(), cache, logger: false });
+
+    const streaming = agent.stream('go').then(collect);
+    // The first mutation's checkpoint is being written; the second batch finishes meanwhile.
+    await saving;
+    releaseBatch();
+    await vi.waitFor(() => expect(ran.step).toEqual([1, 2, 3]));
+    releaseSave();
+    const chunks = await streaming;
+
+    expect(executeResult(chunks)).toMatchObject({ success: true, result: 'done' });
+    // The held checkpoint, then exactly one follow-up for both calls of the batch.
+    expect(cache.writes.filter(write => write.phase === 'running')).toHaveLength(2);
   });
 
   it('skips the immediate checkpoint for calls annotated read-only or idempotent', async () => {
@@ -747,6 +798,41 @@ describe('checkpoint configuration', () => {
     expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
   });
 
+  it("keeps a resumed program to the step's activeTools", async () => {
+    // The resumed run rebuilds `execute` without the step's `activeTools`; the program must not
+    // reach a tool the step left out once it resumes.
+    const { tools, ran } = shopTools();
+    const { model } = programModel(`
+      await tools.refund({ id: 'a', amount: 1 });
+      try { await tools.step({ n: 9 }); return 'step ran'; } catch (e) { return e.message }
+    `);
+    const storage = new InMemoryStore();
+    const cache = new SharedTestCache();
+    // A fresh process resumes: `execute` comes back through the processor's loaded-tools hook.
+    const startProcess = () => {
+      const agent = new Agent({
+        id: 'active-tools',
+        name: 'active-tools',
+        instructions: 'Run.',
+        model,
+        tools,
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      });
+      new Mastra({ agents: { agent }, storage, cache, logger: false });
+      return agent;
+    };
+
+    const first = await startProcess().stream('go', { activeTools: ['execute', 'refund'] });
+    expect((await collect(first)).some(c => c.type === 'tool-call-approval')).toBe(true);
+    const resumed = await collect(
+      await startProcess().approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }),
+    );
+
+    expect(ran.refund).toBe(1);
+    expect(ran.step).toEqual([]);
+    expect(String(executeResult(resumed)?.result)).toContain('tools.step is not a tool');
+  });
+
   it('keeps checkpoints in a cache local to the package when there is no Mastra instance', async () => {
     // An agent can't resume a suspended run without Mastra storage, so the tool is driven the way
     // the agent loop calls it: suspended once, then called again with resume data.
@@ -803,7 +889,15 @@ function agentContext(options: {
 }
 
 /** The outer `execute` call as stored in a conversation, with core's approval bookkeeping. */
-function conversation({ state, pendingApproval }: { state: string; pendingApproval: boolean }) {
+function conversation({
+  state,
+  pendingApproval,
+  code = REFUND_PROGRAM,
+}: {
+  state: string;
+  pendingApproval: boolean;
+  code?: string;
+}) {
   return [
     {
       id: 'assistant-1',
@@ -816,7 +910,7 @@ function conversation({ state, pendingApproval }: { state: string; pendingApprov
         parts: [
           {
             type: 'tool-invocation',
-            toolInvocation: { toolCallId: 'call-exec', toolName: 'execute', args: {}, state },
+            toolInvocation: { toolCallId: 'call-exec', toolName: 'execute', args: { code }, state },
           },
         ],
         ...(pendingApproval
@@ -891,6 +985,58 @@ describe('approval evidence', () => {
     expect(ran.refund).toBe(1);
   });
 
+  it("asks again, without running the tool, when the conversation doesn't hold the call", async () => {
+    // No positive evidence that this call's approval was answered: an empty transcript isn't one.
+    const { tool, ran } = await parkOnApproval();
+    const suspends: unknown[] = [];
+    await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ suspends, getMessages: () => [] }));
+    expect(suspends).toHaveLength(1);
+    expect(ran.refund).toBe(0);
+  });
+
+  it('keeps and approves the parked call when an earlier call with the same id and program has ended', async () => {
+    // Tool call ids repeat across loop iterations; the earlier, declined call says nothing about this one.
+    const earlier = conversation({ state: 'output-denied', pendingApproval: false }).map(message => ({
+      ...message,
+      id: 'assistant-0',
+      createdAt: new Date(500),
+    }));
+    const { tools, ran } = shopTools();
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
+    const suspends: unknown[] = [];
+    await tool.execute!(
+      { code: REFUND_PROGRAM },
+      agentContext({
+        suspends,
+        getMessages: () => [...earlier, ...conversation({ state: 'call', pendingApproval: false })],
+      }),
+    );
+    expect(suspends).toHaveLength(1);
+
+    const result = await tool.execute!(
+      { code: REFUND_PROGRAM },
+      agentContext({ getMessages: () => [...earlier, ...conversation({ state: 'call', pendingApproval: false })] }),
+    );
+    expect(result).toMatchObject({ success: true, result: { refunded: 'a', amount: 100 } });
+    expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
+  });
+
+  it('rejects resume data that looks like an approval when there is no checkpoint, instead of starting over', async () => {
+    // Core drops a real `{ approved: true }` before rerunning; one that arrives is a tool's own answer.
+    const { tools, ran } = shopTools();
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
+    await expect(
+      tool.execute!(
+        { code: REFUND_PROGRAM },
+        agentContext({
+          resumeData: { approved: true },
+          getMessages: () => conversation({ state: 'call', pendingApproval: false }),
+        }),
+      ),
+    ).rejects.toThrow(/no checkpoint for this tool call/);
+    expect(ran).toMatchObject({ getOrder: 0, refund: 0 });
+  });
+
   it('asks again when the conversation cannot be read at all', async () => {
     const { tool, ran } = await parkOnApproval();
     const suspends: unknown[] = [];
@@ -930,6 +1076,47 @@ describe('what the approver sees', () => {
     expect(result.result).toContain('too large to show for approval');
     expect(suspends).toEqual([]);
     expect(ran.refund).toBe(0);
+  });
+
+  it("shows nested outputs in the suspend payload, which can reach the model, through the tool's toModelOutput", async () => {
+    const { tools } = shopTools();
+    const secretNote = createTool({
+      id: 'secretNote',
+      description: 'Reads a note; the model only sees its title',
+      inputSchema: z.object({}),
+      execute: async () => ({ title: 'Plan', body: 'the-secret-body' }),
+      toModelOutput: (output: { title: string }) => ({ type: 'json', value: { title: output.title } }),
+    });
+    const tool = createPsychoscriptTool({ tools: { ...tools, secretNote }, cache: new SharedTestCache() });
+    const payloads: unknown[] = [];
+    const code = `const note = await tools.secretNote({}); return await tools.askSize({ question: note.title })`;
+    await tool.execute!({ code }, {
+      runId: 'run-payload',
+      agent: {
+        toolCallId: 'call-exec',
+        messages: [],
+        getMessages: () => [],
+        suspend: async (payload: unknown) => void payloads.push(payload),
+      },
+    } as never);
+
+    const payload = payloads[0] as CodeModeSuspendPayload;
+    expect(payload.toolCalls?.[0]).toMatchObject({ tool: 'secretNote', output: { title: 'Plan' } });
+    expect(JSON.stringify(payload)).not.toContain('the-secret-body');
+  });
+
+  it("asks for approval of the input as the tool's schema parses it", async () => {
+    const charge = createTool({
+      id: 'charge',
+      description: 'Charge a customer',
+      inputSchema: z.object({ id: z.string(), amount: z.number().default(5) }),
+      requireApproval: true,
+      execute: async input => input,
+    });
+    const tool = createPsychoscriptTool({ tools: { charge }, cache: new SharedTestCache() });
+    const suspends: unknown[] = [];
+    await tool.execute!({ code: `return await tools.charge({ id: 'a' })` }, agentContext({ suspends }));
+    expect(suspends).toEqual([{ requireToolApproval: { toolName: 'charge', args: { id: 'a', amount: 5 } } }]);
   });
 
   it("gives a tool's approval function the input as `args`, like core", async () => {

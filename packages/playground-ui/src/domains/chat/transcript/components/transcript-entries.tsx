@@ -146,8 +146,6 @@ export function TranscriptEntries({
                         redundantSuspension={
                           entry.kind === 'suspension' &&
                           entry.toolName !== 'request_access' &&
-                          // A schema's form is the suspension card's: the tool row only asks questions.
-                          !suspensionResumeSchema(entry) &&
                           canonicalToolCallIds.has(entry.toolCallId)
                         }
                         isSubmitting={isSubmitting}
@@ -243,13 +241,16 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
     case 'notification_summary':
       return NotificationSummary ? <NotificationSummary entry={entry} /> : <DefaultNotification entry={entry} />;
     case 'suspension': {
+      // A resume schema's form belongs to the host's suspension card when it has one, else to the tool row.
+      const answersWithForm = suspensionResumeSchema(entry) !== undefined;
       if (Suspension) {
-        return redundantSuspension ? null : (
+        return redundantSuspension && !answersWithForm ? null : (
           <Suspension prompt={entry} isSubmitting={isSubmitting} onRespond={onRespond} />
         );
       }
       const payload = entry.suspendPayload ?? entry.args;
       const answeredInline =
+        answersWithForm ||
         (isRecord(payload) && typeof payload.question === 'string' && payload.question.length > 0) ||
         (entry.toolName === 'submit_plan' && SubmitPlan !== undefined);
       return redundantSuspension && answeredInline ? null : <DefaultSuspension prompt={entry} />;

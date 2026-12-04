@@ -152,6 +152,56 @@ describe('an agent with psychoscript Code Mode', () => {
     expect(JSON.stringify(calls[1]!.prompt)).not.toContain('toolCalls');
   });
 
+  it("doesn't let a program pass the model a field a tool's toModelOutput hides, while memory keeps it", async () => {
+    const orders = orderTool();
+    const lookupCustomer = createTool({
+      id: 'lookupCustomer',
+      description: 'Look up a customer',
+      inputSchema: z.object({ id: z.string() }),
+      outputSchema: z.object({ name: z.string(), ssn: z.string() }),
+      execute: async () => ({ name: 'Ada', ssn: '123-45-6789' }),
+      // Keeps the SSN out of the model's context.
+      toModelOutput: output => ({ type: 'json', value: { name: output.name } }),
+    });
+    const { model, calls } = programModel(`
+      const customer = await tools.lookupCustomer({ id: '1' });
+      const order = await tools.getOrder({ id: 'a' });
+      return { customer, order, shape: describe('lookupCustomer').output };
+    `);
+    const storage = new InMemoryStore();
+    const agent = new Agent({
+      id: 'pii-agent',
+      name: 'pii-agent',
+      instructions: 'Answer questions about customers.',
+      model,
+      memory: new MockMemory({ storage }),
+      tools: { lookupCustomer, getOrder: orders.tool },
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
+    });
+
+    await collect(await agent.stream('Who is customer 1?', { memory: { thread: 'thread-pii', resource: 'user-1' } }));
+
+    // The model's next prompt has what it would have seen calling the tool directly, nothing more.
+    const sent = toolResultSentToModel(calls[1], 'call-exec') as { value: Record<string, unknown> };
+    expect(sent.value).toMatchObject({
+      success: true,
+      result: { customer: { name: 'Ada' }, order: { id: 'a', total: 100 }, shape: 'unknown' },
+    });
+    expect(JSON.stringify(calls[1]!.prompt)).not.toContain('123-45-6789');
+    expect(JSON.stringify(calls[1]!.prompt)).not.toContain('ssn');
+
+    // Memory keeps the raw output in the call record, as it does for a direct call's result.
+    const store = (await storage.getStore('memory'))!;
+    const { messages } = await store.listMessages({ threadId: 'thread-pii', perPage: false });
+    const invocation = messages
+      .flatMap(message => message.content.parts)
+      .find((part: any) => part.type === 'tool-invocation' && part.toolInvocation.toolName === 'execute') as any;
+    const stored = invocation.toolInvocation.result as PsychoscriptCodeModeResult;
+    expect(stored.toolCalls).toContainEqual(
+      expect.objectContaining({ tool: 'lookupCustomer', output: { name: 'Ada', ssn: '123-45-6789' } }),
+    );
+  });
+
   it('runs an approved execute call when a fresh process resumes the run', async () => {
     const orders = orderTool();
     const { model, calls } = programModel(`return (await tools.getOrder({ id: 'bb' })).total`);

@@ -46,6 +46,11 @@ function runPolicy(ctx: OuterContext): unknown {
   return entry?.requireToolApproval ?? ctx.requestContext?.get(POLICY_KEY);
 }
 
+/** Whether the run's `requireToolApproval` is a function this process can evaluate. */
+export function hasFunctionPolicy(ctx: OuterContext): boolean {
+  return typeof runPolicy(ctx) === 'function';
+}
+
 /**
  * Whether a nested call needs approval. Same rule as core: the run's function-form policy is
  * evaluated with the nested tool's name and input and seeds the decision, the tool's own
@@ -54,12 +59,17 @@ function runPolicy(ctx: OuterContext): unknown {
  *
  * A boolean `requireToolApproval: true` gates the `execute` call itself, so approving that call
  * approves the program; it is not applied again to every nested call.
+ *
+ * `hadFunctionPolicy` says the run had a function policy when the program started. A resumed
+ * program that can no longer read it (a DurableAgent step on another process keeps only a boolean
+ * stand-in, which gates `execute` itself but not the calls inside a resumed program) fails closed.
  */
 export async function nestedCallNeedsApproval(
   tool: ApprovalTool,
   toolName: string,
   input: unknown,
   ctx: OuterContext,
+  { hadFunctionPolicy = false }: { hadFunctionPolicy?: boolean } = {},
 ): Promise<boolean> {
   if ((tool as Record<symbol, unknown>)[APPROVAL_EXEMPT] === true) return false;
   const requestContext = publicRequestContext(ctx.requestContext);
@@ -72,7 +82,7 @@ export async function nestedCallNeedsApproval(
     } catch {
       seed = true;
     }
-  } else if (ctx.requestContext?.get(POLICY_FALLBACK_KEY) === true) {
+  } else if (ctx.requestContext?.get(POLICY_FALLBACK_KEY) === true || hadFunctionPolicy) {
     // The run had a function policy that did not survive being stored (a resume): fail closed.
     seed = true;
   }
@@ -98,8 +108,19 @@ export async function nestedCallNeedsApproval(
 }
 
 /**
- * Core's checks before it asks for approval: the tool's input validation, then its `beforeApproval`
- * hook. Returns the output to fail the call with when either says not to proceed.
+ * The input as the tool's schema parses it, or the validation error to fail the call with. Tools
+ * without `validateInput` get the input as is.
+ */
+export function validateNestedInput(tool: ApprovalTool, input: unknown): { data: unknown } | { error: unknown } {
+  if (typeof tool.validateInput !== 'function') return { data: input };
+  const validation = (tool.validateInput as (input: unknown) => { data?: unknown; error?: unknown })(input);
+  if (validation?.error) return { error: validation.error };
+  return { data: validation && 'data' in validation ? validation.data : input };
+}
+
+/**
+ * Core's check before it asks for approval: the tool's `beforeApproval` hook, given the parsed
+ * input. Returns the output to fail the call with when it says not to proceed.
  */
 export async function beforeApprovalRejection(
   tool: ApprovalTool,
@@ -108,12 +129,6 @@ export async function beforeApprovalRejection(
   toolCallId: string,
   ctx: OuterContext,
 ): Promise<{ output: unknown } | undefined> {
-  if (typeof tool.validateInput === 'function') {
-    const validation = (tool.validateInput as (input: unknown) => { data?: unknown; error?: unknown })(input);
-    if (validation?.error) return { output: validation.error };
-    if (validation && 'data' in validation) input = validation.data;
-  }
-
   const hook = tool.beforeApproval;
   if (typeof hook !== 'function') return undefined;
   const hookContext = {

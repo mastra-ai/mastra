@@ -8,7 +8,7 @@ import { parseCodeModeSuspension, toSingleLine } from '../components/code-mode-r
 import { theme } from '../theme.js';
 
 import { processNextInlineQuestion } from './prompts.js';
-import { keepToolRowForResume } from './tool.js';
+import { findToolRow, keepToolRowForResume } from './tool.js';
 import type { EventHandlerContext } from './types.js';
 
 type Scalar = string | number | boolean;
@@ -58,7 +58,8 @@ export function resolveResumeSchema(
 
 function fieldKind(property: Record<string, unknown>): Pick<ResumeField, 'kind' | 'values'> | undefined {
   if (Array.isArray(property.enum)) {
-    const values = property.enum.filter(value => value !== null);
+    // An option list can only submit strings, numbers and booleans; `null` or object values go to JSON.
+    const values = property.enum;
     return values.length > 0 && values.every(isScalar) ? { kind: 'enum', values } : undefined;
   }
   // `["string", "null"]` (a nullable field) counts as its one non-null type.
@@ -96,16 +97,22 @@ export function getResumeForm(schema: Record<string, unknown> | undefined): Resu
   return { kind: 'fields', fields };
 }
 
-/** Reads one answer into the field's value: `{ value }`, `{ omit }` for a skipped optional field, or `{ error }`. */
+/**
+ * Reads one answer into the field's value: `{ value }`, `{ omit }` for a skipped optional field, or
+ * `{ error }`. An empty answer leaves an optional field out. For a required field it is `""` when the
+ * field is a string, and a missing value for any other kind.
+ */
 export function parseFieldAnswer(
   field: ResumeField,
   answer: string,
 ): { value: unknown } | { omit: true } | { error: string } {
   const text = answer.trim();
-  if (!text) return field.required ? { error: `${field.name} is required` } : { omit: true };
+  if (!text) {
+    if (!field.required) return { omit: true };
+    return field.kind === 'string' ? { value: answer } : { error: `${field.name} is required` };
+  }
+  if (field.kind === 'string') return { value: answer };
   switch (field.kind) {
-    case 'string':
-      return { value: answer };
     case 'number':
     case 'integer': {
       const value = Number(text);
@@ -177,8 +184,9 @@ function fieldLabel(field: ResumeField): string {
 
 /**
  * Shows the prompt and resumes the tool with the answer. Like ask_user it holds the shared inline
- * question slot (typed input goes to the prompt, not to the chat as a steer) and resolves once
- * answered, cancelled, or retracted because the suspension was cancelled.
+ * question slot (typed input goes to the prompt, not to the chat as a steer) until the session
+ * accepts the answer, the user cancels, or the suspension is cancelled. A refused answer brings the
+ * form back with the error. The returned promise resolves as soon as an answer is submitted.
  *
  * Esc stops the run, as Ctrl+C does: a tool's resume schema has no generic "skipped" value the way
  * ask_user's free text does, and resuming without data would only suspend it again.
@@ -194,13 +202,22 @@ export function handleGenericSuspension(
   const form = getResumeForm(resolveResumeSchema(suspendPayload, eventResumeSchema));
   const header = describeSuspension(toolName, suspendPayload);
   // Taken now: the parked run's end clears pending rows before the answer resumes the call.
-  const row = state.pendingTools.get(toolCallId);
+  const row = findToolRow(state, toolCallId);
 
   return new Promise(resolve => {
-    let done = false;
+    // `released`: the event queue may move on. `settled`: the prompt is done for good.
+    let released = false;
+    let settled = false;
     let current: AskQuestionInlineComponent | undefined;
+    // Every prompt of the current attempt, removed together when the resume fails and the form restarts.
+    let attempt: AskQuestionInlineComponent[] = [];
 
-    const release = () => {
+    const releaseQueue = () => {
+      if (released) return;
+      released = true;
+      resolve();
+    };
+    const releaseSlot = () => {
       if (current && state.activeInlineQuestion === current) {
         state.activeInlineQuestion = undefined;
         processNextInlineQuestion(state);
@@ -208,33 +225,44 @@ export function handleGenericSuspension(
       current = undefined;
       state.ui.requestRender();
     };
-    const finish = () => {
-      if (done) return;
-      done = true;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
       unsubscribeCancel();
-      resolve();
+      releaseSlot();
+      releaseQueue();
     };
     const unsubscribeCancel =
       state.session.subscribe?.(event => {
-        if (event.type !== 'tool_suspension_cancelled' || event.toolCallId !== toolCallId || done) return;
+        if (event.type !== 'tool_suspension_cancelled' || event.toolCallId !== toolCallId || settled) return;
         current?.dismiss();
-        release();
-        finish();
+        settle();
       }) ?? (() => {});
 
     const submit = (resumeData: unknown) => {
-      release();
-      finish();
-      // The answered call runs on: stop drawing it as waiting, and let its result reach the row.
-      row?.setCodeModePause?.(undefined);
+      // The resume call returns at the resumed run's next boundary (its end, or its next suspension
+      // or approval), so the queue moves on now to let those events render, and the row stays
+      // reachable once this run's rows are cleared. The prompt and the waiting row stay until the
+      // session accepts the answer; the row's waiting state then ends with the call's result, or is
+      // replaced by its next pause.
       keepToolRowForResume(toolCallId, row);
-      void Promise.resolve(state.session.respondToToolSuspension({ toolCallId, resumeData })).catch(error =>
-        ctx.showError(`Failed to resume ${toolName}: ${error instanceof Error ? error.message : String(error)}`),
-      );
+      releaseQueue();
+      Promise.resolve()
+        .then(() => state.session.respondToToolSuspension({ toolCallId, resumeData }))
+        .then(
+          () => {
+            if (!settled) settle();
+          },
+          error => {
+            if (settled) return;
+            const message = `Failed to resume ${toolName}: ${error instanceof Error ? error.message : String(error)}`;
+            ctx.showError(message);
+            restart(message);
+          },
+        );
     };
     const cancel = () => {
-      release();
-      finish();
+      settle();
       state.userInitiatedAbort = true;
       state.session.abort();
     };
@@ -245,7 +273,10 @@ export function handleGenericSuspension(
       onAnswer: (a: string) => void,
     ) => {
       // A rejected answer is asked again in place rather than leaving the bad answer in the chat.
-      if (options.retry && current) state.chatContainer.removeChild(current);
+      if (options.retry && current) {
+        state.chatContainer.removeChild(current);
+        attempt = attempt.filter(component => component !== current);
+      }
       const component = new AskQuestionInlineComponent(
         {
           question,
@@ -260,6 +291,7 @@ export function handleGenericSuspension(
         state.ui,
       );
       current = component;
+      attempt.push(component);
       state.activeInlineQuestion = component;
       state.chatContainer.addChild(component);
       component.focused = true;
@@ -283,12 +315,13 @@ export function handleGenericSuspension(
       );
     };
 
-    const values: Record<string, unknown> = {};
-    const askField = (fields: ResumeField[], index: number, error?: string) => {
+    // A null prototype keeps a field named `__proto__` as an own property of the answer.
+    let values: Record<string, unknown> = Object.create(null);
+    const askField = (fields: ResumeField[], index: number, error?: string, retry = !!error) => {
       const field = fields[index]!;
       // The first prompt carries what the tool is waiting for; the next ones only their field.
       const lines = index === 0 ? [...header, '', fieldLabel(field)] : [fieldLabel(field)];
-      show(withError(lines, error), { values: field.values, retry: !!error }, answer => {
+      show(withError(lines, error), { values: field.values, retry }, answer => {
         const parsed = parseFieldAnswer(field, answer);
         if ('error' in parsed) return askField(fields, index, parsed.error);
         if ('value' in parsed) values[field.name] = parsed.value;
@@ -297,13 +330,26 @@ export function handleGenericSuspension(
       });
     };
 
+    const start = (error?: string) => {
+      values = Object.create(null);
+      if (form.kind === 'fields') askField(form.fields, 0, error, false);
+      else askJson(error);
+    };
+
+    /** The session refused the answer: ask again from the first field, with the error. */
+    const restart = (error: string) => {
+      for (const component of attempt) state.chatContainer.removeChild(component);
+      attempt = [];
+      current = undefined;
+      start(error);
+    };
+
     const activate = () => {
-      if (done) {
+      if (settled) {
         processNextInlineQuestion(state);
         return;
       }
-      if (form.kind === 'fields') askField(form.fields, 0);
-      else askJson();
+      start();
     };
 
     if (state.activeInlineQuestion) state.pendingInlineQuestions.push(activate);

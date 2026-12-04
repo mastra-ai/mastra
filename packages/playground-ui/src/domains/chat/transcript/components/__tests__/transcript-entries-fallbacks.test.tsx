@@ -188,6 +188,37 @@ describe('a transcript drawn by a host that plugs in no slots', () => {
     expect(screen.getByRole('textbox', { name: 'Which branch should I deploy?' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: /^Waiting for input/ })).toBeNull();
   });
+
+  it('lets the reader answer a question with a resume schema through its form, and sends what the schema describes', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    render(
+      <TranscriptEntries
+        entries={[
+          assistantCalling('assistant-1', 'call-size', 'pick_size', { question: 'Which size?' }),
+          {
+            kind: 'suspension',
+            id: 'suspension-size',
+            toolCallId: 'call-size',
+            toolName: 'pick_size',
+            args: { question: 'Which size?' },
+            suspendPayload: { question: 'Which size?' },
+            resumeSchema: JSON.stringify({ type: 'object', properties: { size: { type: 'string' } } }),
+          },
+        ]}
+        onApprove={noop}
+        onRespond={onRespond}
+      />,
+    );
+
+    const form = screen.getByRole('region', { name: 'Answer pick_size' });
+    expect(within(form).getByTestId('tool-resume-payload').textContent).toContain('Which size?');
+    expect(screen.queryByRole('group', { name: /^Waiting for input/ })).toBeNull();
+    await user.type(within(form).getByRole('textbox', { name: /size/i }), 'L');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
+  });
 });
 
 describe('a transcript drawn by a host that draws its own data parts', () => {

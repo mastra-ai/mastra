@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import type { StreamParams } from '@mastra/client-js';
+import type { MastraClient, StreamParams } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { Mastra } from '@mastra/core/mastra';
@@ -29,8 +29,9 @@ const TURN = { timeout: 10_000 };
 
 afterEach(cleanup);
 
-/** What Studio posts to `resume-stream`. */
-type ResumeBody = { resumeData: unknown; runId: string; toolCallId: string };
+type ResumeStream = ReturnType<MastraClient['getAgent']>['resumeStream'];
+/** What Studio posts to `resume-stream`: the client's `resumeStream` options plus its resume data. */
+type ResumeBody = Parameters<ResumeStream>[1] & { resumeData: Parameters<ResumeStream>[0] };
 
 const SIZE_SCHEMA = { type: 'object', properties: { size: { type: 'string' } }, required: ['size'] };
 

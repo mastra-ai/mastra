@@ -61,11 +61,20 @@ interface CheckpointRecord {
   savedAt: number;
   /** The psychoscript snapshot, base64. */
   state: string;
+  /** See {@link LoadedCheckpoint.invocation}. */
+  invocation?: number;
 }
 
 export interface LoadedCheckpoint {
   phase: CheckpointPhase;
   bytes: Uint8Array;
+  /**
+   * Which invocation of this tool call id and program wrote the checkpoint, counted in the
+   * conversation (1 for the first). Ids repeat across loop iterations, so this tells the call that
+   * parked from a later one with the same id and program. Absent when the conversation couldn't be
+   * read.
+   */
+  invocation?: number;
 }
 
 export interface CheckpointTtls {
@@ -77,10 +86,16 @@ export function createCheckpointStore({
   cache,
   key,
   ttls,
+  invocation,
 }: {
   cache: MastraServerCache;
   key: string;
   ttls: CheckpointTtls;
+  /**
+   * Written with every checkpoint; see {@link LoadedCheckpoint.invocation}. When not known, the
+   * one of the checkpoint loaded last is kept.
+   */
+  invocation?: number;
 }) {
   return {
     key,
@@ -98,9 +113,11 @@ export function createCheckpointStore({
       ) {
         throw new CheckpointError(`Code Mode checkpoint ${key} is malformed; refusing to resume from it.`);
       }
+      if (invocation === undefined && typeof record.invocation === 'number') invocation = record.invocation;
       return {
         phase: record.phase as CheckpointPhase,
         bytes: new Uint8Array(Buffer.from(record.state, 'base64')),
+        ...(typeof record.invocation === 'number' ? { invocation: record.invocation } : {}),
       };
     },
 
@@ -111,6 +128,7 @@ export function createCheckpointStore({
         phase,
         savedAt: Date.now(),
         state: Buffer.from(bytes).toString('base64'),
+        ...(invocation !== undefined ? { invocation } : {}),
       };
       await cache.set(key, record, phase === 'running' ? ttls.runningTtlMs : ttls.suspendedTtlMs);
       return record.state.length;

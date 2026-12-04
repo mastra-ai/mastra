@@ -66,13 +66,9 @@ export function toModelOutput(output: PsychoscriptCodeModeResult) {
   return { type: 'json' as const, value: JSON.parse(safeStringify(value) ?? 'null') };
 }
 
-function isApprovalDecision(value: unknown): boolean {
-  return typeof value === 'object' && value !== null && typeof (value as { approved?: unknown }).approved === 'boolean';
-}
-
-function report(session: Session) {
+function report(session: Session, options?: { modelFacing?: boolean }) {
   const logs = session.logs();
-  const { toolCalls, omitted } = session.toolCalls();
+  const { toolCalls, omitted } = session.toolCalls(options);
   return {
     ...(logs.length > 0 ? { logs } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -107,19 +103,26 @@ const SETTLE_TIMEOUT_MS = 30_000;
 /** Tool invocation states of a call that has ended (an approval in progress has not). */
 const FINISHED_STATES = new Set(['result', 'output-error', 'output-denied']);
 
-/** What the conversation says about this tool call. */
+/**
+ * What the conversation says about this call. Tool call ids can repeat across loop iterations, so
+ * only the latest invocation of the id is this call; earlier ones say nothing about it.
+ */
 interface CallEvidence {
-  /**
-   * A call with this id already ended. Tool call ids repeat across loop iterations, so a
-   * checkpoint under this key then belongs to that earlier call (declined, aborted), not this one.
-   */
-  finished: boolean;
-  /**
-   * Core still records an open approval request for this call. Core removes it before it reruns
-   * an approved call, so a rerun that still finds it is not an approval (a crash after the request
-   * was stored, before the run was suspended).
-   */
-  approvalPending: boolean;
+  /** How many invocations of this id with this program the conversation holds. */
+  count: number;
+  /** The latest invocation of this id, when there is one. */
+  latest?: {
+    /** E.g. `call` while it runs or waits for approval. */
+    state: string;
+    /** Whether it was called with this program (its input is readable and matches). */
+    sameProgram: boolean;
+    /**
+     * Core still records an open approval request for it. Core removes the request before it
+     * reruns an approved call, so a rerun that still finds it is not an approval (a crash after the
+     * request was stored, before the run was suspended).
+     */
+    approvalPending: boolean;
+  };
 }
 
 /**
@@ -152,20 +155,28 @@ async function readMessages(ctx: OuterContext): Promise<readonly unknown[] | und
   }
 }
 
-async function callEvidence(ctx: OuterContext, toolCallId: string): Promise<CallEvidence | undefined> {
+/** `undefined` when the conversation can't be read. */
+async function callEvidence(ctx: OuterContext, toolCallId: string, code: string): Promise<CallEvidence | undefined> {
   const messages = await readMessages(ctx);
   if (!messages) return undefined;
-  const evidence: CallEvidence = { finished: false, approvalPending: false };
+  const evidence: CallEvidence = { count: 0 };
   for (const message of messages) {
     const content = (message as { content?: { parts?: unknown[]; metadata?: unknown } })?.content;
-    const pending = (content?.metadata as { pendingToolApprovals?: Record<string, unknown> } | undefined)
-      ?.pendingToolApprovals;
-    if (pending && typeof pending === 'object' && pending[toolCallId]) evidence.approvalPending = true;
     for (const part of content?.parts ?? []) {
-      const invocation = (part as { type?: string; toolInvocation?: { toolCallId?: string; state?: string } })
-        .toolInvocation;
+      const invocation = (
+        part as { type?: string; toolInvocation?: { toolCallId?: string; state?: string; args?: unknown } }
+      ).toolInvocation;
       if ((part as { type?: string }).type !== 'tool-invocation' || invocation?.toolCallId !== toolCallId) continue;
-      if (FINISHED_STATES.has(invocation.state ?? '')) evidence.finished = true;
+      const sameProgram = (invocation.args as { code?: unknown } | undefined)?.code === code;
+      if (sameProgram) evidence.count += 1;
+      // Core keeps the approval request on the message that carries the call.
+      const pending = (content?.metadata as { pendingToolApprovals?: Record<string, unknown> } | undefined)
+        ?.pendingToolApprovals;
+      evidence.latest = {
+        state: invocation.state ?? '',
+        sameProgram,
+        approvalPending: !!(pending && typeof pending === 'object' && pending[toolCallId]),
+      };
     }
   }
   return evidence;
@@ -178,27 +189,44 @@ async function callEvidence(ctx: OuterContext, toolCallId: string): Promise<Call
 async function openCheckpoint(settings: Settings, ctx: OuterContext, code: string) {
   const toolCallId = ctx.agent?.toolCallId;
   if (!toolCallId) return { store: undefined, checkpoint: undefined, approvalGranted: false };
+  const evidence = await callEvidence(ctx, toolCallId, code);
+  // The latest invocation with this program is this call, when the conversation holds it.
+  const current = evidence?.latest?.sameProgram ? evidence : undefined;
   const store = createCheckpointStore({
     cache: resolveCache(settings.cache, ctx.mastra),
     key: checkpointKey({ resourceId: ctx.agent?.resourceId, runId: ctx.runId, toolCallId, code }),
     ttls: { runningTtlMs: settings.runningCheckpointTtlMs, suspendedTtlMs: settings.suspendedCheckpointTtlMs },
+    invocation: current?.count,
   });
 
-  const evidence = await callEvidence(ctx, toolCallId);
-  if (evidence?.finished) {
-    // Left by an earlier call that reused this id; never resume, or approve, from it.
+  if (current && FINISHED_STATES.has(current.latest!.state)) {
+    // The conversation's latest call under this id and program has ended, so this execution isn't
+    // in it yet and anything under the key was left by that call; never resume, or approve, from it.
     await store.delete();
     return { store, checkpoint: undefined, approvalGranted: false };
   }
   // Without a checkpoint (never written, or expired) the program starts over, and a nested call
   // that needs approval asks again.
-  const checkpoint = await store.load();
+  let checkpoint = await store.load();
+  if (checkpoint?.invocation !== undefined && evidence && evidence.count > checkpoint.invocation) {
+    // Written by an earlier invocation under the same id and program, e.g. one that was declined
+    // and that the model then called again. Never resume, or approve, from it. (A conversation
+    // holding fewer is one that doesn't have this call yet, as on restart recovery.)
+    await store.delete();
+    checkpoint = undefined;
+  }
   // Core does not tell a tool that its call was approved: a bare `{ approved: true }` is dropped
-  // before `execute` reruns. So a rerun that finds a `suspended` approval checkpoint counts as
-  // approved only when the conversation shows this call open and its approval request answered. A
-  // `pending-approval` checkpoint, an approval request still open, or a conversation that can't be
-  // read (a memoryless DurableAgent step on another process) ask for approval again.
-  const approvalGranted = checkpoint?.phase === 'suspended' && evidence !== undefined && !evidence.approvalPending;
+  // before `execute` reruns, and the approval request is removed from the conversation. Core only
+  // reruns a call parked for approval once the request is answered, and a decline never reruns it.
+  // So a rerun that finds a `suspended` approval checkpoint counts as approved only on positive
+  // evidence: the conversation holds the very invocation that parked (same id, program and count),
+  // still open, with no approval request left. Anything less (a `pending-approval` checkpoint, an
+  // open request, a conversation that can't be read or doesn't hold the call) asks again.
+  const approvalGranted =
+    checkpoint?.phase === 'suspended' &&
+    current !== undefined &&
+    checkpoint.invocation === current.count &&
+    current.latest!.approvalPending === false;
   return { store, checkpoint, approvalGranted };
 }
 
@@ -221,9 +249,11 @@ async function runProgram({
   ({ store, checkpoint, approvalGranted } = await openCheckpoint(settings, ctx, code));
 
   const resumeData = ctx.agent?.resumeData;
-  if (resumeData != null && !checkpoint && !isApprovalDecision(resumeData)) {
+  if (resumeData != null && !checkpoint) {
     // `autoResumeSuspendedTools` has the model call the tool again under a new id, so no checkpoint
-    // matches and the program would silently start over.
+    // matches and the program would silently start over. Resume data that looks like an approval
+    // decision is no exception: core drops a real `{ approved: true }` before `execute` reruns, so
+    // whatever arrives here is some tool's own answer.
     throw new CheckpointError(
       '`execute` was resumed with resume data, but there is no checkpoint for this tool call. ' +
         'A suspended program resumes only under its own tool call id (`agent.resumeStream(resumeData, { runId, toolCallId })`); ' +
@@ -336,6 +366,9 @@ async function runProgram({
         }
         if (!taken.bytes) {
           runStop.abort();
+          // Nothing can resume these calls now; stop them as the handover below would.
+          session.abortInFlight();
+          nestedAbort.abort();
           const message = `Code Mode could not checkpoint the program to suspend it: ${String((taken.error as Error)?.message ?? taken.error)}`;
           session.endPending({ name: 'Interrupted', message });
           await session.flush();
@@ -345,7 +378,8 @@ async function runProgram({
         session.abortInFlight();
         nestedAbort.abort();
         await session.flush();
-        const rows = report(session);
+        // The suspend payload can reach the model (message metadata, `autoResumeSuspendedTools`).
+        const rows = report(session, { modelFacing: true });
         const payload: CodeModeSuspendPayload = {
           type: 'code-mode-suspended',
           checkpoint: store!.key,

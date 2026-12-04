@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@/test/inert-resize-observer';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import type { StreamParams } from '@mastra/client-js';
+import type { MastraClient, StreamParams } from '@mastra/client-js';
 import { Agent } from '@mastra/core/agent';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { Mastra } from '@mastra/core/mastra';
@@ -35,8 +35,9 @@ const PROGRAM = [
 
 afterEach(cleanup);
 
-/** What Studio posts to `resume-stream`. */
-type ResumeBody = { resumeData: unknown; runId: string; toolCallId: string };
+type ResumeStream = ReturnType<MastraClient['getAgent']>['resumeStream'];
+/** What Studio posts to `resume-stream`: the client's `resumeStream` options plus its resume data. */
+type ResumeBody = Parameters<ResumeStream>[1] & { resumeData: Parameters<ResumeStream>[0] };
 
 const latch = () => {
   let open: () => void = () => {};
@@ -252,7 +253,8 @@ async function answerAndFinish(
   expect(screen.getByTestId('code-mode-result').textContent).toContain('L');
 }
 
-describe('a Code Mode call parked on a nested suspend', () => {
+// @mastra/psychoscript refuses to build its tool on Node older than 24.
+describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a Code Mode call parked on a nested suspend', () => {
   it(
     'asks through a form live, resumes the run with the answer and shows the result',
     { timeout: 30_000 },
