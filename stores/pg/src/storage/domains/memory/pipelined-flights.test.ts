@@ -398,6 +398,41 @@ describe.each([
       expect(await messageIdsOf(thread.id)).toEqual([]);
     });
 
+    // Without pipelining the save sends one statement at a time, so the threads' updatedAt is taken
+    // once the upserts are done, as before flights; with them it is taken when the flight is built.
+    it.runIf(!pipeline)('takes the thread updatedAt after an upsert that waited on a row lock', async () => {
+      const thread = await storedThread();
+      const saved = message(thread);
+      await memory.saveMessages({ messages: [saved] });
+      const holder = new Pool({ connectionString, max: 1 });
+      const lock = await holder.connect();
+      try {
+        await lock.query('BEGIN');
+        await lock.query(`SELECT id FROM ${messagesTable} WHERE id = $1 FOR UPDATE`, [saved.id]);
+
+        const save = memory.saveMessages({ messages: [{ ...saved, content: { ...saved.content, content: 'again' } }] });
+        // The save's upsert is waiting on the row lock.
+        await vi.waitFor(
+          async () =>
+            expect(
+              await store.db.oneOrNone(
+                `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO "${schemaName}"."mastra_messages"%'`,
+              ),
+            ).not.toBeNull(),
+          { timeout: 5_000, interval: 20 },
+        );
+        const releasedAt = Date.now();
+        await lock.query('COMMIT');
+        await save;
+
+        const stored = await memory.getThreadById({ threadId: thread.id });
+        expect(new Date(stored!.updatedAt).getTime()).toBeGreaterThanOrEqual(releasedAt);
+      } finally {
+        lock.release();
+        await holder.end();
+      }
+    });
+
     it('throws not found for a thread deleted after its read, and saves nothing', async () => {
       const thread = await storedThread();
       const messages = [message(thread)];

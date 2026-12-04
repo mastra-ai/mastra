@@ -127,6 +127,9 @@ const READ_COMMITTED: TxOptions = { isolationLevel: 'read committed' };
 const READ_ONLY_UNTIL_BEGIN: TxOptions = { readOnlyUntilBegin: true };
 const READ_COMMITTED_READ_ONLY_UNTIL_BEGIN: TxOptions = { ...READ_COMMITTED, ...READ_ONLY_UNTIL_BEGIN };
 
+/** A statement and its values, built before it is sent. */
+type SqlStatement = { query: string; values: unknown[] };
+
 /**
  * The OM schema is imported statically above: the peer dependency range
  * (`@mastra/core >= 1.49.0`) guarantees the export exists. This used to be a
@@ -172,7 +175,7 @@ import type {
   TABLE_NAMES,
 } from '@mastra/core/storage';
 import { schemaNamePrefix } from '../../../shared/schema-name';
-import { runFlight } from '../../client';
+import { runFlight, sendsFlightsTogether } from '../../client';
 import type { TxClient, TxOptions } from '../../client';
 import {
   PgDB,
@@ -2092,8 +2095,14 @@ export class MemoryPG extends MemoryStorage {
         for (const threadIdToCheck of threadIds) {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
-        const writes = this.#messageSaveStatements(tableName, messagesToSave, threadIds);
-        await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
+        if (sendsFlightsTogether(t)) {
+          const writes = [...this.#messageUpserts(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+          await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
+        } else {
+          // Statements built ahead only pay off when they travel together: one at a time, each batch is
+          // built when it is sent and the threads' updatedAt is taken after the upserts, as before.
+          await this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
+        }
       }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
 
       const messagesWithParsedContent = messages.map(message => {
@@ -2127,46 +2136,64 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  /**
-   * The writes of a message save, in the order they are sent: the message upserts in batches that
-   * stay under the bind parameter limit, then the `updatedAt` of each thread.
-   */
-  #messageSaveStatements(
+  /** The writes of a message save sent one at a time: each upsert batch, then the `updatedAt` of each thread. */
+  async #saveMessagesInTurn(
+    t: Queryable,
     tableName: string,
     messagesToSave: MastraDBMessage[],
     threadIds: Set<string>,
-  ): { query: string; values: unknown[] }[] {
-    const statements: { query: string; values: unknown[] }[] = [];
+  ): Promise<void> {
     for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
-      const batch = messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT);
-      const values: unknown[] = [];
-      const valuePlaceholders = batch
-        .map((message, messageIndex) => {
-          const createdAt = toUtcISOString(message.createdAt || new Date());
-          values.push(
-            message.id,
-            message.threadId,
-            typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
-            createdAt,
-            createdAt,
-            message.role,
-            message.type || 'v2',
-            message.resourceId,
-          );
+      const { query, values } = this.#messageUpsert(
+        tableName,
+        messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT),
+      );
+      await t.none(query, values);
+    }
+    for (const { query, values } of this.#threadTouches(threadIds)) {
+      await t.none(query, values);
+    }
+  }
 
-          const paramOffset = messageIndex * MESSAGE_INSERT_BIND_PARAMETERS;
-          return `(${Array.from(
-            { length: MESSAGE_INSERT_BIND_PARAMETERS },
-            (_, paramIndex) => `$${paramOffset + paramIndex + 1}`,
-          ).join(', ')})`;
-        })
-        .join(', ');
+  /** Every upsert batch of a message save, each under the bind parameter limit, in the order they are sent. */
+  #messageUpserts(tableName: string, messagesToSave: MastraDBMessage[]): SqlStatement[] {
+    const statements: SqlStatement[] = [];
+    for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
+      statements.push(this.#messageUpsert(tableName, messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT)));
+    }
+    return statements;
+  }
 
-      // A queued signal saved under its own thread becomes a message that takes the saved
-      // createdAt; any other existing row keeps its createdAt.
-      const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id, '${queuedQueueThreadId('')}' || EXCLUDED.thread_id)`;
-      statements.push({
-        query: `INSERT INTO ${tableName} AS m (id, thread_id, content, "createdAt", "createdAtZ", role, type, "resourceId")
+  /** The upsert of one batch of messages. */
+  #messageUpsert(tableName: string, batch: MastraDBMessage[]): SqlStatement {
+    const values: unknown[] = [];
+    const valuePlaceholders = batch
+      .map((message, messageIndex) => {
+        const createdAt = toUtcISOString(message.createdAt || new Date());
+        values.push(
+          message.id,
+          message.threadId,
+          typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+          createdAt,
+          createdAt,
+          message.role,
+          message.type || 'v2',
+          message.resourceId,
+        );
+
+        const paramOffset = messageIndex * MESSAGE_INSERT_BIND_PARAMETERS;
+        return `(${Array.from(
+          { length: MESSAGE_INSERT_BIND_PARAMETERS },
+          (_, paramIndex) => `$${paramOffset + paramIndex + 1}`,
+        ).join(', ')})`;
+      })
+      .join(', ');
+
+    // A queued signal saved under its own thread becomes a message that takes the saved
+    // createdAt; any other existing row keeps its createdAt.
+    const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id, '${queuedQueueThreadId('')}' || EXCLUDED.thread_id)`;
+    return {
+      query: `INSERT INTO ${tableName} AS m (id, thread_id, content, "createdAt", "createdAtZ", role, type, "resourceId")
              VALUES ${valuePlaceholders}
              ON CONFLICT (id) DO UPDATE SET
               thread_id = EXCLUDED.thread_id,
@@ -2176,27 +2203,26 @@ export class MemoryPG extends MemoryStorage {
               "resourceId" = EXCLUDED."resourceId",
               "createdAt" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAt" ELSE m."createdAt" END,
               "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END`,
-        values,
-      });
-    }
+      values,
+    };
+  }
 
+  /** Sets the `updatedAt` of each thread a message save wrote to, stamped now. */
+  #threadTouches(threadIds: Set<string>): SqlStatement[] {
     const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const now = toUtcISOString(new Date());
-    for (const threadIdToUpdate of threadIds) {
-      statements.push({
-        query: `UPDATE ${threadTableName}
+    return [...threadIds].map(threadIdToUpdate => ({
+      query: `UPDATE ${threadTableName}
               SET
                 "updatedAt" = $1,
                 "updatedAtZ" = $2
               WHERE id = $3`,
-        values: [now, now, threadIdToUpdate],
-      });
-    }
-    return statements;
+      values: [now, now, threadIdToUpdate],
+    }));
   }
 
   /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
-  #sendStatements(t: Queryable, statements: { query: string; values: unknown[] }[]): Promise<null>[] {
+  #sendStatements(t: Queryable, statements: SqlStatement[]): Promise<null>[] {
     return statements.map(({ query, values }) => t.none(query, values));
   }
 
