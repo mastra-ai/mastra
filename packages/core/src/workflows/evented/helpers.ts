@@ -44,21 +44,20 @@ export function isNonRedeliverable(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as any)[NON_REDELIVERABLE] === true;
 }
 
-const UNDISPATCHED = Symbol.for('mastra.evented.undispatched');
+/** Errors that rejected a run's start before its dispatch. Kept apart from the errors, so a frozen one counts too. */
+const undispatchedErrors = new WeakSet<object>();
 
 /**
  * Marks an error that rejected a run's start before its `workflow.start` event was published. No worker got the run,
- * so a caller that leaves the run's end to the workers has to end it itself. A non-object error cannot carry the mark.
+ * so a caller that leaves the run's end to the workers has to end it itself. A non-object error cannot be marked.
  */
 export function markUndispatched(error: unknown): void {
-  if (typeof error === 'object' && error !== null && Object.isExtensible(error)) {
-    Object.defineProperty(error, UNDISPATCHED, { value: true });
-  }
+  if (typeof error === 'object' && error !== null) undispatchedErrors.add(error);
 }
 
 /** Whether `error` rejected a run's start before any worker got the run. See {@link markUndispatched}. */
 export function isUndispatched(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as any)[UNDISPATCHED] === true;
+  return typeof error === 'object' && error !== null && undispatchedErrors.has(error);
 }
 
 /**

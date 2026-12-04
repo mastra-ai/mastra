@@ -2066,9 +2066,21 @@ export class EventedRun<
     tracingContext?: TracingContext;
     actor?: ActorSignal;
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
-    return this.runExecution(executionEpoch => this.#executeStart(executionEpoch, params));
+    // Any rejection before the dispatch (validation, the start callback, span setup, the dispatch publish itself)
+    // reached no worker, so it is marked for callers that leave the run's end to the workers.
+    const dispatch = { done: false };
+    return this.runExecution(executionEpoch =>
+      this.#executeStart(executionEpoch, params, dispatch).catch(error => {
+        if (!dispatch.done) markUndispatched(error);
+        throw error;
+      }),
+    );
   }
 
+  /**
+   * Start the run: validate, save its running snapshot and dispatch `workflow.start`, then wait for its result.
+   * @param dispatch - Set to done once `workflow.start` was published
+   */
   async #executeStart(
     executionEpoch: number,
     {
@@ -2080,6 +2092,7 @@ export class EventedRun<
       tracingContext,
       actor,
     }: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['start']>[0],
+    dispatch: { done: boolean },
   ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Add validation checks
     if (this.serializedStepGraph.length === 0) {
@@ -2191,10 +2204,10 @@ export class EventedRun<
         storageVersion: this.storageVersion,
         onDispatched: () => {
           dispatched = true;
+          dispatch.done = true;
         },
       });
     } catch (error) {
-      if (!dispatched) markUndispatched(error);
       if (wroteRunning && !dispatched) await this.#failUndispatchedRun(error);
       this.completeWorkflowTracing(workflowSpan, {
         error: {
