@@ -1,11 +1,12 @@
 import type { ComponentProps } from 'react';
-import { use, useMemo } from 'react';
+import { use, useMemo, useRef } from 'react';
 
 import { ChatShellComposerInputContext } from '../ChatShell/chat-shell-context';
 import { ScrollArea } from '../ScrollArea';
-import { attachComposerEngagement, claimComposerPress } from './composer-engagement';
+import { attachComposerEngagement, claimComposerPress, COMPOSER_FIT_EVENT } from './composer-engagement';
 import { observeComposerStatus } from './composer-status-presence';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
+import { useIsomorphicLayoutEffect } from '@/hooks/use-isomorphic-layout-effect';
 import { mergeRefs } from '@/lib/merge-refs';
 import { cn } from '@/lib/utils';
 
@@ -23,8 +24,9 @@ export interface ComposerInputProps extends ComponentProps<'textarea'> {
 }
 
 /**
- * One line until the input is focused or holds a draft, then opens a row above the actions for the
- * input. Positioned so an overlay `ComposerHeader` can anchor to its top edge.
+ * One line while the placeholder or draft fits beside the actions, then opens a row above them for the
+ * input. Focus keeps the line but shows its hidden details, which can leave the text too little room.
+ * Positioned so an overlay `ComposerHeader` can anchor to its top edge.
  */
 export function Composer({ ref, className, onPointerDownCapture, ...props }: ComposerProps) {
   const rootRef = useMemo(() => mergeRefs(ref, attachComposerEngagement), [ref]);
@@ -117,7 +119,12 @@ export function ComposerInput({
   ...props
 }: ComposerInputProps) {
   const shellInputRef = use(ChatShellComposerInputContext);
-  const inputRef = useMemo(() => mergeRefs(ref, shellInputRef), [ref, shellInputRef]);
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
+  // A controlled value set from outside, such as the reset after Send, fires no `input` event; nor does a new placeholder.
+  useIsomorphicLayoutEffect(() => {
+    ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
+  }, [props.value, placeholder]);
   return (
     <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
       <textarea
@@ -174,7 +181,7 @@ export function ComposerActionsEnd({ className, ...props }: ComponentProps<'div'
   );
 }
 
-/** Actions that only show once the composer opens, such as model settings. */
+/** Actions an idle one-line composer hides, shown once it is focused or open, such as model settings. */
 export function ComposerActionsDetail({ className, ...props }: ComponentProps<'div'>) {
   return <div data-slot="composer-actions-detail" className={cn('contents', className)} {...props} />;
 }

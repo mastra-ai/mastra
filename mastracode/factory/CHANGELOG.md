@@ -1,5 +1,26 @@
 # @mastra/factory
 
+## 0.33.0-alpha.4
+
+### Patch Changes
+
+- Fixed Factory sandbox checkouts failing when the repository already had more than one `credential.helper` value. The GitHub credential helper is now installed with `git config --replace-all`, leaving a single helper in place. ([#32472](https://github.com/mastra-ai/mastra/pull/32472))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/code-sdk@1.23.0-alpha.4
+  - @mastra/mcp@2.13.0-alpha.0
+
+## 0.33.0-alpha.3
+
+### Patch Changes
+
+- Fixed brokered Factory pull request creation to add the linked card creator alongside the requester without replacing existing assignees. Verified linked GitHub accounts are included in creation-tool guidance for best-effort CLI assignment. PR observers remain subscription-only; no assignee state is persisted. ([#32396](https://github.com/mastra-ai/mastra/pull/32396))
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`3b13e72`](https://github.com/mastra-ai/mastra/commit/3b13e7299040aba7052d53deb97d9945417db942), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/code-sdk@1.23.0-alpha.3
+
 ## 0.33.0-alpha.2
 
 ### Patch Changes

@@ -52,6 +52,8 @@ export type ScenarioName =
   | 'browser-wizard-browserbase'
   | 'browser-wizard-export'
   | 'clipboard-image-paste'
+  | 'code-mode-nested-calls'
+  | 'code-mode-paused-calls'
   | 'connect-command'
   | 'commit-attribution-prompt'
   | 'codex-fast-model-picker'

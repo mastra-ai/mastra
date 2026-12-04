@@ -13,10 +13,10 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "nvidia/nemotron-3-ultra-550b-a55b": [
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
     "nvidia/nemotron-3.5-lightning-30b-a3b": [
@@ -29,10 +29,10 @@
         "type": "toggle"
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "nvidia/nemotron-3-ultra-550b-a55b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "medium", "high"]
       }
     ]
   }

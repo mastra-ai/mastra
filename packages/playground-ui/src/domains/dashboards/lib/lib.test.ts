@@ -7,6 +7,7 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
+import { sendRequest } from '@mastra/react/hooks/dashboards';
 import { describe, expect, it } from 'vitest';
 import { kpisIssues } from '../kinds/kpis/options';
 import type { KpisOptions } from '../kinds/kpis/options';
@@ -14,7 +15,7 @@ import { scoresIssues } from '../kinds/scores/options';
 import type { ResolvedView } from '../widget-kind';
 import { dashboardDefaults, inScope, targetScope, viewDrilldown } from './definition';
 import { intersectFilters } from './filters';
-import { buildPreviousRequest, buildRequest, pageQuery, sendRequest } from './requests';
+import { buildPreviousRequest, buildRequest, pageQuery } from './requests';
 import type { DashboardAnswer, DashboardPageContext, DashboardRequest, DashboardRequestOptions } from './requests';
 import {
   buildTableRows,
