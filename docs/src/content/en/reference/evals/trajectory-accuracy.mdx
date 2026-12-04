@@ -340,8 +340,8 @@ Only checks that each expected step is present. Order is ignored, and extra step
   runId: string,
   preprocessStepResult: {
     actualTrajectory: Trajectory,
-    expectedTrajectory: Trajectory,
-    comparison: {
+    expectedTrajectory?: Trajectory,
+    comparison?: {
       score: number,
       matchedSteps: number,
       totalExpectedSteps: number,
@@ -352,11 +352,14 @@ Only checks that each expected step is present. Order is ignored, and extra step
       repeatedSteps: string[]
     },
     actualStepNames: string[],
-    expectedStepNames: string[]
+    expectedStepNames: string[],
+    error?: string
   },
   score: number
 }
 ```
+
+When neither the constructor nor the dataset item provides an expected trajectory, the scorer sets `error`, omits `expectedTrajectory` and `comparison`, and returns a `score` of `0` without running a comparison.
 
 ## Code-based scorer examples
 
