@@ -12,16 +12,20 @@ import { FeedEventsProvider } from '@mastra/react/hooks/factory';
 
 The same entry point also exports `streamFeedEvents`, which reads the typed events from `Factory.feedEvents()` and calls your handlers. A feed that falls silent fails through `Factory.feedEvents()`, and `FeedEventsProvider` opens a new one.
 
-Removed `MoveAnswer` and `parseMoveAnswer` from `@mastra/react/hooks/factory`. `Factory.feedEvents()` now reads `move` frames itself, and the answer's type is `FactoryMoveAnswer` from `@mastra/client-js`:
+Removed `MoveAnswer` and `parseMoveAnswer` from `@mastra/react/hooks/factory`. You no longer parse `move` frames: `Factory.feedEvents()` returns them already read, typed as `FactoryMoveAnswer` from `@mastra/client-js`.
 
 ```ts
-// Before
+// Before: you read the raw frame text yourself
 import { parseMoveAnswer, type MoveAnswer } from '@mastra/react/hooks/factory';
 const answer: MoveAnswer | undefined = parseMoveAnswer(frame.data);
 
-// After
+// After: client-js reads the frame and hands you the answer
 import type { FactoryMoveAnswer } from '@mastra/client-js';
-// `{ type: 'move', answer }` events from `factory.feedEvents()` carry an already-read FactoryMoveAnswer.
+const reader = (await factory.feedEvents({ signal })).getReader();
+const { value } = await reader.read();
+if (value?.type === 'move') {
+  const answer: FactoryMoveAnswer = value.answer;
+}
 ```
 
 `factoryWebKeys.pullRequestSubscriptions` keys now start with `'pull-request-subscriptions'`, and `factoryWebKeys.pullRequestSubscriptionsAll()` matches every provider, session and thread, so `FeedEventsProvider` refreshes every open read. Read `pullRequestSubscriptionsQueryOptions` wherever the subscriptions show, so a session in the sidebar and on its page shares one request.
