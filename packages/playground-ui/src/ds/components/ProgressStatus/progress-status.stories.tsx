@@ -1,9 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState } from 'react';
 
-import { Button } from '../Button';
-import { EmptyState } from '../EmptyState';
-import { EmptyStateArt } from '../EmptyStateArt';
 import { ProgressStatus } from './progress-status';
 
 const meta: Meta<typeof ProgressStatus> = {
@@ -11,16 +8,15 @@ const meta: Meta<typeof ProgressStatus> = {
   component: ProgressStatus,
   parameters: { layout: 'centered' },
   args: {
-    messages: ['Setting up…', 'Creating storage…', 'Almost ready…'],
+    messages: ['Creating storage buckets…', 'Mounting the file system…', 'Almost ready…'],
     intervalMs: 2500,
-    active: true,
   },
 };
 
 export default meta;
 type Story = StoryObj<typeof ProgressStatus>;
 
-/** Steps one after another, staying on the last: for a setup whose stages are known but not reported. */
+/** Steps one after another, staying on the last. On a setup screen, `EmptyState`'s `progress` shows this line. */
 export const Steps: Story = {};
 
 const DEPLOY_STEPS = ['Queued…', 'Building…', 'Deploying…'];
@@ -34,33 +30,13 @@ function DrivenByRealSteps() {
   return <ProgressStatus messages={DEPLOY_STEPS[step] ?? []} />;
 }
 
-/** One message at a time from real progress: the words roll whenever they change. */
+/** One step at a time from real progress: the words roll whenever they change. */
 export const DrivenBySteps: Story = {
   render: () => <DrivenByRealSteps />,
 };
 
-/** Without the shimmer. */
-export const Still: Story = {
-  args: { active: false },
-};
-
-/** On a setup screen, in place of the busy button, next to the docs link people read while they wait. */
-export const InEmptyState: Story = {
-  parameters: { layout: 'fullscreen' },
-  decorators: [Story => <div className="grid h-screen place-items-center">{Story()}</div>],
-  render: args => (
-    <EmptyState
-      variant="fill"
-      layout="split"
-      iconSlot={<EmptyStateArt name="workspaces" state="working" />}
-      titleSlot="Setting up workspaces"
-      descriptionSlot="Persistent file storage your agents, tools and workflows read and write."
-      actionSlot={
-        <div className="flex items-center gap-3">
-          <ProgressStatus {...args} />
-          <Button>Docs</Button>
-        </div>
-      }
-    />
-  ),
+/** A step wider than its line fades at the edge instead of wrapping onto a second line. */
+export const LongStep: Story = {
+  args: { messages: 'Attaching the storage buckets to each environment in this project…' },
+  decorators: [Story => <div className="w-60">{Story()}</div>],
 };

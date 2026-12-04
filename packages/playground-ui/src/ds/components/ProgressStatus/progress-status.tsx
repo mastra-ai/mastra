@@ -13,8 +13,6 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
   messages: string | readonly string[];
   /** How long each of several messages stays up. */
   intervalMs?: number;
-  /** Sweeps a shimmer over the text while true. */
-  active?: boolean;
 }
 
 function useMessage(messages: readonly string[], intervalMs: number): string | undefined {
@@ -42,17 +40,11 @@ function useMessage(messages: readonly string[], intervalMs: number): string | u
 }
 
 /**
- * Stands where an action waits on a long setup (provisioning a database, creating storage), in place of a disabled
- * busy button: a compact, non-interactive pill the size of a button, with a spinner and a few words that roll from one
- * step to the next with a blur and shimmer while `active`. It is a polite live region, so each step is announced.
+ * A spinner and the step a long setup is on, rolling to the next with a blur and shimmer, on one line as tall as a
+ * button and without a surface of its own. A step wider than the line fades at its edge rather than wrapping. It is a
+ * polite live region, so each step is announced. `EmptyState`'s `progress` shows it in place of the setup controls.
  */
-export function ProgressStatus({
-  messages,
-  intervalMs = 3000,
-  active = true,
-  className,
-  ...props
-}: ProgressStatusProps) {
+export function ProgressStatus({ messages, intervalMs = 3000, className, ...props }: ProgressStatusProps) {
   const message = useMessage(typeof messages === 'string' ? [messages] : messages, intervalMs);
   if (message === undefined) return null;
 
@@ -60,13 +52,15 @@ export function ProgressStatus({
     <span
       role="status"
       className={cn(
-        'inline-flex h-control-md min-w-0 shrink-0 items-center gap-1.5 rounded-full bg-fill-subtle px-[.9em] text-label text-muted-foreground',
+        'flex h-control-md max-w-full min-w-0 items-center gap-2 text-label text-muted-foreground',
         className,
       )}
       {...props}
     >
       <Spinner size="sm" role="presentation" aria-hidden className="shrink-0 text-current" />
-      <RollingText shimmer={active}>{message}</RollingText>
+      <RollingText shimmer fade className="overflow-hidden">
+        {message}
+      </RollingText>
     </span>
   );
 }

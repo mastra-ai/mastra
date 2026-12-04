@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
 
-import { RollingText } from '@/ds/components/RollingText';
-
 export interface RotatingTextProps {
   /** Shown one at a time in random order, never the same one twice in a row. */
   messages: string[];
@@ -11,10 +9,7 @@ export interface RotatingTextProps {
 
 const randomIndex = (count: number) => Math.floor(Math.random() * count);
 
-/**
- * Cycles through `messages`, rolling from one to the next with a blur. It takes on the typography of wherever it is
- * placed.
- */
+/** Cycles through `messages` as bare text, so it takes on the styling of wherever it is placed. */
 export function RotatingText({ messages, intervalMs = 3000 }: RotatingTextProps) {
   const count = messages.length;
   const [index, setIndex] = useState(() => randomIndex(count));
@@ -27,5 +22,5 @@ export function RotatingText({ messages, intervalMs = 3000 }: RotatingTextProps)
   }, [count, intervalMs]);
 
   if (count === 0) return null;
-  return <RollingText>{messages[index % count]}</RollingText>;
+  return <>{messages[index % count]}</>;
 }

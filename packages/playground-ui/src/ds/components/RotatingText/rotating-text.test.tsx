@@ -37,10 +37,10 @@ describe('RotatingText', () => {
     }
   });
 
-  it('shows one message at a time', () => {
+  it('adds no markup of its own', () => {
     const { container } = render(<RotatingText messages={messages} />);
 
-    expect(messages).toContain(container.textContent);
+    expect(messages).toContain(container.innerHTML);
   });
 
   it('keeps a single message in place', () => {
