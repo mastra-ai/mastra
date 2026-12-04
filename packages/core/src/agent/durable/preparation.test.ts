@@ -59,6 +59,50 @@ function deferred() {
   return { promise, resolve };
 }
 
+/** Lets every pending promise chain settle, so a rejection raised before it has reached its awaiter. */
+const drainPendingPromises = () => new Promise<void>(resolve => setImmediate(resolve));
+
+/**
+ * Holds each named caller until every name has arrived, then lets them all through. When not all
+ * of them arrived once the pending promises after the first arrival drained, it lets them through
+ * anyway, so resolvers that run one after another fail the test's check of `startedBeforeRelease`
+ * instead of waiting for each other forever.
+ */
+function createLatch(names: string[]) {
+  const arrived = new Set<string>();
+  const open = deferred();
+  let startedBeforeRelease: Set<string> | undefined;
+  const release = () => {
+    startedBeforeRelease ??= new Set(arrived);
+    open.resolve();
+  };
+  return {
+    get startedBeforeRelease() {
+      return startedBeforeRelease;
+    },
+    arrive: async (name: string) => {
+      if (arrived.size === 0) void drainPendingPromises().then(release);
+      arrived.add(name);
+      if (names.every(expected => arrived.has(expected))) release();
+      await open.promise;
+    },
+  };
+}
+
+/** Runs `run` and returns every rejection that went unhandled while it ran. */
+async function collectUnhandledRejections(run: () => Promise<void>) {
+  const unhandled: unknown[] = [];
+  const listener = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', listener);
+  try {
+    await run();
+    await drainPendingPromises();
+  } finally {
+    process.off('unhandledRejection', listener);
+  }
+  return unhandled;
+}
+
 describe('durable preparation', () => {
   let basePath: string;
 
@@ -716,32 +760,6 @@ describe('durable preparation', () => {
     expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
   });
 
-  it('resolves the workspace an async instructions function routed to', async () => {
-    const workspaces: Record<string, Workspace> = {
-      a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
-      b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
-    };
-    const agent = new Agent({
-      id: 'instructions-route-agent',
-      name: 'Instructions Route Agent',
-      // The instructions are resolved before the workspace, so a key they write reaches it.
-      instructions: async ({ requestContext }) => {
-        await Promise.resolve();
-        requestContext.set('tenant', 'b');
-        return 'You are a helpful assistant.';
-      },
-      model: createTextModel() as LanguageModelV2,
-      workspace: ({ requestContext }) => workspaces[requestContext.get('tenant') as string],
-    });
-    const requestContext = new RequestContext();
-    requestContext.set('tenant', 'a');
-
-    const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
-
-    expect(registryEntry.workspace).toBe(workspaces.b);
-    expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
-  });
-
   describe('the memo of an open scope', () => {
     /** An agent whose workspace factory counts its calls, and an open scope on a context for tenant a. */
     function openScope() {
@@ -1292,25 +1310,453 @@ describe('durable preparation', () => {
     expect(prepareTools?.endedWith).toMatchObject({ output: { toolCount: 1 } });
   });
 
-  it("uses call-time output processors without resolving the agent's", async () => {
-    const callTime: Processor = { id: 'call-time', processOutputResult: async ({ messages }) => messages };
-    const agent = new Agent({
-      id: 'call-time-output-agent',
-      name: 'Call-time Output Agent',
-      instructions: 'You are a helpful assistant.',
-      model: createTextModel() as LanguageModelV2,
-      outputProcessors: () => {
-        throw new Error('agent output processors unavailable');
+  // Several cases wait on a resolver that another one releases. Resolved one after another, they
+  // never finish, so the bound turns that into a failure without waiting for the project's 120 s
+  // timeout.
+  describe('independent resolvers', { timeout: 15_000 }, () => {
+    it('resolves the model with the instructions, then the workspace with the memory', async () => {
+      const configuration = createLatch(['model', 'instructions']);
+      const stores = createLatch(['workspace', 'memory']);
+      const workspace = new Workspace({ id: 'latched-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const memory = new MockMemory();
+      const agent = new Agent({
+        id: 'latched-agent',
+        name: 'Latched Agent',
+        model: async () => {
+          await configuration.arrive('model');
+          return createTextModel() as LanguageModelV2;
+        },
+        instructions: async () => {
+          await configuration.arrive('instructions');
+          return 'You are a helpful assistant.';
+        },
+        workspace: async () => {
+          await stores.arrive('workspace');
+          return workspace;
+        },
+        memory: async () => {
+          await stores.arrive('memory');
+          return memory;
+        },
+      });
+
+      const { registryEntry } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        options: { memory: memoryOptions },
+      });
+
+      expect(configuration.startedBeforeRelease).toEqual(new Set(['model', 'instructions']));
+      expect(stores.startedBeforeRelease).toEqual(new Set(['workspace', 'memory']));
+      expect(registryEntry.workspace).toBe(workspace);
+      expect(registryEntry.memory).toBe(memory);
+    });
+
+    it('resolves the input, output and error processors of a preparation at the same time', async () => {
+      const latch = createLatch(['input', 'output', 'error']);
+      const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
+      const agent = new Agent({
+        id: 'latched-processors-agent',
+        name: 'Latched Processors Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        inputProcessors: async () => {
+          await latch.arrive('input');
+          return [marker];
+        },
+        outputProcessors: async () => {
+          await latch.arrive('output');
+          return [];
+        },
+        errorProcessors: async () => {
+          await latch.arrive('error');
+          return [];
+        },
+      });
+
+      const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello' });
+
+      expect(latch.startedBeforeRelease).toEqual(new Set(['input', 'output', 'error']));
+      expect(registryEntry.llmRequestInputProcessors).toContain(marker);
+    });
+
+    it('creates no thread when the workspace fails to resolve on a new thread', async () => {
+      const memory = new MockMemory();
+      const threadRead = deferred();
+      const readThread = memory.getThreadById.bind(memory);
+      memory.getThreadById = async args => {
+        const thread = await readThread(args);
+        threadRead.resolve();
+        return thread;
+      };
+      const agent = new Agent({
+        id: 'unavailable-workspace-agent',
+        name: 'Unavailable Workspace Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        // Fails only after the memory branch found that the thread does not exist yet.
+        workspace: async () => {
+          await threadRead.promise;
+          throw new Error('workspace unavailable');
+        },
+        memory,
+      });
+
+      await expect(
+        prepareForDurableExecution({ agent, messages: 'Hello', options: { memory: memoryOptions } }),
+      ).rejects.toThrow('workspace unavailable');
+
+      expect(await memory.getThreadById({ threadId: memoryOptions.thread })).toBeNull();
+    });
+
+    describe('on an existing thread that keeps its signals in storage', () => {
+      async function createSignalAgent({ workspaceFails }: { workspaceFails: boolean }) {
+        const memory = new MockMemory();
+        await memory.createThread({ threadId: memoryOptions.thread, resourceId: memoryOptions.resource });
+        const threadRead = deferred();
+        const readThread = memory.getThreadById.bind(memory);
+        memory.getThreadById = async args => {
+          const thread = await readThread(args);
+          threadRead.resolve();
+          return thread;
+        };
+        const workspace = new Workspace({ id: 'signal-workspace', filesystem: new LocalFilesystem({ basePath }) });
+        const agent = new Agent({
+          id: 'signal-agent',
+          name: 'Signal Agent',
+          instructions: 'You are a helpful assistant.',
+          model: createTextModel() as LanguageModelV2,
+          // Settles only after the memory branch read the thread.
+          workspace: async () => {
+            await threadRead.promise;
+            await drainPendingPromises();
+            if (workspaceFails) throw new Error('workspace unavailable');
+            return workspace;
+          },
+          memory,
+        });
+        const signalRunOf = async () =>
+          (await memory.storage.getStore('memory'))!.getSignalRun({ threadId: memoryOptions.thread });
+        return { agent, signalRunOf };
+      }
+
+      it('names the run on the thread when preparation succeeds', async () => {
+        const { agent, signalRunOf } = await createSignalAgent({ workspaceFails: false });
+
+        const { runId } = await prepareForDurableExecution({
+          agent,
+          messages: 'Hello',
+          options: { memory: memoryOptions },
+          signalsStored: true,
+        });
+
+        expect(await signalRunOf()).toBe(runId);
+      });
+
+      it('names no run on the thread when the workspace fails to resolve', async () => {
+        const { agent, signalRunOf } = await createSignalAgent({ workspaceFails: true });
+
+        await expect(
+          prepareForDurableExecution({
+            agent,
+            messages: 'Hello',
+            options: { memory: memoryOptions },
+            signalsStored: true,
+          }),
+        ).rejects.toThrow('workspace unavailable');
+
+        expect(await signalRunOf()).toBeNull();
+      });
+    });
+
+    it('fails only after the slowest resolver returned', async () => {
+      const memory = new MockMemory();
+      const memoryEntered = deferred();
+      const memoryReturned = deferred();
+      let preparationSettled = false;
+      let settledBeforeMemoryReturned: boolean | undefined;
+      const agent = new Agent({
+        id: 'slow-memory-agent',
+        name: 'Slow Memory Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: async () => {
+          await memoryEntered.promise;
+          throw new Error('workspace unavailable');
+        },
+        // Still running when the workspace fails; a preparation that throws without waiting has
+        // settled by the time it returns.
+        memory: async () => {
+          memoryEntered.resolve();
+          await drainPendingPromises();
+          settledBeforeMemoryReturned = preparationSettled;
+          memoryReturned.resolve();
+          return memory;
+        },
+      });
+
+      await expect(
+        prepareForDurableExecution({ agent, messages: 'Hello', options: { memory: memoryOptions } }).finally(
+          () => (preparationSettled = true),
+        ),
+      ).rejects.toThrow('workspace unavailable');
+      await memoryReturned.promise;
+
+      expect(settledBeforeMemoryReturned).toBe(false);
+    });
+
+    it("uses call-time output processors without resolving the agent's", async () => {
+      const callTime: Processor = { id: 'call-time', processOutputResult: async ({ messages }) => messages };
+      const agent = new Agent({
+        id: 'call-time-output-agent',
+        name: 'Call-time Output Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        outputProcessors: () => {
+          throw new Error('agent output processors unavailable');
+        },
+      });
+
+      const { registryEntry } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        options: { outputProcessors: [callTime] },
+      });
+
+      expect(registryEntry.outputProcessors).toEqual([callTime]);
+    });
+
+    it('throws the error of the resolver that runs first when two resolvers fail', async () => {
+      const memoryFailed = deferred();
+      const agent = new Agent({
+        id: 'failing-resolvers-agent',
+        name: 'Failing Resolvers Agent',
+        model: createTextModel() as LanguageModelV2,
+        instructions: 'You are a helpful assistant.',
+        // The workspace comes before the memory, so its error wins even though the memory failed
+        // first.
+        workspace: async () => {
+          await memoryFailed.promise;
+          await drainPendingPromises();
+          throw new Error('workspace unavailable');
+        },
+        memory: async () => {
+          memoryFailed.resolve();
+          throw new Error('memory unavailable');
+        },
+      });
+
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow('workspace unavailable');
+      });
+
+      expect(unhandled).toEqual([]);
+    });
+
+    it('throws the error of the processor list that resolves first when two lists fail', async () => {
+      const outputFailed = deferred();
+      const agent = new Agent({
+        id: 'failing-processors-agent',
+        name: 'Failing Processors Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        inputProcessors: async () => {
+          await outputFailed.promise;
+          await drainPendingPromises();
+          throw new Error('input processors unavailable');
+        },
+        outputProcessors: async () => {
+          outputFailed.resolve();
+          throw new Error('output processors unavailable');
+        },
+      });
+
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
+          'input processors unavailable',
+        );
+      });
+
+      expect(unhandled).toEqual([]);
+    });
+
+    // The workspace can pick a tenant's data from a request-context key, so it waits for the model
+    // and instructions functions, which may write that key.
+    it('routes the run and its tools to the workspace the model and instructions functions picked', async () => {
+      const workspaces: Record<string, Workspace> = {
+        a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+        b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+      };
+      const routesSeenByWorkspace: string[] = [];
+      const agent = new Agent({
+        id: 'routed-workspace-agent',
+        name: 'Routed Workspace Agent',
+        model: async ({ requestContext }) => {
+          await drainPendingPromises();
+          requestContext.set('region', 'eu');
+          return createTextModel() as LanguageModelV2;
+        },
+        instructions: async ({ requestContext }) => {
+          await drainPendingPromises();
+          requestContext.set('tenant', 'b');
+          return 'You are a helpful assistant.';
+        },
+        workspace: ({ requestContext }) => {
+          const tenant = requestContext.get('tenant') as string;
+          routesSeenByWorkspace.push(`${tenant}/${requestContext.get('region')}`);
+          return workspaces[tenant];
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+
+      const { registryEntry, messageList } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        requestContext,
+      });
+
+      expect(routesSeenByWorkspace.length).toBeGreaterThan(0);
+      expect(routesSeenByWorkspace.every(route => route === 'b/eu')).toBe(true);
+      expect(registryEntry.workspace).toBe(workspaces.b);
+      expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+      // Agent instructions stay ahead of the workspace's.
+      expect(messageList.getAllSystemMessages()[0]?.content).toBe('You are a helpful assistant.');
+    });
+
+    // The memory can pick a tenant's store from a request-context key too, and the thread lookup must
+    // use the same store as the processors and tools resolved after it.
+    it('reads the thread and resolves later memory lookups from the memory the instructions picked', async () => {
+      const memories = { a: new MockMemory(), b: new MockMemory() };
+      const tenantsSeenByMemory: string[] = [];
+      const agent = new Agent({
+        id: 'routed-memory-agent',
+        name: 'Routed Memory Agent',
+        model: createTextModel() as LanguageModelV2,
+        instructions: async ({ requestContext }) => {
+          await drainPendingPromises();
+          requestContext.set('tenant', 'b');
+          return 'You are a helpful assistant.';
+        },
+        memory: ({ requestContext }) => {
+          const tenant = requestContext.get('tenant') as 'a' | 'b';
+          tenantsSeenByMemory.push(tenant);
+          return memories[tenant];
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+
+      const { registryEntry } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        requestContext,
+        options: { memory: memoryOptions },
+      });
+
+      expect(tenantsSeenByMemory.length).toBeGreaterThan(0);
+      expect(tenantsSeenByMemory.every(tenant => tenant === 'b')).toBe(true);
+      expect(registryEntry.memory).toBe(memories.b);
+      expect(await memories.b.getThreadById({ threadId: memoryOptions.thread })).not.toBeNull();
+      expect(await memories.a.getThreadById({ threadId: memoryOptions.thread })).toBeNull();
+    });
+
+    it('keeps a thread another writer created after the early thread read found none', async () => {
+      const memory = new MockMemory();
+      const firstReadDone = deferred();
+      const readThread = memory.getThreadById.bind(memory);
+      memory.getThreadById = async args => {
+        const thread = await readThread(args);
+        firstReadDone.resolve();
+        return thread;
+      };
+      const workspace = new Workspace({ id: 'racing-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      let createdMeanwhile = false;
+      const agent = new Agent({
+        id: 'racing-thread-agent',
+        name: 'Racing Thread Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        // Another writer creates the thread while the workspace resolves beside the memory branch.
+        // Later sites resolve the workspace again, so it writes only once.
+        workspace: async () => {
+          await firstReadDone.promise;
+          if (createdMeanwhile) return workspace;
+          createdMeanwhile = true;
+          await memory.createThread({
+            threadId: memoryOptions.thread,
+            resourceId: memoryOptions.resource,
+            title: 'created meanwhile',
+          });
+          return workspace;
+        },
+        memory,
+      });
+
+      await prepareForDurableExecution({ agent, messages: 'Hello', options: { memory: memoryOptions } });
+
+      expect((await memory.getThreadById({ threadId: memoryOptions.thread }))?.title).toBe('created meanwhile');
+    });
+
+    it('throws the model error when the model and the instructions both fail', async () => {
+      const instructionsFailed = deferred();
+      const agent = new Agent({
+        id: 'failing-configuration-agent',
+        name: 'Failing Configuration Agent',
+        // The model comes before the instructions, so its error wins even though the instructions
+        // failed first.
+        model: async () => {
+          await instructionsFailed.promise;
+          await drainPendingPromises();
+          throw new Error('model unavailable');
+        },
+        instructions: async () => {
+          instructionsFailed.resolve();
+          throw new Error('instructions unavailable');
+        },
+      });
+
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow('model unavailable');
+      });
+
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each(['model', 'instructions'] as const)(
+      'does not resolve the workspace or the memory when the %s fails to resolve',
+      async failing => {
+        let workspaceCalls = 0;
+        let memoryCalls = 0;
+        const agent = new Agent({
+          id: 'unresolved-workspace-agent',
+          name: 'Unresolved Workspace Agent',
+          model: async () => {
+            if (failing === 'model') throw new Error('model unavailable');
+            return createTextModel() as LanguageModelV2;
+          },
+          instructions: async () => {
+            if (failing === 'instructions') throw new Error('instructions unavailable');
+            return 'You are a helpful assistant.';
+          },
+          workspace: () => {
+            workspaceCalls++;
+            return new Workspace({ id: 'never-resolved', filesystem: new LocalFilesystem({ basePath }) });
+          },
+          memory: () => {
+            memoryCalls++;
+            return new MockMemory();
+          },
+        });
+
+        await expect(
+          prepareForDurableExecution({ agent, messages: 'Hello', options: { memory: memoryOptions } }),
+        ).rejects.toThrow(`${failing} unavailable`);
+
+        expect(workspaceCalls).toBe(0);
+        expect(memoryCalls).toBe(0);
       },
-    });
-
-    const { registryEntry } = await prepareForDurableExecution({
-      agent,
-      messages: 'Hello',
-      options: { outputProcessors: [callTime] },
-    });
-
-    expect(registryEntry.outputProcessors).toEqual([callTime]);
+    );
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {
