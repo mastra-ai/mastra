@@ -104,6 +104,8 @@ Get the registered agent with `mastra.getAgent("agent")`. When you call it with 
   </TabItem>
 </Tabs>
 
+If the thread doesn't exist yet, Mastra creates it with the `title` and `metadata` you pass. If it already exists, Mastra shallow-merges the `metadata` you pass into the stored metadata: new keys are added, keys you pass overwrite the stored values, and keys you leave out are kept. Mastra doesn't update the `title` of an existing thread. Call `memory.updateThread({ id, title })` to change it.
+
 :::note
 
 Threads and messages are created automatically when you call `agent.generate()` or `agent.stream()`, but you can also create them manually with [`createThread()`](/reference/memory/createThread) and [`saveMessages()`](/reference/memory/memory-class).

@@ -402,6 +402,69 @@ Deletes a schedule. Deleting a missing schedule is a no-op.
 await mastra.schedules.delete('pinger')
 ```
 
+## Schedule object
+
+`create()`, `get()`, `list()`, `update()`, `pause()`, and `resume()` return schedule objects. An agent schedule has `agentId` and a workflow schedule has `workflowId`, so check either field to tell them apart. Besides the input fields you passed to `create()` or `update()`, each schedule has these fields:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'The schedule ID.',
+  },
+  {
+    name: 'status',
+    type: "'active' | 'paused' | 'completed'",
+    description:
+      'The lifecycle status. See [Schedule behavior](#schedule-behavior) for when a schedule becomes `completed`.',
+  },
+  {
+    name: 'nextFireAt',
+    type: 'number',
+    description:
+      'When the schedule fires next, in milliseconds since the Unix epoch. The scheduler advances it when it claims an occurrence, before publishing the start event.',
+  },
+  {
+    name: 'lastFireAt',
+    type: 'number',
+    description:
+      'When the scheduler last claimed an occurrence, in milliseconds since the Unix epoch. Absent until the first fire.',
+    isOptional: true,
+  },
+  {
+    name: 'lastRunId',
+    type: 'string',
+    description:
+      'The run ID of the last claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Absent until the first fire.',
+    isOptional: true,
+  },
+  {
+    name: 'createdAt',
+    type: 'number',
+    description: 'When the schedule was created, in milliseconds since the Unix epoch.',
+  },
+  {
+    name: 'updatedAt',
+    type: 'number',
+    description: 'When the schedule was last updated, in milliseconds since the Unix epoch.',
+  },
+]}
+/>
+
+The schedule doesn't store the outcome of its runs. To check the last run of a workflow schedule, look it up by `lastRunId`. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
+
+```typescript
+const schedule = await mastra.schedules.get('daily-report-schedule')
+
+if (schedule?.workflowId && schedule.lastRunId) {
+  const run = await mastra
+    .getWorkflowById(schedule.workflowId)
+    .getWorkflowRunById(schedule.lastRunId)
+  console.log(run?.status)
+}
+```
+
 ## Schedule behavior
 
 - Agent schedule IDs use the `agent_` prefix. Workflow schedule IDs created through `mastra.schedules.create()` use the `schedule_` prefix.
