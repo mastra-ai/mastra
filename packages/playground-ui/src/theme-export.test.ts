@@ -665,6 +665,22 @@ describe('theme.css export', () => {
     }
   });
 
+  it('keeps status inks that are set as text at 4.5:1 on the page and on a card, in both themes', () => {
+    const { darkVariables, lightVariables } = getThemeVariables(themeCss);
+    // Field errors, warning copy, and success/info icons that double as inline status text.
+    const inks = ['destructive-foreground', 'warning-foreground', 'success-indicator', 'info-indicator'];
+
+    for (const variables of [darkVariables, lightVariables]) {
+      for (const ink of inks) {
+        const foreground = parseOklch(resolveToken(ink, variables));
+        for (const surface of ['background', 'card']) {
+          const background = parseOklch(resolveToken(surface, variables));
+          expect(rgbContrast(foreground, background), `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('registers every @theme color with tailwind-merge, so cn() can resolve a conflict between two of them', () => {
     const exported = new Set(Object.keys({ ...Colors, ...BorderColors }));
     const themed = [...themeCss.matchAll(/--color-([\w-]+):/g)]

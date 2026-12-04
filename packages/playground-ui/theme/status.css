@@ -110,11 +110,11 @@ html.light {
   --warning-subtle-foreground: var(--foreground);
   --success-subtle: color-mix(in oklab, var(--green-400) 10%, var(--card));
   --success-edge: color-mix(in oklab, var(--green-500) 32%, var(--card));
-  --success-indicator: var(--green-500);
+  --success-indicator: var(--green-700);
   --success-subtle-foreground: var(--foreground);
   --info-subtle: color-mix(in oklab, var(--blue-500) 8%, var(--card));
   --info-edge: color-mix(in oklab, var(--blue-500) 32%, var(--card));
-  --info-indicator: var(--blue-500);
+  --info-indicator: var(--blue-600);
   --info-subtle-foreground: var(--foreground);
 
   --badge-neutral-foreground: var(--muted-foreground);
