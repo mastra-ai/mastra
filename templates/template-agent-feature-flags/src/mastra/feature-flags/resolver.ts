@@ -13,7 +13,16 @@ export interface FlagSubject {
 }
 
 type ProviderFailure = 'timeout' | 'provider-error' | 'provider-unavailable';
-type FallbackReason = ProviderFailure | 'missing' | 'inactive' | 'invalid-value' | 'invalid-payload';
+export const fallbackReasons = [
+  'timeout',
+  'provider-error',
+  'provider-unavailable',
+  'missing',
+  'inactive',
+  'invalid-value',
+  'invalid-payload',
+] as const;
+type FallbackReason = (typeof fallbackReasons)[number];
 type RawFlag = Readonly<
   { value: unknown; payload?: unknown } | { reason: 'missing' | 'invalid-value' | 'provider-error' }
 >;
@@ -38,7 +47,7 @@ export interface FlagSnapshot {
   readonly decisions: Readonly<{ [Key in FlagKey]?: FlagDecision<Key> }>;
 }
 
-interface FlagExecution {
+export interface FlagExecution {
   readonly snapshot: FlagSnapshot;
   consume<Key extends FlagKey>(key: Key): FlagDecision<Key> | undefined;
 }
