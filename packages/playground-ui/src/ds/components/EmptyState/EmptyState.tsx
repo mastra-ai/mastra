@@ -65,7 +65,7 @@ export function EmptyState({
           {descriptionSlot}
         </Txt>
       )}
-      {(actionSlot || statusSlot || progress !== undefined) && (
+      {(actionSlot || statusSlot || progress) && (
         <EmptyStateControls split={split} progress={progress}>
           {actionSlot && <div className="max-w-full">{actionSlot}</div>}
           {statusSlot && (
@@ -141,7 +141,8 @@ function EmptyStateControls({
   progress?: string | readonly string[];
   children: React.ReactNode;
 }) {
-  const running = progress !== undefined;
+  // An empty list says nothing, so the controls stay.
+  const running = progress !== undefined && progress.length > 0;
   return (
     <div
       data-slot="empty-state-controls"

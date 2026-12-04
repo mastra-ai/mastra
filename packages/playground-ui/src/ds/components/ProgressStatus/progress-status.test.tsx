@@ -56,6 +56,18 @@ describe('ProgressStatus', () => {
     expect(said()).toBe(other[1]);
   });
 
+  it('starts a list over when it comes back after another one', () => {
+    const other = ['Queued…', 'Building…'];
+    const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
+    advance(2000);
+    expect(said()).toBe(steps[2]);
+
+    rerender(<ProgressStatus messages={other} intervalMs={1000} />);
+    rerender(<ProgressStatus messages={steps} intervalMs={1000} />);
+
+    expect(said()).toBe(steps[0]);
+  });
+
   it('keeps its place when the same messages come in a new array', () => {
     const { rerender } = render(<ProgressStatus messages={steps} intervalMs={1000} />);
     advance(1000);

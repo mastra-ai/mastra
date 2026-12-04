@@ -15,28 +15,27 @@ export interface ProgressStatusProps extends Omit<ComponentProps<'span'>, 'child
   intervalMs?: number;
 }
 
-function useMessage(messages: readonly string[], intervalMs: number): string | undefined {
+/** Goes through `messages`, one every `intervalMs`, staying on the last. Keyed by the list, so a new list starts over. */
+function Steps({ messages, intervalMs }: { messages: readonly string[]; intervalMs: number }) {
   const count = messages.length;
-  const list = messages.join('\u0000');
-  // Always the first message to start, so a server render and the client's first render agree. The index belongs to
-  // the list it was counted on, so a new list reads as its first message until the next tick.
-  const [shown, setShown] = useState({ list, index: 0 });
-  const index = shown.list === list ? shown.index : 0;
+  // Always the first step to start, so a server render and the client's first render agree.
+  const [index, setIndex] = useState(0);
 
   useEffect(() => {
     if (count < 2) return;
-    const id = setInterval(
-      () =>
-        setShown(current => ({
-          list,
-          index: Math.min((current.list === list ? current.index : 0) + 1, count - 1),
-        })),
-      intervalMs,
-    );
+    const id = setInterval(() => setIndex(current => Math.min(current + 1, count - 1)), intervalMs);
     return () => clearInterval(id);
-  }, [list, count, intervalMs]);
+  }, [count, intervalMs]);
 
-  return messages[index];
+  return <Step message={messages[index] ?? ''} />;
+}
+
+function Step({ message }: { message: string }) {
+  return (
+    <RollingText shimmer fade className="overflow-hidden">
+      {message}
+    </RollingText>
+  );
 }
 
 /**
@@ -45,8 +44,7 @@ function useMessage(messages: readonly string[], intervalMs: number): string | u
  * polite live region, so each step is announced. `EmptyState`'s `progress` shows it in place of the setup controls.
  */
 export function ProgressStatus({ messages, intervalMs = 3000, className, ...props }: ProgressStatusProps) {
-  const message = useMessage(typeof messages === 'string' ? [messages] : messages, intervalMs);
-  if (message === undefined) return null;
+  if (messages.length === 0) return null;
 
   return (
     <span
@@ -58,9 +56,11 @@ export function ProgressStatus({ messages, intervalMs = 3000, className, ...prop
       {...props}
     >
       <Spinner size="sm" role="presentation" aria-hidden className="shrink-0 text-current" />
-      <RollingText shimmer fade className="overflow-hidden">
-        {message}
-      </RollingText>
+      {typeof messages === 'string' ? (
+        <Step message={messages} />
+      ) : (
+        <Steps key={messages.join('\u0000')} messages={messages} intervalMs={intervalMs} />
+      )}
     </span>
   );
 }

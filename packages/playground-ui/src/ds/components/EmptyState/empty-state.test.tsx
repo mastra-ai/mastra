@@ -93,6 +93,13 @@ describe('EmptyState while a setup runs', () => {
     expect(screen.queryByRole('link', { name: 'Docs' })).toBeNull();
   });
 
+  it('keeps its controls when there is no step to show', () => {
+    render(<EmptyState titleSlot="Setting up" actionSlot={controls} progress={[]} />);
+
+    expect(screen.getByRole('button', { name: 'Set up workspaces' })).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('follows a single step as it changes', () => {
     const { rerender } = render(
       <EmptyState titleSlot="Setting up" actionSlot={controls} progress="Creating storage…" />,
