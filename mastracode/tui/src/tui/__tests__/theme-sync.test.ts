@@ -9,9 +9,16 @@ vi.mock('@mastra/code-sdk/onboarding/settings', () => ({
   saveSettings: vi.fn(),
 }));
 
+vi.mock('../custom-themes.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../custom-themes.js')>();
+  return { ...actual, loadCustomTheme: vi.fn(actual.loadCustomTheme) };
+});
+
+import { loadCustomTheme } from '../custom-themes.js';
+import type { TUIState } from '../state.js';
 import { installThemeSync } from '../theme-sync.js';
 import type { ThemeSync } from '../theme-sync.js';
-import { applyThemeMode, getContrastBg, getThemeMode } from '../theme.js';
+import { applyThemeMode, darkTheme, getContrastBg, getThemeMode } from '../theme.js';
 
 const LIGHT_REPORT = '\x1b[?997;2n';
 const DARK_REPORT = '\x1b[?997;1n';
@@ -68,10 +75,10 @@ describe('theme follows terminal light/dark switches', () => {
   let sync: ThemeSync;
   const originalEnvTheme = process.env.MASTRA_THEME;
 
-  function start() {
+  function start(session: Pick<TUIState, 'themePreference' | 'themePickerOpen'> = {}) {
     ui = new TUI(terminal);
     ui.start();
-    sync = installThemeSync({ ui, allToolComponents: [] });
+    sync = installThemeSync({ ui, allToolComponents: [], ...session });
   }
 
   beforeEach(() => {
@@ -185,6 +192,52 @@ describe('theme follows terminal light/dark switches', () => {
 
     expect(getThemeMode()).toBe('dark');
     expect(terminal.written).not.toContain('\x1b]11;?');
+  });
+
+  it('follows the /theme choice of this session over the saved preference', async () => {
+    start({ themePreference: 'dark' });
+    terminal.background = 'rgb:ffff/ffff/ffff';
+
+    terminal.send(LIGHT_REPORT);
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(getThemeMode()).toBe('dark');
+    expect(terminal.written).not.toContain('\x1b]11;?');
+  });
+
+  it('leaves the theme picker preview alone', async () => {
+    start({ themePickerOpen: true });
+    terminal.background = 'rgb:ffff/ffff/ffff';
+
+    terminal.send(LIGHT_REPORT);
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(getThemeMode()).toBe('dark');
+  });
+
+  it('repaints when a pair switches to a theme with the same mode and background', async () => {
+    settings.theme = 'day/night';
+    const loadActualTheme = vi.mocked(loadCustomTheme).getMockImplementation();
+    vi.mocked(loadCustomTheme).mockImplementation(name => ({
+      ok: true,
+      theme: {
+        name,
+        appearance: 'dark',
+        bg: '#202020',
+        colors: { ...darkTheme, accent: name === 'day' ? '#ffaa00' : '#0055ff' },
+      },
+    }));
+    start();
+    terminal.background = 'rgb:1010/1010/1010';
+    terminal.send(DARK_REPORT);
+    await vi.waitFor(() => expect(getContrastBg()).toBe('#202020'));
+    const render = vi.spyOn(ui, 'requestRender');
+
+    terminal.background = 'rgb:ffff/ffff/ffff';
+    terminal.send(LIGHT_REPORT);
+
+    await vi.waitFor(() => expect(render).toHaveBeenCalled());
+    vi.mocked(loadCustomTheme).mockImplementation(loadActualTheme!);
   });
 
   it('keeps MASTRA_THEME=dark even when settings say auto', async () => {

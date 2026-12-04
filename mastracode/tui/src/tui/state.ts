@@ -247,6 +247,10 @@ export interface TUIState {
   footerAnimationRenderer?: FooterAnimationRenderer;
   /** Follows terminal light/dark switches while the UI runs. */
   themeSync?: ThemeSync;
+  /** The /theme choice of this session, kept even when saving it failed. */
+  themePreference?: string;
+  /** True while the /theme picker previews themes, so a theme sync leaves the preview alone. */
+  themePickerOpen?: boolean;
   chatContainer: Container;
   editorContainer: Container;
   /** Menus open here, in place of the prompt. */

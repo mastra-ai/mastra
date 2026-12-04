@@ -1,14 +1,13 @@
 import type { TerminalColorScheme } from '@earendil-works/pi-tui';
-import { loadSettings } from '@mastra/code-sdk/onboarding/settings';
 import {
+  activeThemePreference,
   applyThemePreferenceWithDetection,
   isDetectionDependentPreference,
-  normalizeThemePreference,
   repaintTheme,
 } from './commands/theme.js';
 import type { ThemeDetectionResult } from './detect-theme.js';
 import type { TUIState } from './state.js';
-import { getContrastBg, getThemeMode, luminance } from './theme.js';
+import { getContrastBg, getThemeMode, luminance, theme } from './theme.js';
 
 const BACKGROUND_QUERY_TIMEOUT_MS = 200;
 const FOCUS_REPORTING_ON = '\x1b[?1004h';
@@ -24,8 +23,9 @@ export interface ThemeSync {
   dispose(): void;
 }
 
-function currentThemePreference(): string {
-  return normalizeThemePreference(process.env.MASTRA_THEME ?? '') || loadSettings().preferences.theme || 'auto';
+/** What is on screen: mode, background, and palette (pair members can share the first two). */
+function themeSnapshot(): string {
+  return JSON.stringify([getThemeMode(), getContrastBg(), theme.getTheme()]);
 }
 
 function toHexColor({ r, g, b }: { r: number; g: number; b: number }): string {
@@ -43,7 +43,9 @@ function toHexColor({ r, g, b }: { r: number; g: number; b: number }): string {
  * you come back to them. Pinned preferences ('dark', 'light',
  * MASTRA_THEME=dark|light, custom themes with `bg`) are left alone.
  */
-export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents'>): ThemeSync {
+export function installThemeSync(
+  state: Pick<TUIState, 'ui' | 'allToolComponents' | 'themePreference' | 'themePickerOpen'>,
+): ThemeSync {
   let disposed = false;
   let running: Promise<void> | undefined;
   let pending = false;
@@ -57,15 +59,15 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
   }
 
   async function syncOnce(scheme: TerminalColorScheme | undefined): Promise<void> {
-    const pref = currentThemePreference();
+    const pref = activeThemePreference(state);
     if (!isDetectionDependentPreference(pref)) return;
     const detection = await detect(scheme);
-    // A /theme command during the query wins over this sync.
-    if (!detection || disposed || currentThemePreference() !== pref) return;
+    // The /theme picker or a /theme command during the query wins over this sync.
+    if (!detection || disposed || state.themePickerOpen || activeThemePreference(state) !== pref) return;
 
-    const before = { mode: getThemeMode(), bg: getContrastBg() };
+    const before = themeSnapshot();
     applyThemePreferenceWithDetection(pref, detection);
-    if (getThemeMode() !== before.mode || getContrastBg() !== before.bg) repaintTheme(state);
+    if (themeSnapshot() !== before) repaintTheme(state);
   }
 
   function resync(scheme?: TerminalColorScheme): Promise<void> {

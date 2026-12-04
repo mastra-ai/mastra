@@ -43,7 +43,9 @@ vi.mock('../../overlay.js', () => ({
   showModalOverlay: vi.fn(),
 }));
 
+import { showModalOverlay } from '../../overlay.js';
 import {
+  activeThemePreference,
   applyThemePreference,
   applyThemePreferenceWithDetection,
   handleThemeCommand,
@@ -86,6 +88,30 @@ describe('handleThemeCommand', () => {
     await handleThemeCommand(createCtx(), ['auto']);
 
     expect(savedWhenApplied).toEqual([true]);
+  });
+
+  it('keeps a /theme choice for the session when saving it fails', async () => {
+    mocks.saveSettings.mockImplementationOnce(() => {
+      throw new Error('read-only');
+    });
+    const ctx = createCtx();
+
+    await handleThemeCommand(ctx, ['light']);
+
+    expect(activeThemePreference(ctx.state)).toBe('light');
+  });
+
+  it('flags the picker as open until it closes, so a theme sync leaves the preview alone', async () => {
+    const ctx = createCtx();
+
+    const picker = handleThemeCommand(ctx, []);
+    await vi.waitFor(() => expect(showModalOverlay).toHaveBeenCalled());
+    expect(ctx.state.themePickerOpen).toBe(true);
+
+    const menu = vi.mocked(showModalOverlay).mock.calls.at(-1)![1].children[0] as { onCancel: () => void };
+    menu.onCancel();
+    await picker;
+    expect(ctx.state.themePickerOpen).toBe(false);
   });
 
   it('lists built-in, bundled, and custom themes via /theme list', async () => {

@@ -25,6 +25,14 @@ function parseThemePair(pref: string): { light: string; dark: string } | undefin
   return { light, dark };
 }
 
+/** The preference this session runs on: its /theme choice, else MASTRA_THEME, else the saved one, else auto. */
+export function activeThemePreference(state: Pick<TUIState, 'themePreference'>): string {
+  return (
+    state.themePreference ??
+    (normalizeThemePreference(process.env.MASTRA_THEME ?? '') || loadSettings().preferences.theme || 'auto')
+  );
+}
+
 export function normalizeThemePreference(pref: string): string {
   const lower = pref.toLowerCase();
   if (lower === 'auto' || lower === 'dark' || lower === 'light') return lower;
@@ -134,6 +142,7 @@ async function setThemePreference(ctx: SlashCommandContext, pref: string): Promi
     ctx.showError(`Could not load theme: ${result.error}`);
     return false;
   }
+  ctx.state.themePreference = pref;
   try {
     const settings = loadSettings();
     settings.preferences.theme = pref;
@@ -148,10 +157,8 @@ async function setThemePreference(ctx: SlashCommandContext, pref: string): Promi
 
 /** Interactive theme picker with live preview while navigating. */
 async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
-  const settings = loadSettings();
-  // The effective theme may differ from the saved preference (MASTRA_THEME
-  // overrides it at startup) — restore what's actually active on cancel.
-  const currentPref = normalizeThemePreference(process.env.MASTRA_THEME ?? '') || settings.preferences.theme || 'auto';
+  // Restore what's actually active on cancel, which may differ from the saved preference.
+  const currentPref = activeThemePreference(ctx.state);
   const customNames = listCustomThemes();
   const bundledNames = listBundledThemes().filter(name => !customNames.includes(name));
 
@@ -199,7 +206,9 @@ async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
     const container = new Container();
     const selectList = new MenuList(items, Math.min(items.length, 12));
 
+    ctx.state.themePickerOpen = true;
     const closeOverlay = () => {
+      ctx.state.themePickerOpen = false;
       ctx.state.ui.hideOverlay();
       ctx.state.ui.requestRender();
     };
