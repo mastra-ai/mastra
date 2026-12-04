@@ -122,6 +122,7 @@ describe('agent streams with OpenAI citation markup', () => {
     const toolArgs = JSON.stringify({ text: `Paris is the capital of France.${marker}` });
     let call = 0;
     const model = new MockLanguageModelV2({
+      provider: 'openai.responses',
       doStream: async () => {
         call++;
         if (call === 1) {
@@ -206,5 +207,29 @@ describe('agent streams with OpenAI citation markup', () => {
 
     const { messages } = await memory.recall({ threadId: 'thread-1', resourceId: 'resource-1' });
     expect(JSON.stringify(messages)).not.toMatch(/[\uE200-\uE202]/);
+  });
+
+  it("leaves another provider's split marker characters in its text", async () => {
+    const marker = cite('turn0search0');
+    const model = new MockLanguageModelV2({
+      provider: 'anthropic.messages',
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 'text-1' },
+          { type: 'text-delta', id: 'text-1', delta: `Paris${marker.slice(0, 6)}` },
+          { type: 'text-delta', id: 'text-1', delta: marker.slice(6) },
+          { type: 'text-end', id: 'text-1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+      }),
+    });
+    const agent = new Agent({ id: 'literal-agent', name: 'literal-agent', instructions: 'test', model });
+
+    const result = await agent.stream('hi');
+
+    expect(await result.text).toBe(`Paris${marker}`);
   });
 });

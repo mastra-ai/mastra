@@ -29,6 +29,14 @@ const JSON_PARTIAL_CITATION_MARKER_RE = new RegExp(
 );
 const ESCAPED_CITATION_START_RE = /\\u[eE]200/;
 
+/**
+ * Whether a model's output can carry the markers: OpenAI Responses models,
+ * directly or through Azure. Other providers' text is left as written.
+ */
+export function emitsCitationMarkup(provider: string): boolean {
+  return /^openai(\.responses)?$/.test(provider) || provider === 'azure-openai' || provider === 'azure.responses';
+}
+
 export function stripCitationMarkup(text: string): string {
   return text.includes(CITATION_START) ? text.replace(CITATION_MARKER_RE, '') : text;
 }

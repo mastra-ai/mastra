@@ -1,11 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import { RegisteredLogger } from '../../../logger';
 import { ChunkFrom } from '../../types';
+import { emitsCitationMarkup } from './citation-markup';
 import { AISDKV5InputStream } from './input';
 import { createTestModel } from './test-utils';
 
-async function collectCitationStream(parts: any[]) {
-  const inputStream = new AISDKV5InputStream({ component: RegisteredLogger.LLM, name: 'test-stream' });
+async function collectCitationStream(parts: any[], { stripCitationMarkup = true } = {}) {
+  const inputStream = new AISDKV5InputStream({
+    component: RegisteredLogger.LLM,
+    name: 'test-stream',
+    stripCitationMarkup,
+  });
   const stream = inputStream.initialize({
     runId: 'run-1',
     createStream: async () => ({
@@ -60,6 +65,24 @@ describe('AISDKV5InputStream citation markers', () => {
     expect(deltas.at(-1)?.payload.providerMetadata).toBe(providerMetadata);
   });
 
+  it('keeps metadata from both the held delta and the delta that releases it', async () => {
+    const chunks = await collectCitationStream([
+      { type: 'tool-input-start', id: 'call-1', toolName: 'reply' },
+      { type: 'tool-input-delta', id: 'call-1', delta: '{"text":"a' },
+      { type: 'tool-input-delta', id: 'call-1', delta: '\uE200cite', providerMetadata: { test: { held: 1 } } },
+      {
+        type: 'tool-input-delta',
+        id: 'call-1',
+        delta: 'x"}',
+        providerMetadata: { test: { release: 2 }, other: { k: 3 } },
+      },
+      { type: 'tool-input-end', id: 'call-1' },
+    ]);
+    const deltas = chunks.filter(c => c.type === 'tool-call-delta');
+    expect(deltas.map(c => c.payload.argsTextDelta).join('')).toBe('{"text":"a\uE200citex"}');
+    expect(deltas.at(-1)?.payload.providerMetadata).toEqual({ test: { held: 1, release: 2 }, other: { k: 3 } });
+  });
+
   it('passes through deltas without a string delta instead of throwing', async () => {
     const chunks = await collectCitationStream([
       { type: 'text-start', id: 'text-1' },
@@ -69,6 +92,38 @@ describe('AISDKV5InputStream citation markers', () => {
     ]);
     expect(chunks.filter(c => c.type === 'error')).toHaveLength(0);
     expect(chunks.filter(c => c.type === 'text-delta').map(c => c.payload.text)).toEqual(['ok']);
+  });
+});
+
+describe('AISDKV5InputStream without citation stripping', () => {
+  it("leaves another provider's literal marker characters as written", async () => {
+    const marker = '\uE200cite\uE202turn0search0\uE201';
+    const chunks = await collectCitationStream(
+      [
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: `Paris${marker.slice(0, 5)}` },
+        { type: 'text-delta', id: 'text-1', delta: marker.slice(5) },
+        { type: 'text-end', id: 'text-1' },
+      ],
+      { stripCitationMarkup: false },
+    );
+    expect(
+      chunks
+        .filter(c => c.type === 'text-delta')
+        .map(c => c.payload.text)
+        .join(''),
+    ).toBe(`Paris${marker}`);
+  });
+});
+
+describe('emitsCitationMarkup', () => {
+  it('is true only for OpenAI Responses models', () => {
+    for (const provider of ['openai', 'openai.responses', 'azure-openai', 'azure.responses']) {
+      expect(emitsCitationMarkup(provider)).toBe(true);
+    }
+    for (const provider of ['openai.chat', 'anthropic.messages', 'google.generative-ai', 'openai-compatible']) {
+      expect(emitsCitationMarkup(provider)).toBe(false);
+    }
   });
 });
 

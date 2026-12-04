@@ -17,20 +17,39 @@ function isNumericId(id: string): boolean {
   return /^\d+$/.test(id);
 }
 
+function mergeProviderMetadata(held: unknown, current: unknown): unknown {
+  if (!held) return current;
+  if (!current) return held;
+  const merged: Record<string, unknown> = { ...(held as Record<string, unknown>) };
+  for (const [key, value] of Object.entries(current as Record<string, unknown>)) {
+    const previous = merged[key];
+    merged[key] =
+      previous && typeof previous === 'object' && value && typeof value === 'object'
+        ? { ...previous, ...value }
+        : value;
+  }
+  return merged;
+}
+
 export class AISDKV5InputStream extends MastraModelInput {
   #generateId: IdGenerator;
+  #stripCitationMarkup: boolean;
 
   constructor({
     component,
     name,
     generateId,
+    stripCitationMarkup = false,
   }: {
     component: RegisteredLogger;
     name: string;
     generateId?: IdGenerator;
+    /** Strip OpenAI citation markers; set for models whose output can carry them. */
+    stripCitationMarkup?: boolean;
   }) {
     super({ component, name });
     this.#generateId = generateId ?? defaultGenerateId;
+    this.#stripCitationMarkup = stripCitationMarkup;
   }
 
   async transform({
@@ -112,6 +131,11 @@ export class AISDKV5InputStream extends MastraModelInput {
         idMap.clear();
       }
 
+      if (!this.#stripCitationMarkup) {
+        emit(rawChunk);
+        continue;
+      }
+
       // Chunks that do not match the v5 shape (e.g. a missing string delta) pass through untouched.
       switch (rawChunk.type) {
         case 'text-delta':
@@ -127,7 +151,9 @@ export class AISDKV5InputStream extends MastraModelInput {
           rawChunk = {
             ...rawChunk,
             delta,
-            providerMetadata: rawChunk.providerMetadata ?? (delta ? heldMetadata : undefined),
+            providerMetadata: delta
+              ? mergeProviderMetadata(heldMetadata, rawChunk.providerMetadata)
+              : rawChunk.providerMetadata,
           } as StreamPart;
           break;
         }
@@ -150,7 +176,12 @@ export class AISDKV5InputStream extends MastraModelInput {
       // the release; text and reasoning deltas are left to the converter, which
       // keeps empty deltas that still carry provider metadata.
       if (rawChunk.type === 'tool-input-delta' && rawChunk.delta === '') {
-        if (rawChunk.providerMetadata) heldToolInputMetadata.set(rawChunk.id, rawChunk.providerMetadata);
+        if (rawChunk.providerMetadata) {
+          heldToolInputMetadata.set(
+            rawChunk.id,
+            mergeProviderMetadata(heldToolInputMetadata.get(rawChunk.id), rawChunk.providerMetadata),
+          );
+        }
         continue;
       }
 
