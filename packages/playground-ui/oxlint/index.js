@@ -412,8 +412,9 @@ function disclosureChevron(context) {
     return parts.some(({ tokens, conditions }) =>
       tokens.some(token => {
         const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
-        if (SORT_STATE.test(variants) || conditions.some(condition => SORT_STATE.test(condition.test))) return false;
+        // A disclosure variant (`group-aria-expanded:`) says what it follows, whatever condition adds the class.
         if (isDisclosureState(variants)) return true;
+        if (SORT_STATE.test(variants) || conditions.some(condition => SORT_STATE.test(condition.test))) return false;
         return conditions.some(
           condition => isDisclosureState(condition.test) && !showsWithout(token, condition, conditions),
         );

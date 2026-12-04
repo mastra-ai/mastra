@@ -126,6 +126,11 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
       errors: [error],
     },
     {
+      name: 'flags an aria-expanded rotation added under a sort condition',
+      code: jsx("<ChevronDown className={cn(isDescending && 'group-aria-expanded:rotate-180')} />"),
+      errors: [error],
+    },
+    {
       name: 'flags a sort menu that opens',
       code: jsx("<ChevronDown className={cn(isSortMenuOpen && 'rotate-180')} />"),
       errors: [error],
