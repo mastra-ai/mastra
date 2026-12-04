@@ -2464,9 +2464,10 @@ export class MessageList {
       },
     };
 
-    // Only a named message joins this run's response. The fallback can land on a recalled, context or input message,
-    // which needs the boundary for ordering but is not part of this run's response.
-    if (messageId && !this.stateManager.isResponseMessage(message)) {
+    // Only a named message, or a response this run already saved, joins the unsaved response. The fallback can land on
+    // a recalled, context or input message, which needs the boundary for ordering but is not part of this run's response.
+    const savedResponse = this.stateManager.getResponseMessagesPersisted().has(message);
+    if ((messageId || savedResponse) && !this.stateManager.isResponseMessage(message)) {
       this.stateManager.removeMessage(message);
       this.stateManager.addToSource(message, 'response');
     }
