@@ -5,6 +5,7 @@ import type { MastraDBMessage, MastraMessagePart } from '@mastra/core/agent-cont
 import { z } from 'zod';
 import { sentByOther } from './message-author';
 import { resumeSchemaOf } from '@/domains/chat/tools/badges/tool-resume-schema';
+import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { stripAnsi } from '@/ds/components/ai/tool-call';
 
@@ -78,11 +79,23 @@ export type SuspensionResumeData = unknown;
 const OWN_ANSWER_CARD = new Set(['ask_user', 'submit_plan', 'request_access']);
 
 /**
+ * The suspension as its answer card sees it. A Code Mode program parked on a nested tool with its own
+ * card (`ask_user` in a program) is answered as that tool, with what it asked; the call id and prompt id
+ * stay the program's, since resuming the program hands the answer to the nested call.
+ */
+export function suspensionToAnswer(prompt: SuspensionPrompt): SuspensionPrompt {
+  const nested = getCodeModeSuspension(prompt.suspendPayload);
+  if (!nested || !OWN_ANSWER_CARD.has(nested.call.tool)) return prompt;
+  return { ...prompt, toolName: nested.call.tool, suspendPayload: nested.suspendPayload };
+}
+
+/**
  * The resume schema a suspension is answered through: its payload's `resumeSchema` (a Code Mode
- * payload carries its nested tool's), else the one core sent with it. None for tools with their own card.
+ * payload carries its nested tool's), else the one core sent with it. None for tools with their own
+ * card, nested in a Code Mode program or not.
  */
 export function suspensionResumeSchema(prompt: SuspensionPrompt): Record<string, unknown> | undefined {
-  if (OWN_ANSWER_CARD.has(prompt.toolName)) return undefined;
+  if (OWN_ANSWER_CARD.has(suspensionToAnswer(prompt).toolName)) return undefined;
   return resumeSchemaOf(prompt.suspendPayload, prompt.resumeSchema);
 }
 
