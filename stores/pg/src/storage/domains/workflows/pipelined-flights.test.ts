@@ -15,70 +15,10 @@ import {
 import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } from '@mastra/core/storage';
 import type { StepResult } from '@mastra/core/workflows';
 import { Pool } from 'pg';
-import type { PoolClient } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../..';
 import { runFencedFlight } from '../../db/run-fencing';
-import { connectionString, TEST_CONFIG } from '../../test-utils';
-
-/** A statement as a connection was asked to send it, and how many earlier ones on it were still unanswered. */
-type Sent = { client: PoolClient; sql: string; unanswered: number };
-
-/**
- * Records what each connection of `pool` is asked to send. A statement sent while an earlier one on
- * the same connection is unanswered travels in the same round trip, which only a pipelined
- * connection does. Wraps `client.query` in both its forms, since `pool.query` passes a callback.
- *
- * The first statement matching `failing.next` is recorded as issued, but the server gets one that
- * fails (division by zero), so the transaction really aborts there.
- */
-function recordSent(pool: Pool, failing: { next?: RegExp } = {}): Sent[] {
-  const sent: Sent[] = [];
-  pool.on('connect', client => {
-    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
-    let unanswered = 0;
-    (client as { query: unknown }).query = (...args: unknown[]) => {
-      const text = typeof args[0] === 'string' ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? '');
-      sent.push({ client, sql: text.trim(), unanswered });
-      unanswered++;
-      const answered = () => {
-        unanswered--;
-      };
-      const callback = typeof args.at(-1) === 'function' ? (args.pop() as (...a: unknown[]) => void) : undefined;
-      if (failing.next?.test(text.trim())) {
-        failing.next = undefined;
-        args.splice(0, args.length, 'SELECT 1/0');
-      }
-      if (callback) {
-        return query(...args, (...reply: unknown[]) => {
-          answered();
-          callback(...reply);
-        });
-      }
-      const result = query(...args) as Promise<unknown>;
-      result.then(answered, answered);
-      return result;
-    };
-  });
-  return sent;
-}
-
-/**
- * The round trips of the last transaction in `sent`: its statements from `BEGIN` through `COMMIT` or
- * `ROLLBACK` on its connection, split where a statement went out with nothing unanswered.
- */
-function roundTrips(sent: Sent[]): string[][] {
-  const begin = sent.findLastIndex(statement => statement.sql.startsWith('BEGIN'));
-  if (begin < 0) throw new Error('no transaction was sent');
-  const { client } = sent[begin]!;
-  const trips: string[][] = [];
-  for (const statement of sent.slice(begin).filter(s => s.client === client)) {
-    if (statement.unanswered === 0) trips.push([]);
-    trips.at(-1)!.push(statement.sql);
-    if (statement.sql === 'COMMIT' || statement.sql === 'ROLLBACK') break;
-  }
-  return trips;
-}
+import { connectionString, recordSent, roundTrips, TEST_CONFIG } from '../../test-utils';
 
 const sizes = (trips: string[][]) => trips.map(trip => trip.length);
 
