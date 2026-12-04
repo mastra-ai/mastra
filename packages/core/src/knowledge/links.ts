@@ -407,9 +407,19 @@ export interface KnowledgeWrittenBodyLinks {
   body: string;
   /** Bare keys rewritten to the one nearby page they name. */
   rewritten: Array<{ ref: string; to: string }>;
-  /** Refs that still name no page; `candidates` are the full refs of nearby pages with that key. */
-  unresolved: Array<{ ref: string; candidates: string[] }>;
+  /**
+   * Refs that still name no page; `candidates` are the full refs of nearby pages with that key.
+   * `incomplete` means the search stopped at its lookup budget before it looked everywhere near,
+   * so a page with that key may still exist.
+   */
+  unresolved: Array<{ ref: string; candidates: string[]; incomplete?: true }>;
 }
+
+/**
+ * The most page lookups (one path checked, or one page of children listed) a single write spends
+ * looking for bare keys; past it the remaining refs come back `incomplete`.
+ */
+export const MAX_KNOWLEDGE_KEY_REF_LOOKUPS = 200;
 
 /**
  * Turns body `[[key]]`s the link index can't resolve into the full ref of the one page they name
@@ -417,9 +427,11 @@ export interface KnowledgeWrittenBodyLinks {
  * the index reads a bare ref as a name; such a link stays unresolved, or is ambiguous when other
  * scopes hold pages with that name. For each such ref, nearest ancestor first (`parentId` up to its
  * scope), this looks for readable pages keyed `ref` directly under the ancestor or one level
- * below it, and stops at the first ancestor with a match: one match is rewritten to its
+ * below it (paging through every child), and stops at the first ancestor with a match: one match is rewritten to its
  * `scope#key/key` ref, several leave the ref as written and come back as candidates. Only pages
- * `read` can see are considered, so a rewrite never reveals a page the writer can't read.
+ * `read` can see are considered, so a rewrite never reveals a page the writer can't read. The search
+ * spends at most {@link MAX_KNOWLEDGE_KEY_REF_LOOKUPS} lookups; refs it could not finish come back
+ * `incomplete`.
  */
 export async function resolveKnowledgeBodyKeyRefs(
   storage: KnowledgeStorage,
@@ -434,6 +446,7 @@ export async function resolveKnowledgeBodyKeyRefs(
 
   const keys = missing.filter(ref => !/[/#%]/.test(ref));
   const matches = new Map<string, string[]>();
+  const incomplete = new Set<string>();
   if (keys.length) {
     // Nearest first, ending at the scope page; an unkeyed ancestor has no path, so the walk stops there.
     const chain = await storage.getPageParents({ parentId: input.parentId, read });
@@ -447,15 +460,33 @@ export async function resolveKnowledgeBodyKeyRefs(
       }
     }
     let pending = keys;
+    let budget = MAX_KNOWLEDGE_KEY_REF_LOOKUPS;
     for (const { page, path } of ancestors) {
       if (!pending.length) break;
-      const { pages: children } = await storage.listChildPages({
-        parentId: page.id,
-        read,
-        limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
-      });
-      const folders = [path, ...children.filter(child => child.key).map(child => [...path, child.key!])];
+      const folders = [path];
+      let cursor: string | undefined;
+      let listed = false;
+      while (budget > 0) {
+        budget--;
+        const { pages: children, nextCursor } = await storage.listChildPages({
+          parentId: page.id,
+          read,
+          cursor,
+          limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+        });
+        for (const child of children) if (child.key) folders.push([...path, child.key]);
+        if (!nextCursor) {
+          listed = true;
+          break;
+        }
+        cursor = nextCursor;
+      }
       const lookups = pending.flatMap(ref => folders.map(folder => ({ ref, path: [...folder, ref] })));
+      if (!listed || lookups.length > budget) {
+        for (const ref of pending) incomplete.add(ref);
+        break;
+      }
+      budget -= lookups.length;
       const found = storage.getPagesByPaths
         ? await storage.getPagesByPaths({ scopeId: scope!.id, paths: lookups.map(l => l.path), read })
         : await Promise.all(lookups.map(l => storage.getPageByPath({ scopeId: scope!.id, path: l.path, read })));
@@ -476,7 +507,7 @@ export async function resolveKnowledgeBodyKeyRefs(
   for (const ref of missing) {
     const candidates = matches.get(ref) ?? [];
     if (candidates.length === 1) rewritten.push({ ref, to: candidates[0]! });
-    else unresolved.push({ ref, candidates });
+    else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
   }
   if (!rewritten.length) return { body: input.body, rewritten, unresolved };
 

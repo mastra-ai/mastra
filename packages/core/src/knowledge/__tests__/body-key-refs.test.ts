@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
+import { MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../../storage/domains/knowledge';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
+import { MAX_KNOWLEDGE_KEY_REF_LOOKUPS } from '../links';
 
 const memory = knowledgeMemoryScopes();
 
@@ -45,7 +47,20 @@ function setup() {
     return { docsKnowledge, docsOverview, concept, abhi };
   };
 
-  return { call, create, out, body, layout };
+  /** Counts the lookups the key search spends: paths checked and pages of children listed. */
+  const countLookups = async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    const counted = { paths: 0, lists: 0 };
+    const byPaths = store.getPagesByPaths!.bind(store);
+    const byPath = store.getPageByPath.bind(store);
+    const list = store.listChildPages.bind(store);
+    store.getPagesByPaths = async input => ((counted.paths += input.paths.length), byPaths(input));
+    store.getPageByPath = async input => ((counted.paths += 1), byPath(input));
+    store.listChildPages = async input => ((counted.lists += 1), list(input));
+    return counted;
+  };
+
+  return { call, create, out, body, layout, countLookups };
 }
 
 describe('knowledge_page write: [[key]] links', () => {
@@ -137,5 +152,42 @@ describe('knowledge_page write: [[key]] links', () => {
       { ref: 'evals', candidates: ['org:acme#map/concepts/evals', 'org:acme#map/people/evals'] },
       { ref: 'nobody-here', candidates: [] },
     ]);
+  });
+
+  it('finds a key below the 101st sibling folder, paging through the children', async () => {
+    const { call, create, body } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i <= MAX_KNOWLEDGE_PAGE_LIST_LIMIT; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    await create('Deep', 'deep-key', `org:acme#hub/f${MAX_KNOWLEDGE_PAGE_LIST_LIMIT}`);
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: 'See [[deep-key]].',
+    });
+
+    expect(await body(result.page.id)).toBe(`See [[org:acme#hub/f${MAX_KNOWLEDGE_PAGE_LIST_LIMIT}/deep-key]].`);
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('stops at its lookup budget and marks the refs it could not finish incomplete', async () => {
+    const { call, create, countLookups } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i < 41; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    const refs = Array.from({ length: 20 }, (_, i) => `missing-${i}`);
+    const counted = await countLookups();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: refs.map(ref => `[[${ref}]]`).join(' '),
+    });
+
+    expect(counted.paths + counted.lists).toBeLessThanOrEqual(MAX_KNOWLEDGE_KEY_REF_LOOKUPS);
+    expect(result.unresolvedLinks).toEqual(refs.map(ref => ({ ref, candidates: [], incomplete: true })));
   });
 });
