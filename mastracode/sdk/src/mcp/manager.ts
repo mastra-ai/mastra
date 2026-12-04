@@ -178,30 +178,15 @@ class FileOAuthStorage implements OAuthStorage {
  */
 const DEFAULT_OAUTH_CONFIG: McpHttpOAuthConfig = { redirectUrl: DEFAULT_OAUTH_REDIRECT_URL };
 
-function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks'> {
-  return cfg.tasks ? { tasks: cfg.tasks } : {};
-}
-
 /**
- * Mastra Code has no UI for answering MCP task input requests. Given a `suspend`, the MCP client
- * suspends a tool call whose task needs input, and nothing in Mastra Code resumes it, so the run
- * would hang. Without one, the call fails with `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED` instead.
- * An `inputRequests` handler is not used for this: setting one also advertises elicitation
- * support, so servers would ask for input on ordinary calls and only ever get declines.
+ * Mastra Code has no UI for answering MCP task input requests, and nothing resumes a tool call that
+ * suspends for them, so a task that needs input fails the call instead. No `inputRequests` handler
+ * is set: it would also advertise elicitation support, and servers would ask for input on ordinary
+ * calls that could only be declined.
  */
-function withoutTaskInputSuspend(tool: any): any {
-  const execute = tool?.execute;
-  if (typeof execute !== 'function') return tool;
-  tool.execute = (input: unknown, context?: any) => {
-    if (!context) return execute.call(tool, input, context);
-    const { agent, workflow } = context;
-    return execute.call(tool, input, {
-      ...context,
-      ...(agent ? { agent: { ...agent, suspend: undefined } } : {}),
-      ...(workflow ? { workflow: { ...workflow, suspend: undefined } } : {}),
-    });
-  };
-  return tool;
+function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks'> {
+  if (!cfg.tasks) return {};
+  return { tasks: { ...(cfg.tasks === true ? {} : cfg.tasks), suspendOnInput: false } };
 }
 
 function getOAuthStoragePath(projectDir: string, name: string, cfg: McpHttpServerConfig): string {
@@ -491,7 +476,7 @@ export function createMcpManager(
     let status: McpServerStatus;
     if (outcome.error === undefined && toolNames.length > 0) {
       for (const [toolName, toolConfig] of Object.entries(serverTools)) {
-        tools[`${name}_${toolName}`] = cfg.tasks ? withoutTaskInputSuspend(toolConfig) : toolConfig;
+        tools[`${name}_${toolName}`] = toolConfig;
       }
       status = { name, connected: true, toolCount: toolNames.length, toolNames, transport };
     } else {
