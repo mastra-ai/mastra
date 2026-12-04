@@ -440,6 +440,8 @@ async function buildExternalDependencies(
       packageLocations.push([pkgRoot, `${slash(pkgRoot)}/`], [pkgRoot, `${slash(realpathSync(pkgRoot))}/`]);
     }
   }
+  // Longest prefix first, so a transpiled package nested in a workspace's node_modules owns its own chunks
+  packageLocations.sort((a, b) => b[1].length - a[1].length);
 
   const { output } = await bundler.write({
     format: 'esm',
