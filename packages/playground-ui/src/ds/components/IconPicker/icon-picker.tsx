@@ -114,7 +114,8 @@ export function IconPickerTrigger({ label, fallback, size = 'lg', className }: I
       aria-label={triggerLabel(label, value)}
       render={<button type="button" />}
       className={cn(
-        'inline-flex shrink-0 cursor-pointer rounded-lg p-0.5 hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
+        // The tile's radius plus the 2px between them, so the hover ring stays concentric with the tile.
+        'inline-flex shrink-0 cursor-pointer rounded-[calc(var(--radius-md)+--spacing(0.5))] p-0.5 hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
         focusRing,
         className,
       )}
@@ -137,7 +138,9 @@ export interface IconPickerContentProps {
 /** The popover holding the picker's parts, in the order the host places them. */
 export function IconPickerContent({ children, className }: IconPickerContentProps) {
   return (
-    <PopoverContent align="start" className={cn('flex flex-col gap-3', className)}>
+    // `--radius-card` is the capsule search's radius plus `p-2`, and so is the cells' `rounded-xl` plus `p-2`.
+    // Written as a variable because `card` is not in the radius tokens tailwind-merge reads, so `rounded-card` would lose to the default `rounded-xl`.
+    <PopoverContent align="start" className={cn('flex flex-col gap-3 rounded-(--radius-card) p-2', className)}>
       {children}
     </PopoverContent>
   );
@@ -159,7 +162,8 @@ export function IconPickerSearch({ label = 'Search icons', className }: IconPick
       size="sm"
       autoComplete="off"
       spellCheck={false}
-      className={className}
+      // InputGroup's `flex-1` zeroes its height in the content's column, which would squash the capsule below `h-control-sm`.
+      className={cn('flex-none', className)}
       value={search}
       onValueChange={setSearch}
       onKeyDown={event => {
@@ -267,7 +271,7 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
                       aria-pressed={value?.name === name}
                       onClick={() => pickIcon(name)}
                       className={cn(
-                        'flex aspect-square cursor-pointer items-center justify-center rounded-md aria-[pressed=false]:hover:bg-fill-hover',
+                        'flex aspect-square cursor-pointer items-center justify-center rounded-xl aria-[pressed=false]:hover:bg-fill-hover',
                         iconSizeClasses.md,
                         ICON_COLOR_STYLES[color].glyph,
                         value?.name === name && ICON_COLOR_STYLES[color].tile,
