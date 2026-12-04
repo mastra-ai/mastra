@@ -23,10 +23,12 @@ type Scores = Record<string, number>;
 /** An experiment's scores per dataset item, and per item and trace for items run more than once. */
 interface ExperimentScores {
   latestByItemId: Record<string, Scores>;
+  /** Newest scores per item among rows that name no trace, the only fallback for a traced attempt. */
+  untracedByItemId: Record<string, Scores>;
   byItemAndTrace: Record<string, Scores>;
 }
 
-const NO_SCORES: ExperimentScores = { latestByItemId: {}, byItemAndTrace: {} };
+const NO_SCORES: ExperimentScores = { latestByItemId: {}, untracedByItemId: {}, byItemAndTrace: {} };
 
 const traceKey = (itemId: string, traceId: string) => `${itemId}\u0000${traceId}`;
 
@@ -55,9 +57,10 @@ const loadExperimentScores = async (
   if (!rowsByItemId) return NO_SCORES;
 
   // Repeated trials store one score per attempt, each on the attempt's trace.
-  const scores: ExperimentScores = { latestByItemId: {}, byItemAndTrace: {} };
+  const scores: ExperimentScores = { latestByItemId: {}, untracedByItemId: {}, byItemAndTrace: {} };
   for (const [itemId, rows] of Object.entries(rowsByItemId)) {
     scores.latestByItemId[itemId] = newestByScorer(rows);
+    scores.untracedByItemId[itemId] = newestByScorer(rows.filter(row => !row.traceId));
     const rowsByTrace = new Map<string, ScoreRow[]>();
     for (const row of rows) {
       if (!row.traceId) continue;
@@ -72,11 +75,15 @@ const loadExperimentScores = async (
   return scores;
 };
 
-/** The scores of the attempt that produced `result`, or the item's newest scores when none match its trace. */
-const scoresOf = (result: DatasetExperimentResult, scores: ExperimentScores): Scores =>
-  (result.traceId ? scores.byItemAndTrace[traceKey(result.itemId, result.traceId)] : undefined) ??
-  scores.latestByItemId[result.itemId] ??
-  {};
+/**
+ * The scores of the attempt that produced `result`. A traced attempt with no
+ * scores on its own trace falls back only to scores that name no trace, never
+ * to another attempt's; an untraced result shows the item's newest scores.
+ */
+const scoresOf = (result: DatasetExperimentResult, scores: ExperimentScores): Scores => {
+  if (!result.traceId) return scores.latestByItemId[result.itemId] ?? {};
+  return scores.byItemAndTrace[traceKey(result.itemId, result.traceId)] ?? scores.untracedByItemId[result.itemId] ?? {};
+};
 
 const toReviewItem = (
   result: DatasetExperimentResult,

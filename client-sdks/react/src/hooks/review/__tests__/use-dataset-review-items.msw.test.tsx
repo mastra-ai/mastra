@@ -267,6 +267,31 @@ describe('useReviewItems', () => {
       expect(result.current.data?.map(item => item.scores)).toEqual([{ accuracy: 0.2 }, { accuracy: 0.9 }]);
     });
 
+    it("does not show another attempt's score on an attempt whose trace has none", async () => {
+      const attempts = manyResults(2, [0, 1]).map((result, index) => ({
+        ...result,
+        itemId: 'item-1',
+        traceId: `trace-${index}`,
+      }));
+      servePagedResults({ [EXPERIMENT_ID]: attempts });
+      const scored = {
+        ...scoreRow('accuracy', 0.9),
+        id: 'attempt-1',
+        traceId: 'trace-1',
+        createdAt: '2026-07-21T00:01:00.000Z',
+      };
+      server.use(
+        http.get(`${BASE_URL}/api/scores/run/${EXPERIMENT_ID}`, () => HttpResponse.json(scoresResponse([scored]))),
+      );
+
+      const { result } = renderHook(() => useInfiniteReviewItems({ experiments: [experiment] }), {
+        wrapper: makeWrapper(),
+      });
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(result.current.data?.map(item => item.scores)).toEqual([{}, { accuracy: 0.9 }]);
+    });
+
     it('shows the score of a scorer named like a built-in object property', async () => {
       setupHandlers();
       server.use(
