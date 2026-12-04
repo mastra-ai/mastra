@@ -15,7 +15,7 @@ packages:
 npm install @mastra/psychoscript
 ```
 
-Requires Node.js 24 or later.
+Requires Node.js 22.13 or later.
 
 ## Usage example
 
@@ -45,7 +45,7 @@ An input processor. On every step it adds the `execute` tool and a system prompt
 - The checkpoint saves the names of the tools the program could call when it started, and a resumed program keeps to them. A program whose checkpoint expired starts over with the step's current tools.
 - When the step has no callable tools, the processor adds nothing.
 
-`options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit and an `Error` on Node.js older than 24.
+`options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit and an `Error` on Node.js older than 22.
 
 ## `createPsychoscriptTool(options)`
 
