@@ -110,6 +110,42 @@ describe('a point after a gap', () => {
   });
 });
 
+describe('a band next to a container side', () => {
+  it('never leaves a ledge too thin to round, whatever the width', () => {
+    const stays: [string, number][] = [
+      ['awake', 0.04],
+      ['light', 0.1],
+      ['deep', 0.08],
+      ['light', 0.12],
+      ['awake', 0.02],
+      ['deep', 0.1],
+      ['light', 0.06],
+      ['awake', 0.01],
+      ['deep', 0.09],
+      ['light', 0.14],
+      ['awake', 0.02],
+      ['light', 0.1],
+    ];
+    const total = stays.reduce((sum, [, share]) => sum + share, 0);
+    let start = 0;
+    const segments = stays.map(([lane, share], index) => {
+      const made = segment(String(index), lane, start, start + share / total);
+      start = made.end;
+      return made;
+    });
+    for (let width = 100; width <= 400; width += 7) {
+      const { shells, joins } = hypnogramGeometry(lanes, segments, width);
+      for (const join of joins) {
+        const [xl, xr] = (join.path.match(/^M([\d.-]+) [\d.-]+H([\d.-]+)/) ?? []).slice(1).map(Number);
+        for (const shell of shells.filter(s => s.ids.includes(join.from.id) || s.ids.includes(join.to.id))) {
+          const ledges = [(xl ?? 0) - shell.rect.x, shell.rect.x + shell.rect.width - (xr ?? 0)];
+          for (const ledge of ledges) expect(ledge <= 0.01 || ledge >= 1, `width ${width}, ledge ${ledge}`).toBe(true);
+        }
+      }
+    }
+  });
+});
+
 describe('hypnogramFraction', () => {
   it('maps a pointer back onto the scale segments use', () => {
     expect(hypnogramFraction(2, 204)).toBe(0);

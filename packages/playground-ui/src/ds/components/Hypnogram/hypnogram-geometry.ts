@@ -10,6 +10,8 @@ const BLOCK = 16;
 const PAD = 2;
 /** Radius of the rounded joins where a band meets a container. */
 const FILLET = 4;
+/** How close a band may come to a container's side before it runs flush along it instead. */
+const SNAP = 3;
 const MIN_WIDTH = 4;
 const SHELL_RADIUS = 5;
 /** Radius of a point's container; points keep this far from the plot's edges. */
@@ -135,9 +137,20 @@ function place(a: HypnogramBox, aShell: HypnogramShell, b: HypnogramBox, bShell:
   const right = Math.max(aShell.rect.x + aShell.rect.width, bShell.rect.x + bShell.rect.width);
   // Into a point the band runs straight down its middle; otherwise it starts where the next segment does.
   const anchor = (a.segment.shape === 'point' && b.segment.shape !== 'point' ? a : b).x0 - PAD;
-  const xl = clamp(anchor, left, right - 2 * PAD);
+  let xl = clamp(anchor, left, right - 2 * PAD);
+  let xr = xl + 2 * PAD;
+  // A band a hair away from a container's side would leave a ledge there too small to round: widen
+  // the band to run flush along that side instead, as long as it stays inside both containers.
+  const lo = Math.max(aShell.rect.x, bShell.rect.x);
+  const hi = Math.min(aShell.rect.x + aShell.rect.width, bShell.rect.x + bShell.rect.width);
+  for (const { rect } of [aShell, bShell]) {
+    if (rect.radius >= rect.height / 2) continue;
+    const [side0, side1] = [rect.x, rect.x + rect.width];
+    if (side0 < xl && xl - side0 < SNAP && side0 >= lo) xl = side0;
+    if (side1 > xr && side1 - xr < SNAP && side1 <= hi) xr = side1;
+  }
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
-  return { a, b, upper, lower, xl, xr: xl + 2 * PAD };
+  return { a, b, upper, lower, xl, xr };
 }
 
 function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): HypnogramJoin {
@@ -158,6 +171,7 @@ function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): H
     if (neighbours.length > 0) {
       const gap = Math.min(...neighbours);
       // Too close for a curve between them: fill the gap, so the two bands read as one instead of a slit.
+      if (gap <= 0.5) return '';
       if (gap < FILLET) {
         const [x0, x1] = dir < 0 ? [xl - gap, xl] : [xr, xr + gap];
         const y0 = upper.rect.y + upper.rect.height / 2;
@@ -182,7 +196,7 @@ function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): H
   return {
     from: a.segment,
     to: b.segment,
-    x: xl + PAD,
+    x: (xl + xr) / 2,
     y0: a.cy < b.cy ? top : bottom,
     y1: a.cy < b.cy ? bottom : top,
     path,
