@@ -1,0 +1,38 @@
+{
+  "name": "template-agent-feature-flags",
+  "version": "1.0.0",
+  "description": "Release agent and workflow changes progressively with Mastra and PostHog.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.0 || ^24.11.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "mastra dev",
+    "build": "mastra build",
+    "start": "mastra start",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@libsql/core": "^0.18.0",
+    "@mastra/core": "latest",
+    "@mastra/libsql": "latest",
+    "@mastra/pg": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "mastra": "latest",
+    "oxfmt": "latest",
+    "typescript": "^5.9.0"
+  },
+  "license": "Apache-2.0",
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "11.0.9"
+    }
+  }
+}

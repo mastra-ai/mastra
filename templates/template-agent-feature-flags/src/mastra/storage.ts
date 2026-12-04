@@ -1,0 +1,98 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
+import { LibSQLStore } from '@mastra/libsql';
+import { PostgresStore } from '@mastra/pg';
+
+const STORAGE_ID = 'mastra-storage';
+const TURSO_PROTOCOLS = ['libsql:', 'https:', 'http:', 'wss:', 'ws:'];
+const POSTGRES_PROTOCOLS = ['postgres:', 'postgresql:'];
+
+export function isMastraPlatform(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.MASTRA_ENVIRONMENT_ID || env.MASTRA_ENVIRONMENT_NAME || env.MASTRA_PLATFORM_REGION);
+}
+
+export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): LibSQLStore | PostgresStore {
+  const explicit = env.DATABASE_PROVIDER?.trim();
+  if (explicit && !['local', 'turso', 'neon', 'postgres'].includes(explicit)) {
+    throw new Error('Set DATABASE_PROVIDER to local, turso, neon, or postgres.');
+  }
+
+  const tursoUrl = env.TURSO_DATABASE_URL?.trim();
+  const tursoToken = env.TURSO_AUTH_TOKEN?.trim();
+  const postgresUrl = env.DATABASE_URL?.trim();
+  const validTurso = isDatabaseUrl(tursoUrl, TURSO_PROTOCOLS) && Boolean(tursoToken);
+  const validPostgres = isDatabaseUrl(postgresUrl, POSTGRES_PROTOCOLS);
+
+  if (!explicit && validTurso && validPostgres) {
+    throw new Error('Both Turso and PostgreSQL are configured. Set DATABASE_PROVIDER explicitly.');
+  }
+
+  let provider = explicit;
+  if (!provider) {
+    // Complete credentials take precedence over stale or partial configuration for the other driver.
+    if (validTurso) provider = 'turso';
+    else if (validPostgres) provider = 'postgres';
+    else if (tursoUrl || tursoToken) provider = 'turso';
+    else if (postgresUrl) provider = 'postgres';
+  }
+
+  if (provider === 'turso') {
+    if (!tursoUrl || !tursoToken) throw new Error('Turso requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.');
+    if (!validTurso) throw new Error('Invalid Turso connection configuration. Check TURSO_DATABASE_URL.');
+    return createLibSQLStorage(tursoUrl, 'TURSO_DATABASE_URL', tursoToken);
+  }
+
+  if (provider === 'postgres' || provider === 'neon') {
+    if (!postgresUrl) throw new Error('PostgreSQL requires DATABASE_URL.');
+    if (!validPostgres) throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
+    try {
+      const connection = new URL(postgresUrl);
+      for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
+        if (!connection.searchParams.has(option)) connection.searchParams.set(option, '30000');
+      }
+      return new PostgresStore({ id: STORAGE_ID, connectionString: connection.href });
+    } catch {
+      throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
+    }
+  }
+
+  if (isMastraPlatform(env) || (!provider && env.NODE_ENV === 'production' && env.MASTRA_DEV !== 'true')) {
+    throw new Error(
+      'Configure Turso or PostgreSQL with DATABASE_PROVIDER and the managed database connection variables.',
+    );
+  }
+
+  const root = env.MASTRA_PROJECT_ROOT || process.cwd();
+  const localUrl = env.MASTRA_STORAGE_URL?.trim() || pathToFileURL(resolve(root, 'mastra.db')).href;
+  validatePersistentFileUrl(localUrl);
+  return createLibSQLStorage(localUrl, 'MASTRA_STORAGE_URL');
+}
+
+function isDatabaseUrl(value: string | undefined, protocols: readonly string[]): boolean {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && protocols.includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function validatePersistentFileUrl(url: string): void {
+  try {
+    const config = expandConfig({ url }, true);
+    if (url.startsWith('file:') && config.path && !isInMemoryConfig(config)) return;
+  } catch {
+    // Driver errors may include the URL.
+  }
+  throw new Error('MASTRA_STORAGE_URL must be a persistent file: URL.');
+}
+
+function createLibSQLStorage(url: string, variable: string, authToken?: string): LibSQLStore {
+  try {
+    return new LibSQLStore({ id: STORAGE_ID, url, authToken });
+  } catch {
+    throw new Error(`Invalid LibSQL connection configuration. Check ${variable}.`);
+  }
+}

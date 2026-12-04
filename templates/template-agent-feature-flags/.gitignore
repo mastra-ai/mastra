@@ -1,0 +1,9 @@
+node_modules/
+.mastra/
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-shm
+*.db-wal

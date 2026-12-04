@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parseEnv } from 'node:util';
+import { LibSQLStore } from '@mastra/libsql';
+import { PostgresStore } from '@mastra/pg';
+import { createDatabaseStorage } from '../src/mastra/storage.ts';
+
+test('setup_preserves_existing_environment_and_starts_local_storage', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mastra-flags-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+
+  const npm = process.env.npm_execpath;
+  assert.ok(npm, 'Run the test suite with npm test.');
+  const setupScript = 'scripts/setup.mjs';
+  mkdirSync(join(directory, 'scripts'));
+  copyFileSync(new URL(`../${setupScript}`, import.meta.url), join(directory, setupScript));
+  copyFileSync(new URL('../.env.example', import.meta.url), join(directory, '.env.example'));
+  writeFileSync(join(directory, 'package.json'), JSON.stringify({ scripts: { setup: `node ${setupScript}` } }));
+
+  const setup = () =>
+    execFileSync(process.execPath, [npm, 'run', 'setup'], {
+      cwd: directory,
+      env: { ...process.env, npm_config_offline: 'true', npm_config_audit: 'false' },
+      encoding: 'utf8',
+    });
+
+  const envPath = join(directory, '.env');
+  const firstRun = setup();
+  const env = parseEnv(readFileSync(envPath, 'utf8'));
+  const tokens = [env.DEMO_ALICE_TOKEN, env.DEMO_BOB_TOKEN, env.DEMO_CHARLIE_TOKEN];
+  assert.ok(tokens.every(token => token && /^[\w-]{43}$/.test(token) && !firstRun.includes(token)));
+  assert.equal(new Set(tokens).size, 3);
+  assert.equal(env.OPENAI_API_KEY, '');
+  assert.equal(env.POSTHOG_PROJECT_API_KEY, '');
+
+  const existing = [
+    '# Local settings',
+    'OPENAI_API_KEY="kept # value"',
+    'DEMO_ALICE_TOKEN=existing',
+    'DEMO_BOB_TOKEN=',
+  ];
+  writeFileSync(envPath, existing.join('\n'));
+  setup();
+  const afterSetup = readFileSync(envPath, 'utf8');
+  const updated = parseEnv(afterSetup);
+  assert.ok(afterSetup.startsWith(existing.join('\n')));
+  assert.equal(updated.OPENAI_API_KEY, 'kept # value');
+  assert.equal(updated.DEMO_ALICE_TOKEN, 'existing');
+  assert.ok(updated.DEMO_BOB_TOKEN && updated.DEMO_CHARLIE_TOKEN);
+  setup();
+  assert.ok(
+    readFileSync(envPath, 'utf8') === afterSetup,
+    'Repeated setup should leave the environment file unchanged.',
+  );
+
+  const store = createDatabaseStorage({ NODE_ENV: 'production', MASTRA_DEV: 'true', MASTRA_PROJECT_ROOT: directory });
+  assert.ok(store instanceof LibSQLStore);
+  try {
+    await store.init();
+    assert.ok(statSync(join(directory, 'mastra.db')).size > 0);
+  } finally {
+    await store.close();
+  }
+});
+
+test('storage_selects_configured_driver_or_rejects_managed_configuration', async () => {
+  const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
+  const turso = { TURSO_DATABASE_URL: 'https://turso.example.invalid', TURSO_AUTH_TOKEN: 'test-credential' };
+  const postgres = { DATABASE_URL: 'postgresql://tester:test-credential@postgres.example.invalid/db' };
+  const supported = [
+    { env: { ...platform, ...turso }, driver: LibSQLStore },
+    { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
+    { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'neon' }, driver: PostgresStore },
+    { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'turso' }, driver: LibSQLStore },
+    { env: { ...platform, ...postgres, DATABASE_PROVIDER: 'postgres' }, driver: PostgresStore },
+  ];
+  for (const { env, driver } of supported) {
+    const store = createDatabaseStorage(env);
+    assert.ok(store instanceof driver);
+    await store.close();
+  }
+
+  const rejected: { env: NodeJS.ProcessEnv; message: RegExp }[] = [
+    { env: platform, message: /Configure Turso or PostgreSQL/ },
+    { env: { NODE_ENV: 'production' }, message: /Configure Turso or PostgreSQL/ },
+    { env: { ...platform, DATABASE_PROVIDER: 'local', MASTRA_DEV: 'true' }, message: /Configure Turso or PostgreSQL/ },
+    { env: { ...platform, ...turso, ...postgres }, message: /Both Turso and PostgreSQL/ },
+    { env: { ...platform, TURSO_AUTH_TOKEN: 'test-credential' }, message: /Turso requires TURSO_DATABASE_URL/ },
+    {
+      env: { ...platform, TURSO_DATABASE_URL: 'file:test-credential', TURSO_AUTH_TOKEN: 'test-credential' },
+      message: /Invalid Turso/,
+    },
+    { env: { ...platform, DATABASE_URL: 'https://test-credential@example.invalid' }, message: /Invalid PostgreSQL/ },
+    { env: { ...platform, DATABASE_PROVIDER: 'postgres' }, message: /PostgreSQL requires DATABASE_URL/ },
+    { env: { DATABASE_PROVIDER: 'test-credential' }, message: /Set DATABASE_PROVIDER/ },
+    { env: { DATABASE_PROVIDER: 'local', MASTRA_STORAGE_URL: 'file::memory:' }, message: /persistent file/ },
+    { env: { MASTRA_STORAGE_URL: 'libsql://test-credential.example.invalid' }, message: /persistent file/ },
+  ];
+  for (const { env, message } of rejected) {
+    assert.throws(
+      () => createDatabaseStorage(env),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, message);
+        assert.ok(!error.message.includes('test-credential'));
+        return true;
+      },
+    );
+  }
+});
