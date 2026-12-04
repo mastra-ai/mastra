@@ -182,6 +182,36 @@ describe('OrchestrationWorker', () => {
     expect(subscribers.size).toBe(0);
   });
 
+  it('a second Mastra.startWorkers() waits for the in-flight start and sees its failure', async () => {
+    const { Mastra } = await import('../mastra');
+    let failSubscribe!: (e: Error) => void;
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(() => new Promise<void>((_, reject) => (failSubscribe = reject))),
+      unsubscribe: vi.fn().mockResolvedValue(undefined),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const first = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(failSubscribe).toBeDefined());
+    const second = mastra.startWorkers('orchestration');
+    let secondSettled = false;
+    void second.then(
+      () => (secondSettled = true),
+      () => (secondSettled = true),
+    );
+    await new Promise(r => setTimeout(r, 10));
+    expect(secondSettled).toBe(false);
+
+    failSubscribe(new Error('broker down'));
+    await expect(first).rejects.toThrow('broker down');
+    await expect(second).rejects.toThrow('broker down');
+    expect(pubsub.subscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('renews the delivery lease while a long event is handled, then acks', async () => {
     vi.useFakeTimers();
     try {

@@ -137,6 +137,10 @@ export class OrchestrationWorker extends MastraWorker {
     return this.#starting;
   }
 
+  override whenStarted(): Promise<void> {
+    return this.#starting ?? Promise.resolve();
+  }
+
   async #start(): Promise<void> {
     if (!this.deps) throw new Error('OrchestrationWorker: call init() before start()');
 
