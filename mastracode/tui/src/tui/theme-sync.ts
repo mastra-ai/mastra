@@ -1,7 +1,7 @@
 import type { TerminalColorScheme } from '@earendil-works/pi-tui';
 import { loadSettings } from '@mastra/code-sdk/onboarding/settings';
 import {
-  applyThemePreference,
+  applyThemePreferenceWithDetection,
   isDetectionDependentPreference,
   normalizeThemePreference,
   repaintTheme,
@@ -64,8 +64,7 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
     if (!detection || disposed || currentThemePreference() !== pref) return;
 
     const before = { mode: getThemeMode(), bg: getContrastBg() };
-    await applyThemePreference(pref, { detection });
-    if (disposed) return;
+    applyThemePreferenceWithDetection(pref, detection);
     if (getThemeMode() !== before.mode || getContrastBg() !== before.bg) repaintTheme(state);
   }
 

@@ -32,6 +32,8 @@ export function normalizeThemePreference(pref: string): string {
   return pair ? lower : pref;
 }
 
+type ThemeApplyResult = { applied: string; error?: string };
+
 /**
  * Apply a stored theme preference: 'auto', 'dark', 'light', the name of a
  * custom theme file, or a light/dark pair like 'catppuccin-latte/catppuccin-mocha'
@@ -39,36 +41,35 @@ export function normalizeThemePreference(pref: string): string {
  * description of what was applied, or an error string for a broken/missing
  * custom theme (after falling back to auto-detection so the UI is never left
  * unstyled).
- *
- * `options.detection` is a detection the caller already made through the
- * TUI's own terminal queries. It applies right away and takes no request id,
- * so it never cancels a /theme command that is still detecting.
  */
-export async function applyThemePreference(
+export async function applyThemePreference(pref: string): Promise<ThemeApplyResult & { stale?: boolean }> {
+  const requestId = ++applyRequestId;
+  const detection = isDetectionDependentPreference(pref) ? await detectTerminalTheme() : undefined;
+  if (requestId !== applyRequestId) return { applied: pref, stale: true };
+  return applyThemePreferenceWithDetection(pref, detection);
+}
+
+/**
+ * Apply `pref` with a terminal detection the caller already made, such as the
+ * TUI's own background query. It runs synchronously and takes no request id,
+ * so it applies right away and never cancels a /theme command still detecting.
+ * `detection` is only read for preferences that depend on it.
+ */
+export function applyThemePreferenceWithDetection(
   pref: string,
-  options: { detection?: ThemeDetectionResult } = {},
-): Promise<{ applied: string; error?: string; stale?: boolean }> {
-  const requestId = options.detection ? applyRequestId : ++applyRequestId;
+  detection: ThemeDetectionResult | undefined,
+): ThemeApplyResult {
+  const detected = (): ThemeDetectionResult => {
+    if (!detection) throw new Error(`Theme preference "${pref}" needs a terminal detection`);
+    return detection;
+  };
   if (pref === 'dark' || pref === 'light') {
     applyThemeMode(pref);
     return { applied: pref };
   }
 
-  let detection = options.detection;
-  const detect = async (): Promise<ThemeDetectionResult | undefined> => {
-    detection ??= await detectTerminalTheme();
-    return requestId === applyRequestId ? detection : undefined;
-  };
-
   const pair = parseThemePair(pref);
-  let themeName: string | undefined;
-  if (pair) {
-    const detected = await detect();
-    if (!detected) return { applied: pref, stale: true };
-    themeName = detected.mode === 'light' ? pair.light : pair.dark;
-  } else if (pref !== 'auto') {
-    themeName = pref;
-  }
+  const themeName = pair ? (detected().mode === 'light' ? pair.light : pair.dark) : pref === 'auto' ? undefined : pref;
 
   if (themeName !== undefined) {
     const result = loadCustomTheme(themeName);
@@ -77,22 +78,16 @@ export async function applyThemePreference(
       if (bg) {
         applyThemeMode(appearance, undefined, colors, bg);
       } else {
-        const detected = await detect();
-        if (!detected) return { applied: pref, stale: true };
-        applyThemeMode(appearance, detected.detectedBgHex, colors);
+        applyThemeMode(appearance, detected().detectedBgHex, colors);
       }
-      return { applied: `${result.theme.name} (${pair && detection ? detection.mode : appearance})` };
+      return { applied: `${result.theme.name} (${pair ? detected().mode : appearance})` };
     }
-    const detected = await detect();
-    if (!detected) return { applied: pref, stale: true };
-    applyThemeMode(detected.mode, detected.detectedBgHex);
-    return { applied: `auto (detected: ${detected.mode})`, error: result.error };
+    applyThemeMode(detected().mode, detected().detectedBgHex);
+    return { applied: `auto (detected: ${detected().mode})`, error: result.error };
   }
 
-  const detected = await detect();
-  if (!detected) return { applied: pref, stale: true };
-  applyThemeMode(detected.mode, detected.detectedBgHex);
-  return { applied: `auto (detected: ${detected.mode})` };
+  applyThemeMode(detected().mode, detected().detectedBgHex);
+  return { applied: `auto (detected: ${detected().mode})` };
 }
 
 /**
