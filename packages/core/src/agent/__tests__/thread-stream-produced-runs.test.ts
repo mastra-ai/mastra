@@ -201,6 +201,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       stampStepFinish = false,
       failTools = false,
       rewriteToolErrors = false,
+      holdSuspension,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -216,6 +217,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failTools?: boolean;
       /** An output processor rewrites every tool error's message and records each tool error it processes. */
       rewriteToolErrors?: boolean;
+      /** This process's writes that save a run as suspended wait for this promise. */
+      holdSuspension?: Promise<void>;
     },
   ) {
     vi.resetModules();
@@ -279,7 +282,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const mastra = new Mastra({
       agents: { agent },
       ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
-      storage: process.storage,
+      storage: holdSuspension ? holdingSuspension(process.storage, holdSuspension) : process.storage,
       pubsub: process.pubsub,
       cache: process.cache,
       ...(workers ? {} : { workers: false }),
@@ -328,6 +331,35 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     /** The thread events any process published, in the order the broker received them. */
     threadEvents: () => published.filter(event => event.topic === threadTopic),
   };
+}
+
+/**
+ * The store with its workflows writes that save a run as suspended held until `gate` settles, as a slow save is: a
+ * process reads the run's approval part before the suspension is in storage.
+ */
+function holdingSuspension<T extends object>(storage: T, gate: Promise<void>): T {
+  return new Proxy(storage, {
+    get(target, prop) {
+      if (prop === 'getStore') {
+        return async (name: string) => {
+          const domain = await (target as any).getStore(name);
+          if (name !== 'workflows' || !domain) return domain;
+          return new Proxy(domain as object, {
+            get(object, key) {
+              const value = Reflect.get(object, key, object);
+              if (typeof value !== 'function') return value;
+              return (...args: unknown[]) =>
+                JSON.stringify(args).includes('"status":"suspended"')
+                  ? gate.then(() => value.apply(object, args))
+                  : value.apply(object, args);
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 /** The store with a workflows domain that does not fence run writes, as several adapters do. */
@@ -1462,6 +1494,38 @@ describe('stopping a produced run through the process that holds it', () => {
     await startRun(session.agent, c.threadId);
     await waitFor(() => expect(follower.statuses()).toEqual(['aborted', 'success']));
     expect(acknowledged).toBeLessThanOrEqual(requestsAtEnd + 1);
+  }, 60_000);
+});
+
+describe('stopping a produced run while its suspension is being saved', () => {
+  // The holder counts the run as parked once it read the approval part, before the worker saved the suspension. The
+  // stop goes to the workers until the run leaves running, then cancels the run once it parked.
+  it('cancels the run once its suspension is saved, and followers get one aborted end', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('running');
+    expect(api.agent.abortRunStream(runId)).toBe(true);
+    // The stop asks the workers while the run still runs; the suspension is saved after that.
+    await waitFor(() =>
+      expect(c.published.some(event => event.topic === `agent.control.${runId}` && event.process === 'api')).toBe(true),
+    );
+    saved.resolve();
+
+    await waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled'),
+    );
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('aborted'));
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
   }, 60_000);
 });
 

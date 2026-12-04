@@ -11319,17 +11319,41 @@ export class Agent<
    * signals, then announce it through {@link #deleteFencedSuspendedRun}, which writes the abort and the run's end to
    * the stream it is parked in. The snapshot stays, canceled, so nothing deletes it unfenced. The holder's relay
    * publishes no `run-aborted` for a produced stream, so this announcement is the one end followers get.
+   *
+   * The runtime counts a run as parked once it read the approval part, which can be before a worker saved the
+   * suspension. While the stored run still runs, the stop goes to its workers, repeated until the run leaves running,
+   * and the cancel is tried again once: it succeeds if the run parked meanwhile, and a run its workers stopped has
+   * already ended on its own.
    * @param closing - The close of the run's stored signals the runtime already started when it released the run here
    */
   async #stopParkedProducedRun(runId: string, closing?: Promise<unknown>): Promise<void> {
     try {
-      if (!(await this.executionEngine.cancelParkedRun(runId))) return;
-      const closed = closing ?? this.#closeParkedRunSignals(runId);
-      if (closed) await closed;
+      if (!(await this.executionEngine.cancelParkedRun(runId))) {
+        if (!(await this.#storedRunIsRunning(runId))) return;
+        await this.#stopRunOnWorkers(runId);
+        if (!(await this.executionEngine.cancelParkedRun(runId))) return;
+      }
+      // Best effort: the canceled run's end must reach its followers even when its stored signals cannot be closed.
+      try {
+        const closed = closing ?? this.#closeParkedRunSignals(runId);
+        if (closed) await closed;
+      } catch (error) {
+        this.logger.warn('Failed to close the stored signals of a canceled parked run', { runId, error });
+      }
       await this.#deleteFencedSuspendedRun(runId);
       await releaseRemoteAbortListener(runId, this.#mastra);
     } catch (error) {
       this.logger.warn('Failed to stop a durable run parked by another process', { runId, error });
+    }
+  }
+
+  /** Whether the run's stored status says it is still running. A failed read counts as not running. */
+  async #storedRunIsRunning(runId: string): Promise<boolean> {
+    try {
+      const store = await this.#mastra?.getStorage()?.getStore('workflows');
+      return (await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) === 'running';
+    } catch {
+      return false;
     }
   }
 
