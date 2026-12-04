@@ -466,7 +466,7 @@ The same `id` returns the same `Session` instance. Sessions with different ids a
     name: 'ownerId',
     type: 'string',
     description:
-      'Stable identity of the process-local Session host. Defaults to `id`. New threads use it as their initial owner, but later transfers do not change this value.',
+      'Stable identity of the process-local Session host. Defaults to the controller `id`. New threads use it as their initial owner, but later transfers do not change this value.',
     isOptional: true,
   },
   {

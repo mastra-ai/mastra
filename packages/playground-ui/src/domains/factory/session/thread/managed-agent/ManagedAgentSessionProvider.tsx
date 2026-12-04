@@ -5,6 +5,7 @@ import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
+import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -349,8 +350,19 @@ export function ManagedAgentSessionProvider({
 
   const { modelId: pickedModelId, thinkingLevel } = threadModel;
   const saveModel = saveThreadModel.mutateAsync;
+  const { catalog } = useChatModelCatalogRead({
+    factoryId: undefined,
+    kind: 'user',
+    // A draft has no session to read a session catalog for, so it reads the settings catalog.
+    draftSessionId: threadId ? undefined : 'draft',
+    sessionId: threadId ?? '',
+    resourceId,
+    threadId: threadId ?? '',
+    resourceReady: true,
+  });
   const models = useMemo<ChatModelsApi>(
     () => ({
+      catalog,
       activeModelId: modelId,
       modelPacks: [],
       defaultModelPack: undefined,
@@ -370,7 +382,16 @@ export function ManagedAgentSessionProvider({
             )
         : undefined,
     }),
-    [modelId, pickedModelId, thinkingLevel, saveThreadModel.isPending, threadQuery.isPending, threadId, saveModel],
+    [
+      modelId,
+      pickedModelId,
+      thinkingLevel,
+      saveThreadModel.isPending,
+      threadQuery.isPending,
+      threadId,
+      saveModel,
+      catalog,
+    ],
   );
 
   const threadsLoaded = !threadsQuery.isPending;

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/duckdb",
-  "version": "1.19.3",
+  "version": "1.19.4-alpha.0",
   "description": "DuckDB vector store provider for Mastra - embedded high-performance vector storage with HNSW indexing",
   "type": "module",
   "main": "dist/index.js",
@@ -39,7 +39,6 @@
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
-    "rimraf": "^5.0.10",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
     "typescript": "catalog:",

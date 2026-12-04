@@ -233,7 +233,8 @@ Tigris uses virtual-hosted-style addressing, so `forcePathStyle` must be set to 
   {
     name: 'readOnly',
     type: 'boolean',
-    description: 'When true, all write operations are blocked',
+    description:
+      'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },

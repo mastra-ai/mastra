@@ -35,6 +35,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'gateways/cloudflare-ai-gateway',
+          label: 'Cloudflare AI Gateway',
+        },
+        {
+          type: 'doc',
           id: 'gateways/mastra',
           label: 'Mastra',
         },
@@ -408,11 +413,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/cloudferro-sherlock',
           label: 'CloudFerro Sherlock',
-        },
-        {
-          type: 'doc',
-          id: 'providers/cloudflare-ai-gateway',
-          label: 'Cloudflare AI Gateway',
         },
         {
           type: 'doc',
@@ -1358,6 +1358,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/submodel',
           label: 'submodel',
+        },
+        {
+          type: 'doc',
+          id: 'providers/subq',
+          label: 'SubQ',
         },
         {
           type: 'doc',

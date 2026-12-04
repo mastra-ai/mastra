@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import type { ComponentType, SVGProps } from 'react';
 import { DataListCell, DataListTextCell } from '../data-list-cells';
+import { formatStopReasonContextValue, getTraceOutcomeBadge } from './trace-outcome';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -186,19 +187,6 @@ export function TracesDataListStatusCell({ status }: TracesDataListStatusCellPro
 // OutcomeCell
 // ---------------------------------------------------------------------------
 
-const OUTCOME_CONFIG: Record<string, { label: string; variant: BadgeVariant }> = {
-  success: { label: 'OK', variant: 'success' },
-  error: { label: 'ERR', variant: 'destructive' },
-  abort: { label: 'Abort', variant: 'warning' },
-  interrupted: { label: 'Interrupted', variant: 'warning' },
-  limit: { label: 'Limit', variant: 'orange' },
-  blocked: { label: 'Blocked', variant: 'orange' },
-  suspend: { label: 'Suspend', variant: 'info' },
-  unknown: { label: 'Unknown', variant: 'neutral' },
-};
-
-const formatContextValue = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
-
 export interface TracesDataListOutcomeCellProps {
   outcome?: string | null;
   /** Error-based status, shown when no outcome was recorded. */
@@ -227,7 +215,7 @@ export function TracesDataListOutcomeCell({ outcome, status }: TracesDataListOut
     );
   }
 
-  const config = OUTCOME_CONFIG[outcome.toLowerCase()] ?? { label: outcome, variant: 'neutral' };
+  const config = getTraceOutcomeBadge(outcome);
   return (
     <DataListCell>
       <Badge size="xs" variant={config.variant}>
@@ -273,7 +261,7 @@ export function TracesDataListStopReasonCell({ stopReason, stopReasonContext }: 
             {contextEntries.map(([key, value]) => (
               <Fragment key={key}>
                 <dt>{key}</dt>
-                <dd>{formatContextValue(value)}</dd>
+                <dd>{formatStopReasonContextValue(value)}</dd>
               </Fragment>
             ))}
           </dl>

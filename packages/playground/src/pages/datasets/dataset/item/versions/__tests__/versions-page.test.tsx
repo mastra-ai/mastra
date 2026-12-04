@@ -58,6 +58,9 @@ const renderPage = (initialEntry: string) => {
   );
 };
 
+// The pickers show as skeletons until the versions load, so a picker is looked up again on every check.
+const combobox = (name: string) => screen.getByRole('combobox', { name });
+
 describe('DatasetItemVersionsComparePage', () => {
   it('renders a single main landmark around the compare columns', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
@@ -70,8 +73,7 @@ describe('DatasetItemVersionsComparePage', () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
 
     expect(await screen.findByRole('combobox', { name: 'Version' })).toBeDefined();
-    const compare = await screen.findByRole('combobox', { name: 'Compare version' });
-    expect(compare.textContent).toContain('Select a version to compare');
+    await waitFor(() => expect(combobox('Compare version').textContent).toContain('Select a version to compare'));
     expect(await screen.findByText('No version selected')).toBeDefined();
     expect(screen.queryByText(/older/)).toBeNull();
   });
@@ -79,24 +81,21 @@ describe('DatasetItemVersionsComparePage', () => {
   it('pre-selects the version from ?version in the history combobox', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions?version=1');
 
-    const combobox = await screen.findByRole('combobox', { name: 'Version' });
-    await waitFor(() => expect(combobox.textContent).toContain('v. 1'));
+    await waitFor(() => expect(combobox('Version').textContent).toContain('v. 1'));
     expect(await screen.findByText(/older/)).toBeDefined();
   });
 
   it('defaults the history combobox to the latest version without ?version', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
 
-    const combobox = await screen.findByRole('combobox', { name: 'Version' });
-    await waitFor(() => expect(combobox.textContent).toContain('v. 2'));
+    await waitFor(() => expect(combobox('Version').textContent).toContain('v. 2'));
     expect(await screen.findByText(/newer/)).toBeDefined();
   });
 
   it('shows both versions side by side when ?version and ?compare are provided', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions?version=2&compare=1');
 
-    const compare = await screen.findByRole('combobox', { name: 'Compare version' });
-    await waitFor(() => expect(compare.textContent).toContain('v. 1'));
+    await waitFor(() => expect(combobox('Compare version').textContent).toContain('v. 1'));
     expect(await screen.findByText(/newer/)).toBeDefined();
     expect(await screen.findByText(/older/)).toBeDefined();
     expect(screen.queryByText('No version selected')).toBeNull();

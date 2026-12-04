@@ -329,7 +329,7 @@ describe('packAccountPreferences parsing', () => {
     withTempSettingsFile(filePath => {
       const settings = createSettings();
       settings.models.packAccountPreferences = {
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       };
       saveSettings(settings, filePath);
@@ -346,7 +346,7 @@ describe('packAccountPreferences parsing', () => {
           models: {
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-fable-5': 'anthropic:account-a',
+                'anthropic/claude-fable-5-2': 'anthropic:account-a',
                 'anthropic/not-in-pack': 'anthropic:stale',
                 'anthropic/claude-haiku-4-5': 42,
               },
@@ -367,7 +367,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       });
     });
@@ -417,11 +417,11 @@ describe('packAccountPreferences parsing', () => {
         filePath,
         JSON.stringify({
           models: {
-            modePackOverrides: { anthropic: { fast: 'anthropic/claude-opus-4-6' } },
+            modePackOverrides: { anthropic: { fast: 'anthropic/claude-haiku-4-5' } },
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-opus-4-6': 'anthropic:account-a',
-                'anthropic/claude-haiku-4-5': 'anthropic:account-b',
+                'anthropic/claude-haiku-4-5': 'anthropic:account-a',
+                'anthropic/claude-haiku-5-5': 'anthropic:account-b',
               },
             },
           },
@@ -430,7 +430,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-opus-4-6': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-haiku-4-5': 'anthropic:account-a' },
       });
     });
   });

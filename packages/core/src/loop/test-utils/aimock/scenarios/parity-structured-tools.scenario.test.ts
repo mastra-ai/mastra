@@ -24,7 +24,7 @@ describeParity('structured-tools parity', target => {
       model: { tapes: [toolCallTape('step', { n: 1 }, 't48-step'), textOnlyTape(JSON.stringify(OBJECT))] },
       differences: {
         [target]: {
-          reason: 'COR-1390: wrapped engines emit object-result after step-finish but before finish.',
+          reason: 'wrapped engines emit object-result after step-finish but before finish.',
           expect: plain => {
             const expected = structuredClone(plain);
             for (const turn of expected.turns) {

@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -186,8 +186,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.75219,
-    "outputCost": 1.5028
+    "inputCost": 0.89,
+    "outputCost": 1.5069
   },
   {
     "model": "huggingface/deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -210,8 +210,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.051,
-    "outputCost": 0.48
+    "inputCost": 0.05,
+    "outputCost": 0.3
   },
   {
     "model": "huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -294,8 +294,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.07,
-    "outputCost": 0.24
+    "inputCost": 0.055,
+    "outputCost": 0.197
   },
   {
     "model": "huggingface/google/gemma-4-31B-it",
@@ -474,8 +474,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 131072,
-    "inputCost": 0.25,
-    "outputCost": 1.1
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "huggingface/meta-models/Muse-Spark-Open-816B-A42B",
@@ -533,7 +533,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.23,
     "outputCost": 0.96
   },
@@ -545,9 +545,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
-    "inputCost": 0.11,
-    "outputCost": 0.44
+    "maxOutput": 524288,
+    "inputCost": 0.135,
+    "outputCost": 0.54
   },
   {
     "model": "huggingface/mistralai/Mistral-Large-4-1T-A52B",
@@ -618,8 +618,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 1.24,
-    "outputCost": 6.2
+    "inputCost": 1.34,
+    "outputCost": 6.7
   },
   {
     "model": "huggingface/NousResearch/Hermes-4-405B",
@@ -676,9 +676,9 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
+    "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.05,
+    "inputCost": 0.06,
     "outputCost": 0.16
   },
   {
@@ -774,8 +774,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 40960,
     "maxOutput": 32768,
-    "inputCost": 0.17,
-    "outputCost": 0.34
+    "inputCost": 0.12,
+    "outputCost": 0.24
   },
   {
     "model": "huggingface/Qwen/Qwen3-235B-A22B-Instruct-2507",
@@ -1002,8 +1002,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.1,
-    "outputCost": 0.89
+    "inputCost": 0.116,
+    "outputCost": 0.867
   },
   {
     "model": "huggingface/Qwen/Qwen3.8-2.4T-A95B",
@@ -1302,8 +1302,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.042,
-    "outputCost": 0.184
+    "inputCost": 0.0375,
+    "outputCost": 0.125
   }
 ]}
 />
@@ -1320,6 +1320,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://router.huggingface.co/v1",
     id: "huggingface/Amazon-FMR/Ergo",
@@ -1339,8 +1340,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "huggingface/zai-org/GLM-5.3-Flash"
       : "huggingface/Amazon-FMR/Ergo";

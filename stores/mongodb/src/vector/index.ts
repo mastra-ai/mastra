@@ -1,4 +1,3 @@
-import { v4 as uuidv4 } from '@lukeed/uuid';
 import { MastraError, ErrorDomain, ErrorCategory } from '@mastra/core/error';
 import { createVectorErrorId } from '@mastra/core/storage';
 import { MastraVector, validateUpsertInput, validateVectorValues } from '@mastra/core/vector';
@@ -395,7 +394,10 @@ function indexIdsWith(name: string, id: string): Document {
 }
 
 /** Pipeline `$set` fields every mutating registry write carries: backfilled generation, `rev + 1`, a fresh token. */
-function mutationFields(claimToken: string = uuidv4(), generation: string = uuidv4()): Document {
+function mutationFields(
+  claimToken: string = globalThis.crypto.randomUUID(),
+  generation: string = globalThis.crypto.randomUUID(),
+): Document {
   return {
     generation: { $ifNull: ['$generation', { $literal: generation }] },
     rev: { $add: [{ $ifNull: ['$rev', 0] }, 1] },
@@ -1012,7 +1014,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         const id = await this.liveIdOf(collection, name, 'tofu');
         if (!id) continue;
         await this.testHooks?.beforeTofuWrite?.(indexName, name);
-        const claimToken = uuidv4();
+        const claimToken = globalThis.crypto.randomUUID();
         const written = await this.registry().updateOne(
           {
             _id: indexName,
@@ -1063,7 +1065,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     upsert = true,
     expressions: Document = {},
   ): Promise<P0Result | null> {
-    const { claimToken = uuidv4(), ...fields } = entry;
+    const { claimToken = globalThis.crypto.randomUUID(), ...fields } = entry;
     return this.p0Write(
       { _id: indexName, ...claim },
       mutation => [{ $set: { ...literals({ indexName, ...fields }), ...expressions, ...mutation } }],
@@ -1084,7 +1086,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     claimToken: string,
     upsert: boolean,
   ): Promise<P0Result | null> {
-    const generation = uuidv4();
+    const generation = globalThis.crypto.randomUUID();
     const result = await this.registry().findOneAndUpdate(filter, update(mutationFields(claimToken, generation)), {
       upsert,
       returnDocument: 'before',
@@ -1443,7 +1445,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       };
       if (!restore) return (await registry.deleteOne(filter)).deletedCount === 1;
       await registry.updateOne(filter, {
-        $set: { ...restore.$set, rev: pin.rev + 1, claimToken: uuidv4() },
+        $set: { ...restore.$set, rev: pin.rev + 1, claimToken: globalThis.crypto.randomUUID() },
         ...(Object.keys(restore.$unset).length ? { $unset: restore.$unset } : {}),
       });
     } catch {
@@ -1617,7 +1619,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
           await registry.deleteOne({ _id: indexName }, { session });
           return 'handed-off' as const;
         }
-        const deleteToken = uuidv4();
+        const deleteToken = globalThis.crypto.randomUUID();
         await registry.updateOne(
           { _id: indexName },
           {
@@ -2088,7 +2090,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         const others = await registry.find(othersFilter, { session }).toArray();
         await this.testHooks?.insideDeleteTransaction?.(indexName, attempt);
         if (others.length) throw inUse(others);
-        const token = uuidv4();
+        const token = globalThis.crypto.randomUUID();
         await registry.updateOne(
           { _id: indexName },
           { $set: { deleting: true, deleteToken: token }, $inc: { rev: 1 } },
@@ -2519,7 +2521,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
         textSearchIndexName: { $ne: targetSearchIndex },
         retiredTextIndexNames: { $ne: targetSearchIndex },
       };
-      const claimToken = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
       // A managed index adopts an existing collection when one already has its name; record
       // whether this call created it so deleteIndex never drops a collection it found.
       const ownsCollection = existingEntry ? existingEntry.ownsCollection : collectionCreated;
@@ -2934,7 +2936,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
     // Judged on `previous`, the document the registry write below is conditioned on.
     const sameName = !!previous && name === previous.textSearchIndexName;
     await this.testHooks?.afterCreateSearchIndexRead?.(indexName);
-    const claimToken = uuidv4();
+    const claimToken = globalThis.crypto.randomUUID();
     const textFields = { textSearchIndexName: name, ...(sameName ? {} : { ownsTextIndex: false }) };
     let provisioned = false;
     let p0: P0Result | null = null;
@@ -3671,7 +3673,7 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       const rowCount = (autoEmbed ? documents : vectors)?.length ?? 0;
 
       // Generate IDs if not provided
-      const generatedIds = ids || Array.from({ length: rowCount }, () => uuidv4());
+      const generatedIds = ids || Array.from({ length: rowCount }, () => globalThis.crypto.randomUUID());
 
       const operations = Array.from({ length: rowCount }, (_unused, idx) => {
         const vector = vectors?.[idx];
@@ -4311,9 +4313,9 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       const names = [searchIndexName, ...(textSearchIndexName ? [textSearchIndexName] : [])];
       // TOFU (Q5): the listing before the write; an id is recorded only for an owned name with none.
       const listed = await listIds(collectionName, names);
-      const claimToken = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
       // Chosen here, so the claim knows the generation it leaves without reading the entry back.
-      const backfill = uuidv4();
+      const backfill = globalThis.crypto.randomUUID();
       const before = await registry.findOneAndUpdate(
         {
           _id: indexName,
@@ -4436,8 +4438,8 @@ export class MongoDBVector extends MastraVector<MongoDBVectorFilter> {
       if (before.length) throw inUse(before);
 
       const names = searchIndexes;
-      const claimToken = uuidv4();
-      const generation = uuidv4();
+      const claimToken = globalThis.crypto.randomUUID();
+      const generation = globalThis.crypto.randomUUID();
       await this.testHooks?.beforeClaimInsert?.(indexName);
       try {
         // insertOne, never an upsert: a registration written meanwhile must win, not be overwritten.
