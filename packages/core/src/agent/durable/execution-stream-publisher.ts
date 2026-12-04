@@ -323,10 +323,18 @@ export function withExecutionStreamProducer(
     claim?: DurableExecutionClaim;
     /** Shared by the publishes of one step, so a tripwire it writes closes the thread for its later parts. */
     threadState?: ProducedThreadState;
+    /**
+     * Whether the step's guard was lost. `pubsub` already drops the run-stream event then; the thread part, written on
+     * the owner's own bus, is skipped with it, so a worker that lost its step puts nothing on either stream.
+     */
+    isLost?: () => boolean;
   },
 ): PubSub {
   const transport: PubSub = Reflect.get(pubsub, executionTransport) ?? pubsub;
   const threadState = options.threadState ?? { closed: false };
+  /** Write the thread part of `event` unless the step's guard was lost. */
+  const writeThread = (thread: ProducedThreadWrite, event: Omit<Event, 'id' | 'createdAt'>) =>
+    options.isLost?.() ? Promise.resolve() : writeProducedThreadParts(thread, event);
   return new Proxy(pubsub, {
     get(target, property) {
       if (property === executionTransport) return transport;
@@ -346,7 +354,7 @@ export function withExecutionStreamProducer(
                   event,
                   transport,
                   publishOptions,
-                  thread && (() => writeProducedThreadParts(thread, event)),
+                  thread && (() => writeThread(thread, event)),
                 );
               } catch (error) {
                 // Like fencePubSub, a worker that lost ownership stops publishing without failing the run.
@@ -355,7 +363,7 @@ export function withExecutionStreamProducer(
               }
             }
             // No producer to queue behind: the thread part still goes first.
-            if (thread) await writeProducedThreadParts(thread, event);
+            if (thread) await writeThread(thread, event);
           }
           return target.publish(topic, event, publishOptions);
         };

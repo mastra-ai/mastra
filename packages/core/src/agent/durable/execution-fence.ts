@@ -1913,6 +1913,7 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
                     mastra: params.mastra,
                     claim,
                     threadState,
+                    isLost: () => guard.isLost(),
                   }),
               },
               writer: {
