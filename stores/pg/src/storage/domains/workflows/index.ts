@@ -2858,20 +2858,18 @@ export class WorkflowsPG extends WorkflowsStorage {
         );
         return;
       }
-      // Built before the first flight, which issues its statements at once.
       const snapshotLock =
         guarded && storageVersion !== 2
           ? `SELECT ${await this.#statusExpression('snapshot')} AS status, ${await this.#snapshotFieldExpression('snapshot', 'guardedOnlySnapshotId')} AS "guardedOnlySnapshotId" FROM ${snapshotTable} WHERE run_id = $1 AND workflow_name = $2 FOR UPDATE`
           : undefined;
-      // Before BEGIN is confirmed: the fence check (FOR SHARE), the run lock and the v1 record lock (FOR UPDATE); none writes.
+      // Before BEGIN is confirmed: the fence check (FOR SHARE) and the run lock (FOR UPDATE); neither writes.
       await this.#db.client.tx(async t => {
         // The storage v2 header is locked first: its row lock waits out an in-flight append, and the
         // entries delete, a later statement, then sees that append's entries. The runs built on
         // this one's state are detached while its entries can still be read. The v1 record is
-        // locked like the header, so the record checked is the one deleted. It goes with the header
-        // lock when the two travel together; otherwise after it, only once the header's check passed.
-        const lockTogether = sendsFlightsTogether(t);
-        const [run, sentSnapshot] = await runFencedFlight(
+        // locked like the header, so the record checked is the one deleted, and only once the
+        // header's check passed: a delete the header refuses never waits on the v1 record.
+        const [run] = await runFencedFlight(
           t,
           this.#runOwnersTable(),
           resolvedFence,
@@ -2882,13 +2880,10 @@ export class WorkflowsPG extends WorkflowsStorage {
                 `SELECT "stateShared", status, header ->> 'guardedOnlySnapshotId' AS "guardedOnlySnapshotId" FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2 FOR UPDATE`,
                 [workflowName, runId],
               ),
-              lockTogether ? this.#lockSnapshot(t, snapshotLock, { workflowName, runId }) : Promise.resolve(null),
             ] as const,
         );
         if (guarded && run && !matches(run)) return;
-        const snapshot = lockTogether
-          ? sentSnapshot
-          : await this.#lockSnapshot(t, snapshotLock, { workflowName, runId });
+        const snapshot = await this.#lockSnapshot(t, snapshotLock, { workflowName, runId });
         if (snapshot && !matches(snapshot)) return;
         if (run?.stateShared) await this.#detachStateChildren(t, workflowName, runId);
         // A row lock can't cover a row that isn't there yet, so a guarded delete only touches the

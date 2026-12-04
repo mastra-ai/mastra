@@ -10,6 +10,7 @@ import {
   isWorkflowStepConflictError,
   setRunFenceContext,
   TABLE_WORKFLOW_RUN_OWNERS,
+  TABLE_WORKFLOW_SNAPSHOT,
 } from '@mastra/core/storage';
 import type { RunFence, RunFenceScope, WorkflowRunHeader, WorkflowsStorage } from '@mastra/core/storage';
 import type { StepResult } from '@mastra/core/workflows';
@@ -744,19 +745,77 @@ describe.each([
       );
 
       expect(trips).toEqual(expected([3, 3]));
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock'],
+          ['delete', 'delete', 'COMMIT'],
+        ]),
+      );
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
     });
 
-    it('locks both records of a guarded delete in the first round trip and deletes what it checked', async () => {
+    it('deletes an unguarded run of either storage version in two round trips: lock, then the DELETEs with COMMIT', async () => {
       const runId = await storedRun({}, 'success');
 
-      const trips = await tripsOf(() =>
-        workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }),
-      );
+      await tripsOf(() => workflows.deleteWorkflowRunById({ workflowName, runId }));
 
-      // BEGIN, the run lock and the v1 record lock; then the run's two tables with COMMIT.
-      expect(trips).toEqual(expected([3, 3]));
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'lock'],
+          ['delete', 'delete', 'delete', 'COMMIT'],
+        ]),
+      );
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('locks the v1 record of a guarded delete only after the run passed its guard', async () => {
+      const runId = await storedRun({}, 'success');
+
+      await tripsOf(() => workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }));
+
+      // The run's two tables: there is no v1 record to delete.
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([['BEGIN', 'lock'], ['lock'], ['delete', 'delete', 'COMMIT']]),
+      );
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).toBeNull();
+    });
+
+    it('deletes nothing and waits on no v1 record lock when the guard does not match', async () => {
+      const runId = `run-${randomUUID()}`;
+      await workflows.persistWorkflowSnapshot({
+        workflowName,
+        runId,
+        snapshot: { ...header(runId, 'running'), context: {} } as never,
+      });
+      await workflows.writeWorkflowRunCheckpoint({
+        workflowName,
+        runId,
+        header: header(runId, 'running'),
+        steps: {},
+        state: {},
+      });
+      // A store whose pool gives up on a lock after 200 ms, as a caller's pool may.
+      const timingOut = new Pool({ connectionString, pipeline, options: '-c lock_timeout=200' });
+      const timingOutStore = new PostgresStore({ id: `flights-${mode}-lock-timeout`, pool: timingOut, schemaName });
+      const holder = await pool.connect();
+      try {
+        await timingOutStore.init();
+        const timingOutWorkflows = (await timingOutStore.getStore('workflows'))!;
+        await holder.query('BEGIN');
+        await holder.query(
+          `SELECT 1 FROM "${schemaName}".${TABLE_WORKFLOW_SNAPSHOT} WHERE run_id = $1 AND workflow_name = $2 FOR UPDATE`,
+          [runId, workflowName],
+        );
+
+        await timingOutWorkflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' });
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined);
+        holder.release();
+        await timingOutStore.close();
+        await timingOut.end();
+      }
+      expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
+      expect(await workflows.loadWorkflowSnapshot({ workflowName, runId })).not.toBeNull();
     });
 
     it('detaches the runs built on its state before the DELETEs go out with COMMIT', async () => {
@@ -795,9 +854,9 @@ describe.each([
         workflows.deleteWorkflowRunById({ workflowName, runId, expectedStatus: 'success' }),
       );
 
-      // Plain: BEGIN, run lock, COMMIT; the v1 record lock goes with the run lock only when they travel together.
-      expect(trips).toEqual(expected([3, 1], 3));
-      expect(roundTrips(sent).at(-1)).toEqual(['COMMIT']);
+      // BEGIN and the run lock, then COMMIT: the v1 record is never locked.
+      expect(trips).toEqual(expected([2, 1]));
+      expect(kinds(roundTrips(sent))).toEqual(expectedKinds([['BEGIN', 'lock'], ['COMMIT']]));
       expect(await workflows.loadWorkflowRunHeader({ workflowName, runId })).not.toBeNull();
     });
 
