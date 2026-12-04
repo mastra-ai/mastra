@@ -2180,13 +2180,9 @@ export function createDurableToolCallStep() {
             error,
           });
           // It replaces the completion, so it reaches a produced thread only when the completion would have.
+          const marks = (await isAfterRun()) ? ({ notForThread: true } as const) : undefined;
           await completion.publish({ type: 'tool-error' }, () =>
-            publishFixedToolError(
-              bgRunId,
-              task,
-              BACKGROUND_RESULT_PROCESSOR_FAILURE,
-              afterRun ? { notForThread: true } : undefined,
-            ),
+            publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE, marks),
           );
         };
         let pipeline: DurableOutputPipeline = { final: false };
@@ -2194,13 +2190,24 @@ export function createDurableToolCallStep() {
         // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it. Whether
         // it is processed is decided apart, below.
         let afterRun = true;
+        /**
+         * Whether the run parked or ended, read again until it did: output processors can run while the run parks, so
+         * a chunk they release is checked when it goes out. Only a positive signal counts, as for the processing
+         * below: a missing status says nothing.
+         */
+        const isAfterRun = async () => {
+          if (!afterRun) {
+            afterRun =
+              hasRunEnded(runId, mastra as Mastra | undefined) ||
+              (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
+              (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
+          }
+          return afterRun;
+        };
         if (bgRunId === runId && !leavesOutputToCaller) {
           const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          // Only a positive signal counts, as for the processing below: a missing status says nothing.
-          afterRun =
-            hasRunEnded(runId, mastra as Mastra | undefined) ||
-            (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
-            (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
+          afterRun = false;
+          await isAfterRun();
           if (entry?.outputProcessors?.length === 0) {
             // No output processors here: the chunks are final as they are, whatever the run's status.
             pipeline = { final: true };
@@ -2235,13 +2242,8 @@ export function createDurableToolCallStep() {
             try {
               // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
               // never a produced thread stream, which no reader processes; nor does one that arrived after the run.
-              await emitChunkEvent(
-                pubsub,
-                bgRunId,
-                chunk,
-                final,
-                final && !afterRun ? undefined : { notForThread: true },
-              );
+              const forThread = final && !(await isAfterRun());
+              await emitChunkEvent(pubsub, bgRunId, chunk, final, forThread ? undefined : { notForThread: true });
             } catch (error) {
               throw new DurableChunkPublishError(error);
             }

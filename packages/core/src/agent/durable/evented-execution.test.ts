@@ -32,7 +32,6 @@ import {
   stopDurableExecutionParticipants,
 } from './evented-execution';
 import { EventedAgentExecutionEngine } from './execution-engine';
-import { PRODUCED_THREAD_WRITE_TIMEOUT_MS } from './execution-stream-publisher';
 import {
   __resetExecutionFencesForTests,
   assertExecutionNotSuperseded,
@@ -51,6 +50,7 @@ import {
   executionLeaseKey,
   MASTRA_DURABLE_EXECUTIONS_KEY,
 } from './execution-fence';
+import { PRODUCED_THREAD_WRITE_TIMEOUT_MS } from './execution-stream-publisher';
 
 import {
   abandonDurableAgentExecutions,
