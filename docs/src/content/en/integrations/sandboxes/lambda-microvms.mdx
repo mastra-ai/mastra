@@ -428,7 +428,7 @@ const sandbox = new LambdaMicrovmSandbox({
 
 ### Registry
 
-Lambda MicroVMs gives a VM no name or tags, so the sandbox records its VM's ID and endpoint under its own `id`, and every process that starts the same `id` finds the same VM.
+Lambda MicroVMs gives a VM no name or tags. The sandbox records its VM's ID and endpoint under its own `id`, and every process that starts the same `id` finds the same VM.
 
 Pass your Mastra storage as `storage`, the same instance you pass to `new Mastra({ storage })`. The record goes in the storage's `threadState` domain, with the type `lambda-microvm`, next to the rest of Mastra's state. LibSQL and Postgres stores keep that domain in the database. With a store that has no `threadState` domain, `start()` fails. With one that keeps it in memory, such as `InMemoryStore`, the sandbox logs a warning, because other processes don't see the record.
 
