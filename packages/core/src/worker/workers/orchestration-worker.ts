@@ -171,8 +171,9 @@ export class OrchestrationWorker extends MastraWorker {
     }
   }
 
+  /** True once started, and while a start is in flight, so callers that gate stop() on it don't skip a starting worker. */
   get isRunning(): boolean {
-    return this.#running;
+    return this.#running || this.#starting !== undefined;
   }
 
   async #processEvent(

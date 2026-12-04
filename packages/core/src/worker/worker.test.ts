@@ -153,6 +153,35 @@ describe('OrchestrationWorker', () => {
     expect(deps._pubsub.unsubscribe).toHaveBeenCalled();
   });
 
+  it('Mastra.stopWorkers() during an explicit in-flight start leaves nothing subscribed', async () => {
+    const { Mastra } = await import('../mastra');
+    let releaseSubscribe!: () => void;
+    const subscribers = new Set<unknown>();
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(async (_topic: string, cb: unknown) => {
+        await new Promise<void>(r => (releaseSubscribe = r));
+        subscribers.add(cb);
+      }),
+      unsubscribe: vi.fn(async (_topic: string, cb: unknown) => {
+        subscribers.delete(cb);
+      }),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const starting = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    const stopping = mastra.stopWorkers();
+    releaseSubscribe();
+    await Promise.allSettled([starting, stopping]);
+
+    expect(worker.isRunning).toBe(false);
+    expect(subscribers.size).toBe(0);
+  });
+
   it('renews the delivery lease while a long event is handled, then acks', async () => {
     vi.useFakeTimers();
     try {
@@ -222,12 +251,12 @@ describe('OrchestrationWorker', () => {
     async function startWith(resolveMastra: Config['resolveMastra'], config: Omit<Config, 'resolveMastra'> = {}) {
       const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
       const handled: unknown[] = [];
-      const handleSpy = vi.spyOn(WorkflowEventProcessor.prototype, 'handle').mockImplementation(async function (
-        this: any,
-      ) {
-        handled.push(this);
-        return { ok: true };
-      });
+      const handleSpy = vi
+        .spyOn(WorkflowEventProcessor.prototype, 'handle')
+        .mockImplementation(async function (this: any) {
+          handled.push(this);
+          return { ok: true };
+        });
       worker = new OrchestrationWorker({ ...config, resolveMastra });
       await worker.init(deps);
       await worker.start();
