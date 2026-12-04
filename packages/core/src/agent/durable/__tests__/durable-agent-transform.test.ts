@@ -201,6 +201,35 @@ describe('DurableAgent tool payload transform', () => {
     expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(projectToolPayload);
   });
 
+  it('prefers `transform` over the deprecated `toolPayloadProjection` when a call passes both', async () => {
+    const tool = createTool({
+      id: 'tool',
+      description: 't',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    const baseAgent = new Agent({
+      id: 'transform-both-agent',
+      name: 'Transform Both Agent',
+      instructions: 'noop',
+      model: createToolCallThenTextModel('tool', {}, 'done') as any,
+      tools: { tool },
+    });
+    const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
+
+    const transformToolPayload = () => 'from transform';
+    const projectToolPayload = () => 'from projection';
+    const { workflowInput, registryEntry } = await durableAgent.prepare('hello', {
+      transform: { targets: ['transcript'], transformToolPayload },
+      toolPayloadProjection: { targets: ['display'], projectToolPayload },
+    } as any);
+
+    expect(workflowInput.options.transform).toEqual({ targets: ['transcript'] });
+    expect(registryEntry.toolPayloadTransform?.targets).toEqual(['transcript']);
+    expect(registryEntry.toolPayloadTransform?.transformToolPayload).toBe(transformToolPayload);
+  });
+
   it('omits transform from workflow input when no policy is configured anywhere', async () => {
     const tool = createTool({
       id: 'tool',
