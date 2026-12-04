@@ -285,6 +285,16 @@ await slack.disconnect('example-agent')
 
 Returns: `Promise<void>`
 
+#### `setIcon(agentId, iconUrl)`
+
+Sets the icon of the agent's Slack app, for example after the agent's avatar changes. The image at `iconUrl` is downloaded and uploaded to Slack, the same way as `iconUrl` on `connect()`. Slack accepts square images from 512x512 to 2000x2000 pixels. Throws when the agent has no Slack app.
+
+```typescript
+await slack.setIcon('example-agent', 'https://example.com/avatar.png')
+```
+
+Returns: `Promise<void>`
+
 #### `getInstallation(agentId)`
 
 Returns the Slack installation for an agent, or `null` if none exists.

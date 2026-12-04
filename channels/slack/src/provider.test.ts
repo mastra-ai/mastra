@@ -1,4 +1,5 @@
-import type { Mastra } from '@mastra/core/mastra';
+import { Agent } from '@mastra/core/agent';
+import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
@@ -224,5 +225,49 @@ describe('disconnect', () => {
     // must delete it rather than orphaning it in the workspace.
     expect(deleteApp).toHaveBeenCalledWith('A-PENDING');
     expect(await provider.listInstallations()).toHaveLength(0);
+  });
+});
+
+describe('setIcon', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function connectedProvider() {
+    vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A-ICON',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      oauthAuthorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-id',
+    });
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'token',
+      encryptionKey: 'k'.repeat(32),
+    });
+    const agent = new Agent({ id: 'agent-1', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
+    provider.__attach(new Mastra({ storage: new InMemoryStore(), agents: { agent } }));
+    return provider;
+  }
+
+  it("uploads the image as the agent's Slack app icon", async () => {
+    const setAppIcon = vi.spyOn(SlackManifestClient.prototype, 'setAppIcon').mockResolvedValue(undefined);
+    const provider = await connectedProvider();
+    await provider.connect({ id: 'agent-1', name: 'Helper' });
+
+    await provider.setIcon('agent-1', 'data:image/png;base64,iVBORw0KGgo=');
+
+    expect(setAppIcon).toHaveBeenCalledWith('A-ICON', expect.any(ArrayBuffer));
+    expect(new Uint8Array(setAppIcon.mock.calls[0]![1])).toEqual(
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+  });
+
+  it('throws when the agent has no Slack app', async () => {
+    const provider = await connectedProvider();
+    await expect(provider.setIcon('agent-1', 'data:image/png;base64,iVBORw0KGgo=')).rejects.toThrow(
+      /No Slack installation found for agent "agent-1"/,
+    );
   });
 });
