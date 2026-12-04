@@ -76,6 +76,22 @@ describe('hypnogramGeometry', () => {
   });
 });
 
+describe('joins into a point', () => {
+  it('runs the band down the middle of the point, without rounded joins on its round container', () => {
+    const { boxes, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 1), segment('b', 'deep', 1, 1, { shape: 'point' })],
+      200,
+    );
+    const point = boxes.find(box => box.segment.id === 'b');
+    const [band] = joins;
+
+    expect(band.x).toBe(point?.x0);
+    // Rounded joins on the bar's two sides, none on the point's round container.
+    expect(band.path.match(/A/g)).toHaveLength(2);
+  });
+});
+
 describe('hypnogramFraction', () => {
   it('maps a pointer back onto the scale segments use', () => {
     expect(hypnogramFraction(2, 204)).toBe(0);

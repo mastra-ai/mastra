@@ -103,14 +103,19 @@ function fillet(x: number, y: number, dx: number, dy: number, r: number) {
 function join(a: HypnogramBox, aShell: HypnogramRect, b: HypnogramBox, bShell: HypnogramRect): HypnogramJoin {
   const left = Math.min(aShell.x, bShell.x);
   const right = Math.max(aShell.x + aShell.width, bShell.x + bShell.width);
-  const xl = clamp(b.x0 - PAD, left, right - 2 * PAD);
+  // Into a point the band runs straight down its middle; otherwise it starts where the next segment does.
+  const anchor = (a.segment.shape === 'point' && b.segment.shape !== 'point' ? a : b).x0 - PAD;
+  const xl = clamp(anchor, left, right - 2 * PAD);
   const xr = xl + 2 * PAD;
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
   const top = upper.y + upper.height;
   const bottom = lower.y;
   // The band runs from the middle of one container to the middle of the other, so it reads as one shape with both.
+  // A point's round container has no straight edge for a rounded join; the band meets it plainly.
   const room = (shell: HypnogramRect, side: 'left' | 'right') =>
-    Math.min(FILLET, side === 'left' ? xl - shell.x : shell.x + shell.width - xr);
+    shell.radius >= shell.height / 2
+      ? 0
+      : Math.min(FILLET, side === 'left' ? xl - shell.x : shell.x + shell.width - xr);
   const path = [
     `M${round(xl)} ${round(upper.y + upper.height / 2)}H${round(xr)}V${round(lower.y + lower.height / 2)}H${round(xl)}Z`,
     fillet(xl, top, -1, 1, room(upper, 'left')),
