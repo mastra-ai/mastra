@@ -919,6 +919,11 @@ type AgentThreadRuntimeState = {
   leaseFences: Map<string, () => Promise<void>>;
   /** A run's in-flight attempt to take back a lease that lapsed, so the renewal, deadline and fence share one. */
   leaseRetakes: Map<string, Promise<boolean>>;
+  /**
+   * Resumes of a parked run moving its lease in this process, by run id. A hand-back that lands late restarts the
+   * parked renewal only while none is in flight, since such a resume stopped that renewal on purpose.
+   */
+  parkedLeaseMoves: Map<string, number>;
   /** Runs this runtime stopped because another run holds their thread lease, until their abort is broadcast. */
   leaseLostRunIds: Set<string>;
   /**
@@ -1238,6 +1243,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     leaseDeadlines: new Map(),
     leaseFences: new Map(),
     leaseRetakes: new Map(),
+    parkedLeaseMoves: new Map(),
     leaseLostRunIds: new Set(),
     shutdownStreams: new Map(),
     unregisteredStreamIds: new Set(),
@@ -6455,12 +6461,18 @@ export class AgentThreadStreamRuntime {
   async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
     let settle!: (refused: boolean) => void;
     const refused = new Promise<boolean>(resolve => (settle = resolve));
+    const moves = this.#getState(pubsub).parkedLeaseMoves;
+    moves.set(runId, (moves.get(runId) ?? 0) + 1);
     try {
       await this.#reacquireParkedRunLease(runId, pubsub, generation, refused);
       settle(false);
     } catch (error) {
       settle(true);
       throw error;
+    } finally {
+      const left = (moves.get(runId) ?? 1) - 1;
+      if (left > 0) moves.set(runId, left);
+      else moves.delete(runId);
     }
   }
 
@@ -6517,6 +6529,24 @@ export class AgentThreadStreamRuntime {
         confirmedSentAt ?? Date.now() - AGENT_THREAD_LEASE_TTL_MS,
       );
     };
+    // A hand-back that commits after the refusal stopped waiting for it puts the lease under the parked owner when the
+    // renewal restored meanwhile may already have stopped: it found the lease under the refused resume's owner. Without
+    // this, nothing renews the handed-back lease. A resume of the run in flight stopped the renewal itself and is left
+    // to settle the lease; so is a run that went on or a renewal that is running.
+    const renewLateHandBack = (handBackSentAt: number) => {
+      if (
+        !renewing ||
+        !heldOwner ||
+        state.threadRunsById.get(runId) !== record ||
+        record.lifecycle !== 'suspended' ||
+        state.activeThreadRunIds.get(key) !== runId ||
+        state.leaseRenewalTimers.has(runId) ||
+        state.parkedLeaseMoves.has(runId)
+      ) {
+        return;
+      }
+      this.#startLeaseRenewal(resolvedPubSub, key, runId, heldOwner, false, handBackSentAt);
+    };
     let lease: { acquired: boolean; owner?: string };
     let askedAt = Date.now();
     try {
@@ -6529,7 +6559,15 @@ export class AgentThreadStreamRuntime {
       // back, instead of the first renewal finding it gone and aborting the resumed run.
       askedAt = Date.now();
       // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
-      const answered = await this.#acquireParkedLeaseInTime(resolvedPubSub, key, runId, owner, heldOwner, refused);
+      const answered = await this.#acquireParkedLeaseInTime(
+        resolvedPubSub,
+        key,
+        runId,
+        owner,
+        heldOwner,
+        refused,
+        renewLateHandBack,
+      );
       if (!answered) {
         throw new Error(
           `The thread lease backend did not answer within ${PARKED_LEASE_MOVE_WAIT_MS} ms while resuming run ${runId}`,
@@ -6571,6 +6609,7 @@ export class AgentThreadStreamRuntime {
         heldOwner,
         restoreParkedRenewal,
         refused,
+        renewLateHandBack,
       );
     }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
@@ -6614,6 +6653,7 @@ export class AgentThreadStreamRuntime {
     heldOwner: string | undefined,
     restoreParkedRenewal: () => void,
     refused: Promise<boolean>,
+    renewLateHandBack: (handBackSentAt: number) => void,
   ): Promise<number> {
     const provider = this.#getLeaseProvider(pubsub);
     const current = await this.#readLeaseOwnerInTime(provider, key).catch(() => undefined);
@@ -6621,14 +6661,22 @@ export class AgentThreadStreamRuntime {
       throw new AgentThreadLeaseConflictError(runId, current);
     }
     const askedAt = Date.now();
-    const lease = await this.#acquireParkedLeaseInTime(pubsub, key, runId, owner, heldOwner, refused).catch(
-      () => undefined,
-    );
+    const lease = await this.#acquireParkedLeaseInTime(
+      pubsub,
+      key,
+      runId,
+      owner,
+      heldOwner,
+      refused,
+      renewLateHandBack,
+    ).catch(() => undefined);
     if (lease?.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
     const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
     // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. An
     // unanswered read is handled the same way: the hand-back acts only on a lease under this owner.
-    if (after === owner || after === null) await this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
+    if (after === owner || after === null) {
+      await this.#handParkedLeaseBack(pubsub, key, owner, heldOwner, renewLateHandBack);
+    }
     if (after === owner || after === null || after === heldOwner || after === undefined) restoreParkedRenewal();
     throw new AgentThreadLeaseConflictError(runId, typeof after === 'string' ? after : 'another owner');
   }
@@ -6650,6 +6698,7 @@ export class AgentThreadStreamRuntime {
     owner: string,
     heldOwner: string | undefined,
     refused: Promise<boolean>,
+    renewLateHandBack: (handBackSentAt: number) => void,
   ): Promise<{ acquired: boolean; owner?: string } | undefined> {
     const attempt = this.#acquireThreadLease(pubsub, key, runId, owner);
     let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -6660,7 +6709,9 @@ export class AgentThreadStreamRuntime {
     if (lease === undefined) {
       void attempt.then(
         async late => {
-          if (late.acquired && (await refused)) void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner);
+          if (late.acquired && (await refused)) {
+            void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner, renewLateHandBack);
+          }
         },
         () => {},
       );
@@ -6673,15 +6724,25 @@ export class AgentThreadStreamRuntime {
    * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
    * calls act only on a lease under it, so another run's lease is never touched, however late they land. The caller
    * waits at most one renewal interval: a backend that never answers must not keep the refusal, and the parked
-   * renewal restored after it, waiting. The calls go on in the background.
+   * renewal restored after it, waiting. The calls go on in the background. A transfer that commits is reported to
+   * `renewLateHandBack` with the time it was asked for, which counts as the lease's last confirmation: the parked
+   * renewal restored before it landed may already have stopped, and nothing else renews the lease it hands back.
    */
-  async #handParkedLeaseBack(pubsub: PubSub, key: string, owner: string, heldOwner: string | undefined): Promise<void> {
+  async #handParkedLeaseBack(
+    pubsub: PubSub,
+    key: string,
+    owner: string,
+    heldOwner: string | undefined,
+    renewLateHandBack: (handBackSentAt: number) => void,
+  ): Promise<void> {
     const provider = this.#getLeaseProvider(pubsub);
     const handBack = (async () => {
+      const sentAt = Date.now();
       const handedBack =
         heldOwner !== undefined &&
         (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
-      if (!handedBack) await provider.releaseLease(key, owner).catch(() => {});
+      if (handedBack) renewLateHandBack(sentAt);
+      else await provider.releaseLease(key, owner).catch(() => {});
     })();
     let giveUp: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
