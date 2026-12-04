@@ -3,7 +3,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   IconPicker,
   IconPickerColors,
@@ -17,13 +17,6 @@ import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
 import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
-
-// jsdom has no Web Animations API. A spy stands in for it, so tests can read the color wave's order.
-const animate = vi.fn();
-beforeEach(() => {
-  animate.mockClear();
-  Element.prototype.animate = animate;
-});
 
 function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultColor?: IconColor }) {
   const [value, setValue] = useState(initial);
@@ -138,18 +131,13 @@ describe('IconPicker', () => {
   });
 
   it('ripples a new color out from the top-left icon, leaving the default still', async () => {
-    const user = await open({ name: 'bot', color: 'blue' });
-    expect(animate).not.toHaveBeenCalled();
+    await open({ name: 'bot', color: 'blue' });
+    const delays = gridCells().map(cell => cell.style.transitionDelay);
 
-    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
-    await user.click(screen.getByRole('radio', { name: 'Green' }));
-
-    const delays = new Map(animate.mock.contexts.map((cell, call) => [cell, animate.mock.calls[call]?.[1]?.delay]));
-    const cells = gridCells();
-    expect(delays.has(cells[0])).toBe(false);
+    // The default cell keeps its neutral color, so it has nothing to wait for.
+    expect(delays[0]).toBe('');
     // 8 columns: the first icon sits right of the default, then one step right and one step down are equally far.
-    expect([cells[1], cells[2], cells[9], cells[10]].map(cell => delays.get(cell))).toEqual([18, 36, 36, 54]);
-    expect(delays.size).toBe(cells.length - 1);
+    expect([delays[1], delays[2], delays[9], delays[10]]).toEqual(['18ms', '36ms', '36ms', '54ms']);
   });
 
   it('folds the colors when Tab moves on to the icons, giving the row back to the search', async () => {

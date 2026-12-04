@@ -2,7 +2,7 @@
 
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
-import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createContext, useContext, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { ICON_CATALOG } from './icon-catalog';
@@ -15,7 +15,7 @@ import { searchIcons } from './lib/icon-search';
 import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { RadioGroup } from '@/ds/components/RadioGroup';
-import { ScrollArea } from '@/ds/components/ScrollArea';
+import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -38,14 +38,8 @@ function swapDelay(colorsOpen: boolean) {
   return { transitionDelay: colorsOpen ? '0ms' : `${SWATCHES_LEAVING_MS}ms` };
 }
 
+// A new color ripples out from the top-left icon: each cell's color transition waits by its distance from it.
 const COLOR_WAVE_STEP_MS = 18;
-const COLOR_WAVE_MS = 320;
-const COLOR_WAVE_KEYFRAMES: Keyframe[] = [
-  { filter: 'blur(0)', transform: 'scale(1)' },
-  { filter: 'blur(2px)', transform: 'scale(0.85)', offset: 0.35 },
-  { filter: 'blur(0)', transform: 'scale(1)' },
-];
-const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 
 interface IconPickerContextValue {
   value: IconAppearance | undefined;
@@ -179,21 +173,13 @@ export function IconPickerContent({ label = 'Choose an icon', children, classNam
   return (
     // `--radius-card` is the capsule search's radius plus `p-2`, and so is the cells' `rounded-xl` plus `p-2`.
     // Written as a variable because `card` is not in the radius tokens tailwind-merge reads, so `rounded-card` would lose to the default `rounded-xl`.
-    // Flush, so the scroll area reaches the corners and its padding scrolls with the icons.
+    // Flush, so the grid's scroll area fills it and the padding scrolls with the icons. The header floats on top.
     <PopoverContent
       align="start"
       aria-label={label}
-      className={cn('scrollbar-inset-[var(--radius-card)] rounded-(--radius-card) p-0', className)}
+      className={cn('scrollbar-inset-[var(--radius-card)] relative rounded-(--radius-card) p-0', className)}
     >
-      {/* No top fade: the sticky header draws its own, and the area's would fade the header too.
-          Clipped 1px inside the popover's rim, so the header's background cannot paint over it. */}
-      <ScrollArea
-        maxHeight="min(20.5rem, var(--available-height))"
-        mask={{ top: false }}
-        className="m-px rounded-[calc(var(--radius-card)-1px)]"
-      >
-        <div className="flex flex-col gap-2 px-2 pb-2">{children}</div>
-      </ScrollArea>
+      {children}
     </PopoverContent>
   );
 }
@@ -203,20 +189,10 @@ export interface IconPickerHeaderProps {
   className?: string;
 }
 
-/**
- * Puts the search and the color button on one row, which stays at the top while the icons scroll under it.
- * The colors open across the whole row.
- */
+/** Puts the search and the color button on one row, floating over the top of the icons. The colors open across the whole row. */
 export function IconPickerHeader({ children, className }: IconPickerHeaderProps) {
   return (
-    <div
-      className={cn(
-        'sticky top-0 z-10 bg-card pt-2 pb-1',
-        // Fades the icons out as they scroll under the row. At rest it lies over the gap above the grid.
-        'after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-2 after:bg-linear-to-b after:from-card after:to-transparent',
-        className,
-      )}
-    >
+    <div data-slot="icon-picker-header" className={cn('absolute inset-x-0 top-0 z-10 px-2 pt-2', className)}>
       <div className="relative grid grid-cols-[1fr_auto] items-center gap-x-2">{children}</div>
     </div>
   );
@@ -296,7 +272,8 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
         inert={colorsOpen}
         onClick={open}
         style={swapDelay(colorsOpen)}
-        className={cn(SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}
+        // Above the row, so the row grows from under it and shrinks back under it.
+        className={cn('relative z-10', SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}
       >
         <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
       </Button>
@@ -322,11 +299,14 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
         }}
         style={swapDelay(colorsOpen)}
         className={cn(
-          'absolute inset-0 flex justify-between gap-0 rounded-full bg-fill-subtle transition-[clip-path,opacity] duration-200 ease-out-custom motion-reduce:transition-none',
-          // Closed, the row is clipped to the swatch at its right end, so opening grows it out of the swatch.
+          'absolute inset-0 flex justify-between gap-0 rounded-full bg-fill-subtle duration-200 ease-out-custom motion-reduce:transition-none',
+          // Closed, the row is clipped to the button's circle under it, so it grows out of the button and shrinks back into it.
+          // It stays solid: fading it would show the search and the button through it and pop their edges in at the end.
+          // `invisible` flips once the shrink is done. Only the closed state transitions it: opening shows the row at once,
+          // so the checked swatch can take focus in the same frame.
           colorsOpen
-            ? '[clip-path:inset(0_round_9999px)]'
-            : 'pointer-events-none opacity-0 [clip-path:inset(0_0_0_calc(100%-var(--spacing-control-sm))_round_9999px)]',
+            ? 'transition-[clip-path] [clip-path:inset(0_round_9999px)]'
+            : 'pointer-events-none invisible transition-[clip-path,visibility] [clip-path:inset(0_0_0_calc(100%-var(--spacing-control-sm))_round_9999px)]',
         )}
       >
         {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
@@ -388,23 +368,6 @@ export function IconPickerGrid({
   const withDefault = !search.trim();
   const count = names.length + (withDefault ? 1 : 0);
   const cells = useRef<Array<HTMLButtonElement | null>>([]);
-  const shownColor = useRef(color);
-
-  // A new color ripples out from the top-left icon: each icon dips into a blur as its color changes.
-  // The colors themselves change through each cell's delayed `color` transition.
-  useEffect(() => {
-    if (shownColor.current === color) return;
-    shownColor.current = color;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    // The default cell keeps its neutral color, so it stays still.
-    for (let index = withDefault ? 1 : 0; index < count; index += 1) {
-      cells.current[index]?.animate(COLOR_WAVE_KEYFRAMES, {
-        duration: COLOR_WAVE_MS,
-        delay: diagonalFromTopLeft(index, GRID_COLUMNS) * COLOR_WAVE_STEP_MS,
-        easing: EASE_OUT,
-      });
-    }
-  }, [color, count, withDefault]);
 
   const cellRef = (index: number) => (cell: HTMLButtonElement | null) => {
     cells.current[index] = cell;
@@ -420,63 +383,70 @@ export function IconPickerGrid({
   };
 
   return (
-    <>
-      {/* Always mounted, so a screen reader hears the message when the last match goes, not a region that arrived full. */}
-      <Txt
-        variant="body-sm"
-        tone="muted"
-        role="status"
-        className={cn(names.length > 0 ? 'sr-only' : ['py-6 text-center', className])}
+    // Fills the popover, so its padding scrolls with the icons. The header floats over the top 2.25rem:
+    // the content starts below it, and the mask hides icons under it and fades them over the 0.75rem gap.
+    <ScrollArea maxHeight="min(20.5rem, var(--available-height))" mask={{ top: false }} className={className}>
+      <ScrollAreaViewport
+        className="mask-t-from-[calc(100%-3rem)] mask-t-to-[calc(100%-2.25rem)]"
+        contentClassName="px-2 pt-12 pb-2"
       >
-        {names.length > 0 ? null : (empty ?? `No icons match “${search.trim()}”`)}
-      </Txt>
-      {names.length > 0 ? (
-        <TooltipProvider delay={400}>
-          <ToolbarPrimitive.Root
-            aria-label={label}
-            loopFocus={false}
-            onKeyDownCapture={moveFocus}
-            className={cn('grid gap-0.5', className)}
-            style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
-          >
-            {withDefault ? (
-              <GridCell
-                ref={cellRef(0)}
-                label={defaultLabel}
-                pressed={!value}
-                onPick={clear}
-                // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
-                className={cn(
-                  'border border-dashed border-border',
-                  ICON_COLOR_STYLES.neutral.glyph,
-                  !value && ICON_COLOR_STYLES.neutral.tile,
-                )}
-              >
-                {fallback}
-              </GridCell>
-            ) : null}
-            {names.map((name, index) => {
-              const { label: iconLabel, Glyph } = ICON_CATALOG[name];
-              const pressed = value?.name === name;
-              const cell = index + (withDefault ? 1 : 0);
-              return (
+        {/* Always mounted, so a screen reader hears the message when the last match goes, not a region that arrived full. */}
+        <Txt
+          variant="body-sm"
+          tone="muted"
+          role="status"
+          className={cn(names.length > 0 ? 'sr-only' : 'py-6 text-center')}
+        >
+          {names.length > 0 ? null : (empty ?? `No icons match “${search.trim()}”`)}
+        </Txt>
+        {names.length > 0 ? (
+          <TooltipProvider delay={400}>
+            <ToolbarPrimitive.Root
+              aria-label={label}
+              loopFocus={false}
+              onKeyDownCapture={moveFocus}
+              className="grid gap-0.5"
+              style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
+            >
+              {withDefault ? (
                 <GridCell
-                  key={name}
-                  ref={cellRef(cell)}
-                  colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
-                  label={iconLabel}
-                  pressed={pressed}
-                  onPick={() => pickIcon(name)}
-                  className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
+                  ref={cellRef(0)}
+                  label={defaultLabel}
+                  pressed={!value}
+                  onPick={clear}
+                  // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
+                  className={cn(
+                    'border border-dashed border-border',
+                    ICON_COLOR_STYLES.neutral.glyph,
+                    !value && ICON_COLOR_STYLES.neutral.tile,
+                  )}
                 >
-                  <Glyph />
+                  {fallback}
                 </GridCell>
-              );
-            })}
-          </ToolbarPrimitive.Root>
-        </TooltipProvider>
-      ) : null}
-    </>
+              ) : null}
+              {names.map((name, index) => {
+                const { label: iconLabel, Glyph } = ICON_CATALOG[name];
+                const pressed = value?.name === name;
+                const cell = index + (withDefault ? 1 : 0);
+                return (
+                  <GridCell
+                    key={name}
+                    ref={cellRef(cell)}
+                    colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
+                    label={iconLabel}
+                    pressed={pressed}
+                    onPick={() => pickIcon(name)}
+                    className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
+                  >
+                    <Glyph />
+                  </GridCell>
+                );
+              })}
+            </ToolbarPrimitive.Root>
+          </TooltipProvider>
+        ) : null}
+      </ScrollAreaViewport>
+    </ScrollArea>
   );
 }
 
@@ -491,7 +461,7 @@ interface GridCellProps {
   children: ReactNode;
 }
 
-function GridCell({ ref, colorDelay = 0, label, pressed, onPick, className, children }: GridCellProps) {
+function GridCell({ ref, colorDelay, label, pressed, onPick, className, children }: GridCellProps) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -501,11 +471,11 @@ function GridCell({ ref, colorDelay = 0, label, pressed, onPick, className, chil
             aria-label={label}
             aria-pressed={pressed}
             onClick={onPick}
-            style={{ transitionDelay: `${colorDelay}ms` }}
+            style={colorDelay === undefined ? undefined : { transitionDelay: `${colorDelay}ms` }}
             className={cn(
               // Only `color` transitions, so the hover background stays instant despite the delay.
-              // Scroll margins keep a focused cell clear of the sticky header and of the bottom padding.
-              'flex aspect-square cursor-pointer scroll-mt-11 scroll-mb-2 items-center justify-center rounded-xl transition-[color] duration-200 ease-out-custom aria-[pressed=false]:hover:bg-fill-hover motion-reduce:transition-none',
+              // Scroll margins keep a focused cell clear of the floating header and of the bottom padding.
+              'flex aspect-square cursor-pointer scroll-mt-12 scroll-mb-2 items-center justify-center rounded-xl transition-[color] duration-200 ease-out-custom aria-[pressed=false]:hover:bg-fill-hover motion-reduce:transition-none',
               iconSizeClasses.md,
               className,
               focusRingInset,
