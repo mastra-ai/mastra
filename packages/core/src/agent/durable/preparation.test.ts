@@ -1698,6 +1698,31 @@ describe('durable preparation', () => {
       expect((await memory.getThreadById({ threadId: memoryOptions.thread }))?.title).toBe('created meanwhile');
     });
 
+    it('throws the model error when the model and the instructions both fail', async () => {
+      const instructionsFailed = deferred();
+      const agent = new Agent({
+        id: 'failing-configuration-agent',
+        name: 'Failing Configuration Agent',
+        // The model comes before the instructions, so its error wins even though the instructions
+        // failed first.
+        model: async () => {
+          await instructionsFailed.promise;
+          await drainPendingPromises();
+          throw new Error('model unavailable');
+        },
+        instructions: async () => {
+          instructionsFailed.resolve();
+          throw new Error('instructions unavailable');
+        },
+      });
+
+      const unhandled = await collectUnhandledRejections(async () => {
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow('model unavailable');
+      });
+
+      expect(unhandled).toEqual([]);
+    });
+
     it.each(['model', 'instructions'] as const)(
       'does not resolve the workspace or the memory when the %s fails to resolve',
       async failing => {
