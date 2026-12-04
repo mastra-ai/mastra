@@ -310,14 +310,16 @@ export class SlackManifestClient {
   }
 
   /**
-   * Set the app icon via undocumented apps.icon.set API.
+   * Set the app icon via the apps.icon.set API.
+   * A Slack rejection is logged and ignored unless `throwOnError` is set.
+   * @see https://docs.slack.dev/reference/methods/apps.icon.set
    */
-  async setAppIcon(appId: string, imageData: ArrayBuffer): Promise<void> {
+  async setAppIcon(appId: string, imageData: ArrayBuffer, { throwOnError = false } = {}): Promise<void> {
     await this.rotateToken();
 
     const formData = new FormData();
     formData.append('app_id', appId);
-    formData.append('image', new Blob([imageData], { type: 'image/png' }), 'icon.png');
+    formData.append('file', new Blob([imageData], { type: 'image/png' }), 'icon.png');
 
     const response = await fetch(slackApiUrl('apps.icon.set'), {
       method: 'POST',
@@ -334,7 +336,7 @@ export class SlackManifestClient {
     };
 
     if (!data.ok) {
-      // Non-fatal — icon is cosmetic
+      if (throwOnError) throw new Error(`App icon update failed: ${data.error ?? 'unknown_error'}`);
       console.warn(`[Slack] Failed to set app icon: ${data.error}`);
     }
   }
