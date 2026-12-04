@@ -9,7 +9,7 @@
  * because the busy case needs a run that is provably in flight while the
  * comments arrive.
  */
-import type { FactoryCommitDecision, FactorySignalActivityDecision } from '@internal/factory-contract';
+import type { FactorySignalActivityDecision } from '@internal/factory-contract';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
@@ -141,8 +141,8 @@ async function mountFactory({ bound = true }: { bound?: boolean } = {}) {
 
   let deliveries = 0;
   const now = () => new Date(Date.UTC(2030, 0, 1, 0, 0, deliveries));
-  /** Commits decisions the way the GitHub rules ingress does for a comment, then dispatches them. */
-  const commit = async (decision: (delivery: number) => FactoryCommitDecision) => {
+  /** Commits a signal the way the GitHub rules ingress does for a comment, then dispatches it. */
+  const signal = async (decision: Partial<FactorySignalActivityDecision> = {}) => {
     deliveries += 1;
     const card = await storage.get({ orgId: 'org-1', id: item.id });
     await storage.commitRuleEvaluation({
@@ -153,23 +153,23 @@ async function mountFactory({ bound = true }: { bound?: boolean } = {}) {
       expectedRevision: card!.revision,
       actor: { type: 'github', login: 'contributor', trusted: false, factoryAuthored: false },
       outcome: { status: 'accepted' },
-      decisions: [decision(deliveries)],
+      decisions: [
+        {
+          type: 'signalActivity',
+          idempotencyKey: `github:delivery-${deliveries}:activity`,
+          event: 'work_item.commented',
+          reference: 'acme/repo#42',
+          url: COMMENT_URL,
+          author: 'contributor',
+          authorTrusted: false,
+          ...decision,
+        },
+      ],
       causalChain: [],
       now: now(),
     });
     await dispatcher.runOnce(now());
   };
-  const signal = (decision: Partial<FactorySignalActivityDecision> = {}) =>
-    commit(delivery => ({
-      type: 'signalActivity',
-      idempotencyKey: `github:delivery-${delivery}:activity`,
-      event: 'work_item.commented',
-      reference: 'acme/repo#42',
-      url: COMMENT_URL,
-      author: 'contributor',
-      authorTrusted: false,
-      ...decision,
-    }));
   const notifications = async () => {
     const store = await memoryStorage.getStore('notifications');
     return store!.listNotifications({ threadId, source: 'factory' });
@@ -197,7 +197,6 @@ async function mountFactory({ bound = true }: { bound?: boolean } = {}) {
   return {
     session,
     item,
-    commit,
     signal,
     notifications,
     decisions,
@@ -329,39 +328,5 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     expect(await factory.notifications()).toEqual([]);
     expect(await factory.decisions()).toEqual([expect.objectContaining({ status: 'succeeded', attempts: 1 })]);
     expect(factory.prompts).toEqual([]);
-  });
-  it("starts no run for an outsider's pull request comment, even when the busy run ends while core is routing it", async () => {
-    // What `addressPullRequestComment` queues for a comment by someone without write access.
-    const outsiderComment = (delivery: number): FactoryCommitDecision => ({
-      type: 'sendMessage',
-      idempotencyKey: `github:delivery-${delivery}:address-pull-request-comment`,
-      role: 'work',
-      priority: 'low',
-      idleBehavior: 'persist',
-      message:
-        '@contributor commented on pull request #17. @contributor does NOT have write access to this repository.',
-    });
-    const factory = await mountFactory();
-
-    await factory.commit(outsiderComment);
-    await factory.dispatchNotifications();
-    await new Promise(resolve => setTimeout(resolve, 200));
-    expect(factory.prompts).toEqual([]);
-
-    factory.holdNextRun();
-    void factory.session.sendMessage({ content: 'keep working' }).catch(() => {});
-    await waitFor(() => factory.prompts.length === 1, 'the busy run to reach the model');
-    await factory.onFirstNotificationUpdate(async () => {
-      factory.releaseBusyRun();
-      await waitFor(() => factory.agentEnds() >= 1 && !factory.session.run.isRunning(), 'the busy run to end');
-    });
-    await factory.commit(outsiderComment);
-    await factory.dispatchNotifications();
-    await new Promise(resolve => setTimeout(resolve, 200));
-
-    // Only the person's own run reached the model; both comments wait for the next one.
-    expect(factory.prompts).toHaveLength(1);
-    expect(factory.prompts[0]).toContain('notification-summary');
-    expect((await factory.decisions()).map(entry => entry.status)).toEqual(['succeeded', 'succeeded']);
   });
 });

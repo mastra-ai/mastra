@@ -224,18 +224,16 @@ function mergeRequestCommented(context: FactoryGitLabRuleContext) {
   if (attachedMergeRequest(context) && !context.mergeRequest.factoryAuthored) return;
   if (context.mergeRequest.state !== 'open' || context.mergeRequest.merged) return;
   if (context.actor.type === 'gitlab' && context.actor.factoryAuthored) return;
-  const author = context.note.author ? `@${context.note.author}` : 'Someone';
   const sender = ruleActorSender(context.actor);
+  // Only people with write access reach the session; nobody vouched for anyone else's words.
+  if (sender === 'outsider') return;
+  const author = context.note.author ? `@${context.note.author}` : 'Someone';
   const note = feedbackSenderNote(author, sender);
   return {
     type: 'sendMessage',
     idempotencyKey: `${context.ingress.id}:address-merge-request-comment`,
     role,
-    // Only comments from people with write access wake the session; anyone else's is kept for
-    // the session to see the next time it runs.
-    ...(sender === 'outsider'
-      ? ({ priority: 'low', idleBehavior: 'persist' } as const)
-      : ({ priority: 'high' } as const)),
+    priority: 'high',
     message:
       `${author} commented on GitLab merge request !${context.mergeRequest.number} ` +
       `(${context.note.url ?? context.mergeRequest.url}). ${note ? `${note} ` : ''}Read the comment, address it if you agree, and push ` +

@@ -575,7 +575,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
       const priority =
         value.priority === undefined
           ? undefined
-          : enumValue(value.priority, ['low', 'medium', 'high', 'urgent'] as const, 'Factory message priority');
+          : enumValue(value.priority, ['medium', 'high', 'urgent'] as const, 'Factory message priority');
       const idleBehavior =
         value.idleBehavior === undefined
           ? undefined

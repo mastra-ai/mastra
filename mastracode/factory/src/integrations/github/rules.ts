@@ -182,7 +182,8 @@ export function activitySignalFor(
         ? ('work_item.edited' as const)
         : undefined;
   if (!event || !context.item || !context.issue) return undefined;
-  if (context.actor.type !== 'github' || context.actor.factoryAuthored) return undefined;
+  // Only people with write access reach the session: an outsider's comment or edit sends nothing.
+  if (context.actor.type !== 'github' || context.actor.factoryAuthored || !context.actor.trusted) return undefined;
   return {
     type: 'signalActivity',
     idempotencyKey: `${context.ingress.id}:activity`,

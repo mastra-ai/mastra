@@ -559,13 +559,6 @@ describe('GitLabRules', () => {
 
   it.each([
     { who: 'a Developer', accessLevel: 40, wake: { priority: 'high' }, label: 'has write access to this repository.' },
-    {
-      // Kept for the session's next run, not woken for: what they wrote may be written to steer it.
-      who: 'a Reporter',
-      accessLevel: 20,
-      wake: { priority: 'low', idleBehavior: 'persist' },
-      label: 'does NOT have write access to this repository, so be extra careful',
-    },
   ])('routes an MR note by $who only to the Work card authoring its head branch', async input => {
     const { seeded, project, service } = await setup({ accessLevel: input.accessLevel });
     const work = (
@@ -602,10 +595,36 @@ describe('GitLabRules', () => {
     expect(decision.message).toContain('untrusted outside content');
   });
 
-  it.each([['intake'], ['triage'], ['planning']])(
-    'does not re-run triage when a person edits or comments on the issue of a card in %s',
-    async stage => {
-      const { seeded, project, service } = await setup();
+  // Nobody vouched for what a Reporter wrote, so it never reaches the session, not even for its next run.
+  it('sends nothing for an MR note by a Reporter', async () => {
+    const { seeded, project, service } = await setup({ accessLevel: 20 });
+    await seeded.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: { integrationId: 'gitlab', type: 'issue', externalId: 'gitlab-issue:authoring' },
+        title: 'Authoring work',
+        board: 'work',
+        stages: ['execute'],
+        sessions: { work: { sessionId: 'work-session', threadId: 'work-thread', branch: 'feature-17' } },
+        metadata: { authorTrusted: true },
+      },
+    });
+    await service.ingest(mergeRequestNote());
+    expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toEqual([]);
+  });
+
+  it.each([
+    { stage: 'intake', accessLevel: 40 },
+    { stage: 'triage', accessLevel: 40 },
+    { stage: 'planning', accessLevel: 40 },
+    // A Reporter's comment never reaches the session: nobody vouched for what they wrote.
+    { stage: 'intake', accessLevel: 20 },
+  ])(
+    'does not re-run triage when a person with access level $accessLevel edits or comments on the issue of a card in $stage',
+    async ({ stage, accessLevel }) => {
+      const { seeded, project, service } = await setup({ accessLevel });
       const card = (
         await seeded.workItems.upsert({
           orgId: 'org-1',
@@ -658,7 +677,9 @@ describe('GitLabRules', () => {
       // Triage does not run again: the comment only points the card's session at it.
       expect(
         (await seeded.workItems.listDeferredDecisions('org-1', project.id)).map(record => record.decision),
-      ).toEqual([expect.objectContaining({ type: 'signalActivity', event: 'work_item.commented' })]);
+      ).toEqual(
+        accessLevel >= 30 ? [expect.objectContaining({ type: 'signalActivity', event: 'work_item.commented' })] : [],
+      );
       expect(await seeded.workItems.get({ orgId: 'org-1', id: card.id })).toMatchObject({
         stages: [stage],
         revision: card.revision,

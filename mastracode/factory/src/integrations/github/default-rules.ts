@@ -430,18 +430,16 @@ function addressPullRequestComment(context: FactoryGithubRuleContext) {
   ) {
     return;
   }
-  const author = context.issueComment.author ? `@${context.issueComment.author}` : 'Someone';
   const sender = ruleActorSender(context.actor);
+  // Only people with write access (or Factory) reach the session; nobody vouched for anyone else's words.
+  if (sender === 'outsider') return;
+  const author = context.issueComment.author ? `@${context.issueComment.author}` : 'Someone';
   const note = feedbackSenderNote(author, sender);
   return {
     type: 'sendMessage',
     idempotencyKey: `${context.ingress.id}:address-pull-request-comment`,
     role,
-    // Only comments from people with write access (or Factory) wake the session; anyone
-    // else's is kept for the session to see the next time it runs.
-    ...(sender === 'outsider'
-      ? ({ priority: 'low', idleBehavior: 'persist' } as const)
-      : ({ priority: 'high' } as const)),
+    priority: 'high',
     message:
       `${author} commented on pull request #${context.pullRequest.number} ` +
       `(${context.issueComment.url ?? context.pullRequest.url}). ${note ? `${note} ` : ''}Read the comment, address it if you agree, and push ` +

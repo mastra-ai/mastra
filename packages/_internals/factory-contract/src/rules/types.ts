@@ -933,8 +933,7 @@ export interface FactorySendMessageDecision extends FactoryCommitDecisionBase {
   /** Omitted: the card's live session, whichever seat holds it. Required with `prepareBinding`. */
   role?: string;
   message: string;
-  /** `low` never starts a run, even when it lands as the session's run ends. */
-  priority?: 'low' | 'medium' | 'high' | 'urgent';
+  priority?: 'medium' | 'high' | 'urgent';
   idleBehavior?: 'persist' | 'wake';
   prepareBinding?: boolean;
   /**
