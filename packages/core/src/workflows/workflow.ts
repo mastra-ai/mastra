@@ -5027,7 +5027,7 @@ export class Run<
 
   protected async _validateInitialState(initialState?: TState) {
     if (!this.validateInputs || !this.stateSchema) {
-      return initialState;
+      return copyState(initialState);
     }
 
     return this.#validateSchema(this.stateSchema, initialState, 'initial data');
