@@ -119,7 +119,7 @@ Registered Knowledge inherits Mastra's storage when you omit its `storage` optio
 
 ### Create the Knowledge instance
 
-If your project already has a Knowledge instance, reuse it, and set its `tools` option to `true` unless you want agents to have read-only access. Otherwise, create one with tools enabled so agents can save and search notes:
+If your project already has a Knowledge instance, reuse it and set its `tools` option to `true`. Otherwise, create one with tools enabled so agents can save and search notes:
 
 ```typescript title="src/mastra/knowledge.ts"
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
