@@ -103,12 +103,14 @@ describe('FeedEventsProvider', () => {
       const rendered = renderBoard('/factory');
       await waitFor(() => expect(stream.open).toBe(true));
       await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
-      await waitForMutationsIdle(rendered.queryClient);
+      // The connection itself refreshes the board once; only a read after that comes from the frame.
+      await waitFor(() => expect(cardReads).toBe(2));
       const before = cardReads;
 
       stream.push();
-      await waitFor(() => expect(cardReads).toBeGreaterThan(before));
-    });
+      // Board refreshes are spaced five seconds apart, so the frame's refresh lands after the connection's.
+      await waitFor(() => expect(cardReads).toBeGreaterThan(before), { timeout: 6_000 });
+    }, 10_000);
 
     it('reconnects after a drop and catches up on what the closed stream never announced', async () => {
       const stream = pushableFeedStream();

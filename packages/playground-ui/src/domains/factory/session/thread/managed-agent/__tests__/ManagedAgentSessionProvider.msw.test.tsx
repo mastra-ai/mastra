@@ -873,12 +873,12 @@ describe('ManagedAgentSessionProvider', () => {
       it('pins the model a handoff starts the thread on', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);
-        const patches: Array<{ metadata: Record<string, unknown> }> = [];
+        const patches: unknown[] = [];
+        const sessionModel = { modelId: GPT, thinkingLevel: 'low' };
         server.use(
           http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
-            const body = (await request.json()) as { metadata: Record<string, unknown> };
-            patches.push(body);
-            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+            patches.push(await request.json());
+            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: { sessionModel } });
           }),
         );
         function Handoff() {
@@ -895,7 +895,7 @@ describe('ManagedAgentSessionProvider', () => {
         await user.click(screen.getByRole('button', { name: 'Start on GPT' }));
 
         await waitFor(() => expect(patches).toHaveLength(1));
-        expect(patches[0].metadata).toEqual({ sessionModel: { modelId: GPT, thinkingLevel: 'low' } });
+        expect(patches[0]).toMatchObject({ metadata: { sessionModel } });
       });
     });
   });

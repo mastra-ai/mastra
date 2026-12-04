@@ -232,7 +232,10 @@ export function ManagedAgentSessionProvider({
       const sendThreadId = threadId ?? draftThreadId.current;
       draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
-      // A message sent before the thread loads still goes out with the thread's own model.
+      // A message sent before the thread or the person's defaults load still goes out on the thread's own model.
+      const sendPersonal = personalDefaults.isPending
+        ? (await personalDefaults.refetch({ cancelRefetch: false })).data
+        : personal;
       const sendModel = resolveThreadModel(
         threadId
           ? readThreadModel(
@@ -240,10 +243,10 @@ export function ManagedAgentSessionProvider({
                 .metadata ?? undefined,
             )
           : draftModel,
-        packs,
+        sendPersonal === personal ? packs : routedModelDefaults('user', undefined, sendPersonal),
       );
       const sendModelId = sendModel.modelId ?? activeModelId;
-      const sendLevel = sendModel.thinkingLevel ?? personal?.thinkingLevel ?? undefined;
+      const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
       await chat.sendMessage({
         message: outgoing.text,
         ...browserTimeZoneAttributes(),
@@ -464,8 +467,11 @@ export function ManagedAgentSessionProvider({
       thinkingDefault,
       loadError: undefined,
       override,
-      setLevel: level => changeModel(current => ({ ...current, thinkingLevel: level })),
-      resetLevel: () => changeModel(current => ({ modelId: current.modelId, packId: current.packId })),
+      // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
+      // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
+      setLevel: level =>
+        changeModel(current => ({ modelId: current.modelId ?? resolvedModel.modelId, thinkingLevel: level })),
+      resetLevel: () => changeModel(current => ({ modelId: current.modelId ?? resolvedModel.modelId })),
       sessionLevel: { loaded: threadsLoaded, level: sessionLevel, load: async () => sessionLevel },
     };
   }, [personal, resolvedModel, storedModel, changeModel, threadsLoaded]);
