@@ -236,6 +236,15 @@ describe('ToolSearchProcessor', () => {
       );
       expect(results.map(r => r.name)).toEqual(['GetHTTPResponse']);
     });
+
+    it.each([
+      ['listPRs', 'prs'],
+      ['listURLs', 'urls'],
+      ['getAPIsForUser', 'apis'],
+    ])('keeps the plural acronym in %s whole', async (id, query) => {
+      const results = await search({ [id]: createMockTool(id, 'Lists items.') }, query);
+      expect(results.map(r => r.name)).toEqual([id]);
+    });
   });
 
   describe('BM25 search functionality', () => {
