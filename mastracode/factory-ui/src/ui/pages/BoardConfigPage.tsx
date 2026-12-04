@@ -1,12 +1,18 @@
-import { BoardHeaderSkeleton, CanvasFrame, PhaseFlowSkeleton } from '@mastra/playground-ui/domains/factory';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { useBoardSettingsScreen } from '@mastra/react/hooks/factory';
+import {
+  BoardCanvas,
+  BoardDraftProvider,
+  boardAfterDelete,
+  boardCanvasPhasesRequest,
+  readCanvasFocus,
+  useBoardSettingsHost,
+} from '@mastra/playground-ui/domains/factory';
+import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import type { ReactNode } from 'react';
 
-import { BoardRequestError, useBoardQuery } from '../../hooks/useBoardEditor';
-import { BoardCanvas } from '../domains/boardCanvas/components/BoardCanvas';
-import { BoardSettingsTabs } from '../domains/boardCanvas/components/BoardSettingsTabs';
-import { BoardDraftProvider } from '../domains/boardConfig/BoardDraftProvider';
+import { BoardSettingsFocusPanel } from './board/BoardSettingsFocusPanel';
+import { RouterBoardSettingsHost, useBoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
+import type { BoardSettingsLeaveGuard } from './board/RouterBoardSettingsHost';
 import { useBoardConfigRoute } from '../domains/boardConfig/hooks/useBoardConfigRoute';
 import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout';
 import { LoadErrorState } from '../ui/LoadErrorState';
@@ -27,61 +33,80 @@ function BoardConfigBody() {
   const factory = useActiveFactory();
   const route = useBoardConfigRoute();
   const boardId = route?.boardId ?? '';
-  const query = useBoardQuery(factory.id, boardId);
+  const guard = useBoardSettingsLeaveGuard();
 
-  if (query.isPending) {
-    return (
-      <CanvasFrame
-        label="Board settings"
-        tabs={<BoardSettingsTabs factoryId={factory.id} boardId={boardId} active="settings" />}
-        header={<BoardHeaderSkeleton />}
-      >
-        <PhaseFlowSkeleton />
-      </CanvasFrame>
-    );
-  }
-  if (query.isError && query.error instanceof BoardRequestError && query.error.code === 'board_not_found') {
-    return (
-      <StatusFrame factoryId={factory.id} boardId={boardId}>
-        <EmptyState
-          variant="fill"
-          titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>}
-        />
-      </StatusFrame>
-    );
-  }
-  if (query.isError) {
-    return (
-      <StatusFrame factoryId={factory.id} boardId={boardId}>
-        <LoadErrorState
-          title="Couldn’t load this board"
-          error={query.error}
-          onRetry={() => void query.refetch()}
-          retrying={query.isFetching}
-        />
-      </StatusFrame>
-    );
-  }
   return (
-    <BoardCanvas
-      // A save or a reload answers with the next revision: the canvas starts over from it.
-      key={`${boardId}:${query.data.board.revision ?? 'code'}`}
-      factoryId={factory.id}
-      boardId={boardId}
-      phaseKey={route?.phaseKey}
-      response={query.data}
-      onReload={() => void query.refetch()}
-    />
+    <RouterBoardSettingsHost factoryId={factory.id} repositories={factory.repositories}>
+      <BoardConfigState factoryId={factory.id} boardId={boardId} phaseKey={route?.phaseKey} guard={guard} />
+    </RouterBoardSettingsHost>
   );
 }
 
-/** When the board can't show, the canvas keeps its tabs and controls in place, so switching views never drops them. */
-function StatusFrame({ factoryId, boardId, children }: { factoryId: string; boardId: string; children: ReactNode }) {
+function BoardConfigState({
+  factoryId,
+  boardId,
+  phaseKey,
+  guard,
+}: {
+  factoryId: string;
+  boardId: string;
+  phaseKey: string | undefined;
+  guard: BoardSettingsLeaveGuard;
+}) {
+  const host = useBoardSettingsHost();
+  const focus = readCanvasFocus(host.searchParams);
+  const screen = useBoardSettingsScreen(factoryId, {
+    boardId,
+    // The board page's default view, so opening settings from the board reads its cache.
+    phases: boardCanvasPhasesRequest(boardId),
+    phaseKey,
+    focus,
+    onDeleted: boards => {
+      // Work, or the first board left, shows next.
+      guard.release();
+      const next = boardAfterDelete(boards, boardId);
+      host.navigate(next ? host.boardHref(next.id) : host.homeHref(), { replace: true });
+    },
+  });
+  const open = (next?: CanvasFocus) => host.navigate(host.configHref(boardId, undefined, next));
+
+  if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+  if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
+  if (screen.status === 'error') {
+    return (
+      <BoardCanvas.Error boardId={boardId}>
+        <LoadErrorState
+          title="Couldn’t load this board"
+          error={screen.error}
+          onRetry={screen.actions.onReload}
+          retrying={screen.retrying}
+        />
+      </BoardCanvas.Error>
+    );
+  }
+  const { data, actions } = screen;
   return (
-    <CanvasFrame
-      label="Board settings"
-      tabs={<BoardSettingsTabs factoryId={factoryId} boardId={boardId} active="settings" />}
-      status={children}
+    <BoardCanvas
+      // A save or a reload answers with the next revision: the canvas starts over from it.
+      key={`${boardId}:${data.response.board.revision ?? 'code'}`}
+      factoryId={factoryId}
+      boardId={boardId}
+      phaseKey={phaseKey}
+      {...data}
+      focusPanel={
+        focus && (
+          <BoardSettingsFocusPanel
+            factoryId={factoryId}
+            boardId={boardId}
+            focus={focus}
+            onFocus={open}
+            onClose={() => open()}
+          />
+        )
+      }
+      leaveRequest={guard.leaveRequest}
+      onDirtyChange={guard.onDirtyChange}
+      {...actions}
     />
   );
 }

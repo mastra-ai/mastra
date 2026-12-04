@@ -579,9 +579,11 @@ export class MastraAuthWorkos
     };
 
     // Create encrypted session cookie using AuthKit's encryption.
-    // The WorkOS SDK v12 returns `Date` instances for the user's timestamps, but
-    // iron-webcrypto (used by sessionEncryption) rejects non-JSON values, so
-    // normalize the three timestamp fields to ISO strings before sealing.
+    // AuthKit 0.9.x seals Date values itself (it passes `encode: JSON.stringify`),
+    // so the timestamps no longer have to be normalized for sealing. We still
+    // normalize them to ISO strings: the login-side fix shipped in 1.7.1 (#31652)
+    // and the sealed payload is a public boundary other code reads back, so its
+    // shape stays stable across the AuthKit upgrade.
     const sessionData = {
       accessToken: authResponse.accessToken,
       refreshToken: authResponse.refreshToken,

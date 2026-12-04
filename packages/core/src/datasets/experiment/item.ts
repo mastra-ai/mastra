@@ -122,8 +122,9 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
 
   // Scorer precedence: experiment scorerIds → item scorerIds → dataset scorerIds → none.
   // Every level loads stored scorers on demand: this may run in a process that never hydrated them.
-  // A scorer that can't be resolved fails only this item.
-  const resolveScorerEntries = createScorerResolver(mastra);
+  // A scorer that can't be resolved fails only this item. Stored scorers pinned on the experiment
+  // load their pinned version, so editing a scorer mid-run doesn't change how later items are scored.
+  const resolveScorerEntries = createScorerResolver(mastra, experiment.scorerVersions);
   let scorers: MastraScorer<any, any, any, any>[];
   let scorerConfigError: ExecutionResult['error'] = null;
   if (item.scorerIds !== undefined && experiment.scorerIds == null) {
@@ -153,11 +154,8 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
 
   const startedAt = new Date();
 
-  const mergedRequestContext =
-    args.requestContext || item.requestContext ? { ...args.requestContext, ...item.requestContext } : undefined;
-
   const targetType = experiment.targetType;
-  const isAgent = targetType === 'agent';
+  const usesToolMocks = targetType === 'agent' || targetType === 'agent-controller';
   const signal = args.itemTimeout ? AbortSignal.timeout(args.itemTimeout) : undefined;
   const { execResult, retryCount } = scorerConfigError
     ? { execResult: { output: null, error: scorerConfigError, traceId: null }, retryCount: 0 }
@@ -165,12 +163,15 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
         () =>
           executeTarget(resolved.target, targetType, item, {
             signal,
-            requestContext: mergedRequestContext,
+            requestContext: args.requestContext,
+            itemRequestContext: item.requestContext,
             experimentId: experiment.id,
             versions: args.versions,
             agentModel: args.agentModel,
-            toolMocks: isAgent ? item.toolMocks : undefined,
-            unmockedToolPolicy: isAgent ? (item.unmockedToolPolicy ?? args.unmockedToolPolicy ?? 'allow') : undefined,
+            toolMocks: usesToolMocks ? item.toolMocks : undefined,
+            unmockedToolPolicy: usesToolMocks
+              ? (item.unmockedToolPolicy ?? args.unmockedToolPolicy ?? 'allow')
+              : undefined,
           }),
         { maxRetries: args.maxRetries ?? 0, timeoutSignal: signal },
       );
@@ -180,7 +181,7 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
   let scores: ScorerResult[] = [];
   if (!scorerConfigError) {
     const workflowData =
-      execResult.stepResults || execResult.stepExecutionPath
+      execResult.stepResults || execResult.stepExecutionPath || execResult.spanId
         ? {
             stepResults: execResult.stepResults,
             stepExecutionPath: execResult.stepExecutionPath,

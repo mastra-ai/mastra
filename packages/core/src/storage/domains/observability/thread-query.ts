@@ -163,7 +163,9 @@ export function planThreadRowsQuery(input: unknown, options: TraceQueryPlanOptio
   if (!parsed.success) throw new TraceQueryValidationError(formatTraceQuerySchemaIssues(parsed.error));
   const request = parsed.data;
   const issues: TraceQueryIssue[] = [];
-  const where = request.where ? planThreadQuerySelectionPredicate(request.where, issues) : undefined;
+  const where = request.where
+    ? planThreadQuerySelectionPredicate(request.where, issues, options.allowMetadataPredicates)
+    : undefined;
   if (issues.length) throw new TraceQueryValidationError(issues);
   const scope = normalizeTraceQueryTenantScope(options.scope);
   const selector = request.timeRange;

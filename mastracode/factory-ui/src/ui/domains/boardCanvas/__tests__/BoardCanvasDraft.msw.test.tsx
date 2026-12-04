@@ -17,7 +17,7 @@ import {
   stubFactory,
 } from '../../boardConfig/__tests__/fixtures/factory-app';
 import { storedWorkBoard } from '../../boardConfig/__tests__/fixtures/work-board';
-import type { CardRule } from '../../boardConfig/boardDraft';
+import type { CardRule } from '@mastra/playground-ui/domains/factory';
 
 const CONFIG = `/factories/${FACTORY_ID}/work/config`;
 
@@ -79,7 +79,7 @@ describe('Editing a board on the canvas', () => {
     expect(planning.getByRole('textbox', { name: 'Planning exit tool' })).toHaveValue('submit_plan');
 
     const starts = region(planning, 'Starts');
-    await user.click(starts.getByRole('switch', { name: 'Planning: start on its own' }));
+    await user.click(starts.getByRole('switch', { name: 'Planning: start automatically' }));
     await addLabel(starts, 'effort:low', user);
     const ends = region(planning, 'Ends');
     await user.click(ends.getByRole('switch', { name: 'Planning: approve submit_plan on its own' }));

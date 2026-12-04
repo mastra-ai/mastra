@@ -1325,7 +1325,7 @@ describe('Observe API', () => {
         outputProcessors: [{ id: 'private-processor', processOutputStream }],
         returnScorerData: true,
       });
-      const entry = globalRunRegistry.get(runId)!;
+      const entry = globalRunRegistry.get(runId, mastra)!;
       entry.messageList!.add({ role: 'assistant', content: 'Private producer answer' }, 'response');
       const resolveProcessors = vi.spyOn(baseAgent, 'listOutputProcessors');
       const subscribe = vi.spyOn(producer.pubsub, 'subscribeWithReplay');
@@ -1342,7 +1342,7 @@ describe('Observe API', () => {
         expect(processOutputStream).not.toHaveBeenCalled();
         expect(subscribe).not.toHaveBeenCalled();
         expect(observer.runRegistry.has(runId)).toBe(false);
-        expect(globalRunRegistry.get(runId)).toBe(entry);
+        expect(globalRunRegistry.get(runId, mastra)).toBe(entry);
         expect(entry.requestContext).toBe(requestContext);
 
         const ownerResult = await producer.observe(runId);
@@ -1366,7 +1366,7 @@ describe('Observe API', () => {
       } finally {
         unexpectedResult?.detach();
         producer.runRegistry.cleanup(runId);
-        globalRunRegistry.delete(runId);
+        globalRunRegistry.delete(runId, mastra);
         resolveProcessors.mockRestore();
         subscribe.mockRestore();
       }
@@ -1397,7 +1397,7 @@ describe('Observe API', () => {
           outputProcessors: [processor],
           returnScorerData: true,
         });
-        const entry = globalRunRegistry.get(runId)!;
+        const entry = globalRunRegistry.get(runId, mastra)!;
         expect(entry.agentId).toBe(producer.id);
         expect(producer.runRegistry.get(runId)?.agentId).toBe(producer.id);
         if (identity === 'legacy') delete entry.agentId;
@@ -1432,7 +1432,7 @@ describe('Observe API', () => {
         } finally {
           result.detach();
           producer.runRegistry.cleanup(runId);
-          globalRunRegistry.delete(runId);
+          globalRunRegistry.delete(runId, mastra);
           resolveProcessors.mockRestore();
         }
       },

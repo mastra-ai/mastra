@@ -1,6 +1,7 @@
 {
   "attachment": [
     "deepseek/deepseek-v4.1-flash",
+    "minimax/minimax-m3.1-flash",
     "moonshotai/kimi-k2.7-code",
     "moonshotai/kimi-k3.1-pro",
     "qwen/qwen3.8-27b",
@@ -9,12 +10,25 @@
   "temperature": [
     "deepseek/deepseek-v4-flash-0731",
     "deepseek/deepseek-v4.1-flash",
+    "minimax/minimax-m3.1-flash",
     "qwen/qwen3.8-2.4t-a95b",
     "qwen/qwen3.8-27b",
     "z-ai/glm-5.3",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
@@ -25,18 +39,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek/deepseek-v4-flash-0731": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ],
     "qwen/qwen3.8-27b": [
@@ -51,10 +53,16 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "deepseek/deepseek-v4.1-flash": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "deepseek/deepseek-v4-flash-0731": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

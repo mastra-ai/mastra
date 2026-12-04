@@ -71,10 +71,10 @@ interface CompositionProps {
   fieldChips?: boolean;
   filters?: boolean;
   initialFilters?: FilterBarItem[];
+  /** Plays a host still loading the first lines: it renders `LogView.Skeleton`. */
   isLoading?: boolean;
   hasNextPage?: boolean;
-  isFetchingNextPage?: boolean;
-  onFetchNextPage?: () => void;
+  onFetchNextPage?: () => Promise<unknown>;
   onRefresh: () => void;
   onLogClick?: (log: SandboxLine) => void;
   height?: LogViewHeight;
@@ -89,10 +89,14 @@ type CompositionBodyProps = Omit<
   onClearFilters?: () => void;
 };
 
-function CompositionBody({ lines, onClearFilters, ...listProps }: CompositionBodyProps) {
-  if (!listProps.isLoading && lines.length === 0) return <LogView.Empty onClearFilters={onClearFilters} />;
+function CompositionBody({ lines, onClearFilters, isLoading, ...listProps }: CompositionBodyProps) {
+  if (isLoading) return <LogView.Skeleton />;
+  if (lines.length === 0) return <LogView.Empty onClearFilters={onClearFilters} />;
   return <LogView.List logs={lines} {...listProps} />;
 }
+
+/** A page that never finishes loading, so the story holds the loading line. */
+const loadingPage = (): Promise<void> => new Promise(() => {});
 
 function Composition({
   logs: allLogs,
@@ -166,7 +170,7 @@ const meta = {
     order: 'oldest-first',
     onRefresh: fn(),
     onLogClick: fn(),
-    onFetchNextPage: fn(),
+    onFetchNextPage: fn(async () => {}),
   },
 } satisfies Meta<typeof Composition>;
 
@@ -199,7 +203,7 @@ export const Loading: Story = {
 };
 
 export const LoadingOlder: Story = {
-  args: { hasNextPage: true, isFetchingNextPage: true },
+  args: { hasNextPage: true, onFetchNextPage: fn(loadingPage) },
   parameters: describe('The loading line sits at the older end and keeps its height between pages.'),
 };
 
@@ -209,10 +213,51 @@ export const LoadingNewer: Story = {
     order: 'oldest-first',
     nextPage: 'newer',
     hasNextPage: true,
-    isFetchingNextPage: true,
+    onFetchNextPage: fn(loadingPage),
   },
   parameters: describe(
-    'nextPage="newer" for an API that pages forward in time: the list opens at the top and newer logs load at the bottom.',
+    'nextPage="newer" for an API that pages forward in time: the list opens at the top and newer logs load at the bottom once you scroll there.',
+  ),
+};
+
+const PAGE_COUNT = 3;
+
+function PagingNewerExample() {
+  const [pages, setPages] = useState(1);
+  const lines = Array.from({ length: pages * 5 }, () => logs.map(log => ({ ...log }))).flat();
+  const ids = new Map(lines.map((line, index) => [line, `paging-${index}`]));
+  const fetchNextPage = () =>
+    new Promise<void>(resolve => {
+      setTimeout(() => {
+        setPages(count => count + 1);
+        resolve();
+      }, 800);
+    });
+
+  return (
+    <LogView>
+      <LogView.Header>
+        <LogView.Title />
+        <LogView.Actions>
+          <LogView.Count count={lines.length} />
+        </LogView.Actions>
+      </LogView.Header>
+      <LogView.List
+        order="oldest-first"
+        nextPage="newer"
+        logs={lines}
+        logIdMap={ids}
+        hasNextPage={pages < PAGE_COUNT}
+        onFetchNextPage={fetchNextPage}
+      />
+    </LogView>
+  );
+}
+
+export const PagingNewer: Story = {
+  render: () => <PagingNewerExample />,
+  parameters: describe(
+    'Scroll to the bottom and the next page loads, starting a little before the end comes into view, three pages in all.',
   ),
 };
 

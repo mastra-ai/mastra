@@ -13,7 +13,7 @@ import { ANTHROPIC_PROMPT_CACHE_TTL } from '../providers/anthropic-prompt-cache.
 import type { MastraCodeState } from '../schema.js';
 import { getOmScope } from '../utils/project.js';
 import { embedInSubprocess } from './fastembed-subprocess.js';
-import { canUseProvider, getActiveMemoryRoute, resolveModel } from './model.js';
+import { activeHostRouteModelIds, canUseProvider, getActiveMemoryRoute, resolveModel } from './model.js';
 
 /**
  * `fastembed.small`, run in a reusable child process (see `FastembedWorker`) so ONNX Runtime and the model
@@ -127,17 +127,23 @@ function resolveOmRoleModelForRequest(
     return resolveModel(modelId, resolveOptions);
   };
   const useAuto = () => {
+    const usable = (providerId: string) => canUseProvider(providerId, { requestContext });
+    // Memory's `'auto'` only sees the model serving this attempt. On a host route, memory
+    // gets the pick for each model the turn can still fall back to instead: an account that
+    // fails the turn's model would otherwise fail the observer first and end the turn there.
+    const picks = [
+      ...new Set(activeHostRouteModelIds(requestContext)?.map(modelId => resolveAutoOMModelId(modelId, usable))),
+    ];
     requestContext.set(`om.${role}.selectionMode`, 'auto');
     // These two keys are declared in the span-context allowlist
     // (`mastracode/sdk/src/index.ts`), so traces can report intent separately from
     // the effective concrete model without either being mistaken for a model ID.
     requestContext.set(
       `om.${role}.effectiveModelId`,
-      resolveAutoOMModelId(getMainModelId(requestContext), providerId =>
-        canUseProvider(providerId, { requestContext }),
-      ),
+      picks.length > 1 ? picks[0] : resolveAutoOMModelId(getMainModelId(requestContext), usable),
     );
-    return 'auto' as const;
+    if (picks.length < 2) return 'auto' as const;
+    return picks.map(modelId => ({ id: modelId, model: resolveModel(modelId, resolveOptions) }));
   };
 
   if (

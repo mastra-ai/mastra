@@ -2,8 +2,10 @@
 import '@/test/inert-resize-observer';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { TraceInFlight } from './compositions/fixture-trace';
 import { FullTracePanel } from './compositions/full-trace-panel';
 import type { FullTracePanelProps } from './compositions/full-trace-panel';
 import { deepTraceFixture, nestedSpanFixture, rootSpanFixture } from './fixtures/trace-spans';
@@ -18,6 +20,24 @@ const baseProps: FullTracePanelProps = {
   onDownloadTrace: vi.fn(),
   placement: 'traces-list',
 };
+
+/** A host that holds the open span, as every host does (in its URL or its state), and passes it back to the panel. */
+function SelectionHost(props: FullTracePanelProps) {
+  const [spanId, setSpanId] = useState(props.initialSpanId);
+  return (
+    <FullTracePanel
+      {...props}
+      initialSpanId={spanId}
+      onSpanSelect={next => {
+        setSpanId(next);
+        props.onSpanSelect?.(next);
+      }}
+    />
+  );
+}
+
+const isSelectedRow = (name: string) =>
+  screen.getByLabelText(`View details for span ${name}`).getAttribute('aria-selected') === 'true';
 
 // jsdom has no layout, so it ships no scrollIntoView.
 const scrollIntoView = vi.fn();
@@ -207,7 +227,9 @@ describe('TracePanel, fully composed — header actions', () => {
   it('waits for the trace to load before saving it as a dataset item', () => {
     const onSaveAsDatasetItem = vi.fn();
     const { rerender } = render(
-      <FullTracePanel {...baseProps} spans={[]} isLoading onSaveAsDatasetItem={onSaveAsDatasetItem} />,
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} onSaveAsDatasetItem={onSaveAsDatasetItem} />
+      </TraceInFlight>,
     );
 
     const addToDataset = screen.getByRole('button', { name: 'Add to dataset' });
@@ -216,12 +238,14 @@ describe('TracePanel, fully composed — header actions', () => {
     expect(onSaveAsDatasetItem).not.toHaveBeenCalled();
 
     rerender(
-      <FullTracePanel
-        {...baseProps}
-        spans={rootSpanFixture}
-        isLoading={false}
-        onSaveAsDatasetItem={onSaveAsDatasetItem}
-      />,
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel
+          {...baseProps}
+          spans={rootSpanFixture}
+
+          onSaveAsDatasetItem={onSaveAsDatasetItem}
+        />
+      </TraceInFlight>,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Add to dataset' }));
@@ -290,11 +314,19 @@ describe('TracePanel, fully composed — trace error', () => {
 
 describe('TracePanel, fully composed — summary row while loading', () => {
   it('holds the summary row with a skeleton until the root span lands', () => {
-    const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    const { rerender } = render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getByRole('status', { name: 'Loading trace summary' })).toBeDefined();
 
-    rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} />);
+    rerender(
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel {...baseProps} spans={rootSpanFixture} />
+      </TraceInFlight>,
+    );
 
     expect(screen.queryByRole('status', { name: 'Loading trace summary' })).toBeNull();
     expect(screen.getByLabelText(/^Started at /)).toBeDefined();
@@ -304,47 +336,59 @@ describe('TracePanel, fully composed — summary row while loading', () => {
 describe('TracePanel, fully composed — span selected from the URL', () => {
   describe('when the trace is still loading', () => {
     it('keeps the requested span instead of clearing it', () => {
-      const onSpanSelect = vi.fn();
       const { rerender } = render(
-        <FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" onSpanSelect={onSpanSelect} />,
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="root" />
+        </TraceInFlight>,
       );
-
-      expect(onSpanSelect).not.toHaveBeenCalled();
 
       rerender(
-        <FullTracePanel
-          {...baseProps}
-          spans={rootSpanFixture}
-          isLoading={false}
-          initialSpanId="root"
-          onSpanSelect={onSpanSelect}
-        />,
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={rootSpanFixture} initialSpanId="root" />
+        </TraceInFlight>,
       );
 
-      expect(onSpanSelect).toHaveBeenCalledWith('root');
+      expect(isSelectedRow('agent run')).toBe(true);
     });
 
     it('scrolls the requested span into view once the timeline renders', () => {
-      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="root" />);
-      rerender(<FullTracePanel {...baseProps} spans={rootSpanFixture} isLoading={false} initialSpanId="root" />);
+      const { rerender } = render(
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="root" />
+        </TraceInFlight>,
+      );
+      rerender(
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={rootSpanFixture} initialSpanId="root" />
+        </TraceInFlight>,
+      );
 
       expect(scrollIntoView).toHaveBeenCalled();
     });
 
     it('scrolls a nested span into view once its parent expands', () => {
-      const { rerender } = render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="child" />);
-      rerender(<FullTracePanel {...baseProps} spans={nestedSpanFixture} isLoading={false} initialSpanId="child" />);
+      const { rerender } = render(
+        <TraceInFlight inFlight>
+          <FullTracePanel {...baseProps} spans={[]} initialSpanId="child" />
+        </TraceInFlight>,
+      );
+      rerender(
+        <TraceInFlight inFlight={false}>
+          <FullTracePanel {...baseProps} spans={nestedSpanFixture} initialSpanId="child" />
+        </TraceInFlight>,
+      );
 
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('when the loaded trace has no such span', () => {
-    it('clears the selection', () => {
+  describe('when the spans do not hold the requested span', () => {
+    it('keeps it open rather than dropping it from the host', () => {
       const onSpanSelect = vi.fn();
       render(<FullTracePanel {...baseProps} initialSpanId="span-does-not-exist" onSpanSelect={onSpanSelect} />);
 
-      expect(onSpanSelect).toHaveBeenCalledWith(undefined);
+      // It may sit on a page not loaded yet: the span detail, not the span list, says whether it exists.
+      expect(onSpanSelect).not.toHaveBeenCalled();
     });
   });
 });
@@ -475,7 +519,11 @@ describe('TracePanel, fully composed — the header', () => {
 
 describe('TracePanel, fully composed — the body', () => {
   it('shows a tree-shaped placeholder while loading, rather than an empty trace', () => {
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getAllByRole('status', { name: 'Loading spans' }).length).toBeGreaterThan(0);
     expect(screen.queryByText('No spans found for this trace.')).toBeNull();
@@ -483,7 +531,11 @@ describe('TracePanel, fully composed — the body', () => {
   });
 
   it('keeps a single search field while loading, so the header does not jump when spans land', () => {
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} />
+      </TraceInFlight>,
+    );
 
     expect(screen.getAllByLabelText('Search spans')).toHaveLength(1);
     // The header owns the search; the tree placeholder is only span rows, not a second field.
@@ -493,18 +545,22 @@ describe('TracePanel, fully composed — the body', () => {
 
   it('holds back the side tabs until the spans land, so the first tab does not flip from Feedback to Messages', () => {
     const { rerender } = render(
-      <FullTracePanel {...baseProps} spans={[]} isLoading feedbackTabSlot={() => <p>feedback body</p>} />,
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} feedbackTabSlot={() => <p>feedback body</p>} />
+      </TraceInFlight>,
     );
 
     expect(screen.queryByRole('tab')).toBeNull();
     expect(screen.queryByText('feedback body')).toBeNull();
 
     rerender(
-      <FullTracePanel
-        {...baseProps}
-        feedbackTabSlot={() => <p>feedback body</p>}
-        messagesPanelSlot={<p>messages body</p>}
-      />,
+      <TraceInFlight inFlight={false}>
+        <FullTracePanel
+          {...baseProps}
+          feedbackTabSlot={() => <p>feedback body</p>}
+          messagesPanelSlot={<p>messages body</p>}
+        />
+      </TraceInFlight>,
     );
 
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Messages', 'Feedback']);
@@ -571,9 +627,19 @@ describe('TracePanel, fully composed — the actions row', () => {
 });
 
 describe('TracePanel, fully composed — span selection', () => {
+  describe('when no host holds the selection', () => {
+    it('selects the clicked span itself', () => {
+      render(<FullTracePanel {...baseProps} />);
+
+      fireEvent.click(screen.getByText('agent run'));
+
+      expect(isSelectedRow('agent run')).toBe(true);
+    });
+  });
+
   it('toggles a span off when it is clicked again', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} onSpanSelect={onSpanSelect} />);
+    render(<SelectionHost {...baseProps} onSpanSelect={onSpanSelect} />);
 
     const span = screen.getByText('agent run');
     fireEvent.click(span);
@@ -584,26 +650,20 @@ describe('TracePanel, fully composed — span selection', () => {
   });
 
   it('clears the selection the moment the requested span is taken away', () => {
-    const onSpanSelect = vi.fn();
-    const { rerender } = render(<FullTracePanel {...baseProps} initialSpanId="root" onSpanSelect={onSpanSelect} />);
-    onSpanSelect.mockClear();
+    const { rerender } = render(<FullTracePanel {...baseProps} initialSpanId="root" />);
 
-    rerender(<FullTracePanel {...baseProps} initialSpanId={undefined} onSpanSelect={onSpanSelect} />);
+    rerender(<FullTracePanel {...baseProps} initialSpanId={undefined} />);
 
-    expect(onSpanSelect).toHaveBeenCalledWith(undefined);
-  });
-
-  it('clears the selection when no span was asked for, without waiting for the trace', () => {
-    const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading onSpanSelect={onSpanSelect} />);
-
-    // Nothing was asked for, so there is nothing for the data to confirm.
-    expect(onSpanSelect).toHaveBeenCalledWith(undefined);
+    expect(isSelectedRow('agent run')).toBe(false);
   });
 
   it('holds a requested span while the trace is still loading', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={[]} isLoading initialSpanId="span-1" onSpanSelect={onSpanSelect} />);
+    render(
+      <TraceInFlight inFlight>
+        <FullTracePanel {...baseProps} spans={[]} initialSpanId="span-1" onSpanSelect={onSpanSelect} />
+      </TraceInFlight>,
+    );
 
     // An in-flight fetch must not wipe a selection the URL asked for.
     expect(onSpanSelect).not.toHaveBeenCalled();
@@ -611,20 +671,23 @@ describe('TracePanel, fully composed — span selection', () => {
 });
 
 describe('TracePanel, fully composed — an anchored subtrace', () => {
-  it('treats the anchor span as the root the panel is describing', () => {
+  it.each([
+    ['treats the anchor span as the root the panel is describing', 'child', 'child'],
+    ['still names an anchored root span even when the anchor is the trace root', 'root', 'root'],
+  ] as const)('%s', (_title, value, rootSpanId) => {
     const onSaveAsDatasetItem = vi.fn();
     render(
       <FullTracePanel
         {...baseProps}
         spans={nestedSpanFixture}
-        anchorSpanId="child"
+        anchorSpanId={value}
         onSaveAsDatasetItem={onSaveAsDatasetItem}
       />,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Add to dataset' }));
 
-    expect(onSaveAsDatasetItem).toHaveBeenCalledWith({ traceId: 'trace-1', rootSpanId: 'child' });
+    expect(onSaveAsDatasetItem).toHaveBeenCalledWith({ traceId: 'trace-1', rootSpanId });
   });
 
   it('falls back to the span with no parent when there is no anchor', () => {
@@ -635,28 +698,12 @@ describe('TracePanel, fully composed — an anchored subtrace', () => {
 
     expect(onSaveAsDatasetItem).toHaveBeenCalledWith({ traceId: 'trace-1', rootSpanId: 'root' });
   });
-
-  it('still names an anchored root span even when the anchor is the trace root', () => {
-    const onSaveAsDatasetItem = vi.fn();
-    render(
-      <FullTracePanel
-        {...baseProps}
-        spans={nestedSpanFixture}
-        anchorSpanId="root"
-        onSaveAsDatasetItem={onSaveAsDatasetItem}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add to dataset' }));
-
-    expect(onSaveAsDatasetItem).toHaveBeenCalledWith({ traceId: 'trace-1', rootSpanId: 'root' });
-  });
 });
 
 describe('TracePanel, fully composed — downloading the trace', () => {
   describe('when the reader asks for the JSON', () => {
     it('hands the trace id to the host, which loads and saves it', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
+      const onDownloadTrace = vi.fn(() => Promise.resolve());
       render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
@@ -666,13 +713,14 @@ describe('TracePanel, fully composed — downloading the trace', () => {
   });
 
   describe('when the host is still downloading', () => {
-    it('refuses a second download', () => {
-      const onDownloadTrace = vi.fn<(traceId: string) => void>();
-      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} isDownloadingTrace />);
+    it('refuses a second download', async () => {
+      const onDownloadTrace = vi.fn(() => new Promise<never>(() => {}));
+      render(<FullTracePanel {...baseProps} onDownloadTrace={onDownloadTrace} />);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON', busy: true }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download trace JSON' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON', busy: true }));
 
-      expect(onDownloadTrace).not.toHaveBeenCalled();
+      expect(onDownloadTrace).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -953,7 +1001,7 @@ describe('TracePanel, fully composed — timeline view', () => {
 
   it('shares span selection between the timeline and tree views', () => {
     const onSpanSelect = vi.fn();
-    render(<FullTracePanel {...baseProps} spans={nestedSpanFixture} onSpanSelect={onSpanSelect} />);
+    render(<SelectionHost {...baseProps} spans={nestedSpanFixture} onSpanSelect={onSpanSelect} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Timeline' }));
     fireEvent.click(within(screen.getByLabelText('View details for span weather tool')).getByRole('button'));
@@ -1138,11 +1186,10 @@ describe('TracePanel, fully composed — span search', () => {
     expect(searchField()).toBeTruthy();
   });
 
-  it('renders no search field when the trace has no spans', () => {
+  it('keeps the search field above a trace with no spans: the main column only lays its parts out', () => {
     render(<FullTracePanel {...baseProps} spans={[]} />);
 
-    expect(screen.getByText(/no spans found for this trace/i)).toBeTruthy();
-    expect(screen.queryByRole('searchbox', { name: /search spans/i })).toBeNull();
+    expect(searchField()).toBeTruthy();
   });
 
   const renderDeep = (props: Partial<FullTracePanelProps> = {}) =>
@@ -1161,18 +1208,16 @@ describe('TracePanel, fully composed — span search', () => {
 
   const weatherBranch = ['agent run', 'llm generation', 'weather tool', 'http fetch'];
 
-  it('keeps the whole ancestor chain when a leaf matches by name', async () => {
+  it.each([
+    ['keeps the whole ancestor chain when a leaf matches by name', 'http fetch'],
+    ['keeps the ancestor chain when a leaf matches on its input preview only', 'api.weather.test'],
+    ['keeps both the ancestors and the subtree of a matching middle span', 'weather tool'],
+    ['expands the subtree of a middle span matched on metadata only', 'Lyon'],
+    ['matches case-insensitively', 'WEATHER TOOL'],
+  ] as const)('%s', async (_title, input) => {
     renderDeep();
 
-    typeSearch('http fetch');
-
-    await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
-  });
-
-  it('keeps the ancestor chain when a leaf matches on its input preview only', async () => {
-    renderDeep();
-
-    typeSearch('api.weather.test');
+    typeSearch(input);
 
     await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
   });
@@ -1193,14 +1238,6 @@ describe('TracePanel, fully composed — span search', () => {
     await waitFor(() => expect(visibleSpanNames()).toEqual(['agent run', 'llm generation', 'memory lookup']));
   });
 
-  it('keeps both the ancestors and the subtree of a matching middle span', async () => {
-    renderDeep();
-
-    typeSearch('weather tool');
-
-    await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
-  });
-
   it('renders the same branch when the trace arrives newest-first', async () => {
     // The trace list API defaults to `direction: 'DESC'`. The hierarchy
     // formatter re-sorts by `startedAt`, so the rows must come out identical.
@@ -1211,18 +1248,13 @@ describe('TracePanel, fully composed — span search', () => {
     await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
   });
 
-  it('expands the subtree of a middle span matched on metadata only', async () => {
+  it.each([
+    ['keeps the entire trace when the root matches', 'agent run'],
+    ['treats a whitespace-only query as empty', '   '],
+  ] as const)('%s', async (_title, input) => {
     renderDeep();
 
-    typeSearch('Lyon');
-
-    await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
-  });
-
-  it('keeps the entire trace when the root matches', async () => {
-    renderDeep();
-
-    typeSearch('agent run');
+    typeSearch(input);
 
     await waitFor(() => expect(visibleSpanNames()).toEqual(allNames));
   });
@@ -1259,22 +1291,6 @@ describe('TracePanel, fully composed — span search', () => {
     typeSearch('step-1');
 
     await waitFor(() => expect(visibleSpanNames()).toEqual(['agent run', 'workflow run', 'step normalize']));
-  });
-
-  it('matches case-insensitively', async () => {
-    renderDeep();
-
-    typeSearch('WEATHER TOOL');
-
-    await waitFor(() => expect(visibleSpanNames()).toEqual(weatherBranch));
-  });
-
-  it('treats a whitespace-only query as empty', async () => {
-    renderDeep();
-
-    typeSearch('   ');
-
-    await waitFor(() => expect(visibleSpanNames()).toEqual(allNames));
   });
 
   it('keeps the search field mounted when nothing matches', async () => {

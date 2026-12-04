@@ -13,7 +13,7 @@ import PropertiesTable from "@site/src/components/PropertiesTable";
 
 :::warning[Deprecated]
 
-`DefaultExporter` is retained for backward compatibility and will be removed in a future major version. Use [`MastraStorageExporter`](/reference/observability/tracing/exporters/mastra-storage-exporter) for new projects. Both classes share the same constructor, configuration, and runtime behavior. `DefaultExporter` keeps its original `mastra-default-observability-exporter` exporter `name` so monitoring rules built against it keep working.
+`DefaultExporter` is retained for backward compatibility and will be removed in a future major version. Use [`MastraStorageExporter`](/reference/observability/tracing/exporters/mastra-storage-exporter) for new projects. Both classes share the same constructor and runtime behavior, except on Mastra Platform: `DefaultExporter` is always disabled there, while `MastraStorageExporter` can be kept with `retainStorageExporterOnPlatform: true` and a remote observability store. `DefaultExporter` accepts the same configuration except `byteBatching`, which only `MastraStorageExporter` supports. `DefaultExporter` keeps its original `mastra-default-observability-exporter` exporter `name` so monitoring rules built against it keep working.
 
 :::
 
@@ -155,9 +155,9 @@ interface TracingStrategy {
 
 The exporter will:
 
-1. Use the storage adapter's preferred strategy if available
-1. Fall back to the first supported strategy if preferred isn't available
-1. Log a warning if a user-specified strategy isn't supported
+1. Use the storage adapter's preferred strategy when `strategy` is `'auto'`
+1. Use a user-specified strategy if the storage adapter supports it
+1. Log a warning and fall back to the preferred strategy if a user-specified strategy isn't supported
 
 ## Batching behavior
 
@@ -185,7 +185,7 @@ When storage doesn't support a signal or retries are exhausted, `DefaultExporter
 For `batch-with-updates` strategy:
 
 - Tracks which spans have been created
-- Rejects updates/ends for spans not yet created
+- Defers updates/ends for spans not yet created and retries them on a later flush. Each deferral counts toward `maxRetries`. When the deferral count exceeds `maxRetries`, the update is dropped and reported as a `retry-exhausted` drop event. If storage doesn't support tracing, deferred updates are dropped immediately with an `unsupported-storage` drop event and aren't retried
 - Logs warnings for out-of-order events
 - Maintains sequence numbers for ordered updates
 
