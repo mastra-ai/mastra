@@ -46,12 +46,9 @@ export default function PromptBlocks() {
   const promptBlocks = data?.promptBlocks ?? [];
   const pageCount = Math.ceil((data?.total ?? 0) / PROMPT_BLOCKS_PER_PAGE);
 
-  const handlePageChange = useCallback(
-    (next: number) => {
-      if (!isPlaceholderData) setPage(next);
-    },
-    [isPlaceholderData],
-  );
+  const handlePageChange = (next: number) => {
+    if (!isPlaceholderData) setPage(next);
+  };
   const handleSearchChange = useCallback((value: string) => {
     setSearch(value);
     setPage(0);

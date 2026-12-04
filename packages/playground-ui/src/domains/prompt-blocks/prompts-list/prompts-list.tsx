@@ -97,7 +97,7 @@ export function PromptsList({
           );
         })}
       </DataList>
-      {onPageChange && pageCount > 1 && (
+      {onPageChange && (pageCount > 1 || page > 0) && (
         <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
       )}
     </>

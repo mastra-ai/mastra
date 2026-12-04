@@ -98,7 +98,7 @@ function TraceScoresPagination({
   onPageChange: (page: number) => void;
 }) {
   const pageCount = pagination?.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
-  if (!pagination || pageCount <= 1) return null;
+  if (!pagination || (pageCount <= 1 && pagination.page === 0)) return null;
 
   return (
     <TablePagination

@@ -118,7 +118,7 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
             </div>
           )}
 
-          {pageCount > 1 && (
+          {(pageCount > 1 || page > 0) && (
             <TablePagination
               aria-label="Prompt block pages"
               className="pt-3"
