@@ -1,6 +1,8 @@
 export {
   LambdaMicrovmSandbox,
   InMemoryMicrovmRegistry,
+  StorageMicrovmRegistry,
+  MICROVM_STATE_TYPE,
   MAX_LIFETIME_SECONDS,
   DEFAULT_MAX_IDLE_SECONDS,
   MIN_IDLE_SECONDS,

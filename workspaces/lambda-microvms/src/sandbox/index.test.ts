@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LambdaMicrovmsClient, ResumeMicrovmCommand } from '@aws-sdk/client-lambda-microvms';
+import { InMemoryStore, MastraCompositeStore } from '@mastra/core/storage';
 import {
   createWorkspaceTools,
   FileExistsError,
@@ -24,8 +25,14 @@ import { createFakeLambdaMicrovms, FAKE_IMAGE_ARN, hookUrl, launchSandboxd } fro
 import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/fake-lambda-microvms';
 import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
 import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
-import { compareVersions, InMemoryMicrovmRegistry, LambdaMicrovmSandbox } from './index';
-import type { LambdaMicrovmSandboxOptions } from './index';
+import {
+  compareVersions,
+  InMemoryMicrovmRegistry,
+  LambdaMicrovmSandbox,
+  MICROVM_STATE_TYPE,
+  StorageMicrovmRegistry,
+} from './index';
+import type { LambdaMicrovmSandboxOptions, MicrovmRegistry } from './index';
 
 let aws: FakeLambdaMicrovms;
 let registry: InMemoryMicrovmRegistry;
@@ -292,13 +299,6 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect(JSON.stringify(run)).toContain('console.log');
   });
 
-  it('refuses a caller without the key', async () => {
-    const sandbox = make();
-    await sandbox.start();
-    const r = await fetch(`http://127.0.0.1:${aws.vm('mvm-1').api}/v1/status`, { headers: { 'x-sandbox-key': 'x' } });
-    expect(r.status).toBe(401);
-  });
-
   it('fails a command whose working directory is missing, and keeps serving', async () => {
     const sandbox = make();
     await expect(sandbox.executeCommand!('pwd', [], { cwd: path.join(tmp, 'not-mounted-yet') })).rejects.toThrow(
@@ -492,6 +492,80 @@ describe('LambdaMicrovmSandbox start', () => {
     await a._destroy();
   });
 
+  it("records its VM in the app's Mastra storage, where another process finds it", async () => {
+    const storage = new InMemoryStore();
+    const first = make({ registry: undefined, storage });
+    expect(await first.start()).toEqual({ outcome: 'created' });
+    const state = await storage.getStore('threadState');
+    expect(await state!.getState({ threadId: 'sandbox-1', type: MICROVM_STATE_TYPE })).toMatchObject({
+      microvmId: first.microvmId,
+    });
+    // Another process: its own registry over the same storage.
+    const other = make({ registry: new StorageMicrovmRegistry(storage) });
+    expect(await other.start()).toEqual({ outcome: 'connected' });
+    expect(other.microvmId).toBe(first.microvmId);
+    expect(count('RunMicrovm')).toBe(1);
+    await other.destroy();
+    expect(await state!.getState({ threadId: 'sandbox-1', type: MICROVM_STATE_TYPE })).toBeUndefined();
+  });
+
+  it('shares one VM between sandboxes given the same storage in this process, even when started together', async () => {
+    const storage = new InMemoryStore();
+    const [a, b] = [make({ registry: undefined, storage }), make({ registry: undefined, storage })];
+    const outcomes = await Promise.all([a.start(), b.start()]);
+    expect(outcomes.map(o => o.outcome).sort()).toEqual(['connected', 'created']);
+    expect(a.microvmId).toBe(b.microvmId);
+    // At most one VM is left running: a launch that lost ended its own.
+    expect([...aws.vms.values()].filter(v => v.state !== 'TERMINATED')).toHaveLength(1);
+  });
+
+  it('ends the VM that lost when two processes both recorded theirs before reading the other', async () => {
+    const storage = new InMemoryStore();
+    // Two processes whose writes cross: each put lands without seeing the other's, and both report success.
+    let landed = 0;
+    let bothLanded!: () => void;
+    const crossed = new Promise<void>(r => (bothLanded = r));
+    const crossing = (): MicrovmRegistry => {
+      const inner = new StorageMicrovmRegistry(storage);
+      return {
+        get: id => inner.get(id),
+        delete: (id, vm) => inner.delete(id, vm),
+        async put(id, record) {
+          const state = (await storage.getStore('threadState'))!;
+          await state.setState({ threadId: id, type: MICROVM_STATE_TYPE, value: record });
+          if (++landed === 2) bothLanded();
+          await crossed;
+          return true;
+        },
+      };
+    };
+    const [a, b] = [make({ registry: crossing() }), make({ registry: crossing() })];
+    const outcomes = await Promise.all([a.start(), b.start()]);
+    const recorded = (await new StorageMicrovmRegistry(storage).get('sandbox-1'))!.microvmId;
+    expect(outcomes.map(o => o.outcome).sort()).toEqual(['connected', 'created']);
+    expect([a.microvmId, b.microvmId]).toEqual([recorded, recorded]);
+    const loser = recorded === 'mvm-1' ? 'mvm-2' : 'mvm-1';
+    expect(aws.vm(loser).state).toBe('TERMINATED');
+    expect(aws.vm(recorded).state).toBe('RUNNING');
+  });
+
+  it('says when its storage keeps threadState in memory, as other processes will not find the VM', async () => {
+    const sandbox = make({ registry: undefined, storage: new InMemoryStore() });
+    const warn = vi.spyOn(sandbox['logger'], 'warn');
+    await sandbox.start();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/keeps threadState in memory/));
+  });
+
+  it('fails to start, saying what to do, when its storage has no threadState domain', async () => {
+    const storage = new MastraCompositeStore({
+      id: 'no-thread-state',
+      default: new InMemoryStore(),
+      domains: { threadState: false },
+    });
+    await expect(make({ registry: undefined, storage }).start()).rejects.toThrow(/no threadState domain/);
+    expect(count('RunMicrovm')).toBe(0);
+  });
+
   it('replaces a registered VM whose sandboxd is older, so rebuilding the image is enough to upgrade', async () => {
     await make().start();
     // The registered VM answers an older protocol once (an image built before the upgrade); the new VM is current.
@@ -505,6 +579,21 @@ describe('LambdaMicrovmSandbox start', () => {
     expect(await upgraded.start()).toEqual({ outcome: 'created' });
     expect(aws.vm('mvm-1').state).toBe('TERMINATED');
     expect(upgraded.microvmId).toBe('mvm-2');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
+  });
+
+  it('replaces a registered VM whose sandboxd still asks for the key protocol 2 took from the run hook', async () => {
+    await make().start();
+    // Protocol 2 answered 401 EKEY, its protocol unsaid, to a caller without its key.
+    let first = true;
+    aws.replaceStatus = () => {
+      const old = first;
+      first = false;
+      return old ? { status: 401, body: { error: 'wrong sandbox key', code: 'EKEY' } } : undefined;
+    };
+    const upgraded = make();
+    expect(await upgraded.start()).toEqual({ outcome: 'created' });
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
     expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
   });
 
@@ -698,14 +787,14 @@ describe('LambdaMicrovmSandbox configuration', () => {
     }
   });
 
-  it('defaults ingress to the region HTTP_INGRESS connector and passes the sandboxd key in the run hook payload', async () => {
+  it('defaults ingress to the region HTTP_INGRESS connector, and sends the VM no secret of its own', async () => {
     await make().start();
     expect(aws.runInputs[0]).toMatchObject({
       imageIdentifier: 'img',
       ingressNetworkConnectors: ['arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:HTTP_INGRESS'],
     });
-    const payload = JSON.parse(String(aws.runInputs[0]?.runHookPayload)) as { key: string };
-    expect(payload.key.length).toBeGreaterThanOrEqual(32);
+    expect(aws.runInputs[0]?.runHookPayload).toBeUndefined();
+    expect(await registry.get('sandbox-1')).toEqual({ microvmId: 'mvm-1', endpoint: expect.any(String) });
   });
 
   it('clones its configuration, with idleTimeoutMinutes as the idle time before suspend', async () => {

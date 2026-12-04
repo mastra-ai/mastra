@@ -2,8 +2,8 @@
  * The way in to one MicroVM's sandboxd: its endpoint, through the Lambda MicroVMs proxy.
  *
  * The proxy wants two headers (Lambda MicroVMs developer guide, "Connecting to a MicroVM"): X-aws-proxy-auth, a token
- * from CreateMicrovmAuthToken for this VM and port, and X-aws-proxy-port. sandboxd then wants its own key
- * (x-sandbox-key), the one this provider passed in RunMicrovm's runHookPayload.
+ * from CreateMicrovmAuthToken for this VM and port, and X-aws-proxy-port. The token is all that lets a request in, so
+ * sandboxd wants nothing more.
  *
  * The endpoint's own refusals (Networking guide, "Error responses") carry no sandboxd error code, which is how they are
  * told apart from sandboxd's answers:
@@ -101,7 +101,6 @@ export class SandboxdError extends SandboxError {
 export interface EndpointTarget {
   microvmId: string;
   endpoint: string;
-  key: string;
 }
 
 export interface RequestOptions {
@@ -279,7 +278,6 @@ export class Endpoint {
       const headers: Record<string, string> = {
         'X-aws-proxy-auth': await this.token(freshToken),
         'X-aws-proxy-port': String(API_PORT),
-        'x-sandbox-key': this.target.key,
       };
       let body: RequestInit['body'];
       if (opts.json !== undefined) {

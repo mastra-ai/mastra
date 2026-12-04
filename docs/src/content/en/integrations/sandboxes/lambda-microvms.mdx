@@ -20,7 +20,7 @@ A MicroVM lives for at most 8 hours, suspended time included, and a suspended VM
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/lambda-microvms
+npm install @mastra/lambda-microvms @mastra/libsql
 ```
 
 The provider calls the Lambda MicroVMs API with the AWS SDK's default credential chain. Pass `region`, or a preconfigured `client`, to choose otherwise.
@@ -44,12 +44,17 @@ Add a `LambdaMicrovmSandbox` to a workspace, with its filesystem, and assign the
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { LambdaMicrovmSandbox } from '@mastra/lambda-microvms'
+import { LibSQLStore } from '@mastra/libsql'
+
+// The same storage you pass to `new Mastra({ storage })`.
+export const storage = new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' })
 
 const sandbox = new LambdaMicrovmSandbox({
   id: 'my-project',
   image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image',
   region: 'us-east-1',
   workingDirectory: '/workspace',
+  storage,
 })
 
 const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem })
@@ -63,7 +68,7 @@ export const devAgent = new Agent({
 })
 ```
 
-Register the agent with your `Mastra` instance, for example `new Mastra({ agents: { devAgent } })` in `src/mastra/index.ts`. The server runs only registered agents.
+Register the agent with your `Mastra` instance, with the same storage, for example `new Mastra({ agents: { devAgent }, storage })` in `src/mastra/index.ts`. The server runs only registered agents. The sandbox records its VM in that storage, so every process on the same database finds the VM by `id`. See [Registry](#registry).
 
 `image` is the ARN of an image that runs `sandboxd`: see [Building the image](#building-the-image), whose `Dockerfile` creates `/workspace`. The `workingDirectory` must exist in the image, or every command fails with `cwd /workspace is not a directory`. Commands run there, and the agent's file tools resolve relative paths there too, so a file the agent writes as `hello.js` is the one `node hello.js` runs. The identity your server runs as needs the permissions in [IAM permissions](#iam-permissions). The VM reaches the internet through the image's egress connectors, `INTERNET_EGRESS` unless you created the image with others.
 
@@ -151,9 +156,8 @@ aws lambda-microvms create-microvm-image \
 
 The image is built for ARM64 unless you pass `--cpu-configurations architecture=X86_64`. Pass the `imageArn` from the response as the sandbox's `image`.
 
-- The `run` hook receives the key that the provider generated for the VM, and `sandboxd` refuses every API call without it. Without the `run` hook, `sandboxd` never accepts a call.
 - The `validate` hook fails the image build when `/bin/bash` is missing. A broken image then fails its build instead of its first command.
-- The provider's endpoint tokens allow port 8080 only, so callers that hold one can't reach the hooks on port 9000.
+- `sandboxd` asks a caller for nothing. The VM's endpoint lets a request in only with an unexpired token from `CreateMicrovmAuthToken` for that VM and port, so whoever may call `lambda:CreateMicrovmAuthToken` on the VM can run commands in it. The provider's tokens allow port 8080 only, so callers that hold one can't reach the hooks on port 9000.
 - `sandboxd` reports the API protocol it speaks. Copy `sandboxd.mjs` again and rebuild the image whenever you upgrade the package. A VM already registered for the ID whose `sandboxd` is older than the package is terminated at the next `start()`, which launches a new one from the image. When the image itself is still older, `start()` fails with an error that says to rebuild it. A VM whose `sandboxd` is newer than the package is left running for the newer package, and `start()` fails until you upgrade.
 
 To rebuild or change the image, upload a new zip and run `aws lambda-microvms update-microvm-image --image-identifier <imageArn>` with the options you created the image with, `--hooks` included. The update replaces the image's whole configuration rather than merging into it. It builds a new version, and `get-microvm-image` reports `UPDATED` when it's done. Sandboxes without `imageVersion` launch new VMs from the latest version.
@@ -211,7 +215,7 @@ For an image in `us-east-1` with the default connectors:
   {
     name: 'id',
     type: 'string',
-    description: 'Logical sandbox ID. The same ID finds the same VM through the registry.',
+    description: 'Logical sandbox ID. The same ID finds the same VM. See [Registry](#registry).',
     isOptional: true,
     defaultValue: "'lambda-microvm-' + UUID",
   },
@@ -286,10 +290,17 @@ For an image in `us-east-1` with the default connectors:
     defaultValue: '300000',
   },
   {
+    name: 'storage',
+    type: 'MastraCompositeStore',
+    description:
+      'Your Mastra storage, the same instance you pass to `new Mastra({ storage })`. The sandbox records its VM there, so every process on that database finds it. See [Registry](#registry).',
+    isOptional: true,
+  },
+  {
     name: 'registry',
     type: 'MicrovmRegistry',
     description:
-      'Where logical IDs map to VMs. The default keeps the map in memory, which only suits one long-lived process. See [Registry](#registry).',
+      "Where logical IDs map to VMs, for a store that Mastra's storage can't reach. Takes precedence over `storage`. Without either, the map is kept in memory, which only suits one long-lived process.",
     isOptional: true,
     defaultValue: 'InMemoryMicrovmRegistry',
   },
@@ -417,11 +428,15 @@ const sandbox = new LambdaMicrovmSandbox({
 
 ### Registry
 
-Lambda MicroVMs gives a VM no name or tags. The sandbox keeps the mapping from its logical `id` to the VM's ID, endpoint, and `sandboxd` key in a registry. By default, every sandbox in a process that isn't given a registry shares one in-memory registry. Sandboxes constructed with the same `id` in that process, for example one per request, find the same VM. That registry only lives as long as the process.
+Lambda MicroVMs gives a VM no name or tags, so the sandbox records its VM's ID and endpoint under its own `id`, and every process that starts the same `id` finds the same VM.
 
-If your Mastra server runs several processes, or restarts, pass a shared registry so every process finds the same VM. With the in-memory registry, a restarted process doesn't know the VMs the old one started, so it launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
+Pass your Mastra storage as `storage`, the same instance you pass to `new Mastra({ storage })`. The record goes in the storage's `threadState` domain, with the type `lambda-microvm`, next to the rest of Mastra's state. LibSQL and Postgres stores keep that domain in the database. With a store that has no `threadState` domain, `start()` fails. With one that keeps it in memory, such as `InMemoryStore`, the sandbox logs a warning, because other processes don't see the record.
 
-A registry implements `get()`, `put()`, and `delete()`, backed by any store your processes share:
+Without `storage`, the sandboxes in a process share one in-memory registry. It lives only as long as the process, so a restarted process doesn't know the VMs the old one started, and launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
+
+When two processes start the same ID at once, each may launch a VM. The process whose VM isn't recorded terminates it and uses the recorded one.
+
+For a store that Mastra's storage can't reach, pass a `registry` instead. It implements `get()`, `put()`, and `delete()`:
 
 ```typescript
 import type { MicrovmRecord, MicrovmRegistry } from '@mastra/lambda-microvms'
@@ -442,14 +457,12 @@ export const registry: MicrovmRegistry = {
 }
 ```
 
-Pass it to every sandbox as `registry`.
-
-A record's `key` opens the VM's `sandboxd` API, so store it as a secret. When two processes start the same ID at once, the one whose `put()` loses terminates its VM and uses the other's.
+Pass it to every sandbox as `registry`. It takes precedence over `storage`.
 
 To keep VMs from piling up:
 
 - Call `destroy()` on sandboxes you're done with.
-- Pass a shared registry. A restarted process then finds the same VMs.
+- Pass your Mastra `storage`. A restarted process then finds the same VMs.
 - In development, set a short `idlePolicy.suspendedDurationSeconds` or `maximumDurationInSeconds`.
 
 `aws lambda-microvms list-microvms` lists the account's VMs, and `aws lambda-microvms terminate-microvm --microvm-identifier <microvmId>` ends one.
@@ -583,7 +596,7 @@ const editor = new MastraEditor({
 })
 ```
 
-Sandboxes created from stored configs use the process's in-memory registry. See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.
+Sandboxes created from stored configs get no `storage`, so they use the process's in-memory registry. To share VMs across processes, construct the sandbox in code with your Mastra `storage`. See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.
 
 ## Limitations
 

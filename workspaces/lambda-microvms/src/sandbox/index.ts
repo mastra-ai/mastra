@@ -2,7 +2,7 @@
  * LambdaMicrovmSandbox: a Mastra workspace sandbox on an AWS Lambda MicroVM.
  *
  * One sandbox (logical `id`) is one MicroVM at a time. Lambda MicroVMs gives a VM no name, so a registry maps the
- * logical id to the VM's id, endpoint and sandboxd key; `start()` resolves the id (Mastra's id-keyed getOrCreate):
+ * logical id to the VM's id and endpoint; `start()` resolves the id (Mastra's id-keyed getOrCreate):
  * use the registered VM, resuming it when AWS says it is suspended, or launch one.
  *
  *   stop()     SuspendMicrovm: memory and disk kept, billed for snapshot storage only; the next start resumes it
@@ -43,6 +43,7 @@ import {
   TerminateMicrovmCommand,
 } from '@aws-sdk/client-lambda-microvms';
 import type { IdlePolicy, Logging } from '@aws-sdk/client-lambda-microvms';
+import type { MastraCompositeStore } from '@mastra/core/storage';
 import {
   MastraSandbox,
   SandboxAbortError,
@@ -78,6 +79,8 @@ import type {
   MountContext,
 } from './mounts';
 import { LambdaMicrovmProcessManager } from './process-manager';
+import { InMemoryMicrovmRegistry, registryForStorage } from './registry';
+import type { MicrovmRecord, MicrovmRegistry } from './registry';
 import { runInVm } from './vm-command';
 import { S3FilesVolumes, VolumesRemovedError } from './volumes';
 import type { LambdaMicrovmVolumeCredentials, LambdaMicrovmVolumes } from './volumes';
@@ -93,50 +96,15 @@ function validateMountPath(mountPath: string): void {
   }
 }
 
+export { InMemoryMicrovmRegistry, MICROVM_STATE_TYPE, StorageMicrovmRegistry } from './registry';
+export type { MicrovmRecord, MicrovmRegistry } from './registry';
+
 /** Allowlist for marker filenames from ls output, e.g. "mount-abc123". */
 const SAFE_MARKER_NAME = /^mount-[a-z0-9]+$/;
 /** Where the sandbox records the mounts it made (MountManager markers), so a later start knows its own from others. */
 const MARKER_DIR = '/tmp/.mastra-mounts';
 /** How long a FUSE mount point may take to answer `stat` before it counts as stale. */
 const MOUNT_STAT_SECONDS = 5;
-
-/** What the registry keeps for a logical sandbox id. `key` is a secret: it opens sandboxd's API. */
-export interface MicrovmRecord {
-  microvmId: string;
-  endpoint: string;
-  key: string;
-}
-
-/**
- * Where logical ids map to VMs. Hosts that run Mastra in more than one process (or restart it) give a shared one, such
- * as a DynamoDB table; the in-memory default only suits one long-lived process.
- */
-export interface MicrovmRegistry {
-  get(id: string): Promise<MicrovmRecord | undefined>;
-  /** Record a new VM for `id`. Returns false when another process recorded one first (that one wins; this one is ended). */
-  put(id: string, record: MicrovmRecord): Promise<boolean>;
-  /** Forget `id`'s VM, only if it is still this one. */
-  delete(id: string, microvmId: string): Promise<void>;
-}
-
-/** The default registry: one process's memory. */
-export class InMemoryMicrovmRegistry implements MicrovmRegistry {
-  #m = new Map<string, MicrovmRecord>();
-
-  async get(id: string): Promise<MicrovmRecord | undefined> {
-    return this.#m.get(id);
-  }
-
-  async put(id: string, record: MicrovmRecord): Promise<boolean> {
-    if (this.#m.has(id)) return false;
-    this.#m.set(id, record);
-    return true;
-  }
-
-  async delete(id: string, microvmId: string): Promise<void> {
-    if (this.#m.get(id)?.microvmId === microvmId) this.#m.delete(id);
-  }
-}
 
 /** A VM's sandboxd speaks another protocol than this package. */
 class ProtocolMismatchError extends SandboxError {
@@ -150,8 +118,8 @@ class ProtocolMismatchError extends SandboxError {
 }
 
 /**
- * The registry of every sandbox that is given none: one per process, so sandboxes constructed with the same id in this
- * process (per request, per thread) find the same VM rather than each launching one.
+ * The registry of every sandbox that is given neither storage nor a registry: one per process, so sandboxes constructed
+ * with the same id in this process (per request, per thread) find the same VM rather than each launching one.
  */
 const processRegistry = new InMemoryMicrovmRegistry();
 
@@ -215,9 +183,13 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
    */
   client?: LambdaMicrovmsClient;
   /**
-   * Where logical ids map to VMs. Defaults to one {@link InMemoryMicrovmRegistry} shared by every sandbox in this
-   * process that is given none.
+   * The app's Mastra storage, the same instance given to `new Mastra({ storage })`: where the sandbox records its VM, so
+   * every process on that database finds the same VM for the same `id`. The record is kept in the storage's
+   * `threadState` domain (LibSQL and Postgres persist it). Without storage or a `registry`, one
+   * {@link InMemoryMicrovmRegistry} shared by every such sandbox in this process.
    */
+  storage?: MastraCompositeStore;
+  /** Where logical ids map to VMs, for a store Mastra's storage can't reach. Takes precedence over `storage`. */
   registry?: MicrovmRegistry;
   /**
    * A command's time limit when the caller gives none, in ms: 5 minutes (`DEFAULT_COMMAND_TIMEOUT_MS`) by
@@ -275,7 +247,7 @@ export const DEFAULT_MAX_IDLE_SECONDS = 300;
 /** The shortest idle time AWS takes (IdlePolicy API reference: maxIdleDurationSeconds, minimum 60). */
 export const MIN_IDLE_SECONDS = 60;
 /** The sandboxd API protocol this package speaks (server/sandboxd.mjs `PROTOCOL`). */
-export const SANDBOXD_PROTOCOL = 2;
+export const SANDBOXD_PROTOCOL = 3;
 
 function seconds(name: string, value: number | undefined, fallback: number, min = 1): number {
   if (value === undefined) return fallback;
@@ -370,7 +342,15 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this.ownsClient = !options.client;
     this.client =
       options.client ?? new LambdaMicrovmsClient({ region: options.region, maxAttempts: 10, retryMode: 'adaptive' });
-    this.registry = options.registry ?? processRegistry;
+    this.registry =
+      options.registry ??
+      (options.storage
+        ? registryForStorage(options.storage, () =>
+            this.logger.warn(
+              `Sandbox ${this.id}: storage ${options.storage!.id} keeps threadState in memory, so other processes do not find this sandbox's MicroVM`,
+            ),
+          )
+        : processRegistry);
     if (options.volumes) {
       this.#volumes = new S3FilesVolumes({
         volumes: options.volumes,
@@ -732,7 +712,6 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         `Sandbox ${this.id}: idlePolicy.autoResumeEnabled is on, so any request to the VM's endpoint resumes it, including a process handle's output poll after stop()`,
       );
     }
-    const key = crypto.randomBytes(32).toString('base64url');
     const region = await this.client.config.region();
     const r = await this.client.send(
       new RunMicrovmCommand({
@@ -746,20 +725,13 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         idlePolicy: this.idle,
         maximumDurationInSeconds: this.opts.maximumDurationInSeconds,
         logging: this.opts.logging,
-        runHookPayload: JSON.stringify({ key }),
         clientToken: crypto.randomUUID(),
       }),
     );
     if (!r.microvmId || !r.endpoint) throw new Error('RunMicrovm returned no MicroVM id or endpoint');
-    const record: MicrovmRecord = { microvmId: r.microvmId, endpoint: r.endpoint, key };
-    if (!(await this.registry.put(this.id, record))) {
-      // Another process started one for this id at the same moment: end this one, use that one.
-      await this.terminate(r.microvmId).catch(() => {});
-      const theirs = await this.registry.get(this.id);
-      if (!theirs) throw new Error(`Sandbox ${this.id}: lost a start race and found no VM`);
-      await this.adopt(theirs, signal);
-      return 'connected';
-    }
+    const record: MicrovmRecord = { microvmId: r.microvmId, endpoint: r.endpoint };
+    // Another process started one for this id at the same moment: end this one, use that one.
+    if (!(await this.registry.put(this.id, record))) return this.yieldTo(r.microvmId, signal);
     const endpoint = this.endpointFor(record);
     try {
       await this.untilAnswering(endpoint, signal);
@@ -770,9 +742,22 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       await this.registry.delete(this.id, r.microvmId).catch(() => {});
       throw e;
     }
+    // Read the record again now the VM answers: with a registry that has no insert-if-absent (storage), two processes
+    // can each write theirs before reading the other's. The VM no longer recorded is the one that lost.
+    const recorded = await this.registry.get(this.id);
+    if (recorded && recorded.microvmId !== r.microvmId) return this.yieldTo(r.microvmId, signal, recorded);
     this._endpoint = endpoint;
     this._createdAt = new Date();
     return 'created';
+  }
+
+  /** This start's VM lost the registry to another process's: end it and connect to the one recorded. */
+  private async yieldTo(ours: string, signal?: AbortSignal, recorded?: MicrovmRecord): Promise<SandboxStartOutcome> {
+    await this.terminate(ours).catch(() => {});
+    const theirs = recorded ?? (await this.registry.get(this.id));
+    if (!theirs) throw new Error(`Sandbox ${this.id}: lost a start race and found no VM`);
+    await this.adopt(theirs, signal);
+    return 'connected';
   }
 
   /** Wait for AWS to report RUNNING and sandboxd to answer /v1/status with this package's protocol. */
@@ -799,11 +784,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           status = await endpoint.json<{ protocol?: number }>('/v1/status', { timeoutMs: 5_000, signal });
         } catch (e) {
           if (signal?.aborted) throw e;
-          if (e instanceof SandboxdError && e.code === 'EKEY') {
-            throw new Error(
-              `Sandbox ${this.id}: sandboxd refused this sandbox's key (the VM was not started by this registry entry)`,
-            );
-          }
+          // A protocol 2 sandboxd answers nothing, its protocol included, without the key it took from the run hook.
+          if (e instanceof SandboxdError && e.code === 'EKEY') status = { protocol: 2 };
         }
         if (status) {
           if (status.protocol !== SANDBOXD_PROTOCOL) {

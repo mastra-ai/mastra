@@ -34,7 +34,7 @@ export interface LocalSandboxd {
   hooks: number;
 }
 
-/** Start one sandboxd on free ports and wait for its hooks listener. */
+/** Start one sandboxd on free ports and wait for both its listeners. */
 export async function launchSandboxd(
   env: Record<string, string> = {},
   { logs = 'ignore' }: { /** 'pipe' to read sandboxd's log lines on `child.stdout`. */ logs?: 'ignore' | 'pipe' } = {},
@@ -45,11 +45,15 @@ export async function launchSandboxd(
     env: { ...process.env, ...env, SANDBOXD_API_PORT: String(api), SANDBOXD_HOOK_PORT: String(hooks) },
     stdio: ['ignore', logs, 'ignore'],
   });
-  for (let i = 0; i < 100; i++) {
-    const up = await fetch(`http://127.0.0.1:${hooks}${HOOKS}ready`, { method: 'POST' }).then(
+  const answers = (url: string, init?: RequestInit) =>
+    fetch(url, init).then(
       () => true,
       () => false,
     );
+  for (let i = 0; i < 100; i++) {
+    const up =
+      (await answers(`http://127.0.0.1:${hooks}${HOOKS}ready`, { method: 'POST' })) &&
+      (await answers(`http://127.0.0.1:${api}/v1/status`));
     if (up) break;
     await new Promise(r => setTimeout(r, 50));
   }
@@ -161,6 +165,8 @@ export interface FakeLambdaMicrovms {
   failNext(command: string, error: Error): void;
   /** Rewrite /v1/status answers (to play an image with another sandboxd). */
   rewriteStatus?: (status: Record<string, unknown>) => Record<string, unknown>;
+  /** Answer /v1/status in sandboxd's place whenever this returns an answer (to play a sandboxd that refuses the caller). */
+  replaceStatus?: () => { status: number; body: unknown } | undefined;
   close(): void;
 }
 
@@ -233,9 +239,15 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       const headers = Object.fromEntries(
         Object.entries(req.headers).filter(([k]) => !k.toLowerCase().startsWith('x-aws-proxy-')),
       );
+      const isStatus = new URL(req.url ?? '/', 'http://x').pathname === '/v1/status';
+      const replaced = isStatus ? fake.replaceStatus?.() : undefined;
+      if (replaced) {
+        res.writeHead(replaced.status, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify(replaced.body));
+      }
       v.inFlight.add(res);
       res.on('close', () => v.inFlight.delete(res));
-      const status = new URL(req.url ?? '/', 'http://x').pathname === '/v1/status' && fake.rewriteStatus;
+      const status = isStatus && fake.rewriteStatus;
       const upstream = http.request(
         { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers },
         up => {

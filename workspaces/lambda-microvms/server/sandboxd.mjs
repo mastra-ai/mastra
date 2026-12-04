@@ -4,11 +4,12 @@
  *
  * Two listeners, as Lambda MicroVMs expects (docs: "Running and using MicroVMs", lifecycle hooks):
  *   :9000  the platform's lifecycle hooks (/aws/lambda-microvms/runtime/v1/{ready,validate,run,resume,suspend,terminate})
- *   :8080  the API the provider calls through the MicroVM endpoint (the endpoint's proxy checks X-aws-proxy-auth first)
+ *   :8080  the API the provider calls through the MicroVM endpoint
  *
- * The API also checks the per-VM key the provider passed in RunMicrovm's runHookPayload (`{"key": "..."}`): the proxy
- * token proves the caller may reach this VM's port, and the key proves it is the caller that launched this VM. A wrong
- * key is answered 401 with code EKEY (the endpoint's own refusals are 403s without a sandboxd code).
+ * The endpoint is the API's only way in, and its proxy lets a request through only with a token from
+ * CreateMicrovmAuthToken that is for this VM and this port and has not expired (Lambda MicroVMs developer guide,
+ * "Connecting to a MicroVM"). So the API checks nothing more: a caller with such a token may run commands here, and
+ * those commands could read any secret this server held.
  *
  * Everything here runs as root and is untrusted by the provider: the VM is the unit of isolation. So the provider never
  * takes anything this server says about the VM's lifecycle as fact (whether the VM runs, is suspended or has ended comes
@@ -52,7 +53,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
  * The API's version. The provider refuses a sandboxd whose protocol differs from its own, so an image built from an
  * older or newer package fails with a clear error instead of with odd answers. Bump it on any incompatible API change.
  */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 export const HOOKS = '/aws/lambda-microvms/runtime/v1/';
 export const LIMITS = {
   /** Control requests are small JSON; file bytes go through /v1/fs/file as a raw stream, never JSON. */
@@ -112,17 +113,6 @@ class HttpError extends Error {
     this.status = status;
     this.code = code;
   }
-}
-
-/* ---------------------------------------------------------------- key */
-
-/** Set once, by the run hook, from the provider's runHookPayload. There is no other way in. */
-let key = null;
-function keyOk(given) {
-  if (!key || typeof given !== 'string') return false;
-  const a = Buffer.from(given),
-    b = Buffer.from(key);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 /* ---------------------------------------------------------------- processes */
@@ -928,8 +918,6 @@ const send = (res, code, json) => {
 
 export async function handleApi(req, res) {
   try {
-    if (!key) return send(res, 503, { error: 'not started', code: 'ENOTREADY' });
-    if (!keyOk(req.headers['x-sandbox-key'])) return send(res, 401, { error: 'wrong sandbox key', code: 'EKEY' });
     const url = new URL(req.url ?? '/', 'http://sandbox');
     const parts = url.pathname.split('/').filter(Boolean); // v1, ...
     const m = req.method;
@@ -1028,7 +1016,7 @@ function executable(name) {
 
 export async function handleHook(req, res) {
   const hook = (req.url ?? '').startsWith(HOOKS) ? req.url.slice(HOOKS.length).split('?')[0] : '';
-  const payload = await jsonBody(req).catch(() => ({}));
+  await jsonBody(req).catch(() => {});
   log('hook', { hook });
   if (hook === 'validate') {
     const missing = REQUIRED.filter(b => !executable(b));
@@ -1039,19 +1027,8 @@ export async function handleHook(req, res) {
       missing.length ? { error: `the image lacks ${missing.join(', ')}` } : { ok: true },
     );
   }
-  if (hook === 'ready' || hook === 'resume' || hook === 'suspend') return send(res, 200, { ok: true });
-  if (hook === 'run') {
-    let p = {};
-    try {
-      p = JSON.parse(payload.runHookPayload ?? '{}');
-    } catch {}
-    if (!key && typeof p.key === 'string' && p.key.length >= 32) key = p.key;
-    return send(
-      res,
-      key ? 200 : 400,
-      key ? { ok: true } : { error: 'runHookPayload needs a key of 32 or more characters' },
-    );
-  }
+  if (hook === 'ready' || hook === 'run' || hook === 'resume' || hook === 'suspend')
+    return send(res, 200, { ok: true });
   if (hook === 'terminate') {
     for (const p of procs.values()) signalCommand(p, 'SIGTERM');
     return send(res, 200, { ok: true });

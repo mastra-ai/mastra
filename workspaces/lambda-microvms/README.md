@@ -7,7 +7,7 @@ The VM's image runs `sandboxd`, a small dependency-free Node server that ships i
 ## Installation
 
 ```bash
-npm install @mastra/lambda-microvms
+npm install @mastra/lambda-microvms @mastra/libsql
 ```
 
 ## Usage
@@ -16,12 +16,17 @@ npm install @mastra/lambda-microvms
 import { Agent } from '@mastra/core/agent';
 import { Workspace } from '@mastra/core/workspace';
 import { LambdaMicrovmSandbox } from '@mastra/lambda-microvms';
+import { LibSQLStore } from '@mastra/libsql';
+
+// The same storage you pass to `new Mastra({ storage })`.
+export const storage = new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' });
 
 const sandbox = new LambdaMicrovmSandbox({
-  id: 'my-project', // the same id finds the same VM (within this process unless you pass a shared `registry`)
+  id: 'my-project', // the same id finds the same VM, in every process on this storage
   image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image',
   region: 'us-east-1',
   workingDirectory: '/workspace',
+  storage,
 });
 
 const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem });
@@ -35,7 +40,7 @@ export const agent = new Agent({
 });
 ```
 
-Register the agent with your `Mastra` instance, for example `new Mastra({ agents: { agent } })` in `src/mastra/index.ts`. The server runs only registered agents.
+Register the agent with your `Mastra` instance, with the same storage, for example `new Mastra({ agents: { agent }, storage })` in `src/mastra/index.ts`. The server runs only registered agents. The sandbox records its VM in the storage's `threadState` domain (LibSQL and Postgres keep it in the database). Without `storage`, VMs are found only within one process; for a store Mastra's storage can't reach, pass a `registry`.
 
 `image` is the ARN of a Lambda MicroVM image that runs `sandboxd`, and `workingDirectory` must exist in it. The integration guide shows how to build one, which AWS permissions the provider needs, and covers the idle policy, command time limits, cleanup, and storage.
 

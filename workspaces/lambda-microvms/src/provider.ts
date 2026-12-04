@@ -1,8 +1,9 @@
 /**
  * AWS Lambda MicroVMs sandbox provider descriptor for MastraEditor.
  *
- * A sandbox the editor creates uses the in-memory registry, so it finds its VM again only within the same process.
- * Hosts that run more than one process construct `LambdaMicrovmSandbox` in code with a shared `registry`.
+ * A sandbox the editor creates gets no storage (the editor's sandbox providers are given only the stored config), so
+ * it finds its VM again only within the same process. Hosts that run more than one process construct
+ * `LambdaMicrovmSandbox` in code with their Mastra `storage`.
  *
  * @example
  * ```typescript
@@ -19,7 +20,7 @@ import type { LambdaMicrovmIdlePolicy } from './sandbox';
 
 /**
  * Serializable subset of LambdaMicrovmSandboxOptions for editor storage.
- * Runtime objects (client, registry, hooks) are excluded.
+ * Runtime objects (client, storage, registry, hooks) are excluded.
  */
 export interface LambdaMicrovmProviderConfig {
   /** Logical sandbox id; the same id finds the same VM. */

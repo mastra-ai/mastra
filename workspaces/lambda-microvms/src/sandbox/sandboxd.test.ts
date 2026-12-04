@@ -23,8 +23,6 @@ import type { LocalSandboxd } from '../testing/fake-lambda-microvms';
 import { API_PORT } from './endpoint';
 import { SANDBOXD_PROTOCOL } from './index';
 
-const KEY = 'k'.repeat(32);
-
 interface GrepAnswer {
   results: { path: string; matches: { line: number; column: number; text: string }[] }[];
   truncated?: boolean;
@@ -289,7 +287,7 @@ describe('sandboxd over HTTP', () => {
   const api = (p: string, init: RequestInit = {}) =>
     fetch(`http://127.0.0.1:${d.api}${p}`, {
       ...init,
-      headers: { 'x-sandbox-key': KEY, 'content-type': 'application/json', ...init.headers },
+      headers: { 'content-type': 'application/json', ...init.headers },
     });
   const json = async <T>(p: string, init?: RequestInit) => (await (await api(p, init)).json()) as T;
   const spawn = (command: string, more: Record<string, unknown> = {}) =>
@@ -312,31 +310,16 @@ describe('sandboxd over HTTP', () => {
   beforeEach(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandboxd-http-'));
     d = await launchSandboxd({ SANDBOXD_GREP_TIME_MS: '3000' });
-    await fetch(hookUrl(d.hooks, 'run'), {
-      method: 'POST',
-      body: JSON.stringify({ runHookPayload: `{"key":"${KEY}"}` }),
-    });
   });
   afterEach(() => {
     d.child.kill();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('reports its protocol, and refuses a wrong key with 401 EKEY', async () => {
+  it('reports its protocol, wanting nothing but the request: the endpoint lets in only callers with a token', async () => {
     expect(await json('/v1/status')).toMatchObject({ ok: true, protocol: PROTOCOL });
-    const r = await api('/v1/status', { headers: { 'x-sandbox-key': 'wrong' } });
-    expect(r.status).toBe(401);
-    expect(await r.json()).toMatchObject({ code: 'EKEY' });
-  });
-
-  it('takes no key from its environment: only the run hook sets one', async () => {
-    const other = await launchSandboxd({ SANDBOXD_KEY: KEY });
-    try {
-      const r = await fetch(`http://127.0.0.1:${other.api}/v1/status`, { headers: { 'x-sandbox-key': KEY } });
-      expect(r.status).toBe(503);
-    } finally {
-      other.child.kill();
-    }
+    const run = await fetch(hookUrl(d.hooks, 'run'), { method: 'POST', body: JSON.stringify({ microvmId: 'mvm-1' }) });
+    expect(run.status).toBe(200);
   });
 
   it('stays responsive while a grep pattern backtracks without end, and stops it at its time limit', async () => {
@@ -456,13 +439,9 @@ describe('sandboxd log', () => {
     let lines = '';
     d.child.stdout!.setEncoding('utf8').on('data', (s: string) => (lines += s));
     try {
-      await fetch(hookUrl(d.hooks, 'run'), {
-        method: 'POST',
-        body: JSON.stringify({ runHookPayload: `{"key":"${KEY}"}` }),
-      });
       const r = await fetch(`http://127.0.0.1:${d.api}/v1/processes`, {
         method: 'POST',
-        headers: { 'x-sandbox-key': KEY, 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ command: 'TOKEN=abc123 echo hi', timeoutMs: 5000 }),
       });
       const { id } = (await r.json()) as { id: string };
