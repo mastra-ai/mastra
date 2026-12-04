@@ -39,7 +39,8 @@ type Published = { process: string; topic: string; type: string; data: any };
 /** One process's broker connection. It delivers JSON copies and records what it publishes. */
 class ProcessConnection extends LeasingBrokerConnection {
   /** Rejects a publish this process makes when it returns true, before the broker gets it. */
-  failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean) | undefined;
+  /** A string it returns is what the publish rejects with, as a broker that rejects with a bare value does. */
+  failPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => boolean | string) | undefined;
   /** Holds the delivery of an event to this process until the returned promise settles. */
   holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
   /** Never delivers an event to this process when it returns true, as for a subscription made after it went out. */
@@ -63,7 +64,9 @@ class ProcessConnection extends LeasingBrokerConnection {
 
   /** Publish a JSON copy, so no other process shares an object with this one, and record it. */
   override async publish(topic: string, event: Omit<Event, 'id' | 'createdAt'>, options?: { localOnly?: boolean }) {
-    if (this.failPublish?.(topic, event)) throw new Error(`the broker refused a publish to ${topic}`);
+    const refusal = this.failPublish?.(topic, event);
+    if (typeof refusal === 'string') throw refusal;
+    if (refusal) throw new Error(`the broker refused a publish to ${topic}`);
     const copy = JSON.parse(JSON.stringify(event)) as Omit<Event, 'id' | 'createdAt'>;
     const type = (copy.data as { type?: string } | undefined)?.type ?? copy.type;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: copy.data });
@@ -1703,21 +1706,29 @@ describe('graceful shutdown during a produced run', () => {
 describe('terminal errors published outside a step', () => {
   // Nothing was dispatched, so no worker will end the streams: the starting process does, for its caller and for
   // followers.
-  it('a dispatch failure gives the caller and followers the error and one failed end', async () => {
-    const c = await cluster({ toolCalls: 1 });
-    const api = await c.boot('api', { workers: false });
-    await c.boot('worker', { workers: true });
-    const session = await c.boot('session', { workers: false });
-    const follower = await follow(session.agent, c.threadId);
-    api.connection.failPublish = topic => topic === 'workflows';
+  // A broker can reject with an Error or with a bare value; either way nothing was dispatched.
+  it.each([
+    { refusal: 'an Error', reject: true as const },
+    { refusal: 'a string', reject: 'offline' },
+  ])(
+    'a dispatch refused with $refusal gives the caller and followers the error and one failed end',
+    async ({ reject }) => {
+      const c = await cluster({ toolCalls: 1 });
+      const api = await c.boot('api', { workers: false });
+      await c.boot('worker', { workers: true });
+      const session = await c.boot('session', { workers: false });
+      const follower = await follow(session.agent, c.threadId);
+      api.connection.failPublish = topic => topic === 'workflows' && reject;
 
-    const { reader } = await startRun(api.agent, c.threadId);
-    await reader.done;
-    expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
-    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
-    expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
-    expect(c.threadEvents().filter(event => event.type === 'run-completed')).toHaveLength(1);
-  }, 60_000);
+      const { reader } = await startRun(api.agent, c.threadId);
+      await reader.done;
+      expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
+      await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+      expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+      expect(c.threadEvents().filter(event => event.type === 'run-completed')).toHaveLength(1);
+    },
+    60_000,
+  );
 });
 
 describe('a recovery that fails', () => {

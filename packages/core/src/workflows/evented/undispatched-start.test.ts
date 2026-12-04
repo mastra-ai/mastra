@@ -73,6 +73,24 @@ describe('an evented start that rejects before its dispatch', () => {
     expect(isUndispatched(error)).toBe(true);
   });
 
+  // A value that cannot carry the mark is wrapped in an Error that keeps it as its cause.
+  it('marks a string the broker refused the dispatch with', async () => {
+    const pubsub = new EventEmitterPubSub();
+    const { workflow } = await host(pubsub);
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, event, options) => {
+      if (topic === 'workflows' && event.type === 'workflow.start') throw 'offline';
+      return publish(topic, event, options);
+    };
+
+    const run = await workflow.createRun();
+    const error = await rejectionOf(run.start({ inputData: { city: 'Paris' } }));
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('offline');
+    expect((error as Error).cause).toBe('offline');
+    expect(isUndispatched(error)).toBe(true);
+  });
+
   it('marks a failure before the dispatch was attempted', async () => {
     const { workflow } = await host(new EventEmitterPubSub());
     const run = await workflow.createRun();

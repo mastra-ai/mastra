@@ -2067,12 +2067,16 @@ export class EventedRun<
     actor?: ActorSignal;
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Any rejection before the dispatch (validation, the start callback, span setup, the dispatch publish itself)
-    // reached no worker, so it is marked for callers that leave the run's end to the workers.
+    // reached no worker, so it is marked for callers that leave the run's end to the workers. A value that cannot be
+    // marked (a broker that rejects with a string) is wrapped in an Error that keeps it as its cause.
     const dispatch = { done: false };
     return this.runExecution(executionEpoch =>
-      this.#executeStart(executionEpoch, params, dispatch).catch(error => {
-        if (!dispatch.done) markUndispatched(error);
-        throw error;
+      this.#executeStart(executionEpoch, params, dispatch).catch((error: unknown) => {
+        if (dispatch.done) throw error;
+        const markable =
+          typeof error === 'object' && error !== null ? error : new Error(String(error), { cause: error });
+        markUndispatched(markable);
+        throw markable;
       }),
     );
   }
