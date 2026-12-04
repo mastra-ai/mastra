@@ -5,12 +5,14 @@ import { AppShell } from './app-shell';
 import { MainCard } from './main-card';
 
 function renderShell({
+  banner = false,
   edgeToEdge,
   mobileHeader = true,
   sidebar = false,
-}: { edgeToEdge?: boolean; mobileHeader?: boolean; sidebar?: boolean } = {}) {
+}: { banner?: boolean; edgeToEdge?: boolean; mobileHeader?: boolean; sidebar?: boolean } = {}) {
   return renderToStaticMarkup(
     <AppShell
+      banner={banner ? <aside>Install banner</aside> : undefined}
       edgeToEdge={edgeToEdge}
       mobileHeader={mobileHeader ? <header>Mobile header</header> : undefined}
       sidebar={sidebar ? <nav>Sidebar</nav> : undefined}
@@ -53,8 +55,9 @@ describe('AppShell', () => {
       expect(markup.indexOf('Sidebar')).toBeLessThan(markup.indexOf('Main content'));
     });
 
-    it('lays the sidebar and content out as a desktop grid', () => {
-      expect(markup).toContain('data-slot="app-shell" class="h-full min-h-0 lg:grid lg:grid-cols-[auto_minmax(0,1fr)]');
+    it('reserves a sidebar column beside the content from lg', () => {
+      const frameClasses = markup.match(/data-slot="app-shell-frame"[^>]*? class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+      expect(frameClasses).toEqual(expect.arrayContaining(['lg:grid', 'lg:grid-cols-[auto_minmax(0,1fr)]']));
     });
 
     it('lets wide content scroll inside itself instead of widening the content column', () => {
@@ -72,14 +75,17 @@ describe('AppShell', () => {
       expect(unscopedPadding).toEqual([]);
     });
 
-    it('never mixes padding shorthands with longhands, so consumer CSS order cannot override the lg inset', () => {
-      const classes = bodyClassName(markup).split(/\s+/);
-      expect(classes).not.toContain('p-1.5');
-      expect(classes).not.toContain('lg:p-2');
-    });
-
     it('keeps the mobile header outside the inset body', () => {
       expect(markup.indexOf('Mobile header')).toBeLessThan(markup.indexOf('data-slot="app-shell-body"'));
+    });
+  });
+
+  describe('when a banner is provided', () => {
+    it('places it above the sidebar and the page, outside the frame the mobile sidebar opens in', () => {
+      const markup = renderShell({ banner: true, sidebar: true });
+
+      expect(markup.indexOf('Install banner')).toBeLessThan(markup.indexOf('data-slot="app-shell-frame"'));
+      expect(markup.indexOf('data-slot="app-shell-frame"')).toBeLessThan(markup.indexOf('Sidebar'));
     });
   });
 
@@ -137,17 +143,17 @@ describe('MainCard', () => {
   const classes = mainCardClasses();
 
   it('frames the content only from lg, where the sidebar sits beside it', () => {
-    expect(classes).toEqual(expect.arrayContaining(['lg:rounded-studio-frame', 'lg:p-px', 'lg:shadow-raised']));
+    expect(classes).toEqual(expect.arrayContaining(['lg:rounded-studio-frame', 'lg:border', 'border-surface-rim']));
   });
 
-  it('is flat below lg: no rounding, rim padding or elevation outside the lg variant', () => {
-    const frameClasses = classes.filter(className => /^(max-lg:)?(rounded|p-|shadow)/.test(className));
+  it('keeps the mobile frame flat', () => {
+    const frameClasses = classes.filter(className => /^(max-lg:)?(rounded|border$|shadow)/.test(className));
     expect(frameClasses).toEqual([]);
   });
 
   it('drops the frame when edge to edge', () => {
     const frameClasses = mainCardClasses({ edgeToEdge: true }).filter(className =>
-      /^(lg:)?(rounded|p-|shadow)/.test(className),
+      /^(lg:)?(rounded|border$|shadow)/.test(className),
     );
     expect(frameClasses).toEqual([]);
   });

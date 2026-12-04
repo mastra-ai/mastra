@@ -40,6 +40,8 @@ function collectInlinedPaths(agents: DiscoveredFsAgent[]): string[] {
 export class DevBundler extends Bundler {
   private customEnvFile?: string;
   private factory: boolean;
+  /** Resolved `bundler.sourcemap`, set by {@link watch}. */
+  sourcemapEnabled = false;
 
   constructor(customEnvFile?: string, factory = false) {
     super('Dev');
@@ -107,6 +109,7 @@ export class DevBundler extends Bundler {
     const envFiles = await this.getEnvFiles();
     const bundlerOptions = await this.getUserBundlerOptions(entryFile, outputDirectory);
     const sourcemapEnabled = !!bundlerOptions?.sourcemap;
+    this.sourcemapEnabled = sourcemapEnabled;
 
     const devServerAnalysisEntry = `
       import { scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';
@@ -116,6 +119,11 @@ export class DevBundler extends Bundler {
     // Tool files aren't reachable from the entry, so analyze them too; otherwise workspace
     // packages lose exports that only tools import.
     const toolsInputOptions = await this.listToolsInputOptions(toolsPaths);
+    // `externals` takes precedence over `transpilePackages`, as in `mastra build`
+    const explicitExternals = Array.isArray(bundlerOptions?.externals) ? bundlerOptions.externals : [];
+    const transpilePackages = bundlerOptions?.transpilePackages?.filter(
+      pkg => !explicitExternals.some(external => pkg === external || pkg.startsWith(`${external}/`)),
+    );
     const inputOptions = await getWatcherInputOptions(
       entryFile,
       this.platform,
@@ -124,7 +132,10 @@ export class DevBundler extends Bundler {
       },
       {
         sourcemap: sourcemapEnabled,
+        transpilePackages,
         analysisEntries: [entryFile, devServerAnalysisEntry, ...Object.values(toolsInputOptions)],
+        outputDir: join(outputDirectory, this.analyzeOutputDir),
+        configEntryFile: this.getConfigEntryFile(entryFile),
       },
     );
 

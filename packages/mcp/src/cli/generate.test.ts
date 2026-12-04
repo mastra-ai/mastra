@@ -96,7 +96,10 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-describe('client-file generation', () => {
+// Every test spawns the CLI through tsx, which compiles the workspace packages it imports. That can
+// take seconds on a cold or loaded host, so give each test more than one child's 20s harness limit,
+// letting a hung child fail with the harness's message instead of Vitest's.
+describe('client-file generation', { timeout: 30_000 }, () => {
   it.each([[], ['unknown'], ['generate'], ['generate', '--help'], ['generate', 'missing.ts']].map(args => ({ args })))(
     'rejects invalid arguments $args',
     async ({ args }) => {
@@ -124,7 +127,7 @@ describe('client-file generation', () => {
     expect(first.output).not.toContain('SENTINEL');
     const source = await readFile(join(directory, 'generated.ts'), 'utf8');
     expect(source).toContain('celsius: ToolSchema2Value1');
-    expect(source).toContain('export type ToolSchema2Value1 = number;');
+    expect(source).toContain('export type ToolSchema2Value1 = number');
     const second = await launch(['generate', 'client.ts']).done;
     expect(second.code, second.output).toBe(0);
     expect(await readFile(join(directory, 'generated.ts'), 'utf8')).toBe(source);

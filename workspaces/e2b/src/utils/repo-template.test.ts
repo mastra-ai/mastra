@@ -2,6 +2,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -19,6 +20,24 @@ const { execFileMock } = vi.hoisted(() => ({ execFileMock: vi.fn() }));
 vi.mock('node:child_process', () => ({
   execFile: (...args: unknown[]) => execFileMock(...args),
 }));
+// e2b wraps Template in a Proxy that caches bound statics on first read, so
+// vi.spyOn(Template, ...) is silently ignored after the first access. Route
+// exists/build through stable mocks instead.
+const { templateExists, templateBuild } = vi.hoisted(() => ({ templateExists: vi.fn(), templateBuild: vi.fn() }));
+vi.mock('e2b', async importOriginal => {
+  const actual = await importOriginal<typeof import('e2b')>();
+  const overrides: Record<PropertyKey, unknown> = { exists: templateExists, build: templateBuild };
+  return {
+    ...actual,
+    Template: new Proxy(actual.Template, {
+      get: (target, prop) => (prop in overrides ? overrides[prop] : Reflect.get(target, prop)),
+    }),
+  };
+});
+afterEach(() => {
+  templateExists.mockReset();
+  templateBuild.mockReset();
+});
 const fetchMock = vi.fn();
 vi.stubGlobal('fetch', fetchMock);
 
@@ -409,6 +428,32 @@ describe('createRepoTemplate', () => {
     expect(serialized).toContain('PIP_INDEX_URL');
   });
 
+  describe('buildEnv with buildEnvRevision', () => {
+    it('applies buildEnv to build steps without putting values in the name', async () => {
+      const spec = await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'sentinel-e2b' }, buildEnvRevision: 'rev-a' });
+      const serialized = await serializedSteps(spec);
+      expect(serialized).toContain('sentinel-e2b');
+      expect(spec.ref).not.toContain('sentinel-e2b');
+    });
+
+    it('names the template by the revision, never the values', async () => {
+      const a = await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'one' }, buildEnvRevision: 'rev-a' });
+      const aOtherValue = await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'two' }, buildEnvRevision: 'rev-a' });
+      const b = await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'one' }, buildEnvRevision: 'rev-b' });
+      expect(aOtherValue.ref).toBe(a.ref);
+      expect(aOtherValue.staleRef).toBe(a.staleRef);
+      expect(b.ref).not.toBe(a.ref);
+      expect(a.ref).toBe(repoTemplateRef({ ...IDENTITY, buildEnvRevision: 'rev-a' }));
+    });
+
+    it('keeps hashing buildEnv values into the name without a revision', async () => {
+      expect((await resolve(BASE)).ref).toBe(repoTemplateRef(IDENTITY));
+      const legacy = await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'one' } });
+      expect(legacy.ref).toBe(repoTemplateRef({ ...IDENTITY, buildEnv: { NPM_TOKEN: 'one' } }));
+      expect(legacy.ref).not.toBe((await resolve({ ...BASE, buildEnv: { NPM_TOKEN: 'two' } })).ref);
+    });
+  });
+
   it('needs no root prep when workingDirectory is omitted', async () => {
     const steps = await serializedSteps(await resolve(BASE));
     expect(steps).not.toContain('chown');
@@ -466,8 +511,8 @@ describe('refreshRepoTemplate', () => {
   });
 
   it('reuses an existing build at the current head without building', async () => {
-    const exists = vi.spyOn(Template, 'exists').mockResolvedValue(true);
-    const build = vi.spyOn(Template, 'build').mockRejectedValue(new Error('must not build'));
+    const exists = templateExists.mockResolvedValue(true);
+    const build = templateBuild.mockRejectedValue(new Error('must not build'));
     const result = await refreshRepoTemplate(options);
     expect(result).toEqual({
       ref: repoTemplateRef({ cloneUrl: CLONE_URL, setupCommand: SETUP, sha: head }),
@@ -479,10 +524,8 @@ describe('refreshRepoTemplate', () => {
   });
 
   it('builds the missing head ref and moves the current tag', async () => {
-    vi.spyOn(Template, 'exists').mockResolvedValue(false);
-    const build = vi
-      .spyOn(Template, 'build')
-      .mockResolvedValue({ alias: 'x', name: 'x', tags: [], templateId: 't', buildId: 'b' });
+    templateExists.mockResolvedValue(false);
+    const build = templateBuild.mockResolvedValue({ alias: 'x', name: 'x', tags: [], templateId: 't', buildId: 'b' });
     const result = await refreshRepoTemplate(options);
     expect(result.action).toBe('built');
     expect(result.ref).toBe(repoTemplateRef({ cloneUrl: CLONE_URL, setupCommand: SETUP, sha: head }));
@@ -492,13 +535,13 @@ describe('refreshRepoTemplate', () => {
   });
 
   it('rejects on build failure so external warmers can observe it', async () => {
-    vi.spyOn(Template, 'exists').mockResolvedValue(false);
-    vi.spyOn(Template, 'build').mockRejectedValue(new Error('registry flake'));
+    templateExists.mockResolvedValue(false);
+    templateBuild.mockRejectedValue(new Error('registry flake'));
     await expect(refreshRepoTemplate(options)).rejects.toThrow('registry flake');
   });
 
   it('degrades to the current-tag ref when the head cannot be resolved', async () => {
-    vi.spyOn(Template, 'exists').mockResolvedValue(true);
+    templateExists.mockResolvedValue(true);
     mockHead(undefined);
     const result = await refreshRepoTemplate(options);
     expect(result).toEqual({
@@ -549,21 +592,31 @@ describe('createRepoTemplate with repos', () => {
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
     const start = steps.indexOf('mkdir -p "/workspace"');
-    const guard = (dir: string, command: string) =>
-      `( cd "${dir}" && sh -c '${command}' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- '${dir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' '${dir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`;
     const auth = `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN_0" | base64 -w0)"`;
+    const repo = (dir: string, clone: string, fetch: string, sha: string, setup: string[]) =>
+      guardedRepoSteps({
+        repoDir: dir,
+        cloneCommand: clone,
+        pinCommands: [fetch, `git -C "${dir}" checkout ${sha}`],
+        setupCommands: setup,
+        markerCommand: markerStep(repoSetupMarkerPath(dir), ...setup),
+        continueOnFailure: true,
+      });
     expect(steps.slice(start + 1)).toEqual([
-      "git clone --depth=1 --single-branch 'https://github.com/octocat/hello' 'hello'",
-      `git -C "hello" fetch origin ${SHA}`,
-      `git -C "hello" checkout ${SHA}`,
-      guard('hello', 'pnpm i'),
-      guard('hello', 'pnpm build'),
-      markerStep(repoSetupMarkerPath('hello'), 'pnpm i', 'pnpm build'),
-      `git ${auth} clone --depth=1 --single-branch 'https://github.com/acme/widgets' 'widgets'`,
-      `git -C "widgets" ${auth} fetch origin ${PRIVATE_SHA}`,
-      `git -C "widgets" checkout ${PRIVATE_SHA}`,
-      guard('widgets', 'npm ci'),
-      markerStep(repoSetupMarkerPath('widgets'), 'npm ci'),
+      ...repo(
+        'hello',
+        "git clone --depth=1 --single-branch 'https://github.com/octocat/hello' 'hello'",
+        `git -C "hello" fetch origin ${SHA}`,
+        SHA,
+        ['pnpm i', 'pnpm build'],
+      ),
+      ...repo(
+        'widgets',
+        `git ${auth} clone --depth=1 --single-branch 'https://github.com/acme/widgets' 'widgets'`,
+        `git -C "widgets" ${auth} fetch origin ${PRIVATE_SHA}`,
+        PRIVATE_SHA,
+        ['npm ci'],
+      ),
       'touch .ready',
       markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
     ]);
@@ -613,7 +666,7 @@ describe('createRepoTemplate with repos', () => {
     mockHeads({ 'acme/widgets': PRIVATE_SHA });
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
-    expect(steps).toContain(`git -C "widgets" checkout ${PRIVATE_SHA}`);
+    expect(steps.some(step => step.includes(`git -C "widgets" checkout ${PRIVATE_SHA}`))).toBe(true);
     expect(steps.some(step => step.includes('git -C "hello" checkout'))).toBe(false);
     expect(spec.ref.endsWith(':current')).toBe(true);
   });
@@ -636,7 +689,7 @@ describe('createRepoTemplate with repos', () => {
   });
 
   it('refreshRepoTemplate reports the list sha', async () => {
-    vi.spyOn(Template, 'exists').mockResolvedValue(true);
+    templateExists.mockResolvedValue(true);
     onTestFinished(() => vi.restoreAllMocks());
     const result = await refreshRepoTemplate(listOptions);
     expect(result.action).toBe('reused');

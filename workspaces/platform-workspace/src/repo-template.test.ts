@@ -2,6 +2,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedRepoSteps,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -193,6 +194,22 @@ describe('createRepoTemplate', () => {
     expect(serialized.family).toBe('repo:https://github.com/acme/widgets:/widgets');
   });
 
+  it('threads docker into the template as a resource operation after sizing', async () => {
+    const template = await createRepoTemplate({
+      getRepositoryAccess: accessFor('https://github.com/acme/widgets.git'),
+      resolveHead: headOf(SHA_1),
+      cpuCount: 4,
+      docker: true,
+    })!();
+
+    const serialized = serializeSandboxTemplate(template!);
+    expect(serialized.operations.slice(0, 2)).toEqual([
+      { method: 'cpuCount', args: [4] },
+      { method: 'docker', args: [true] },
+    ]);
+    expect(serialized.family).toBe('repo:https://github.com/acme/widgets:/widgets');
+  });
+
   it('omits resource operations entirely when sizing is not requested', async () => {
     const template = await createRepoTemplate({
       getRepositoryAccess: accessFor('https://github.com/acme/widgets.git'),
@@ -201,6 +218,14 @@ describe('createRepoTemplate', () => {
     const methods = serializeSandboxTemplate(template!).operations.map(operation => operation.method);
     expect(methods).not.toContain('cpuCount');
     expect(methods).not.toContain('memoryMB');
+    expect(methods).not.toContain('docker');
+
+    const dockerOff = await createRepoTemplate({
+      getRepositoryAccess: accessFor('https://github.com/acme/widgets.git'),
+      resolveHead: headOf(SHA_1),
+      docker: false,
+    })!();
+    expect(serializeSandboxTemplate(dockerOff!)).toEqual(serializeSandboxTemplate(template!));
   });
 
   it('produces a commit-independent family key derived from the clone URL + workdir', async () => {
@@ -295,6 +320,21 @@ describe('createRepoTemplate', () => {
     })!();
 
     expect(other).toBeUndefined();
+  });
+
+  it('keeps docker in the resources-only template when nothing else is requested', async () => {
+    const expected = { schemaVersion: 1, operations: [{ method: 'docker', args: [true] }] };
+
+    const noHead = await createRepoTemplate({
+      docker: true,
+      getRepositoryAccess: accessFor('https://github.com/acme/unresolved-docker.git'),
+      resolveHead: vi.fn().mockRejectedValue(new Error('rate limited')),
+    })!();
+    expect(serializeSandboxTemplate(noHead!)).toEqual(expected);
+
+    const noRepos = await createRepoTemplate({ docker: true })!();
+    expect(serializeSandboxTemplate(noRepos!)).toEqual(expected);
+    expect(createRepoTemplate({ docker: false })).toBeUndefined();
   });
 
   it('keeps the requested resources when the repository template cannot be resolved', async () => {
@@ -497,6 +537,44 @@ describe('createRepoTemplate', () => {
     expect(JSON.stringify(definition)).not.toContain('turbo_secret');
   });
 
+  describe('buildEnvRevision', () => {
+    const base = {
+      getRepositoryAccess: async () => ({ cloneUrl: 'https://github.com/acme/widgets.git' }),
+      resolveHead: headOf(SHA_1),
+      workingDirectory: '/home/user/repos',
+      setupCommand: 'pnpm install',
+    };
+    const definitionOf = async (options: Partial<Parameters<typeof createRepoTemplate>[0]>) =>
+      serializeSandboxTemplate((await createRepoTemplate({ ...base, ...options })!())!);
+
+    it('puts the revision ahead of every clone and setup step, values stay out', async () => {
+      const definition = await definitionOf({ buildEnv: { NPM_TOKEN: 'sentinel-value-1' }, buildEnvRevision: 'rev-a' });
+      const index = definition.operations.findIndex(
+        op => op.method === 'setEnvs' && JSON.stringify(op.args).includes('MASTRA_BUILD_ENV_REVISION'),
+      );
+      expect(definition.operations[index]).toEqual({
+        method: 'setEnvs',
+        args: [{ MASTRA_BUILD_ENV_REVISION: 'rev-a' }],
+      });
+      const firstRunCmd = definition.operations.findIndex(op => op.method === 'runCmd');
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(index).toBeLessThan(firstRunCmd);
+      expect(JSON.stringify(definition)).not.toContain('sentinel-value-1');
+    });
+
+    it('changes the definition when the revision changes, not when values change', async () => {
+      const a = await definitionOf({ buildEnv: { NPM_TOKEN: 'one' }, buildEnvRevision: 'rev-a' });
+      const b = await definitionOf({ buildEnv: { NPM_TOKEN: 'two' }, buildEnvRevision: 'rev-a' });
+      const c = await definitionOf({ buildEnv: { NPM_TOKEN: 'one' }, buildEnvRevision: 'rev-b' });
+      expect(b).toEqual(a);
+      expect(c).not.toEqual(a);
+    });
+
+    it('leaves the definition unchanged without a revision', async () => {
+      expect(await definitionOf({ buildEnv: { NPM_TOKEN: 'one' } })).toEqual(await definitionOf({}));
+    });
+  });
+
   it('rejects a hostile clone URL instead of interpolating it into build commands', async () => {
     const resolveHead = headOf(SHA_1);
     const resolveTemplate = createRepoTemplate({
@@ -638,7 +716,7 @@ describe('createRepoTemplate with repos', () => {
     expect(serializeSandboxTemplate(again!)).toEqual(serializeSandboxTemplate(publicFirst!));
   });
 
-  it('wraps only the setup steps when continueOnSetupFailure is set', async () => {
+  it("guards each repository's steps, and only those, when continueOnSetupFailure is set", async () => {
     const guarded = await createRepoTemplate({
       repos: [{ getRepositoryAccess: accessFor(widgets), setupCommand: 'exit 7' }],
       workspaceSetupCommand: 'touch .ready',
@@ -652,24 +730,28 @@ describe('createRepoTemplate with repos', () => {
       resolveHead: headOf(SHA_1),
     })!();
 
-    const guardedOps = serializeSandboxTemplate(guarded!).operations;
-    const plainOps = serializeSandboxTemplate(plain!).operations;
-    const guardStep = {
-      method: 'runCmd',
-      args: [
-        `( cd "widgets" && sh -c 'exit 7' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- 'widgets' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' 'widgets' >> "${SETUP_FAILED_MARKER_PATH}"; }`,
-      ],
-    };
-    expect(guardedOps[3]).toEqual(guardStep);
-    expect(plainOps[3]).toEqual({ method: 'runCmd', args: ['cd "widgets" && exit 7'] });
-    // Clone, pin, marker and workspace steps are identical in both.
-    const rest = (ops: typeof guardedOps) => ops.filter((_, i) => i !== 3);
-    expect(rest(guardedOps)).toEqual(rest(plainOps));
-    expect(
-      rest(guardedOps)
-        .map(op => String(op.args[0]))
-        .some(a => a.includes('|| {')),
-    ).toBe(false);
+    const commands = (template: typeof guarded) =>
+      serializeSandboxTemplate(template!).operations.map(op => String(op.args[0]));
+    const plainCommands = commands(plain);
+    expect(plainCommands.slice(0, 5)).toEqual([
+      `git clone --depth=1 --single-branch '${widgets}' 'widgets'`,
+      `git -C "widgets" fetch origin ${SHA_1}`,
+      `git -C "widgets" checkout ${SHA_1}`,
+      'cd "widgets" && exit 7',
+      markerStepAt(repoSetupMarkerPath('widgets'), 'exit 7').args[0],
+    ]);
+    expect(commands(guarded).slice(0, 5)).toEqual(
+      guardedRepoSteps({
+        repoDir: 'widgets',
+        cloneCommand: plainCommands[0]!,
+        pinCommands: plainCommands.slice(1, 3),
+        setupCommands: ['exit 7'],
+        markerCommand: plainCommands[4]!,
+        continueOnFailure: true,
+      }),
+    );
+    // The workspace steps still fail the build.
+    expect(commands(guarded).slice(5)).toEqual(plainCommands.slice(5));
   });
 
   it('clones a repository unpinned when its head cannot be resolved, keeping the others pinned', async () => {

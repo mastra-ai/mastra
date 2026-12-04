@@ -6,7 +6,7 @@ import {
   createSampleMessageV2,
 } from '@internal/storage-test-utils';
 import { connect } from '@lancedb/lancedb';
-import { TABLE_RESOURCES } from '@mastra/core/storage';
+import { TABLE_RESOURCES, TABLE_THREADS } from '@mastra/core/storage';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreMemoryLance } from './domains/memory';
@@ -66,6 +66,30 @@ describe('StoreMemoryLance error propagation (no empty-on-error)', () => {
 
   it('listMessages re-throws backend failures instead of returning empty', async () => {
     await expectOutage(createFailingDomain().listMessages({ threadId: 'thread-err' }), /LIST_MESSAGES.*FAILED/);
+  });
+});
+
+describe('StoreMemoryLance id lookups', () => {
+  const memory = new StoreMemoryLance({ client: testClient });
+
+  beforeEach(async () => {
+    await memory.init();
+    await memory.dangerouslyClearAll();
+  });
+
+  it('treats quotes in an id as part of the value, not SQL', async () => {
+    const now = new Date();
+    await memory.saveThread({
+      thread: { id: 'thread-a', resourceId: 'resource-a', title: 'A', metadata: {}, createdAt: now, updatedAt: now },
+    });
+
+    await expect(memory.getThreadById({ threadId: "nope' OR id != '" })).resolves.toBeNull();
+
+    const quotedId = "it's-a-thread";
+    await memory.saveThread({
+      thread: { id: quotedId, resourceId: 'resource-a', title: 'Quoted', metadata: {}, createdAt: now, updatedAt: now },
+    });
+    await expect(memory.getThreadById({ threadId: quotedId })).resolves.toMatchObject({ id: quotedId });
   });
 });
 
@@ -138,6 +162,81 @@ describe('StoreMemoryLance write integrity', () => {
     } finally {
       openTableSpy.mockRestore();
     }
+  });
+
+  it('keeps a title someone sets while a metadata-only update is running', async () => {
+    const now = new Date();
+    await memory.saveThread({
+      thread: {
+        id: 'renamed-thread',
+        resourceId: 'resource-1',
+        title: 'Original',
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+
+    // Rename the thread right after updateThread reads it, before it writes.
+    const originalGetThreadById = memory.getThreadById.bind(memory);
+    let renamed = false;
+    const getSpy = vi.spyOn(memory, 'getThreadById').mockImplementation(async args => {
+      const thread = await originalGetThreadById(args);
+      if (!renamed) {
+        renamed = true;
+        const table = await testClient.openTable(TABLE_THREADS);
+        await table.update({ where: `id = 'renamed-thread'`, values: { title: 'Renamed' } });
+      }
+      return thread;
+    });
+
+    try {
+      await memory.updateThread({ id: 'renamed-thread', metadata: { lane: 'a' } });
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    expect(renamed).toBe(true);
+    const persisted = await memory.getThreadById({ threadId: 'renamed-thread' });
+    expect(persisted).toMatchObject({ title: 'Renamed', metadata: { lane: 'a' } });
+    expect(memory.supportsPartialThreadUpdate).toBe(true);
+  });
+
+  it('keeps metadata someone sets while a title-only update is running', async () => {
+    const now = new Date();
+    await memory.saveThread({
+      thread: {
+        id: 'retagged-thread',
+        resourceId: 'resource-1',
+        title: 'Original',
+        metadata: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+
+    // Change the metadata right after updateThread reads the thread, before it writes.
+    const originalGetThreadById = memory.getThreadById.bind(memory);
+    let retagged = false;
+    const getSpy = vi.spyOn(memory, 'getThreadById').mockImplementation(async args => {
+      const thread = await originalGetThreadById(args);
+      if (!retagged) {
+        retagged = true;
+        const table = await testClient.openTable(TABLE_THREADS);
+        await table.update({ where: `id = 'retagged-thread'`, values: { metadata: JSON.stringify({ lane: 'b' }) } });
+      }
+      return thread;
+    });
+
+    try {
+      await memory.updateThread({ id: 'retagged-thread', title: 'Renamed' });
+    } finally {
+      getSpy.mockRestore();
+    }
+
+    expect(retagged).toBe(true);
+    const persisted = await memory.getThreadById({ threadId: 'retagged-thread' });
+    expect(persisted).toMatchObject({ title: 'Renamed', metadata: { lane: 'b' } });
   });
 });
 

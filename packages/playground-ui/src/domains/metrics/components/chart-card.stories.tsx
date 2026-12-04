@@ -5,9 +5,12 @@ import { EDGE_BUCKET_AXIS } from '../lib/chart-axis';
 import { CHART_COLORS } from '../lib/chart-colors';
 import { formatAxisUsd } from '../lib/chart-format';
 import { ChartArea } from './chart-area';
-import { ChartCard } from './chart-card';
+import { ChartCard, ChartCardSkeleton } from './chart-card';
+import { Button } from '@/ds/components/Button';
 import { MetricsLineChart, MetricsLineChartLegend } from '@/ds/components/MetricsLineChart';
 import type { MetricsLineChartSeries } from '@/ds/components/MetricsLineChart';
+import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
+import { TraceIcon } from '@/ds/icons/TraceIcon';
 
 const DAY = 24 * 3_600_000;
 const start = new Date(2026, 9, 15).getTime();
@@ -62,11 +65,11 @@ const meta: Meta<typeof ChartCard> = {
 export default meta;
 type Story = StoryObj<typeof ChartCard>;
 
-/** The Metrics page's card: title and description, a 240px body. */
+/** The Metrics page's card: title and total, a 240px body. */
 export const Default: Story = {
   render: () => (
     <div className="w-[min(36rem,calc(100vw-3rem))]">
-      <ChartCard title="Spend" description="By model." toolbar={<MetricsLineChartLegend series={byModel} />}>
+      <ChartCard title="Spend by model" total="$27.40" toolbar={<MetricsLineChartLegend series={byModel} />}>
         <ChartArea>
           <MetricsLineChart
             data={data}
@@ -93,10 +96,10 @@ function SpendCard() {
       title={view === 'model' ? 'Spend by model' : 'Spend by provider'}
       titleMenu={{
         value: view,
-        onValueChange: v => setView(v as 'model' | 'provider'),
+        onValueChange: setView,
         options: [
-          { value: 'model', label: 'By model' },
-          { value: 'provider', label: 'By provider' },
+          { value: 'model', label: 'Spend by model' },
+          { value: 'provider', label: 'Spend by provider' },
         ],
       }}
       total="$27.40"
@@ -154,21 +157,156 @@ export const Compact: Story = {
   ),
 };
 
-/** `isLoading`: a skeleton in place of the total. */
-export const CompactLoading: Story = {
+/** `href`: the title links to a fuller view of the chart (e.g. an explorer), marked by an expand icon. */
+export const TitleLink: Story = {
   render: () => (
     <div className="w-[min(32rem,calc(100vw-3rem))]">
       <ChartCard
         variant="compact"
         title="Tokens"
+        href="#query"
         total="1.6M"
-        isLoading
         toolbar={<MetricsLineChartLegend series={tokenSeries} />}
       >
         <ChartArea>
-          <MetricsLineChart data={data} series={tokenSeries} height="fill" showLegend={false} isLoading />
+          <MetricsLineChart
+            data={data}
+            series={tokenSeries}
+            height="fill"
+            xLabels="edges"
+            showLegend={false}
+            lineStyle="thin"
+            dots="hover"
+            valueFormatter={tokens.format}
+            axisFormatter={tokens.format}
+            {...EDGE_BUCKET_AXIS}
+          />
         </ChartArea>
       </ChartCard>
+    </div>
+  ),
+};
+
+function RenamableCard() {
+  const [title, setTitle] = useState('Tokens');
+  return (
+    <ChartCard
+      variant="compact"
+      title={title}
+      onTitleChange={setTitle}
+      dragHandle={{ 'aria-label': 'Move Tokens', draggable: true }}
+      total="1.6M"
+      toolbar={<MetricsLineChartLegend series={tokenSeries} />}
+    >
+      <ChartArea>
+        <MetricsLineChart
+          data={data}
+          series={tokenSeries}
+          height="fill"
+          xLabels="edges"
+          showLegend={false}
+          lineStyle="thin"
+          dots="hover"
+          valueFormatter={tokens.format}
+          axisFormatter={tokens.format}
+          {...EDGE_BUCKET_AXIS}
+        />
+      </ChartArea>
+    </ChartCard>
+  );
+}
+
+/**
+ * `onTitleChange`: the title reads as plain text and edits in place, outlined on hover and focus.
+ * Enter or blur commits, Escape reverts. Shown here next to a drag handle, as a dashboard being arranged.
+ */
+export const EditableTitle: Story = {
+  render: () => (
+    <div className="w-[min(32rem,calc(100vw-3rem))]">
+      <RenamableCard />
+    </div>
+  ),
+};
+
+/** `ChartCardSkeleton`: a skeleton in place of the total. */
+export const CompactLoading: Story = {
+  render: () => (
+    <div className="w-[min(32rem,calc(100vw-3rem))]">
+      <ChartCardSkeleton variant="compact" title="Tokens" toolbar={<MetricsLineChartLegend series={tokenSeries} />}>
+        <ChartArea>
+          <MetricsLineChart data={data} series={tokenSeries} height="fill" showLegend={false} isLoading />
+        </ChartArea>
+      </ChartCardSkeleton>
+    </div>
+  ),
+};
+
+/** `ChartArea` with `isEmpty`: the dates stay, under dashed rulers and "No data in this range"; the legend hides. */
+export const CompactEmpty: Story = {
+  render: () => (
+    <div className="w-[min(32rem,calc(100vw-3rem))]">
+      <ChartCard variant="compact" title="Tokens" total="0" toolbar={<MetricsLineChartLegend series={tokenSeries} />}>
+        <ChartArea isEmpty>
+          <MetricsLineChart
+            data={data.map(d => ({ ...d, input: 0, cached: 0, output: 0 }))}
+            series={tokenSeries}
+            height="fill"
+            xLabels="edges"
+            showLegend={false}
+            valueFormatter={tokens.format}
+            axisFormatter={tokens.format}
+            {...EDGE_BUCKET_AXIS}
+          />
+        </ChartArea>
+      </ChartCard>
+    </div>
+  ),
+};
+
+/**
+ * `variant="hero"`, for one large chart that is the page's subject (an explorer): the title as a
+ * label over a large total, the change beside it, and the actions always shown.
+ */
+export const Hero: Story = {
+  render: () => (
+    <div className="w-[min(56rem,calc(100vw-3rem))]">
+      <ChartCard
+        variant="hero"
+        title="Spend sum"
+        total="$138.92"
+        change="+71.4%"
+        actions={
+          <>
+            <Button variant="ghost" size="icon-sm" tooltip="View in traces">
+              <TraceIcon />
+            </Button>
+            <Button variant="ghost" size="icon-sm" tooltip="Download CSV">
+              <IconArrowInbox />
+            </Button>
+          </>
+        }
+        toolbar={<MetricsLineChartLegend series={byModel} />}
+      >
+        <MetricsLineChart
+          data={data}
+          series={byModel}
+          height={384}
+          showLegend={false}
+          valueFormatter={usd}
+          axisFormatter={formatAxisUsd}
+        />
+      </ChartCard>
+    </div>
+  ),
+};
+
+/** `ChartCardSkeleton` with `variant="hero"`: the skeleton keeps the total's trimmed height, so the header doesn't move when it lands. */
+export const HeroLoading: Story = {
+  render: () => (
+    <div className="w-[min(56rem,calc(100vw-3rem))]">
+      <ChartCardSkeleton variant="hero" title="Spend sum">
+        <MetricsLineChart data={data} series={byModel} height={384} showLegend={false} isLoading />
+      </ChartCardSkeleton>
     </div>
   ),
 };

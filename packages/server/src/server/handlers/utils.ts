@@ -1,11 +1,26 @@
 import type { Mastra } from '@mastra/core';
-import type { MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { IFGAProvider, MastraFGAPermissionInput } from '@mastra/core/auth/ee';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { RequestContext } from '@mastra/core/di';
+import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { MastraMemory } from '@mastra/core/memory';
 import type { Workflow } from '@mastra/core/workflows';
-import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, isReservedRequestContextKey } from '../constants';
+import {
+  MASTRA_AUTH_MODE_KEY,
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  isReservedRequestContextKey,
+} from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
+
+/**
+ * Agent `serverless` options from the server context. Request bodies cannot set them: callers always
+ * overwrite any body value with this, and only a function supplied by the server adapter is forwarded.
+ */
+export function getServerlessOptions(waitUntil: unknown): { waitUntil: WaitUntilFn } | undefined {
+  return typeof waitUntil === 'function' ? { waitUntil: waitUntil as WaitUntilFn } : undefined;
+}
 
 /**
  * Resolves a workflow by id or registration key from the set Mastra exposes
@@ -19,6 +34,29 @@ export function getPublicWorkflowById(mastra: Mastra, workflowId: string): Workf
     Object.values(workflows).find(workflow => workflow.id === workflowId) ??
     (Object.hasOwn(workflows, workflowId) ? workflows[workflowId] : undefined)
   );
+}
+
+/**
+ * Resolves the FGA provider a handler should use for this request, following
+ * the same auth-mode-aware selection as the route-level checks: Studio auth
+ * requests use `studio.fga` when it is configured, and everything else uses
+ * `server.fga`.
+ *
+ * Returns `undefined` when FGA is not configured at all. When FGA is
+ * configured but no provider applies to this request (for example `studio.fga`
+ * is set and the request used server auth), the request is denied rather than
+ * treated as unrestricted.
+ */
+export function getHandlerFGAProvider(mastra: any, requestContext?: RequestContext): IFGAProvider | undefined {
+  const studioFga = mastra?.getStudio?.()?.fga as IFGAProvider | undefined;
+  const serverFga = mastra?.getServer?.()?.fga as IFGAProvider | undefined;
+
+  if (requestContext?.get(MASTRA_AUTH_MODE_KEY) === 'studio' && studioFga) return studioFga;
+  if (serverFga) return serverFga;
+  if (studioFga) {
+    throw new HTTPException(403, { message: 'Access denied: no FGA provider is configured for this request' });
+  }
+  return undefined;
 }
 
 // Validation helper
@@ -127,15 +165,60 @@ export function mergeBodyRequestContext(serverRequestContext: RequestContext, bo
 // ============================================================================
 
 /**
+ * Detects a lone UTF-16 surrogate (a high surrogate not followed by a low one,
+ * or a bare low surrogate). Manual code-unit scan rather than
+ * `String.prototype.isWellFormed` to stay within this package's ES2023 target.
+ */
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rejects a malformed effective memory ID before it is used for any ownership
+ * lookup, key/topic derivation, or persistence.
+ *
+ * This intentionally mirrors Core's module-internal `assertWellFormedMemoryId`
+ * in `@mastra/core/agent/scopes`: the effective-ID getters run before Core
+ * entry, so a malformed ID would otherwise reach a memory adapter whose client
+ * URI-encodes the thread id (see `@mastra/platform`'s `getThread`) and throw a
+ * raw `URIError`. Reusing Core's assertion would require promoting it to
+ * supported public API and a matching peer-range increase, so the scan and the
+ * error contract are duplicated locally and pinned by tests instead.
+ */
+function assertWellFormedEffectiveMemoryId(field: 'resourceId' | 'threadId', value: string | undefined): void {
+  if (value === undefined || !hasLoneSurrogate(value)) return;
+  throw new MastraError({
+    id: 'AGENT_MEMORY_ID_INVALID',
+    domain: ErrorDomain.AGENT,
+    category: ErrorCategory.USER,
+    text: `Agent memory ${field} must be well-formed Unicode without lone surrogates.`,
+    details: { status: 400, field },
+  });
+}
+
+/**
  * Gets the effective resourceId, preferring the reserved key from requestContext
- * over client-provided values for security.
+ * over client-provided values for security. The selected value is validated
+ * after that precedence choice and before any downstream ownership lookup.
  */
 export function getEffectiveResourceId(
   requestContext: RequestContext | undefined,
   clientResourceId: string | undefined,
 ): string | undefined {
   const contextResourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY) as string | undefined;
-  return contextResourceId || clientResourceId;
+  const resourceId = contextResourceId || clientResourceId;
+  assertWellFormedEffectiveMemoryId('resourceId', resourceId);
+  return resourceId;
 }
 
 /**
@@ -168,14 +251,17 @@ export function requireEffectiveResourceId(
 
 /**
  * Gets the effective threadId, preferring the reserved key from requestContext
- * over client-provided values for security.
+ * over client-provided values for security. The selected value is validated
+ * after that precedence choice and before any downstream ownership lookup.
  */
 export function getEffectiveThreadId(
   requestContext: RequestContext | undefined,
   clientThreadId: string | undefined,
 ): string | undefined {
   const contextThreadId = requestContext?.get(MASTRA_THREAD_ID_KEY) as string | undefined;
-  return contextThreadId || clientThreadId;
+  const threadId = contextThreadId || clientThreadId;
+  assertWellFormedEffectiveMemoryId('threadId', threadId);
+  return threadId;
 }
 
 /**
@@ -231,7 +317,7 @@ export async function enforceThreadAccess({
 }): Promise<void> {
   await validateThreadOwnership(thread, effectiveResourceId);
 
-  const fgaProvider = mastra?.getServer?.()?.fga;
+  const fgaProvider = getHandlerFGAProvider(mastra, requestContext);
   if (!fgaProvider) {
     return;
   }
@@ -248,6 +334,7 @@ export async function enforceThreadAccess({
     resourceId: thread?.resourceId ?? effectiveResourceId,
     requestContext,
     permission,
+    fgaProvider,
   });
 }
 
@@ -264,7 +351,11 @@ export async function enforceThreadAccess({
 export async function validateRunOwnership(
   run: { resourceId?: string | null } | null | undefined,
   effectiveResourceId: string | undefined,
-  mastra?: { getServer?: () => { auth?: unknown; fga?: unknown } | undefined },
+  mastra?: {
+    getServer?: () => { auth?: unknown; fga?: unknown } | undefined;
+    getStudio?: () => { fga?: unknown } | undefined;
+  },
+  requestContext?: RequestContext,
 ): Promise<void> {
   if (!run) return;
   const server = mastra?.getServer?.();
@@ -282,7 +373,7 @@ export async function validateRunOwnership(
     }
     return;
   }
-  if (!server?.fga) {
+  if (!getHandlerFGAProvider(mastra, requestContext)) {
     throw new HTTPException(403, {
       message:
         'Access denied: unscoped workflow run access requires explicit authorization. Configure an FGA provider to authorize privileged run access.',

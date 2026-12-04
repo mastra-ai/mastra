@@ -1,84 +1,40 @@
+import type { TraceQueryTrace } from '@mastra/core/storage';
 import { memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { useTracesListSource } from '../../hooks/use-traces-list-source';
-import { buildTracesLegacyFilters, buildTracesQueryRequest } from './traces-explorer-actions';
-import type { TracesSortDirection } from './traces-explorer-actions';
-import {
-  TracesListContext,
-  TracesListFetchingContext,
-  useTracesConfig,
-  useTracesFilters,
-} from './traces-explorer-context';
+import { toTracesListViewTraces } from '../traces-list-view-adapter';
+import type { TracesSort } from './traces-explorer-actions';
+import { TracesListContext, useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
 import type { TracesListContextValue } from './traces-explorer-context';
+import { resolveTracesSort } from './traces-explorer-support';
 
 type TracesListProviderProps = {
-  sortDirection: TracesSortDirection;
-  onSortChange: (direction: TracesSortDirection) => void;
+  traces?: TraceQueryTrace[];
+  sort: TracesSort;
+  onSortChange: (next: TracesSort) => void;
   children: ReactNode;
 };
 
 /**
- * Owns the list query and its poll clock. Its own memoized component so a poll tick re-renders
- * only list consumers, and a selection change doesn't re-run the list query hooks.
+ * Hands the host's traces to the parts, as list rows. Its own memoized component so a list refresh re-renders
+ * only list consumers, and a selection change doesn't hand them a fresh value.
  */
 export const TracesListProvider = memo(function TracesListProvider({
-  sortDirection,
+  traces,
+  sort: hostSort,
   onSortChange,
   children,
 }: TracesListProviderProps) {
-  const { withQueryTrace, withRootDuration, withDeltaPolling, isCapabilitiesLoading } = useTracesConfig();
-  const { filters, dateFrom, dateTo } = useTracesFilters();
-  const list = useTracesListSource({
-    rolling: !dateTo,
-    query: now => buildTracesQueryRequest({ filters, dateFrom, dateTo, withRootDuration, now }),
-    orderBy: [{ field: 'startedAt', direction: sortDirection }],
-    withQueryTrace,
-    withDeltaPolling,
-    enabled: !isCapabilitiesLoading,
-    legacyFilters: buildTracesLegacyFilters({ filters, dateFrom, dateTo }),
-  });
-
-  const {
-    rows,
-    isLoading,
-    isFetchingNextPage,
-    hasNextPage,
-    setEndOfListElement,
-    error,
-    refetch,
-    isFetching,
-    autoRefetch,
-  } = list;
-  const value = useMemo<TracesListContextValue>(
-    () => ({
-      rows,
-      isLoading,
-      isFetchingNextPage,
-      hasNextPage,
-      setEndOfListElement,
-      error,
-      refetch,
-      autoRefetch,
-      sortDirection,
-      onSortChange,
-    }),
-    [
-      rows,
-      isLoading,
-      isFetchingNextPage,
-      hasNextPage,
-      setEndOfListElement,
-      error,
-      refetch,
-      autoRefetch,
-      sortDirection,
-      onSortChange,
-    ],
+  const { withTimeToFirstChunkSort, withTimeToFirstTokenSort } = useTracesConfig();
+  const { displayedPreferences } = useTraceUsageColumns();
+  const sort = resolveTracesSort(
+    hostSort,
+    { withTimeToFirstChunkSort, withTimeToFirstTokenSort },
+    displayedPreferences,
   );
 
-  return (
-    <TracesListContext.Provider value={value}>
-      <TracesListFetchingContext.Provider value={isFetching}>{children}</TracesListFetchingContext.Provider>
-    </TracesListContext.Provider>
-  );
+  // Memoized for identity: each row keeps its object until the list loads new traces.
+  const rows = useMemo(() => traces && toTracesListViewTraces(traces), [traces]);
+  const value = useMemo<TracesListContextValue>(() => ({ rows, sort, onSortChange }), [rows, sort, onSortChange]);
+
+  return <TracesListContext.Provider value={value}>{children}</TracesListContext.Provider>;
 });

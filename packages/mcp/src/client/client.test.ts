@@ -20,23 +20,23 @@ import { InternalMastraMCPClient, getMcpCallToolContent, getMcpCallToolMeta } fr
 import { MALFORMED_INPUT_SCHEMAS, VALID_INPUT_SCHEMAS } from './input-schema-test-cases.js';
 import type { MastraMCPServerDefinition } from './types.js';
 
-// exit-hook keeps its callbacks in a module-level Set and installs its own process
-// listeners exactly once behind an internal flag, so process.listenerCount('exit') is
-// identical whether one client holds an exit hook or none do. Counting registrations
-// here is the only way to observe that a client actually released its exit hook. The
-// wrapper delegates to the real implementation, so behaviour is unchanged.
-const exitHooks = vi.hoisted(() => ({ live: 0 }));
+// The client registers its process hooks through the private lifecycle owner, which
+// reference-counts registrations and installs its process listeners only while at least one
+// client holds one. process.listenerCount('exit') cannot show whether a single client released
+// its hook, so this counts live registrations instead. The wrapper delegates to the real
+// implementation, so the behaviour under test is unchanged.
+const processHookRegistrations = vi.hoisted(() => ({ live: 0 }));
 
-vi.mock('exit-hook', async importOriginal => {
-  const actual = await importOriginal<typeof import('exit-hook')>();
+vi.mock('./process-hooks.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('./process-hooks.js')>();
   return {
     ...actual,
-    asyncExitHook: (...args: Parameters<typeof actual.asyncExitHook>) => {
-      const unsubscribe = actual.asyncExitHook(...args);
-      exitHooks.live++;
+    registerProcessHook: (...args: Parameters<typeof actual.registerProcessHook>) => {
+      const release = actual.registerProcessHook(...args);
+      processHookRegistrations.live++;
       return () => {
-        exitHooks.live--;
-        unsubscribe();
+        processHookRegistrations.live--;
+        release();
       };
     },
   };
@@ -352,11 +352,87 @@ describe('InternalMastraMCPClient - jsonSchemaValidator pass-through', () => {
     // In-band errors resolve with the full envelope so isError is not lost (#23330).
     await expect(tool.execute?.({})).resolves.toEqual({
       structuredContent: 42,
-      content: [{ type: "text", text: "failed" }],
+      content: [{ type: 'text', text: 'failed' }],
       isError: true,
     });
     expect(customValidator.getValidator).not.toHaveBeenCalled();
   });
+
+  // Cloudflare Workers forbid the code generation Ajv compiles with, so there the default validator falls
+  // back to the cf-worker one (deployers/cloudflare/src/workerd-json-schema-validation.test.ts). In Node it
+  // must stay Ajv: Ajv rejects 0.3 as a multiple of 0.1, the cf-worker validator accepts it.
+  it('should validate hydrated tool output with Ajv by default in Node', async () => {
+    const client = new InternalMastraMCPClient({
+      name: 'default-output-validator-client',
+      server: { url: new URL('http://127.0.0.1:0/mcp') },
+    });
+    vi.spyOn(client, 'connect').mockResolvedValue();
+    // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+    const sdkClient = client.client as Client;
+    const tool = client.toolFromDefinition({
+      definition: {
+        name: 'measure',
+        inputSchema: { type: 'object' },
+        outputSchema: { type: 'number', multipleOf: 0.1 },
+        server: { name: 'default-output-validator-client' },
+      },
+    });
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.5,
+      content: [{ type: 'text', text: '0.5' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toBe(0.5);
+
+    vi.spyOn(sdkClient, 'callTool').mockResolvedValueOnce({
+      structuredContent: 0.3,
+      content: [{ type: 'text', text: '0.3' }],
+      isError: false,
+    });
+    await expect(tool.execute?.({})).resolves.toMatchObject({
+      error: true,
+      message: expect.stringMatching(/tool output validation failed for measure/i),
+    });
+  });
+
+  // The SDK's Ajv provider reuses compiled validators by `$id`, so two servers that publish different
+  // schemas under the same `$id` must not share one provider.
+  it('should keep default output validators isolated between clients with the same schema $id', async () => {
+    const buildTool = (name: string, valueType: 'string' | 'number', structuredContent: unknown) => {
+      const client = new InternalMastraMCPClient({
+        name,
+        server: { url: new URL('http://127.0.0.1:0/mcp') },
+      });
+      vi.spyOn(client, 'connect').mockResolvedValue();
+      // @ts-expect-error - accessing internal SDK client for isolated wrapper testing
+      vi.spyOn(client.client as Client, 'callTool').mockResolvedValue({
+        structuredContent,
+        content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+        isError: false,
+      });
+      return client.toolFromDefinition({
+        definition: {
+          name: 'lookup',
+          inputSchema: { type: 'object' },
+          outputSchema: {
+            $id: 'https://example.com/schemas/lookup-result',
+            type: 'object',
+            properties: { value: { type: valueType } },
+            required: ['value'],
+          },
+          server: { name },
+        },
+      });
+    };
+
+    const stringTool = buildTool('string-schema-client', 'string', { value: 'ok' });
+    const numberTool = buildTool('number-schema-client', 'number', { value: 42 });
+
+    await expect(stringTool.execute?.({})).resolves.toEqual({ value: 'ok' });
+    await expect(numberTool.execute?.({})).resolves.toEqual({ value: 42 });
+  });
+
   it('should leave the SDK Client default validator in place when omitted', () => {
     const client = new InternalMastraMCPClient({
       name: 'default-validator-client',
@@ -397,7 +473,7 @@ describe('MastraMCPClient with Streamable HTTP', () => {
     afterEach(async () => {
       await client?.disconnect().catch(() => {});
       await testServer?.mcpServer.close().catch(() => {});
-        testServer?.httpServer.close();
+      testServer?.httpServer.close();
     });
 
     it('should connect and list tools', async () => {
@@ -592,6 +668,46 @@ describe('MastraMCPClient - outputSchema without structuredContent', () => {
 
     expect(result).toMatchObject({ error: true, message: expect.stringMatching(/input validation failed/i) });
     expect(callTool).not.toHaveBeenCalled();
+  });
+
+  it('enforces JSON Schema format keywords on tool input schemas', async () => {
+    const sdkClient = (client as any).client as Client;
+    vi.spyOn(sdkClient, 'listTools').mockResolvedValue({
+      tools: [
+        {
+          name: 'events_since',
+          description: 'Lists events since a timestamp',
+          inputSchema: {
+            type: 'object' as const,
+            properties: { since: { type: 'string' as const, format: 'date-time' } },
+            required: ['since'],
+          },
+        },
+      ],
+    });
+    const callTool = vi.spyOn(sdkClient, 'callTool');
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const tool = (await client.tools()).events_since;
+
+      const rejected = await tool.execute?.({ since: 'not-a-date' });
+
+      expect(rejected).toMatchObject({ error: true, message: expect.stringMatching(/input validation failed/i) });
+      expect(callTool).not.toHaveBeenCalled();
+      // The reported symptom: Ajv logging `unknown format "date-time" ignored ...` on every compile.
+      expect(consoleWarn.mock.calls.flat().join(' ')).not.toContain('unknown format');
+
+      const callToolResult = { content: [{ type: 'text', text: 'ok' }], isError: false };
+      callTool.mockResolvedValue(callToolResult);
+
+      const accepted = await tool.execute?.({ since: '2026-11-05T10:00:00Z' });
+
+      expect(accepted).toEqual(callToolResult);
+      expect(callTool).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleWarn.mockRestore();
+    }
   });
 
   it('skips tools whose input schema is nested too deeply to validate', async () => {
@@ -1051,6 +1167,39 @@ describe('MastraMCPClient - tool-execution errors vs reconnection', () => {
     const tools = await client.tools();
 
     await expect(tools['fetch'].execute?.({})).rejects.toThrow('Retry failed after reconnect');
+
+    await client.disconnect().catch(() => {});
+  });
+
+  it('reconnects and retries once for an SDK HTTP 404 carried only in structured data', async () => {
+    const client = new InternalMastraMCPClient({ name: 'structured-404-client', server: { url: testServer.baseUrl } });
+    await client.connect();
+
+    const sdkClient = (client as any).client as Client;
+    vi.spyOn(sdkClient, 'listTools').mockResolvedValue({
+      tools: [{ name: 'fetch', description: 'Fetches data', inputSchema: { type: 'object' as const } }],
+    });
+
+    // SDK 2 stores the status on `data.status`; the message never quotes it, so only the
+    // structured metadata marks this as a reconnectable pre-dispatch 4xx.
+    const transportError = new SdkHttpError(
+      SdkErrorCode.ClientHttpNotImplemented,
+      'Error POSTing to endpoint: Session not found',
+      { status: 404 },
+    );
+    const successResult: CallToolResult = { content: [{ type: 'text', text: 'ok' }] };
+    const callToolSpy = vi
+      .spyOn(sdkClient, 'callTool')
+      .mockRejectedValueOnce(transportError)
+      .mockResolvedValueOnce(successResult);
+    const reconnectSpy = vi.spyOn(client as any, 'reconnectAfterTransportFailure').mockResolvedValue(undefined);
+
+    const tools = await client.tools();
+    // A retry that succeeds proves the call did not fall into MCP_CLIENT_TOOL_CALL_OUTCOME_UNKNOWN.
+    await expect(tools['fetch'].execute?.({})).resolves.toEqual(successResult);
+
+    expect(callToolSpy).toHaveBeenCalledTimes(2);
+    expect(reconnectSpy).toHaveBeenCalledTimes(1);
 
     await client.disconnect().catch(() => {});
   });
@@ -2161,9 +2310,9 @@ describe('MastraMCPClient - Custom _meta', () => {
       tracestate: 'vendor=first',
       baggage: 'tenant=one',
     });
-    expect((callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion']).not.toBe(
-      'attacker-controlled',
-    );
+    expect(
+      (callRequests[0]?.params?._meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion'],
+    ).not.toBe('attacker-controlled');
     expect(callRequests[1]?.params?._meta).toMatchObject({
       traceparent: '00-33333333333333333333333333333333-3333333333333333-01',
       tracestate: 'vendor=second',
@@ -2673,20 +2822,20 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
     it('should not leak SIGTERM/SIGHUP listeners or the exit hook when connect() fails', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
       const initialSigHup = process.listenerCount('SIGHUP');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       const client = makeFailingClient('failed-connect-client');
       await expect(client.connect()).rejects.toThrow();
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
       expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     it('should not accumulate listeners across repeated failed connects', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
       const initialSigHup = process.listenerCount('SIGHUP');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       // Above Node's default max of 10, so a leak also trips MaxListenersExceededWarning.
       for (let i = 0; i < 12; i++) {
@@ -2697,19 +2846,19 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
       expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     it('should release listeners and the exit hook on disconnect() after a failed connect', async () => {
       const initialSigTerm = process.listenerCount('SIGTERM');
-      const initialExitHooks = exitHooks.live;
+      const initialProcessHooks = processHookRegistrations.live;
 
       const client = makeFailingClient('failed-connect-then-disconnect');
       await client.connect().catch(() => {});
       await client.disconnect();
 
       expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
-      expect(exitHooks.live).toBe(initialExitHooks);
+      expect(processHookRegistrations.live).toBe(initialProcessHooks);
     });
 
     describe('stdio transport', () => {
@@ -2724,19 +2873,19 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
       it('should not leak listeners or the exit hook when a stdio connect() fails', async () => {
         const initialSigTerm = process.listenerCount('SIGTERM');
         const initialSigHup = process.listenerCount('SIGHUP');
-        const initialExitHooks = exitHooks.live;
+        const initialProcessHooks = processHookRegistrations.live;
 
         const client = makeFailingStdioClient('failed-stdio-connect');
         await expect(client.connect()).rejects.toThrow();
 
         expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
         expect(process.listenerCount('SIGHUP')).toBe(initialSigHup);
-        expect(exitHooks.live).toBe(initialExitHooks);
+        expect(processHookRegistrations.live).toBe(initialProcessHooks);
       });
 
       it('should not accumulate listeners across repeated failed stdio connects', async () => {
         const initialSigTerm = process.listenerCount('SIGTERM');
-        const initialExitHooks = exitHooks.live;
+        const initialProcessHooks = processHookRegistrations.live;
 
         // Above Node's default max of 10, and with no disconnect() to paper over the
         // failure path: a failed connect must clean up on its own.
@@ -2747,7 +2896,7 @@ describe('MastraMCPClient - Resource Cleanup Tests', () => {
         }
 
         expect(process.listenerCount('SIGTERM')).toBe(initialSigTerm);
-        expect(exitHooks.live).toBe(initialExitHooks);
+        expect(processHookRegistrations.live).toBe(initialProcessHooks);
       });
     });
   });
@@ -3385,21 +3534,46 @@ describe('InternalMastraMCPClient - stale SDK transport detach (issue #19862)', 
   let mcpServer: McpServer;
   let baseUrl: URL;
   let failing = false;
-  let discoverCount = 0;
-  let dropConcurrentToolCalls = false;
-  let pendingToolCallSockets: Array<{ destroy(): void }> = [];
+  let dropDuringWrite: string | undefined;
+  let toolCallsReceived: Record<string, number> = {};
+  let ticketsCreated = 0;
+  let writeStarted: Promise<void>;
+  let markWriteStarted: () => void;
+  let writeMayFinish: Promise<void>;
+  let finishWrite: () => void;
   let client: InternalMastraMCPClient;
 
   beforeEach(async () => {
     failing = false;
-    discoverCount = 0;
-    dropConcurrentToolCalls = false;
-    pendingToolCallSockets = [];
-    mcpServer = new McpServer({ name: 'wedge-repro-server', version: '0.0.1' }, { capabilities: { tools: {} } });
-    mcpServer.registerTool('ping', { description: 'ping', inputSchema: z.object({}) }, async () => ({
-      content: [{ type: 'text', text: 'pong' }],
-    }));
-    const handler = toNodeHandler(createMcpHandler(() => mcpServer.server, { legacy: 'reject' }));
+    dropDuringWrite = undefined;
+    toolCallsReceived = {};
+    ticketsCreated = 0;
+    writeStarted = new Promise(resolve => (markWriteStarted = resolve));
+    writeMayFinish = new Promise(resolve => (finishWrite = resolve));
+    // A fresh instance per request, like MCPServer, so a slow call doesn't block a concurrent one.
+    const buildServer = () => {
+      const server = new McpServer({ name: 'wedge-repro-server', version: '0.0.1' }, { capabilities: { tools: {} } });
+      server.registerTool('ping', { description: 'ping', inputSchema: z.object({}) }, async () => ({
+        content: [{ type: 'text', text: 'pong' }],
+      }));
+      for (const [name, annotations] of [
+        ['lookup', { readOnlyHint: true }],
+        ['setStatus', { readOnlyHint: false, idempotentHint: true }],
+      ] as const) {
+        server.registerTool(name, { description: name, inputSchema: z.object({}), annotations }, async () => ({
+          content: [{ type: 'text', text: 'pong' }],
+        }));
+      }
+      server.registerTool('createTicket', { description: 'create a ticket', inputSchema: z.object({}) }, async () => {
+        ticketsCreated++;
+        markWriteStarted();
+        await writeMayFinish;
+        return { content: [{ type: 'text', text: `ticket-${ticketsCreated}` }] };
+      });
+      return server;
+    };
+    mcpServer = buildServer();
+    const handler = toNodeHandler(createMcpHandler(() => buildServer().server, { legacy: 'reject' }));
 
     httpServer = createServer(async (req, res) => {
       if (failing) {
@@ -3415,14 +3589,15 @@ describe('InternalMastraMCPClient - stale SDK transport detach (issue #19862)', 
         res.writeHead(400).end();
         return;
       }
-      if (body?.method === 'server/discover') discoverCount++;
-      if (body?.method === 'tools/call' && dropConcurrentToolCalls) {
-        pendingToolCallSockets.push(req.socket);
-        if (pendingToolCallSockets.length === 2) {
-          dropConcurrentToolCalls = false;
-          pendingToolCallSockets.forEach(socket => socket.destroy());
+      if (body?.method === 'tools/call') {
+        const name = body.params?.name;
+        toolCallsReceived[name] = (toolCallsReceived[name] ?? 0) + 1;
+        if (name === dropDuringWrite) {
+          dropDuringWrite = undefined;
+          await writeStarted;
+          req.socket.destroy();
+          return;
         }
-        return;
       }
       handler(req, res, body);
     });
@@ -3573,27 +3748,36 @@ describe('InternalMastraMCPClient - stale SDK transport detach (issue #19862)', 
     });
   }, 20000);
 
-  it('shares one real HTTP reconnect when concurrent tool calls lose the same transport', async () => {
-    client = new InternalMastraMCPClient({
-      name: 'concurrent-http-reconnect',
-      server: { url: baseUrl },
-    });
-    await client.connect();
-    const tools = await client.tools();
+  // A dropped socket can follow a request the server already ran, and reconnecting closed the
+  // shared transport, aborting the in-flight write so it was sent again. Tools annotated
+  // read-only or idempotent are still retried, on the open transport. (#28415)
+  it.each([
+    ['an unannotated', 'ping', 1, { status: 'rejected', reason: { id: 'MCP_CLIENT_TOOL_CALL_OUTCOME_UNKNOWN' } }],
+    ['a read-only', 'lookup', 2, { status: 'fulfilled', value: { content: [{ type: 'text', text: 'pong' }] } }],
+    ['an idempotent', 'setStatus', 2, { status: 'fulfilled', value: { content: [{ type: 'text', text: 'pong' }] } }],
+  ])(
+    'creates one ticket when %s parallel call loses its connection while the write runs (#28415)',
+    async (_label, droppedTool, droppedToolCalls, droppedOutcome) => {
+      client = new InternalMastraMCPClient({
+        name: 'replay-safety',
+        server: { url: baseUrl },
+      });
+      await client.connect();
+      const tools = await client.tools();
 
-    dropConcurrentToolCalls = true;
-    const results = await Promise.all([
-      tools['ping'].execute!({ context: {} }),
-      tools['ping'].execute!({ context: {} }),
-    ]);
+      dropDuringWrite = droppedTool;
+      const write = tools['createTicket'].execute!({});
+      const [dropped] = await Promise.allSettled([tools[droppedTool].execute!({})]);
+      finishWrite();
+      const [ticket] = await Promise.allSettled([write]);
 
-    expect(results).toMatchObject([
-      { content: [{ type: 'text', text: 'pong' }] },
-      { content: [{ type: 'text', text: 'pong' }] },
-    ]);
-    // The reconnect reuses the negotiated revision instead of probing again.
-    expect(discoverCount).toBe(1);
-  }, 20000);
+      expect(ticketsCreated).toBe(1);
+      expect(toolCallsReceived).toEqual({ createTicket: 1, [droppedTool]: droppedToolCalls });
+      expect(ticket).toMatchObject({ status: 'fulfilled', value: { content: [{ type: 'text', text: 'ticket-1' }] } });
+      expect(dropped).toMatchObject(droppedOutcome);
+    },
+    20000,
+  );
 });
 
 describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
@@ -3612,6 +3796,9 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     });
     return { client, sdkClient };
   }
+
+  // Only failures that prove the call never reached the server are retried.
+  const refused = () => new Error('connect ECONNREFUSED 127.0.0.1:1234');
 
   it('shares one reconnect when concurrent calls fail on the same transport', async () => {
     const { client, sdkClient } = createToolClient();
@@ -3640,8 +3827,8 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     const secondCall = tool.execute?.({});
     await vi.waitFor(() => expect(callTool).toHaveBeenCalledTimes(2));
 
-    rejectFirst(new Error('Connection closed'));
-    rejectSecond(new Error('Connection closed'));
+    rejectFirst(refused());
+    rejectSecond(refused());
 
     await expect(Promise.all([firstCall, secondCall])).resolves.toEqual([
       { content: [{ type: 'text', text: 'pong' }] },
@@ -3650,6 +3837,42 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     expect(staleTransport.close).toHaveBeenCalledOnce();
     expect(connect).toHaveBeenCalledOnce();
     expect((client as any).transport).toBe(replacementTransport);
+  });
+
+  it('retries a read-only tool on the replacement when another call is already reconnecting', async () => {
+    const { client, sdkClient } = createToolClient();
+    vi.spyOn(sdkClient, 'listTools').mockResolvedValue({
+      tools: [
+        { name: 'lookup', description: 'lookup', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+      ],
+    });
+    const tool = (await client.tools())['lookup'];
+
+    let finishClose!: () => void;
+    const closing = new Promise<void>(resolve => (finishClose = resolve));
+    const staleTransport = { close: vi.fn(() => closing) };
+    const replacementTransport = { close: vi.fn().mockResolvedValue(undefined) };
+    (client as any).transport = staleTransport;
+    vi.spyOn(client, 'connect').mockImplementation(async () => {
+      (client as any).transport = replacementTransport;
+      return true;
+    });
+    const usedTransports: unknown[] = [];
+    vi.spyOn(sdkClient, 'callTool')
+      .mockRejectedValueOnce(new Error('TypeError: terminated'))
+      .mockImplementation(async () => {
+        usedTransports.push((client as any).transport);
+        return { content: [{ type: 'text', text: 'pong' }] };
+      });
+
+    const reconnect = client.forceReconnect();
+    const result = tool.execute?.({});
+    await vi.waitFor(() => expect(sdkClient.callTool).toHaveBeenCalledOnce());
+    finishClose();
+
+    await expect(result).resolves.toEqual({ content: [{ type: 'text', text: 'pong' }] });
+    await reconnect;
+    expect(usedTransports).toEqual([replacementTransport]);
   });
 
   it('does not replace a healthy transport after a late failure from an older one', async () => {
@@ -3672,7 +3895,7 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
 
     (client as any).transport = replacementTransport;
-    rejectToolCall(new Error('Connection closed'));
+    rejectToolCall(refused());
 
     await expect(result).resolves.toEqual({ content: [{ type: 'text', text: 'pong' }] });
     expect(staleTransport.close).not.toHaveBeenCalled();
@@ -3706,8 +3929,8 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
       });
     const callTool = vi
       .spyOn(sdkClient, 'callTool')
-      .mockRejectedValueOnce(new Error('Connection closed'))
-      .mockRejectedValueOnce(new Error('Connection closed'))
+      .mockRejectedValueOnce(refused())
+      .mockRejectedValueOnce(refused())
       .mockResolvedValue({ content: [{ type: 'text', text: 'pong' }] });
 
     const tool = (await client.tools())['ping'];
@@ -3771,7 +3994,7 @@ describe('InternalMastraMCPClient - concurrent tool reconnects', () => {
     await vi.waitFor(() => expect(callTool).toHaveBeenCalledOnce());
 
     await client.disconnect();
-    rejectToolCall(new Error('Connection closed'));
+    rejectToolCall(refused());
 
     await expect(result).rejects.toThrow('MCP client was disconnected while recovering the failed transport');
     expect(connect).not.toHaveBeenCalled();

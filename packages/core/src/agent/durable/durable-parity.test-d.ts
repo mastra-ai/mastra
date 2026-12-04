@@ -75,6 +75,9 @@ type ConsumedDuringPreparation =
   | '_detachObserverOnCancel'
   // AbortSignal is managed via the registry's abortController/abortSignal
   | 'abortSignal'
+  // Caller-local step-owner object for plain runs; durable registers its steps
+  // under the registry entry instead, so this is never serialized or read here
+  | 'stepOwner'
   // Toolsets and clientTools are resolved into the `tools` record during
   // getToolsForExecution() in preparation
   | 'toolsets'
@@ -136,6 +139,7 @@ type PhantomSerializedKeys = Exclude<
   // base option key but are derived from one:
   | 'hasErrorProcessors' // derived from configured errorProcessors.length (no framework defaults)
   | 'emptyErrorProcessorOverride' // derived from a call-time errorProcessors: [] (replaces the defaults)
+  | 'callOutputProcessors' // derived from call-time outputProcessors (replace the agent's own)
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
   | 'agentMaxRetries' // derived from the agent's maxRetries config
   | 'agentMaxRetriesConfigured' // preserves omitted vs explicitly configured maxRetries

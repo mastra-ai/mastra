@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_SCOPES_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
-import { deriveAgentRunRequestContext, resolveAgentScopes, withoutIdentityAgentScopes } from '../scopes';
+import {
+  applyAgentScopesConfig,
+  deriveAgentRunRequestContext,
+  incomingAgentScopes,
+  resolveAgentScopes,
+  withoutIdentityAgentScopes,
+} from '../scopes';
 
 function contextWith(entries: Record<string, unknown>) {
   return new RequestContext(Object.entries(entries));
@@ -10,20 +16,61 @@ function conflict(fn: () => unknown) {
   try {
     fn();
   } catch (error: any) {
-    return { id: error.id, status: error.details?.status, message: String(error.message) };
+    return {
+      id: error.id,
+      domain: error.domain,
+      category: error.category,
+      status: error.details?.status,
+      field: error.details?.field,
+      message: String(error.message),
+    };
   }
   throw new Error('expected resolveAgentScopes to throw');
 }
 
 describe('resolveAgentScopes', () => {
-  describe('union', () => {
-    it('unions reserved key, Agent config and call scopes, de-duped in source order', () => {
-      const result = resolveAgentScopes({
-        requestContext: contextWith({ [MASTRA_SCOPES_KEY]: ['org:acme', 'team:core'] }),
-        agentScopes: ['team:core', 'region:eu'],
-        callScopes: ['org:acme', 'project:p1'],
+  describe('incoming scopes and the Agent scopes option', () => {
+    const requestContext = contextWith({ [MASTRA_SCOPES_KEY]: ['org:acme', 'team:core'] });
+    const incoming = () => incomingAgentScopes({ requestContext, callScopes: ['org:acme', 'project:p1'] });
+
+    it('unions the reserved key and call scopes, de-duped in source order, with no Agent option', async () => {
+      const agentScopes = await applyAgentScopesConfig(undefined, { scopes: incoming(), requestContext });
+      const result = resolveAgentScopes({ requestContext, agentScopes, callScopes: ['org:acme', 'project:p1'] });
+      expect(result.scopes).toEqual(['org:acme', 'team:core', 'project:p1']);
+    });
+
+    it('adds a static list to the incoming scopes', async () => {
+      const agentScopes = await applyAgentScopesConfig(['team:core', 'region:eu'], {
+        scopes: incoming(),
+        requestContext,
       });
-      expect(result.scopes).toEqual(['org:acme', 'team:core', 'region:eu', 'project:p1']);
+      const result = resolveAgentScopes({ requestContext, agentScopes, callScopes: ['org:acme', 'project:p1'] });
+      expect(result.scopes).toEqual(['org:acme', 'team:core', 'project:p1', 'region:eu']);
+    });
+
+    it('replaces the incoming scopes with what a function returns', async () => {
+      let seen: unknown;
+      const agentScopes = await applyAgentScopesConfig(
+        ({ scopes }) => {
+          seen = scopes;
+          return ['audience:acme:public'];
+        },
+        { scopes: incoming(), requestContext },
+      );
+      expect(seen).toEqual(['org:acme', 'team:core', 'project:p1']);
+      const result = resolveAgentScopes({ requestContext, agentScopes, callScopes: ['org:acme', 'project:p1'] });
+      expect(result.scopes).toEqual(['audience:acme:public']);
+    });
+
+    it('refuses a function result that drops a resource: or thread: scope it was given', () => {
+      for (const scope of ['resource:u1', 'thread:t1']) {
+        expect(
+          conflict(() => resolveAgentScopes({ agentScopes: ['org:acme'], callScopes: [scope, 'org:acme'] })),
+        ).toMatchObject({ id: 'AGENT_SCOPES_INVALID', status: 400 });
+      }
+      expect(
+        resolveAgentScopes({ agentScopes: ['resource:u1'], callScopes: ['resource:u1', 'org:acme'] }).scopes,
+      ).toEqual(['resource:u1']);
     });
 
     it('accepts arbitrary scope types and resource/thread-only sets', () => {
@@ -70,7 +117,7 @@ describe('resolveAgentScopes', () => {
       expect(
         conflict(() =>
           resolveAgentScopes({
-            agentScopes: ['thread:a'],
+            callScopes: ['thread:a'],
             requestContext: contextWith({ [MASTRA_SCOPES_KEY]: ['thread:b'] }),
           }),
         ),
@@ -172,7 +219,11 @@ describe('resolveAgentScopes', () => {
         memory: { resource: 'mem-r' },
         callScopes: ['org:acme'],
       });
-      expect(result).toEqual({ scopes: ['org:acme'], resourceId: 'ctx-r', threadId: undefined });
+      expect(result).toEqual({
+        scopes: ['org:acme'],
+        resourceId: 'ctx-r',
+        threadId: undefined,
+      });
     });
   });
 
@@ -180,7 +231,11 @@ describe('resolveAgentScopes', () => {
     const snapshot = { resourceId: 'u1', threadId: 't1', scopes: ['org:a', 'resource:u1', 'thread:t1', 'team:core'] };
 
     it('uses the snapshot set when nothing is re-supplied', () => {
-      expect(resolveAgentScopes({ snapshot })).toEqual({ scopes: snapshot.scopes, resourceId: 'u1', threadId: 't1' });
+      expect(resolveAgentScopes({ snapshot })).toEqual({
+        scopes: snapshot.scopes,
+        resourceId: 'u1',
+        threadId: 't1',
+      });
     });
 
     it('accepts a re-supplied subset and keeps the full snapshot set', () => {
@@ -219,6 +274,78 @@ describe('resolveAgentScopes', () => {
       expect(conflict(() => resolveAgentScopes({ snapshot, memory: { thread: 't2' } }))).toMatchObject({
         id: 'AGENT_SCOPES_CONFLICT',
       });
+    });
+  });
+
+  describe('well-formed agent memory IDs (#31726)', () => {
+    const loneHigh = String.fromCharCode(0xd83d);
+    const loneLow = String.fromCharCode(0xde00);
+    const astral = '😀';
+    type ScopeInput = Parameters<typeof resolveAgentScopes>[0];
+
+    const surrogateKinds: Array<[kind: 'high' | 'low', surrogate: string]> = [
+      ['high', loneHigh],
+      ['low', loneLow],
+    ];
+
+    const threadSources: Array<[label: string, input: (value: string) => ScopeInput]> = [
+      ['identity call scope', value => ({ callScopes: [`thread:${value}`] })],
+      ['reserved thread key', value => ({ requestContext: contextWith({ [MASTRA_THREAD_ID_KEY]: value }) })],
+      ['memory.thread string', value => ({ memory: { thread: value } })],
+      ['memory.thread object', value => ({ memory: { thread: { id: value } } })],
+      ['direct threadId', value => ({ threadId: value })],
+      ['suspended-run snapshot thread', value => ({ snapshot: { threadId: value } })],
+    ];
+
+    const resourceSources: Array<[label: string, input: (value: string) => ScopeInput]> = [
+      ['identity call scope', value => ({ callScopes: [`resource:${value}`] })],
+      ['reserved resource key', value => ({ requestContext: contextWith({ [MASTRA_RESOURCE_ID_KEY]: value }) })],
+      ['memory.resource', value => ({ memory: { resource: value } })],
+      ['direct resourceId', value => ({ resourceId: value })],
+      ['suspended-run snapshot resource', value => ({ snapshot: { resourceId: value } })],
+    ];
+
+    it.each(surrogateKinds)('rejects a lone %s surrogate in every threadId source', (kind, surrogate) => {
+      for (const [label, input] of threadSources) {
+        const value = `th${surrogate}read-${kind}`;
+        const error = conflict(() => resolveAgentScopes(input(value)));
+        expect(error, label).toMatchObject({
+          id: 'AGENT_MEMORY_ID_INVALID',
+          domain: 'AGENT',
+          category: 'USER',
+          status: 400,
+          field: 'threadId',
+        });
+        expect(error.message).toContain('threadId');
+        expect(error.message).not.toContain(surrogate);
+      }
+    });
+
+    it.each(surrogateKinds)('rejects a lone %s surrogate in every resourceId source', (kind, surrogate) => {
+      for (const [label, input] of resourceSources) {
+        const value = `re${surrogate}source-${kind}`;
+        const error = conflict(() => resolveAgentScopes(input(value)));
+        expect(error, label).toMatchObject({
+          id: 'AGENT_MEMORY_ID_INVALID',
+          domain: 'AGENT',
+          category: 'USER',
+          status: 400,
+          field: 'resourceId',
+        });
+        expect(error.message).toContain('resourceId');
+        expect(error.message).not.toContain(surrogate);
+      }
+    });
+
+    it('returns valid astral Unicode thread and resource IDs byte-for-byte from every source', () => {
+      const threadValue = `th-${astral}-read`;
+      const resourceValue = `re-${astral}-source`;
+      for (const [label, input] of threadSources) {
+        expect(resolveAgentScopes(input(threadValue)).threadId, label).toBe(threadValue);
+      }
+      for (const [label, input] of resourceSources) {
+        expect(resolveAgentScopes(input(resourceValue)).resourceId, label).toBe(resourceValue);
+      }
     });
   });
 });

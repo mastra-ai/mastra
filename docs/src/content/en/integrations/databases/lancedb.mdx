@@ -2,7 +2,6 @@
 title: "LanceDB | Database"
 description: "Use LanceDB for Mastra application storage and vector operations, configure tables and initialization, and account for its observability limitations."
 packages:
-  - "@mastra/core"
   - "@mastra/lance"
 ---
 
@@ -24,19 +23,19 @@ npm install @mastra/lance@latest
 
 ## Usage
 
-### Basic Storage Usage
+### Basic storage usage
 
 ```typescript
 import { LanceStorage } from '@mastra/lance'
 
 // Connect to a local database
-const storage = await LanceStorage.create('my-storage', '/path/to/db')
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
 
 // Connect to a LanceDB cloud database
-const storage = await LanceStorage.create('my-storage', 'db://host:port')
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', 'db://host:port')
 
 // Connect to a cloud database with custom options
-const storage = await LanceStorage.create('my-storage', 's3://bucket/db', {
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', 's3://bucket/db', {
   storageOptions: { timeout: '60s' },
 })
 ```
@@ -48,9 +47,15 @@ const storage = await LanceStorage.create('my-storage', 's3://bucket/db', {
 <PropertiesTable
   content={[
   {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for the storage instance',
+    isOptional: false,
+  },
+  {
     name: 'name',
     type: 'string',
-    description: 'Name identifier for the storage instance',
+    description: 'Name for the storage instance',
     isOptional: false,
   },
   {
@@ -65,12 +70,18 @@ const storage = await LanceStorage.create('my-storage', 's3://bucket/db', {
     description: 'Connection options for LanceDB, such as timeout settings, authentication, etc.',
     isOptional: true,
   },
+  {
+    name: 'storageOptions',
+    type: '{ disableInit?: boolean }',
+    description: 'Mastra storage options. Set `disableInit: true` to skip automatic table creation at runtime.',
+    isOptional: true,
+  },
 ]}
 />
 
 ## Additional notes
 
-### Schema Management
+### Schema management
 
 The LanceStorage implementation automatically handles schema creation and updates. It maps Mastra's schema types to Apache Arrow data types, which are used by LanceDB internally:
 
@@ -88,7 +99,7 @@ When you pass storage to the Mastra class, `init()` is called automatically befo
 import { Mastra } from '@mastra/core'
 import { LanceStorage } from '@mastra/lance'
 
-const storage = await LanceStorage.create('my-storage', '/path/to/db')
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
 
 const mastra = new Mastra({
   storage, // init() is called automatically
@@ -100,7 +111,7 @@ If you're using storage directly without Mastra, you must call `init()` explicit
 ```typescript
 import { LanceStorage } from '@mastra/lance'
 
-const storage = await LanceStorage.create('my-storage', '/path/to/db')
+const storage = await LanceStorage.create('my-storage-id', 'my-storage', '/path/to/db')
 
 // Required when using storage directly
 await storage.init()
@@ -114,24 +125,24 @@ const thread = await memoryStore?.getThreadById({ threadId: '...' })
 If `init()` isn't called, tables won't be created and storage operations will fail silently or throw errors.
 :::
 
-### Deployment Options
+### Deployment options
 
 LanceDB storage can be configured for different deployment scenarios:
 
 - **Local Development**: Use a local file path for development and testing
-  ```
+  ```text
   /path/to/db
   ```
 - **Cloud Deployment**: Connect to a hosted LanceDB instance
-  ```
+  ```text
   db://host:port
   ```
 - **S3 Storage**: Use Amazon S3 for high-capacity cloud storage
-  ```
+  ```text
   s3://bucket/db
   ```
 
-### Table Management
+### Table management
 
 LanceStorage provides methods for managing tables:
 

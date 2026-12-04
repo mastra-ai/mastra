@@ -1,6 +1,5 @@
 {
   "attachment": [
-    "brick-complexity-pro",
     "brick-v1-beta",
     "deepseek-ocr-2",
     "faster-whisper-large-v3",
@@ -12,7 +11,6 @@
   ],
   "temperature": [
     "apertus-70b",
-    "brick-complexity-pro",
     "brick-v1-beta",
     "deepseek-ocr-2",
     "faster-whisper-large-v3",
@@ -20,20 +18,17 @@
     "glm5.2",
     "gpt-oss-120b",
     "gpt-oss-20b",
-    "llama-3.3-70b-instruct",
     "mistral-small-4-119b",
     "qwen-image",
-    "qwen3-coder-next",
     "qwen3.5-122b",
     "qwen3.5-9b",
     "qwen3.8-27b"
   ],
   "structuredOutput": ["gemma4-31b", "glm5.2", "qwen3.8-27b"],
   "reasoning": {
-    "glm5.2": [
+    "qwen3.8-27b": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ],
     "gpt-oss-120b": [
@@ -53,9 +48,10 @@
         "type": "toggle"
       }
     ],
-    "qwen3.8-27b": [
+    "glm5.2": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ]
   }

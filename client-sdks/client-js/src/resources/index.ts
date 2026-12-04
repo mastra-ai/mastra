@@ -1,6 +1,7 @@
 export * from './agent';
 export * from './memory-thread';
 export * from './vector';
+export * from './knowledge';
 export * from './tool';
 export * from './processor';
 export * from './base';
@@ -22,3 +23,5 @@ export * from './stored-skill';
 export * from './responses';
 export * from './channels';
 export * from './agent-controller';
+export * from './factory';
+export * from './factory-web';

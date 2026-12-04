@@ -1,5 +1,5 @@
 import type { ThreadRow } from '@mastra/react/hooks/traces';
-import type { TracesListViewTrace } from '@/domains/traces/components/traces-list-view';
+import type { TracesListViewTrace } from '@/domains/traces/components/traces-list/traces-list-types';
 
 // A thread spans several traces; its latest one keys the row, since it is unique per thread.
 export function threadToListRow(thread: ThreadRow): TracesListViewTrace {
@@ -18,6 +18,9 @@ export function threadToListRow(thread: ThreadRow): TracesListViewTrace {
     errorPreview: thread.errorPreview ?? undefined,
     startedAt: thread.startedAt,
     endedAt: thread.endedAt,
+    traceCount: thread.traceCount,
+    timeToFirstChunkMs: thread.timeToFirstChunkMs,
+    timeToFirstTokenMs: thread.timeToFirstTokenMs,
     createdAt: thread.startedAt,
   };
 }

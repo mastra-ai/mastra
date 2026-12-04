@@ -28,6 +28,13 @@ const PROVIDER_NAMES = new Map([
   ['huggingface', 'Hugging Face'],
   ['nvidia', 'Nvidia'],
   ['lmstudio', 'LMStudio'],
+  // Vendors as OpenRouter and the Mastra Gateway spell them in model ids, like `x-ai/grok-4`.
+  ['x-ai', 'xAI'],
+  ['meta-llama', 'Meta'],
+  ['mistralai', 'Mistral'],
+  ['z-ai', 'Z.AI'],
+  ['qwen', 'Qwen'],
+  ['minimax', 'MiniMax'],
 ]);
 
 const WORD_NAMES = new Map([
@@ -80,6 +87,16 @@ export function formatModelName(model: string): string {
 
 export function formatProviderName(provider: string): string {
   return PROVIDER_NAMES.get(provider) ?? provider.split(/[-_]/).filter(Boolean).map(titleCase).join(' ');
+}
+
+/** Compare catalog release dates newest first; unknown or invalid dates follow known dates. */
+export function compareModelReleaseDates(a?: string, b?: string): number {
+  const aTime = Date.parse(a ?? '');
+  const bTime = Date.parse(b ?? '');
+  const aKnown = Number.isFinite(aTime);
+  const bKnown = Number.isFinite(bTime);
+  if (aKnown && bKnown) return bTime - aTime;
+  return Number(bKnown) - Number(aKnown);
 }
 
 export function resolveModel(value: string): ResolvedModel {

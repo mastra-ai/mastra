@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { transformAsync, transformSync } from '@babel/core';
-import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
-import type { IMastraLogger } from '@mastra/core/logger';
+import { ErrorCategory, ErrorDomain, MastraError } from '@internal/core/error';
+import type { IMastraLogger } from '@internal/core/logger';
 import type { OutputAsset, OutputChunk } from 'rollup';
 import * as stackTraceParser from 'stacktrace-parser';
 import { getWorkspaceInformation } from '../bundler/workspaceDependencies';
@@ -12,10 +12,10 @@ import { validate, ValidationError } from '../validator/validate';
 import { analyzeEntry } from './analyze/analyzeEntry';
 import { bundleExternals } from './analyze/bundleExternals';
 import { DEPS_TO_IGNORE } from './analyze/constants';
-import { normalizeExternals } from './analyze/externals';
+import { isUserListedExternal, normalizeExternals } from './analyze/externals';
 import { checkConfigExport } from './babel/check-config-export';
-import { detectPinoTransports } from './babel/detect-pino-transports';
-import { getPackageMetadata } from './package-info';
+import { detectPinoTransports, mayContainPinoTransport } from './babel/detect-pino-transports';
+import { getPackageMetadata, getPackageRootPath, isOptionalPeerOfImporter } from './package-info';
 import type { DependencyMetadata, ExternalDependencyInfo, InternalBundlerOptions } from './types';
 import {
   getPackageName,
@@ -71,6 +71,26 @@ async function resolveDependencyInfo(
   }
 
   return existing ?? {};
+}
+
+/**
+ * An external that its importer declares as an optional peer and that isn't installed (no install metadata and no
+ * package root), unless the user listed it in `bundler.externals`: leave it out.
+ */
+async function isUninstalledOptionalPeer(
+  dep: string,
+  pkgName: string,
+  info: ExternalDependencyInfo,
+  importerId: string | undefined,
+  parentPaths: string[],
+  mergedExternals: string[],
+): Promise<boolean> {
+  if (info.version || info.packageSpec || isUserListedExternal(dep, mergedExternals)) return false;
+  if (!(await isOptionalPeerOfImporter(pkgName, importerId))) return false;
+  for (const parentPath of [...parentPaths, undefined]) {
+    if (await getPackageRootPath(pkgName, parentPath)) return false;
+  }
+  return true;
 }
 
 function importerParentPaths(importerId: string | undefined, base: string[]): string[] {
@@ -325,11 +345,11 @@ async function validateOutput(
       if (pkgName) {
         // Use version info from analysis if available, then resolve from the module that imported the external.
         const versionInfo = depsVersionInfo.get(dep) || depsVersionInfo.get(pkgName);
-        const dependencyInfo = await resolveDependencyInfo(
-          dep,
-          versionInfo,
-          importerParentPaths(importerId, externalMetadataParentPaths),
-        );
+        const parentPaths = importerParentPaths(importerId, externalMetadataParentPaths);
+        const dependencyInfo = await resolveDependencyInfo(dep, versionInfo, parentPaths);
+        if (await isUninstalledOptionalPeer(dep, pkgName, dependencyInfo, importerId, parentPaths, mergedExternals)) {
+          continue;
+        }
         result.externalDependencies.set(
           pkgName,
           preferDependencyInfo(result.externalDependencies.get(pkgName), dependencyInfo),
@@ -387,6 +407,7 @@ export async function analyzeBundle(
     isDev = false,
     bundlerOptions,
     env = { 'process.env.NODE_ENV': JSON.stringify('production') },
+    configEntryFile = mastraEntry,
   }: {
     outputDir: string;
     projectRoot: string;
@@ -394,17 +415,22 @@ export async function analyzeBundle(
     isDev?: boolean;
     bundlerOptions?: Pick<
       InternalBundlerOptions,
-      'externals' | 'externalsPreset' | 'enableSourcemap' | 'dynamicPackages' | 'alias'
+      'externals' | 'externalsPreset' | 'enableSourcemap' | 'dynamicPackages' | 'transpilePackages' | 'alias'
     > | null;
     env?: Record<string, string>;
+    /**
+     * File holding `new Mastra({...})`. Differs from `mastraEntry` when that is the generated
+     * file-based agents wrapper, which only imports it.
+     */
+    configEntryFile?: string;
   },
   logger: IMastraLogger,
 ) {
-  const mastraConfig = await readFile(mastraEntry, 'utf-8');
+  const mastraConfig = await readFile(configEntryFile, 'utf-8');
   const mastraConfigResult: { hasValidConfig: boolean; projectType?: string } = { hasValidConfig: false };
 
   await transformAsync(mastraConfig, {
-    filename: mastraEntry,
+    filename: configEntryFile,
     presets: [import.meta.resolve('@babel/preset-typescript')],
     plugins: [() => checkConfigExport(mastraConfigResult)],
   });
@@ -423,6 +449,10 @@ export async function analyzeBundle(
     bundlerOptions?.externalsPreset,
   );
   const userDynamicPackages = bundlerOptions?.dynamicPackages ?? [];
+  const transpilePackages = bundlerOptions?.transpilePackages ?? [];
+  // Listed packages are bundled even when every other non-workspace dependency stays external,
+  // because Node can't load the TypeScript they ship from node_modules (#19380).
+  const isTranspilePackage = (dep: string) => transpilePackages.some(pkg => isDependencyPartOfPackage(dep, pkg));
 
   let index = 0;
   const depsToOptimize = new Map<string, DependencyMetadata>();
@@ -452,16 +482,20 @@ export async function analyzeBundle(
       externalsPreset,
       alias: bundlerOptions?.alias,
       platform,
+      configEntryFile,
     });
 
-    // Detect pino transports in the bundled output
-    transformSync(analyzeResult.output.code, {
-      filename: 'pino-detection.js',
-      plugins: [() => detectPinoTransports(detectedPinoTransports)],
-      configFile: false,
-      babelrc: false,
-      code: false,
-    });
+    // The output includes the bundled server code (often several MB), so skip the Babel parse
+    // when the text has no possible transport call.
+    if (mayContainPinoTransport(analyzeResult.output.code)) {
+      transformSync(analyzeResult.output.code, {
+        filename: 'pino-detection.js',
+        plugins: [() => detectPinoTransports(detectedPinoTransports)],
+        configFile: false,
+        babelrc: false,
+        code: false,
+      });
+    }
 
     // Write the entry file to the output dir so that we can use it for workspace resolution stuff
     await writeFile(join(outputDir, `entry-${index++}.mjs`), analyzeResult.output.code);
@@ -469,7 +503,7 @@ export async function analyzeBundle(
     // Merge dependencies from each entry (main, tools, etc.)
     for (const [dep, metadata] of analyzeResult.dependencies.entries()) {
       const isPartOfExternals = mergedExternals.some(external => isDependencyPartOfPackage(dep, external));
-      if (isPartOfExternals || (externalsPreset && !metadata.isWorkspace)) {
+      if (isPartOfExternals || (externalsPreset && !metadata.isWorkspace && !isTranspilePackage(dep))) {
         // Add all packages coming from src/mastra with their version info
         const pkgName = getPackageName(dep);
         if (pkgName) {
@@ -513,7 +547,7 @@ export async function analyzeBundle(
    */
   if (isDev || externalsPreset) {
     for (const [dep, metadata] of depsToOptimize.entries()) {
-      if (!metadata.isWorkspace) {
+      if (!metadata.isWorkspace && !isTranspilePackage(dep)) {
         depsToOptimize.delete(dep);
       }
     }
@@ -528,6 +562,7 @@ export async function analyzeBundle(
       externalsPreset,
       mergedExternals,
       isDev,
+      transpilePackages,
       alias: bundlerOptions?.alias,
     },
     projectRoot,
@@ -542,6 +577,8 @@ export async function analyzeBundle(
   const relativeWorkspaceFolderPaths = Array.from(workspaceMap.values()).map(pkgInfo =>
     slash(relative(workspaceRoot || projectRoot, pkgInfo.location)),
   );
+
+  const outputFileNames = new Set(output.map(o => o.fileName));
 
   for (const o of output) {
     if (o.type === 'asset') {
@@ -564,8 +601,8 @@ export async function analyzeBundle(
         continue;
       }
 
-      // Do not include workspace packages
-      if (relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
+      // Do not include workspace packages, or chunks emitted next to a transpiled package (`<pkg>/node_modules/.cache`)
+      if (outputFileNames.has(i) || relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
         continue;
       }
 
@@ -578,14 +615,14 @@ export async function analyzeBundle(
       if (pkgName) {
         // Try to get version info from our tracked dependencies, then resolve from the chunk's source module.
         const versionInfo = depsVersionInfo.get(i) || depsVersionInfo.get(pkgName);
-        const dependencyInfo = await resolveDependencyInfo(
-          i,
-          versionInfo,
-          importerParentPaths(importerId, [
-            projectRoot,
-            ...Array.from(workspaceMap.values()).map(pkgInfo => pkgInfo.location),
-          ]),
-        );
+        const parentPaths = importerParentPaths(importerId, [
+          projectRoot,
+          ...Array.from(workspaceMap.values()).map(pkgInfo => pkgInfo.location),
+        ]);
+        const dependencyInfo = await resolveDependencyInfo(i, versionInfo, parentPaths);
+        if (await isUninstalledOptionalPeer(i, pkgName, dependencyInfo, importerId, parentPaths, mergedExternals)) {
+          continue;
+        }
         allUsedExternals.set(pkgName, preferDependencyInfo(allUsedExternals.get(pkgName), dependencyInfo));
       }
     }

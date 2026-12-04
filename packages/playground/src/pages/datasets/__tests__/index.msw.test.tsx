@@ -3,7 +3,8 @@ import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { Route, Routes, useLocation } from 'react-router';
+import type { ReactNode } from 'react';
+import { Route, Routes, useLocation, useNavigate } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DatasetsPage from '..';
 import { emptyScorers } from './fixtures/query-loading';
@@ -34,16 +35,25 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
+function RouterLinkProvider({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
+  return (
+    <LinkComponentProvider Link={Link} navigate={path => void navigate(path)} paths={stubLinkPaths}>
+      {children}
+    </LinkComponentProvider>
+  );
+}
+
 const renderPage = (initialEntry = '/datasets') =>
   renderWithProviders(
     <TooltipProvider>
-      <LinkComponentProvider Link={Link} navigate={() => {}} paths={stubLinkPaths}>
+      <RouterLinkProvider>
         <LocationProbe />
         <Routes>
           <Route path="/datasets" element={<DatasetsPage />} />
           <Route path="/datasets/:datasetId" element={<div>Dataset page</div>} />
         </Routes>
-      </LinkComponentProvider>
+      </RouterLinkProvider>
     </TooltipProvider>,
     { router: { initialEntries: [initialEntry] } },
   );
@@ -156,6 +166,62 @@ describe('Datasets page', () => {
   });
 });
 
+describe('Datasets page states', () => {
+  describe('when the datasets are still loading', () => {
+    it('shows the list skeleton under the filters', async () => {
+      let release = () => {};
+      const held = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, async () => {
+          await held;
+          return HttpResponse.json(buildListDatasetsResponse());
+        }),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+      try {
+        renderPage();
+
+        expect(await screen.findByRole('status', { name: 'Loading datasets' })).not.toBeNull();
+        expect(screen.getByRole('group', { name: 'Datasets filters' })).not.toBeNull();
+      } finally {
+        release();
+      }
+    });
+  });
+
+  describe('when the datasets fail to load', () => {
+    it('says so with the reason', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () =>
+          HttpResponse.json({ error: 'Storage offline' }, { status: 500 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Failed to load datasets')).not.toBeNull();
+      expect(screen.queryByRole('group', { name: 'Datasets filters' })).toBeNull();
+    });
+  });
+
+  describe('when the session expired', () => {
+    it('offers to log in again', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets`, () => HttpResponse.json({ error: 'Unauthorized' }, { status: 401 })),
+        http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json(buildListExperimentsResponse([]))),
+      );
+
+      renderPage();
+
+      expect(await screen.findByText('Session Expired')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Log in' })).not.toBeNull();
+    });
+  });
+});
+
 describe('Datasets page query loading', () => {
   describe('when datasets are still loading', () => {
     it('starts the experiment request before the dataset response arrives', async () => {
@@ -260,6 +326,31 @@ describe('Datasets page query loading', () => {
       } finally {
         release();
       }
+    });
+  });
+
+  describe('when an experiment filter is on and the experiments fail to load', () => {
+    it('keeps the filters, so the user can turn it off and see the datasets', async () => {
+      useDatasets([buildDataset({ name: 'Alpha' })]);
+      server.use(http.get(`${TEST_BASE_URL}/api/experiments`, () => HttpResponse.json({}, { status: 500 })));
+      renderPage();
+      await screen.findByLabelText('Experiment summary unavailable for Alpha');
+
+      const input = screen.getByRole('combobox', { name: 'Add filter' });
+      input.focus();
+      fireEvent.change(input, { target: { value: 'Experiments' } });
+      await screen.findByRole('option', { name: 'Experiments' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.change(input, { target: { value: 'With experiments' } });
+      await screen.findByRole('option', { name: 'With experiments' });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() => expect(screen.queryByText('Alpha')).toBeNull());
+      expect(screen.getByRole('combobox', { name: 'Add filter' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Remove Experiments filter' }));
+
+      expect(await screen.findByText('Alpha')).toBeTruthy();
     });
   });
 

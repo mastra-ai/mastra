@@ -17,7 +17,7 @@ import { migrate } from './commands/actions/migrate';
 import { startDevServer } from './commands/actions/start-dev-server';
 import { startProject } from './commands/actions/start-project';
 import { startStudio } from './commands/actions/start-studio';
-import { registerApiCommand } from './commands/api/index';
+import { collect, registerApiCommand } from './commands/api/index';
 import { loginAction, logoutAction } from './commands/auth/login';
 import { listOrgsAction, switchOrgAction } from './commands/auth/orgs';
 import { createTokenAction, listTokensAction, revokeTokenAction } from './commands/auth/tokens';
@@ -30,6 +30,7 @@ import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
 import { registerEnvCommands } from './commands/env/index.js';
 import { buildExperimentWorker } from './commands/experiment/build';
 import { COMPONENTS, LLMProvider } from './commands/init/utils';
+import { defineProjectRenameCommand, projectRenameAction } from './commands/project/rename.js';
 import { serverDeployAction } from './commands/server/deploy';
 import { serverSuggestionsAction } from './commands/server/deploy-suggestions';
 import { envListAction, envSetAction, envUnsetAction, envImportAction, envPullAction } from './commands/server/env';
@@ -335,6 +336,10 @@ const studioProjects = studioCommand
 
 studioProjects.command('create').description('Create a new project').action(wrapAction(createProjectAction));
 
+const projectCommand = program.command('project').description('Manage your Mastra platform project');
+
+defineProjectRenameCommand(projectCommand).action(wrapAction(projectRenameAction));
+
 program
   .command('migrate')
   .description('Run database migrations to update storage schema')
@@ -399,7 +404,11 @@ authOrgs.command('switch').description('Switch current organization').action(wra
 
 const authTokens = authCommand.command('tokens').description('Manage API tokens').action(wrapAction(listTokensAction));
 
-authTokens.command('create <name>').description('Create a new API token').action(wrapAction(createTokenAction));
+authTokens
+  .command('create <name>')
+  .description('Create a new API token')
+  .option('--permission <permission>', 'grant a permission, e.g. databases:write (repeatable)', collect, [])
+  .action(wrapAction(createTokenAction));
 
 authTokens.command('revoke <token-id>').description('Revoke an API token').action(wrapAction(revokeTokenAction));
 

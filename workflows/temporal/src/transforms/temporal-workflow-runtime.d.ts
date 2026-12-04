@@ -5,13 +5,55 @@ export type WorkflowRuntimeOptions = {
   retry?: ActivityOptions['retry'];
 };
 
-export interface WorkflowExecutionResult {
+export type StepExecutionResult = {
   status: 'success';
+  payload: unknown;
+  output: unknown;
+  startedAt: number;
+  endedAt: number;
+  suspendPayload?: unknown;
+  resumeData?: unknown;
+};
+
+/** A `.sleep()` / `.sleepUntil()` step whose Timer is still running. */
+export type StepWaitingResult = {
+  status: 'waiting';
+  payload: unknown;
+  startedAt: number;
+};
+
+export interface WorkflowExecutionResult {
+  status: 'success' | 'running' | 'suspended';
   input: unknown;
-  result: unknown;
+  result?: unknown;
   state: unknown;
-  steps: Record<string, unknown>;
+  steps: Record<string, StepExecutionResult | StepWaitingResult | unknown>;
+  suspended?: string[][];
+  suspendPayload?: Record<string, unknown>;
 }
+
+/** The first detail of a failed step's ApplicationFailure, set by MastraPlugin's Activities. */
+export interface StepFailureDetails {
+  /** The step's error as serialized by Mastra, with its own fields. */
+  error: { name?: string; message: string } & Record<string, unknown>;
+  tripwire?: { reason: string; retry?: boolean; metadata?: Record<string, unknown>; processorId?: string };
+}
+
+export type StepFailureResult = StepFailureDetails & {
+  status: 'failed';
+  payload: unknown;
+  startedAt: number;
+  endedAt: number;
+};
+
+/** The first detail of the ApplicationFailure a failed run ends with. */
+export interface WorkflowFailureDetails extends StepFailureDetails {
+  /** Records of the steps that ran, the failed ones included. */
+  steps: Record<string, StepExecutionResult | StepFailureResult | unknown>;
+}
+
+/** Options of `.sleep()` / `.sleepUntil()`; a nonempty `id` replaces the generated step id. */
+export type TimerOptions = { id?: string };
 
 export type StepEntry = {
   type: 'step';
@@ -28,14 +70,16 @@ export type ParallelEntry = StepEntry | ChildWorkflowEntry;
 export type WorkflowRuntime = ((startArgs?: {
   runId?: string;
   resourceId?: string;
+  requestContext?: unknown;
+  validateInputs?: boolean;
   inputData?: unknown;
   initialState?: unknown;
 }) => Promise<WorkflowExecutionResult>) & {
   then(stepId: string): WorkflowRuntime;
-  thenWorkflow(workflowType: string): WorkflowRuntime;
+  thenWorkflow(workflowType: string, id: string): WorkflowRuntime;
   map(mappingId: string, options?: unknown): WorkflowRuntime;
-  sleep(durationOrFnId: number | string): WorkflowRuntime;
-  sleepUntil(dateOrFnId: Date | number | string): WorkflowRuntime;
+  sleep(durationOrFnId: number | string, options?: TimerOptions): WorkflowRuntime;
+  sleepUntil(dateOrFnId: Date | number | string | { fn: string }, options?: TimerOptions): WorkflowRuntime;
   parallel(entries: ParallelEntry[]): WorkflowRuntime;
   branch(pairs: [string, string][]): WorkflowRuntime;
   dowhile(stepId: string, condId: string): WorkflowRuntime;
@@ -53,6 +97,8 @@ export class TemporalExecutionEngine {
     workflowId: string;
     runId?: string;
     resourceId?: string;
+    requestContext?: unknown;
+    validateInputs?: boolean;
     graph: { id: string; steps: unknown[] };
     input?: unknown;
     initialState?: unknown;

@@ -1,26 +1,19 @@
 import { http, HttpResponse } from 'msw';
 
+import { listedRepository } from '../../../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
-import type { ChatSessionContextApi } from '../../../../chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 
 export function stubSessionsFactory(factoryId: string, projectRepositoryIds: string[]) {
   server.use(
     http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
-      HttpResponse.json({ projects: [{ id: factoryId, name: 'Mastra' }] }),
-    ),
-    http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/source-control-connections`, () =>
       HttpResponse.json({
-        connections: [
+        projects: [
           {
-            id: 'connection-1',
-            installationId: 'installation-1',
-            repositories: projectRepositoryIds.map(id => ({
-              id,
-              branch: 'main',
-              sandboxWorkdir: `/workspace/${id}`,
-              repository: { slug: `mastra-ai/${id}`, defaultBranch: 'main' },
-            })),
+            id: factoryId,
+            name: 'Mastra',
+            repositories: projectRepositoryIds.map(id => listedRepository(id, `mastra-ai/${id}`, { branch: 'main' })),
           },
         ],
       }),

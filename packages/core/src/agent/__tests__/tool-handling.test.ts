@@ -248,6 +248,25 @@ describe('agent tool handling', () => {
     expect(Object.keys(tools).some(k => k.length === 63)).toBe(true);
     expect(Object.keys(tools)).not.toContain(longName);
   });
+
+  it('renames an empty tool name to a placeholder instead of throwing', async () => {
+    const userAgent = new Agent({
+      id: 'user-agent',
+      name: 'User agent',
+      instructions: 'Test empty tool name.',
+      model: dummyModel,
+      tools: {
+        '': {
+          id: '',
+          description: 'Tool with an empty name',
+          inputSchema: z.object({}),
+          execute: async () => {},
+        },
+      },
+    });
+    const tools = await userAgent['convertTools']({ requestContext: new RequestContext(), methodType: 'generate' });
+    expect(Object.keys(tools)).toEqual(['_']);
+  });
 });
 
 describe('agents as tools', () => {

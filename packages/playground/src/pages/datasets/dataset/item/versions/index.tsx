@@ -1,282 +1,258 @@
-import type { DatasetItem } from '@mastra/client-js';
-import { Badge } from '@mastra/playground-ui/components/Badge';
-import { Button } from '@mastra/playground-ui/components/Button';
-import { Card, CardContent, CardHeader } from '@mastra/playground-ui/components/Card';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { formatDate } from '@mastra/playground-ui/utils/date-format';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
-import { useDataset, useDatasetItemVersion, useDatasetItemVersions } from '@mastra/react/hooks/datasets';
+import {
+  DatasetItemDetails,
+  DatasetItemVersionsPageLayout,
+  itemVersionAsItem,
+  LoadError,
+} from '@mastra/playground-ui/domains/datasets';
+import type { DatasetItemDetailsProps } from '@mastra/playground-ui/domains/datasets';
 import type { DatasetItemVersion } from '@mastra/react/hooks/datasets';
-import { HistoryIcon, ColumnsIcon, GitCompareArrowsIcon } from 'lucide-react';
+import { useDataset, useDatasetItemVersion, useDatasetItemVersions } from '@mastra/react/hooks/datasets';
+import type { ReactNode } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { DatasetItemDetails } from '@/domains/datasets';
-import { datasetCrumb, navCrumb, truncateItemIdCrumb } from '@/domains/navigation/crumbs';
 import type { CrumbDef } from '@/domains/navigation/crumbs';
+import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
-function toDatasetItem(version: DatasetItemVersion, datasetId: string): DatasetItem {
-  return {
-    id: version.id,
-    datasetId,
-    datasetVersion: version.datasetVersion,
-    input: version.input,
-    groundTruth: version.groundTruth,
-    expectedTrajectory: version.expectedTrajectory,
-    toolMocks: version.toolMocks,
-    scorerIds: version.scorerIds,
-    requestContext: version.requestContext,
-    metadata: version.metadata,
-    createdAt: version.createdAt,
-    updatedAt: version.updatedAt,
-  };
-}
+type VersionParam = 'version' | 'compare' | 'view';
 
-function versionOptions(allVersions: DatasetItemVersion[], disabled?: Set<number>) {
-  return allVersions.map(v => {
-    const date = typeof v.updatedAt === 'string' ? new Date(v.updatedAt) : v.updatedAt;
-    return {
-      value: String(v.datasetVersion),
-      label: (
-        <span className="flex w-full items-center gap-2">
-          <span>
-            <b>v. {v.datasetVersion}</b> · {formatDate(date, 'date-time')}
-          </span>
-          {v.isLatest ? (
-            <Badge variant="blue" size="xs" className="ml-auto">
-              Latest
-            </Badge>
-          ) : null}
-        </span>
-      ),
-      disabled: disabled?.has(v.datasetVersion) ?? false,
-    };
-  });
-}
-
-function parseVersionParam(value: string | null): number | null {
+function parseVersionParam(value: string | null): number | undefined {
   const n = Number(value);
-  return value != null && Number.isFinite(n) && n > 0 ? n : null;
+  return value != null && Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-function DatasetItemVersionsComparePage() {
-  const { datasetId, itemId } = useParams<{ datasetId: string; itemId: string }>();
+const truncateId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}...` : id);
+
+/** The whole view lives in the URL so a link reproduces it: `?version=3` left, `?compare=2` right, `?view=diff`. */
+function useItemVersionsUrlState() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const crumbs: CrumbDef[] = [
-    navCrumb('/datasets'),
-    datasetCrumb,
-    {
-      id: 'dataset-item',
-      label: truncateItemIdCrumb(itemId),
-      to:
-        datasetId && itemId
-          ? `/datasets/${encodeURIComponent(datasetId)}/items/${encodeURIComponent(itemId)}`
-          : undefined,
-    },
-    { id: 'dataset-item-versions', label: 'Item Version History' },
-  ];
-
-  // Whole view lives in the URL so a link reproduces it:
-  // ?version=3 — left column; ?compare=2 — right column; ?view=diff
-  const selectedVersion = parseVersionParam(searchParams.get('version'));
-  const compareVersion = parseVersionParam(searchParams.get('compare'));
-  const isDiffView = searchParams.get('view') === 'diff';
-
-  const { data: dataset, error } = useDataset({
-    datasetId: datasetId ?? '',
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-  const { data: allVersions, isLoading } = useDatasetItemVersions({
-    datasetId: datasetId ?? '',
-    itemId: itemId ?? '',
-    queryOptions: { enabled: Boolean(datasetId) && Boolean(itemId) },
-  });
-
-  // URL is the source of truth; fall back to latest when absent or unknown.
-  const leftVersion =
-    (selectedVersion != null ? allVersions?.find(v => v.datasetVersion === selectedVersion) : undefined) ??
-    allVersions?.[0];
-  const leftNumber = leftVersion?.datasetVersion ?? null;
-  const rightNumber = compareVersion != null && compareVersion !== leftNumber ? compareVersion : null;
-
-  const { data: rightVersion, isLoading: isRightLoading } = useDatasetItemVersion({
-    datasetId: datasetId ?? '',
-    itemId: itemId ?? '',
-    datasetVersion: rightNumber ?? 0,
-    latestVersion: dataset?.version,
-    queryOptions: { enabled: Boolean(datasetId) && Boolean(itemId) && (rightNumber ?? 0) > 0 },
-  });
-
-  const setParam = (key: 'version' | 'compare' | 'view', value: string | number | null) =>
+  const setParam = (key: VersionParam, value: string | number | undefined) =>
     setSearchParams(
       prev => {
         const params = new URLSearchParams(prev);
-        if (value == null) params.delete(key);
+        if (value === undefined) params.delete(key);
         else params.set(key, String(value));
         return params;
       },
       { replace: true },
     );
+  return {
+    selectedVersion: parseVersionParam(searchParams.get('version')),
+    compareVersion: parseVersionParam(searchParams.get('compare')),
+    isDiffView: searchParams.get('view') === 'diff',
+    setParam,
+  };
+}
 
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Item Version History</h1>
-        <SessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
+interface ColumnsProps {
+  datasetId: string;
+  breadcrumbs: ReactNode;
+  versions: DatasetItemVersion[];
+  /** The left column's version: the one in the URL, else the latest. */
+  leftVersion?: DatasetItemVersion;
+}
 
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Item Version History</h1>
-        <PermissionDenied variant="fill" resource="datasets" />
-      </PageLayout>
-    );
-  }
-
-  if (!datasetId || !itemId) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Item Version History</h1>
-        <div className="grid h-full min-w-min content-start items-start overflow-x-auto overflow-y-auto">
-          <div className="py-5 text-center text-muted-foreground">
-            <p>Item not found.</p>
-          </div>
-        </div>
-      </PageLayout>
-    );
-  }
-
-  const canDiff = Boolean(leftVersion && rightVersion);
-  const showDiff = isDiffView && canDiff;
-  const leftItem = leftVersion ? toDatasetItem(leftVersion, datasetId) : null;
-  const rightItem = rightVersion ? toDatasetItem(rightVersion, datasetId) : null;
-  // Red/green follows chronology, not column position: the older version shows removals, the newer one additions.
-  const leftIsOlder = (leftVersion?.datasetVersion ?? 0) < (rightVersion?.datasetVersion ?? 0);
-
+/** The left column: its picker over its version's details, diffed against `against` when given. */
+function LeftColumn({
+  datasetId,
+  versions,
+  leftVersion,
+  rightNumber,
+  diff,
+}: Omit<ColumnsProps, 'breadcrumbs'> & { rightNumber?: number; diff?: DatasetItemDetailsProps['diff'] }) {
+  const { setParam } = useItemVersionsUrlState();
   return (
-    <PageLayout
-      variant="fit"
-      breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-      headerActions={
-        canDiff && (
-          <Button variant="ghost" size="sm" onClick={() => setParam('view', isDiffView ? null : 'diff')}>
-            {isDiffView ? (
-              <>
-                <ColumnsIcon /> Default view
-              </>
-            ) : (
-              <>
-                <GitCompareArrowsIcon /> Diff view
-              </>
-            )}
-          </Button>
-        )
+    <DatasetItemVersionsPageLayout.Side
+      select={
+        <DatasetItemVersionsPageLayout.VersionSelect
+          label="Version"
+          versions={versions}
+          value={leftVersion?.datasetVersion}
+          disabledVersion={rightNumber}
+          onValueChange={version => setParam('version', version)}
+        />
       }
     >
-      <h1 className="sr-only">Item Version History</h1>
-      <div className="grid min-h-0 grid-cols-1 gap-4 md:grid-cols-2">
-        <Card className="grid min-h-0 grid-rows-[auto_1fr] overflow-hidden">
-          <CardHeader>
-            <VersionSelect
-              label="Version"
-              value={leftNumber != null ? String(leftNumber) : ''}
-              options={versionOptions(allVersions ?? [], rightNumber != null ? new Set([rightNumber]) : undefined)}
-              onValueChange={val => setParam('version', Number(val))}
-            />
-          </CardHeader>
-          <CardContent className="grid content-start gap-5 overflow-y-auto">
-            {isLoading ? (
-              <Txt as="p" variant="body" tone="muted">
-                Loading...
-              </Txt>
-            ) : leftItem ? (
-              <DatasetItemDetails
-                item={leftItem}
-                diff={showDiff && rightItem ? { against: rightItem, side: leftIsOlder ? 'a' : 'b' } : undefined}
-              />
-            ) : (
-              <Txt as="p" variant="body" tone="muted">
-                Item data not available
-              </Txt>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="grid min-h-0 grid-rows-[auto_1fr] overflow-hidden">
-          <CardHeader>
-            <VersionSelect
-              label="Compare version"
-              value={rightNumber != null ? String(rightNumber) : ''}
-              placeholder="Select a version to compare"
-              options={versionOptions(allVersions ?? [], leftNumber != null ? new Set([leftNumber]) : undefined)}
-              onValueChange={val => setParam('compare', Number(val))}
-            />
-          </CardHeader>
-          <CardContent className="grid content-start gap-5 overflow-y-auto">
-            {rightNumber == null ? (
-              <EmptyState
-                className="h-full"
-                titleSlot="No version selected"
-                descriptionSlot="Pick a version above to compare it with the one on the left."
-              />
-            ) : isRightLoading ? (
-              <Txt as="p" variant="body" tone="muted">
-                Loading...
-              </Txt>
-            ) : rightItem ? (
-              <DatasetItemDetails
-                item={rightItem}
-                diff={showDiff && leftItem ? { against: leftItem, side: leftIsOlder ? 'b' : 'a' } : undefined}
-              />
-            ) : (
-              <Txt as="p" variant="body" tone="muted">
-                Version {rightNumber} not found
-              </Txt>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-    </PageLayout>
+      {leftVersion ? (
+        <DatasetItemDetails item={itemVersionAsItem(leftVersion, datasetId)} diff={diff} />
+      ) : (
+        <DatasetItemVersionsPageLayout.Note>Item data not available</DatasetItemVersionsPageLayout.Note>
+      )}
+    </DatasetItemVersionsPageLayout.Side>
   );
 }
 
-function VersionSelect({
-  label,
+function CompareSelect({
+  versions,
   value,
-  options,
-  placeholder = 'Select version',
-  onValueChange,
-}: {
-  label: string;
-  value: string;
-  options: ReturnType<typeof versionOptions>;
-  placeholder?: string;
-  onValueChange: (value: string) => void;
-}) {
+  leftVersion,
+}: Pick<ColumnsProps, 'versions' | 'leftVersion'> & { value?: number }) {
+  const { setParam } = useItemVersionsUrlState();
   return (
-    <div className="grid grid-cols-[auto_1fr] items-center gap-4">
-      <HistoryIcon className="size-4 opacity-50" />
-      <Select value={value} onValueChange={onValueChange}>
-        <SelectTrigger aria-label={label} className="w-full">
-          <SelectValue placeholder={placeholder} className="flex-1" />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(option => (
-            <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <DatasetItemVersionsPageLayout.VersionSelect
+      label="Compare version"
+      versions={versions}
+      value={value}
+      disabledVersion={leftVersion?.datasetVersion}
+      placeholder="Select a version to compare"
+      onValueChange={version => setParam('compare', version)}
+    />
   );
+}
+
+/** One version, before the user picks another to compare it with. */
+function SingleVersionView({ datasetId, breadcrumbs, versions, leftVersion }: ColumnsProps) {
+  return (
+    <DatasetItemVersionsPageLayout
+      breadcrumbs={breadcrumbs}
+      left={<LeftColumn datasetId={datasetId} versions={versions} leftVersion={leftVersion} />}
+      right={
+        <DatasetItemVersionsPageLayout.Side select={<CompareSelect versions={versions} leftVersion={leftVersion} />}>
+          <DatasetItemVersionsPageLayout.NotPicked />
+        </DatasetItemVersionsPageLayout.Side>
+      }
+    />
+  );
+}
+
+/** Two versions side by side: it loads the compared version and picks what both columns show. */
+function ComparedVersionsView({
+  datasetId,
+  itemId,
+  breadcrumbs,
+  versions,
+  leftVersion,
+  rightNumber,
+}: ColumnsProps & { itemId: string; rightNumber: number }) {
+  const { isDiffView, setParam } = useItemVersionsUrlState();
+  const { data: dataset } = useDataset({ datasetId });
+  const right = useDatasetItemVersion({
+    datasetId,
+    itemId,
+    datasetVersion: rightNumber,
+    latestVersion: dataset?.version,
+  });
+  const columns = { datasetId, versions, leftVersion, rightNumber };
+  const rightSelect = <CompareSelect versions={versions} value={rightNumber} leftVersion={leftVersion} />;
+
+  if (right.isPending) {
+    return (
+      <DatasetItemVersionsPageLayout
+        breadcrumbs={breadcrumbs}
+        left={<LeftColumn {...columns} />}
+        right={
+          <DatasetItemVersionsPageLayout.Side select={rightSelect}>
+            <DatasetItemVersionsPageLayout.Loading />
+          </DatasetItemVersionsPageLayout.Side>
+        }
+      />
+    );
+  }
+  if (!right.data || !leftVersion) {
+    return (
+      <DatasetItemVersionsPageLayout
+        breadcrumbs={breadcrumbs}
+        left={<LeftColumn {...columns} />}
+        right={
+          <DatasetItemVersionsPageLayout.Side select={rightSelect}>
+            <DatasetItemVersionsPageLayout.Note>Version {rightNumber} not found</DatasetItemVersionsPageLayout.Note>
+          </DatasetItemVersionsPageLayout.Side>
+        }
+      />
+    );
+  }
+
+  const leftItem = itemVersionAsItem(leftVersion, datasetId);
+  const rightItem = itemVersionAsItem(right.data, datasetId);
+  // Red/green follows chronology, not column position: the older version shows removals, the newer one additions.
+  const leftIsOlder = leftVersion.datasetVersion < right.data.datasetVersion;
+  return (
+    <DatasetItemVersionsPageLayout
+      breadcrumbs={breadcrumbs}
+      headerActions={
+        <DatasetItemVersionsPageLayout.DiffToggle
+          isDiffView={isDiffView}
+          onToggle={() => setParam('view', isDiffView ? undefined : 'diff')}
+        />
+      }
+      left={
+        <LeftColumn
+          {...columns}
+          diff={isDiffView ? { against: rightItem, side: leftIsOlder ? 'a' : 'b' } : undefined}
+        />
+      }
+      right={
+        <DatasetItemVersionsPageLayout.Side select={rightSelect}>
+          <DatasetItemDetails
+            item={rightItem}
+            diff={isDiffView ? { against: leftItem, side: leftIsOlder ? 'b' : 'a' } : undefined}
+          />
+        </DatasetItemVersionsPageLayout.Side>
+      }
+    />
+  );
+}
+
+/** Loads the item's versions and picks the view. */
+function ItemVersionsRoute({ datasetId, itemId }: { datasetId: string; itemId: string }) {
+  const { selectedVersion, compareVersion } = useItemVersionsUrlState();
+  const versions = useDatasetItemVersions({ datasetId, itemId });
+  const crumbs: CrumbDef[] = [
+    navCrumb('/datasets'),
+    datasetCrumb,
+    { id: 'dataset-item', label: truncateId(itemId), to: `/datasets/${datasetId}/items/${itemId}` },
+    { id: 'item-versions', label: 'Item Version History' },
+  ];
+  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
+
+  if (versions.isPending) {
+    const loadingSide = (label: string) => (
+      <DatasetItemVersionsPageLayout.Side
+        select={<DatasetItemVersionsPageLayout.VersionSelectSkeleton label={label} />}
+      >
+        <DatasetItemVersionsPageLayout.Loading />
+      </DatasetItemVersionsPageLayout.Side>
+    );
+    return (
+      <DatasetItemVersionsPageLayout
+        breadcrumbs={breadcrumbs}
+        left={loadingSide('Version')}
+        right={loadingSide('Compare version')}
+      />
+    );
+  }
+  if (versions.error && !versions.data) {
+    return (
+      <DatasetItemVersionsPageLayout
+        breadcrumbs={breadcrumbs}
+        left={
+          <LoadError
+            error={versions.error}
+            resource="datasets"
+            title="Failed to load item versions"
+            variant="fill"
+            sessionExpired={<SessionExpired variant="fill" />}
+          />
+        }
+        right={null}
+      />
+    );
+  }
+  if (!versions.data) return null;
+
+  // The URL is the source of truth; fall back to the latest when it names no known version.
+  const leftVersion = versions.data.find(version => version.datasetVersion === selectedVersion) ?? versions.data[0];
+  const rightNumber = compareVersion !== leftVersion?.datasetVersion ? compareVersion : undefined;
+  const columns = { datasetId, breadcrumbs, versions: versions.data, leftVersion };
+
+  if (rightNumber === undefined) return <SingleVersionView {...columns} />;
+  return <ComparedVersionsView {...columns} itemId={itemId} rightNumber={rightNumber} />;
+}
+
+function DatasetItemVersionsComparePage() {
+  const { datasetId, itemId } = useParams<{ datasetId: string; itemId: string }>();
+  if (!datasetId || !itemId) return null;
+  return <ItemVersionsRoute datasetId={datasetId} itemId={itemId} />;
 }
 
 export { DatasetItemVersionsComparePage };

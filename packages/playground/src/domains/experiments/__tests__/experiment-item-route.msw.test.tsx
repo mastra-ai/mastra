@@ -33,7 +33,7 @@ import ReviewQueuePage from '@/pages/experiments/review-queue';
 import { legacyTraceCapabilities, traceQueryCapabilities } from '@/pages/traces/__tests__/fixtures/trace-query';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
-import { pickTraceSideView, traceSideViewLabel } from '@/test/trace-side-view';
+import { findTraceSideTab, pickTraceSideView, traceSideColumn, traceSideViewLabel } from '@/test/trace-side-view';
 
 /**
  * Renders the real experiment route tree (parent list page + nested
@@ -142,6 +142,8 @@ beforeEach(() => {
       HttpResponse.json(resultsResponse),
     ),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () => HttpResponse.json(experimentTraceSpans)),
+    // The trace drawer reads the whole trace: its tree, messages and tool results.
+    http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(experimentTraceSpans)),
     http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/spans/:spanId`, ({ params }) => {
       const detail = experimentSpanDetailById[String(params.spanId)];
       return detail ? HttpResponse.json(detail) : HttpResponse.json({ error: 'not found' }, { status: 404 });
@@ -157,26 +159,27 @@ beforeEach(() => {
   );
 });
 
+/** The open span panel, once its header shows the given span title. */
+const spanPanelTitled = async (title: string) => {
+  return screen.findByRole('region', { name: title });
+};
+
+/** A span row in the tree, not the open span panel's header that repeats its title. */
+const treeRow = (title: string) => {
+  const row = screen.getAllByText(title).find(element => !element.closest('[data-slot="span-data-panel"]'));
+  if (!row) throw new Error(`No tree row titled ${title}`);
+  return row;
+};
+
 describe('experiment item sub-route', () => {
-  describe('when the experiment page renders', () => {
-    it('shows results directly with no tabs', async () => {
-      renderExperimentRoute();
-
-      await screen.findByText('item-2');
-      expect(screen.queryByRole('tab')).toBeNull();
-    });
-  });
-
   describe('given the experiment route on a metrics-capable store', () => {
-    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost, tokens and avg duration', async () => {
+    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost and tokens', async () => {
       renderExperimentRoute();
 
       expect(await screen.findByText('Total tokens')).toBeDefined();
       expect(await screen.findByText('12,400')).toBeDefined();
       expect(await screen.findByText('$0.012')).toBeDefined();
-      expect(await screen.findByText('1.85s avg per item')).toBeDefined();
 
-      expect(metricRequests.length).toBeGreaterThanOrEqual(3);
       for (const body of [...metricRequests, ...breakdownRequests]) {
         expect(body.filters).toEqual({ experimentId: EXPERIMENT_ID });
       }
@@ -302,7 +305,7 @@ describe('experiment item sub-route', () => {
       const trigger = await screen.findByRole('combobox');
       expect(trigger.textContent).toContain('Add tag');
       fireEvent.click(trigger);
-      return screen.findByPlaceholderText('Search or create tag...');
+      return screen.findByPlaceholderText('Search or create tag');
     }
 
     function selectOption(option: HTMLElement) {
@@ -348,16 +351,6 @@ describe('experiment item sub-route', () => {
       });
       expect(screen.getByRole('checkbox', { name: 'Select result item-1' }).getAttribute('aria-checked')).toBe('true');
       expect(screen.getByRole('checkbox', { name: 'Select result item-2' }).getAttribute('aria-checked')).toBe('true');
-    });
-  });
-
-  describe('when a tagged result is open in the panel', () => {
-    it('does not offer to edit its tags', async () => {
-      renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-2`);
-      const dialog = await findResultPanel('res-2');
-
-      expect(within(dialog).queryByRole('button', { name: 'Remove tag alpha' })).toBeNull();
-      expect(within(dialog).queryByRole('combobox')).toBeNull();
     });
   });
 
@@ -424,15 +417,16 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
 
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
-      const sideColumn = traceDialog.querySelector('[data-trace-side-column]') as HTMLElement;
-      expect(await within(sideColumn).findByRole('tab', { name: /^feedback \(1\)/i })).toBeDefined();
-      expect(await within(sideColumn).findByRole('tab', { name: /scores \(1\)/i })).toBeDefined();
+      expect(await findTraceSideTab(/^feedback \(1\)/i, traceDialog)).toBeDefined();
+      expect(await findTraceSideTab(/scores \(1\)/i, traceDialog)).toBeDefined();
 
       await pickTraceSideView(/^scores/i, traceDialog);
-      expect(await within(sideColumn).findByText('Experiment relevance')).toBeDefined();
+      expect(await within(traceSideColumn(traceDialog)).findByText('Experiment relevance')).toBeDefined();
 
       await pickTraceSideView(/^feedback/i, traceDialog);
-      expect(await within(sideColumn).findByText('Trace feedback for the experiment run')).toBeDefined();
+      expect(
+        await within(traceSideColumn(traceDialog)).findByText('Trace feedback for the experiment run'),
+      ).toBeDefined();
     });
 
     it('opens the existing experiment score details for a matching trace score', async () => {
@@ -477,19 +471,12 @@ describe('experiment item sub-route', () => {
       expect(dialog.isConnected).toBe(true);
 
       fireEvent.click(await screen.findByText('Experiment tool call'));
-      const spanHeading = await screen.findByRole('heading', { name: /child1/ });
-      const spanSection = spanHeading.closest('section');
-      if (!spanSection) throw new Error('Expected span detail section');
+      const spanSection = await spanPanelTitled('Experiment tool call');
       expect(traceDialog.contains(spanSection)).toBe(true);
 
       const spanFeedbackTab = await within(spanSection).findByRole('tab', { name: /^feedback \(1\)/i });
       fireEvent.click(spanFeedbackTab);
       expect(await screen.findByText('Child span feedback for the tool call')).toBeDefined();
-
-      // Re-clicking the selected span toggles the span column away.
-      fireEvent.click(screen.getByText('Experiment tool call'));
-      await waitFor(() => expect(screen.queryByRole('heading', { name: /child1/ })).toBeNull());
-      expect(screen.getByText('Experiment agent run')).toBeDefined();
     });
 
     it('shows the span details inside the shared trace card', async () => {
@@ -499,29 +486,29 @@ describe('experiment item sub-route', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
       fireEvent.click(await screen.findByText('Experiment tool call'));
 
-      const spanHeading = await screen.findByRole('heading', { name: /child1/ });
+      const spanPanel = await spanPanelTitled('Experiment tool call');
       // Span details render as a column of the trace drawer, not as a drawer of their own.
       const traceDialog = screen.getByRole('dialog', { name: 'Trace experiment-trace-1' });
-      expect(traceDialog.contains(spanHeading)).toBe(true);
+      expect(traceDialog.contains(spanPanel)).toBe(true);
       // The result sits inline in the side panel, so the trace drawer is the only dialog.
       expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(1);
       await waitFor(() => expect(screen.queryByText('Loading span details...')).toBeNull());
       expect(dialog.isConnected).toBe(true);
     });
 
-    it('navigates between adjacent spans inside the shared trace card', async () => {
+    it('switches between spans from the tree inside the shared trace card', async () => {
       renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
 
       await findResultPanel('res-1');
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
       fireEvent.click(await screen.findByText('Experiment tool call'));
-      expect(await screen.findByRole('heading', { name: /child1/ })).toBeDefined();
+      expect(await spanPanelTitled('Experiment tool call')).toBeDefined();
 
-      fireEvent.click(screen.getByLabelText('Go to previous span'));
-      expect(await screen.findByRole('heading', { name: /root01/ })).toBeDefined();
+      fireEvent.click(treeRow('Experiment agent run'));
+      expect(await spanPanelTitled('Experiment agent run')).toBeDefined();
 
-      fireEvent.click(screen.getByLabelText('Go to next span'));
-      expect(await screen.findByRole('heading', { name: /child1/ })).toBeDefined();
+      fireEvent.click(treeRow('Experiment tool call'));
+      expect(await spanPanelTitled('Experiment tool call')).toBeDefined();
     });
 
     it('closes span details without closing the trace card', async () => {
@@ -530,13 +517,13 @@ describe('experiment item sub-route', () => {
       const dialog = await findResultPanel('res-1');
       fireEvent.click(await screen.findByRole('button', { name: 'See trace' }));
       fireEvent.click(await screen.findByText('Experiment tool call'));
-      expect(await screen.findByRole('heading', { name: /child1/ })).toBeDefined();
+      expect(await spanPanelTitled('Experiment tool call')).toBeDefined();
 
       // Re-clicking the selected span toggles the span column away.
-      fireEvent.click(screen.getByText('Experiment tool call'));
+      fireEvent.click(treeRow('Experiment tool call'));
 
-      await waitFor(() => expect(screen.queryByRole('heading', { name: /child1/ })).toBeNull());
-      expect(screen.getByText('Experiment agent run')).toBeDefined();
+      await waitFor(() => expect(document.querySelector('[data-slot="span-data-panel"]')).toBeNull());
+      expect(treeRow('Experiment agent run')).toBeDefined();
       expect(dialog.isConnected).toBe(true);
     });
 
@@ -619,7 +606,6 @@ describe('experiment item sub-route', () => {
       const dialog = await findResultPanel('res-3');
       expect(dialog.textContent).toContain('third question');
 
-      expect(within(dialog).queryByRole('button', { name: /^review$/i })).toBeNull();
       expect(within(dialog).getByRole('button', { name: /mark as reviewed/i })).toBeDefined();
     });
   });
@@ -630,6 +616,9 @@ describe('experiment item sub-route', () => {
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
           HttpResponse.json(experimentTraceSpansWithMetadata),
         ),
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () =>
+          HttpResponse.json(experimentTraceSpansWithMetadata),
+        ),
       );
       renderExperimentRoute(`/experiments/${EXPERIMENT_ID}/items/item-1`);
       await findResultPanel('res-1');
@@ -637,7 +626,7 @@ describe('experiment item sub-route', () => {
       const traceDialog = await screen.findByRole('dialog', { name: 'Trace experiment-trace-1' });
       expect(await within(traceDialog).findByText('Experiment model call')).toBeDefined();
 
-      fireEvent.change(within(traceDialog).getByPlaceholderText('Search spans...'), {
+      fireEvent.change(within(traceDialog).getByPlaceholderText('Search spans'), {
         target: { value: 'zanzibar-payload-term' },
       });
 

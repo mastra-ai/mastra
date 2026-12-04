@@ -5,7 +5,7 @@ import type {
   TraceQueryKeysetRequest,
 } from '@mastra/client-js';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { delay, http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { Outlet, Route, Routes, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ThreadsPage from '..';
@@ -106,7 +106,7 @@ function setThreadsHandlers(
 describe('Threads page', () => {
   // jsdom has no layout, so the list virtualizer sees a zero-height scroll container and
   // renders no rows. Report a fixed viewport so rows materialize.
-  let layoutStubs: { rect: ReturnType<typeof vi.spyOn>; resizeObserver: typeof ResizeObserver };
+  let layoutStubs: { rects: ReturnType<typeof vi.spyOn>[]; resizeObserver: typeof ResizeObserver };
   beforeEach(() => {
     const originalResizeObserver = globalThis.ResizeObserver;
     class LayoutResizeObserver {
@@ -133,14 +133,19 @@ describe('Threads page', () => {
     }
     globalThis.ResizeObserver = LayoutResizeObserver;
     layoutStubs = {
-      rect: vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600)),
+      rects: [
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600)),
+        // The virtualizer sizes its scroll container from clientWidth/clientHeight.
+        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800),
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600),
+      ],
       resizeObserver: originalResizeObserver,
     };
     // jsdom does not implement scrollIntoView, which the thread view uses to reveal its latest turn.
     Element.prototype.scrollIntoView = vi.fn();
   });
   afterEach(() => {
-    layoutStubs.rect.mockRestore();
+    layoutStubs.rects.forEach(stub => stub.mockRestore());
     globalThis.ResizeObserver = layoutStubs.resizeObserver;
   });
   // Let the list virtualizer's debounce timer fire before jsdom tears down `window`.
@@ -168,23 +173,57 @@ describe('Threads page', () => {
     });
   });
 
-  describe('while the storage capabilities are loading', () => {
-    it('shows a placeholder for the view switch', async () => {
-      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
-      server.use(
-        http.get(CAPABILITIES_URL, async () => {
-          await delay('infinite');
-          return HttpResponse.json(threadQueryCapabilities);
-        }),
-      );
+  describe('when the server predates the capabilities endpoint', () => {
+    it('says the store does not support thread queries, without querying threads', async () => {
+      const { requests } = setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      server.use(http.get(CAPABILITIES_URL, () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })));
 
       renderPage();
 
-      expect(await screen.findByRole('status', { name: 'Loading views' })).toBeTruthy();
+      expect(await screen.findByText('Query threads capability not activated')).toBeTruthy();
+      expect(requests).toHaveLength(0);
+    });
+  });
+
+  describe('when the capabilities request fails', () => {
+    it('says the capabilities could not be loaded, not that the store lacks thread queries', async () => {
+      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      server.use(http.get(CAPABILITIES_URL, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
+
+      renderPage();
+
+      expect(await screen.findByText('Could not load storage capabilities')).toBeTruthy();
+      expect(screen.queryByText('Query threads capability not activated')).toBeNull();
+    });
+
+    it('lists the threads once a retry succeeds', async () => {
+      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      let failing = true;
+      server.use(
+        http.get(CAPABILITIES_URL, () =>
+          failing ? HttpResponse.json({ error: 'boom' }, { status: 500 }) : HttpResponse.json(threadQueryCapabilities),
+        ),
+      );
+
+      renderPage();
+      await screen.findByText('Could not load storage capabilities');
+      failing = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('Weather Agent')).toBeTruthy();
     });
   });
 
   describe('when the observability store returns thread rows', () => {
+    it('sends one thread query, once it knows what the store records', async () => {
+      const { requests } = setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+
+      renderPage();
+      await screen.findByText('Weather Agent');
+
+      expect(requests).toHaveLength(1);
+    });
+
     it('lists the threads of the first page by their primitive name', async () => {
       setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
 
@@ -228,18 +267,6 @@ describe('Threads page', () => {
 
       const views = within(await screen.findByRole('navigation', { name: 'Observability views' }));
       expect(views.queryByRole('tab', { name: 'Spans' })).toBeNull();
-    });
-  });
-
-  describe('when Traces is clicked in the view switch', () => {
-    it('navigates to the traces page', async () => {
-      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
-
-      renderPage();
-      const views = within(await screen.findByRole('navigation', { name: 'Observability views' }));
-      fireEvent.click(views.getByRole('tab', { name: 'Traces' }));
-
-      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/traces'));
     });
   });
 
@@ -337,7 +364,7 @@ describe('Threads page', () => {
       renderPage();
 
       await screen.findByRole('heading', { name: 'No threads for the last 7 days' });
-      expect(screen.getByPlaceholderText('Filter threads…')).toBeTruthy();
+      expect(screen.getByPlaceholderText('Filter threads')).toBeTruthy();
     });
   });
 
@@ -352,6 +379,75 @@ describe('Threads page', () => {
 
       renderPage();
       await screen.findByText('Weather Agent');
+      act(() => intersect(true));
+
+      expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();
+      expect(requests.at(-1)?.page).toEqual({ limit: 25, after: THREADS_PAGE_TWO_CURSOR });
+    });
+  });
+
+  describe('when the next page fails', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('keeps the loaded threads, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setThreadsHandlers(threadQueryCapabilities, { first: threadsFirstPage });
+      server.use(
+        http.post(THREADS_QUERY_URL, async ({ request }) => {
+          const body: ThreadQueryRequest = await request.clone().json();
+          if (body.page?.after !== THREADS_PAGE_TWO_CURSOR) return;
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(threadsLastPage);
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('Weather Agent');
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more threads.');
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();
+      expect(screen.getByText('Weather Agent')).toBeTruthy();
+    });
+  });
+
+  describe('when the end of the list scrolls into view while the list refreshes', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('waits for the refresh, then appends the next page', async () => {
+      const { requests } = setThreadsHandlers(threadQueryCapabilities, {
+        first: threadsFirstPage,
+        byCursor: { [THREADS_PAGE_TWO_CURSOR]: threadsLastPage },
+      });
+      let release = () => {};
+      const refreshHeld = new Promise<void>(resolve => (release = resolve));
+      let refreshing = false;
+      // Holds the first page while it refreshes; every other request falls through to the handlers above.
+      server.use(
+        http.post(THREADS_QUERY_URL, async ({ request }) => {
+          const body: ThreadQueryRequest = await request.clone().json();
+          if (refreshing && !body.page?.after) await refreshHeld;
+        }),
+      );
+
+      const { queryClient } = renderPage();
+      await screen.findByText('Weather Agent');
+      refreshing = true;
+      void queryClient.invalidateQueries({ type: 'active' });
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+      act(() => intersect(true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // A next-page request now would cancel the refresh and leave its rows stale.
+      expect(requests.filter(request => request.page?.after)).toEqual([]);
+
+      release();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       act(() => intersect(true));
 
       expect(await screen.findByText('Onboarding Workflow')).toBeTruthy();

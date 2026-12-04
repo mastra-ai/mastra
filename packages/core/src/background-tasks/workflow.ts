@@ -1,11 +1,17 @@
 import { z } from 'zod';
 import { resolveSuspendedToolRunId } from '../agent/utils';
 import { InternalSpans } from '../observability';
-import { stripModelSnapshots } from '../stream/strip-model-snapshots';
+import { slimProgressChunk } from '../stream/strip-model-snapshots';
 import { createStep, createWorkflow } from '../workflows';
 import type { SuspendOptions } from '../workflows';
 import type { BackgroundTaskManager } from './manager';
-import { BACKGROUND_TASK_WORKFLOW_ID } from './workflow-id';
+import {
+  BACKGROUND_TASK_WORKFLOW_ID,
+  nextAttemptStart,
+  suspendEnvelope,
+  toolSuspendPayload,
+  unwrapSuspendData,
+} from './workflow-id';
 
 export { BACKGROUND_TASK_WORKFLOW_ID } from './workflow-id';
 
@@ -33,40 +39,6 @@ const bodyOutputSchema = z.object({
 });
 
 const WORKFLOW_STATUS_TO_PERSIST = ['suspended', 'pending', 'paused', 'waiting'];
-
-const PROGRESS_WRAPPER_TYPES = new Set(['tool-output', 'workflow-step-output']);
-
-/**
- * Removes model request/history snapshots from agent chunks before a progress
- * chunk is published to pubsub. Nested agent chunks arrive wrapped in
- * `tool-output` / `workflow-step-output` payloads, so only those wrappers are
- * unwrapped, and only agent-origin chunks are stripped — data a tool writes
- * itself (`from: 'USER'`) is published as-is.
- */
-export function slimProgressChunk<T>(chunk: T, depth = 0): T {
-  if (!chunk || typeof chunk !== 'object') return chunk;
-  const { type, from, payload } = chunk as { type?: unknown; from?: unknown; payload?: unknown };
-
-  if (typeof type === 'string' && PROGRESS_WRAPPER_TYPES.has(type) && payload && typeof payload === 'object') {
-    const p = payload as Record<string, unknown>;
-    const inner = p.output as { type?: unknown; from?: unknown } | undefined;
-    const isNestedChunk =
-      !!inner &&
-      typeof inner === 'object' &&
-      typeof inner.type === 'string' &&
-      (inner.from === 'AGENT' || PROGRESS_WRAPPER_TYPES.has(inner.type));
-    if (!isNestedChunk) return chunk;
-    // Past the nesting limit, drop the nested chunk rather than publish it unslimmed.
-    if (depth >= 20) {
-      const { output: _output, ...rest } = p;
-      return { ...chunk, payload: rest };
-    }
-    const output = slimProgressChunk(inner, depth + 1);
-    return output === inner ? chunk : { ...chunk, payload: { ...p, output } };
-  }
-
-  return from === 'AGENT' ? stripModelSnapshots(chunk) : chunk;
-}
 
 /**
  * Builds the per-task workflow that owns executor + retries.
@@ -173,58 +145,67 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
       } else {
         workflowAbortSignal.addEventListener('abort', onWorkflowAbort, { once: true });
       }
-      const timeoutHandle = setTimeout(() => {
-        abortController.abort(new Error(`Task timed out after ${task.timeoutMs}ms`));
-      }, task.timeoutMs);
+      const timeoutHandle =
+        task.timeoutMs === 0
+          ? undefined
+          : setTimeout(() => {
+              abortController.abort(new Error(`Task timed out after ${task.timeoutMs}ms`));
+            }, task.timeoutMs);
 
-      // Wrap the workflow runtime's `suspend` so we persist
-      // `status: 'suspended'` + `suspendPayload`, fire the per-task
-      // suspend hook (so the bg-task's `onResult` updates the agent's
-      // message list), and publish the lifecycle event before
-      // delegating. The runtime's `suspend` does not throw — it sets a
-      // flag the step-executor reads after `execute` returns. We
-      // capture the args here and call the runtime's suspend from the
-      // step body after the executor returns, so `wrappedSuspend` can
-      // safely run all its side effects synchronously inside the
-      // tool's call.
+      // Capture the tool's `suspend` call; the step body suspends the run
+      // after the executor returns. The manager stores the task as
+      // `suspended`, runs the suspend hooks and publishes `task.suspended`
+      // only once the run's suspended snapshot is saved, so a stored
+      // suspension can always be resumed. Recording the payload right away
+      // also tells shutdown not to cancel a task that has asked (#30226).
       let pendingSuspend: { data?: unknown; suspendOptions?: SuspendOptions } | undefined;
       const wrappedSuspend = async (data?: unknown, suspendOptions?: SuspendOptions) => {
-        // Suspend is non-terminal but still fenced on ownership: a superseded
-        // worker must not park a task another worker is now running. Clearing
-        // the lease marks the task unowned while it waits to be resumed.
-        const suspended = await storage.updateTask(
-          taskId,
-          {
-            status: 'suspended',
-            suspendPayload: data,
-            suspendedAt: new Date(),
-            ownerId: undefined,
-            leaseExpiresAt: undefined,
-          },
-          { expectedStatus: 'running', expectedOwnerId: manager.ownerId },
-        );
-        if (!suspended) return;
-        const suspendedTask = await storage.getTask(taskId);
-        if (suspendedTask) {
-          // Suspend is non-terminal — DO NOT use `runLocalCompletionHooks`
-          // here. That helper deregisters the task context in its `finally`
-          // block, which would strand the resume call (the workflow step
-          // body re-enters and looks up `manager.taskContexts.get(taskId)`).
-          await manager.runLocalSuspendHooks(suspendedTask);
-          await manager.publishLifecycleEvent('task.suspended', suspendedTask);
-        }
         pendingSuspend = { data, suspendOptions };
+        manager.noteSuspendRequested(taskId, data);
+      };
+      const suspendRun = async ({ data, suspendOptions }: { data?: unknown; suspendOptions?: SuspendOptions }) => {
+        // A worker whose task was cancelled or taken over must not save its
+        // suspension over what the task holds now.
+        const current = await storage.getTask(taskId);
+        if (current?.status !== 'running' || current.ownerId !== manager.ownerId) {
+          return { taskId, outcome: 'cancelled' as const };
+        }
+        // Agent-as-tool delegations carry the nested sub-agent's runId in
+        // `suspendOptions.runId` (with `isAgentSuspend: true`), never in the
+        // suspend payload. The resume path below restores it from the step's
+        // persisted `suspendData.suspendedToolRunId`, so bridge it into the
+        // engine suspend data here. Keep the user-facing `suspendPayload`
+        // stored by the manager untouched — this only augments the internal snapshot.
+        const agentRunId =
+          suspendOptions?.isAgentSuspend && typeof suspendOptions.runId === 'string' ? suspendOptions.runId : undefined;
+        const engineData = !agentRunId
+          ? data
+          : data && typeof data === 'object'
+            ? { ...(data as Record<string, unknown>), suspendedToolRunId: agentRunId }
+            : { suspendedToolRunId: agentRunId };
+        // Named by the attempt this step started (its claim's owner and
+        // `startedAt`). Crash recovery restores only a suspension saved by the
+        // attempt the task still names, so an answered or superseded one is
+        // never asked again.
+        return suspend(
+          suspendEnvelope(engineData, { ownerId: manager.ownerId, startedAt: task.startedAt?.getTime() ?? 0 }),
+          suspendOptions as SuspendOptions,
+        );
       };
 
       try {
         const args = { ...task.args };
         delete args.suspendedToolRunId;
         const suspendedToolRunId = resolveSuspendedToolRunId(
-          (suspendData as { suspendedToolRunId?: unknown } | undefined)?.suspendedToolRunId,
+          (unwrapSuspendData(suspendData) as { suspendedToolRunId?: unknown } | undefined)?.suspendedToolRunId,
         );
         if (resumeData !== undefined && suspendedToolRunId) {
           args.suspendedToolRunId = suspendedToolRunId;
         }
+        // The payload this task suspended with, so the resumed tool knows which
+        // request it is answering. The step's suspend data may carry the internal
+        // `suspendedToolRunId` bridge (see below); strip it back off.
+        const suspendPayload = toolSuspendPayload(suspendData);
 
         const result = await executor.execute(args, {
           abortSignal: abortController.signal,
@@ -234,24 +215,10 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
           // the initial run.
           resumeData,
           suspendedToolRunId: resumeData !== undefined ? suspendedToolRunId : undefined,
+          suspendPayload: resumeData !== undefined ? suspendPayload : undefined,
         });
 
-        if (pendingSuspend) {
-          // Agent-as-tool delegations carry the nested sub-agent's runId in
-          // `suspendOptions.runId` (with `isAgentSuspend: true`), never in the
-          // suspend payload. The resume path above restores it from the step's
-          // persisted `suspendData.suspendedToolRunId`, so bridge it into the
-          // engine suspend data here. Keep the user-facing `suspendPayload`
-          // stored above untouched — this only augments the internal snapshot.
-          const opts = pendingSuspend.suspendOptions;
-          const agentRunId = opts?.isAgentSuspend && typeof opts.runId === 'string' ? opts.runId : undefined;
-          const engineData = !agentRunId
-            ? pendingSuspend.data
-            : pendingSuspend.data && typeof pendingSuspend.data === 'object'
-              ? { ...(pendingSuspend.data as Record<string, unknown>), suspendedToolRunId: agentRunId }
-              : { suspendedToolRunId: agentRunId };
-          return suspend(engineData, opts as SuspendOptions);
-        }
+        if (pendingSuspend) return suspendRun(pendingSuspend);
 
         return { taskId, outcome: 'success' as const, result };
       } catch (error: any) {
@@ -265,18 +232,19 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
         // `running` so retryable tasks can be recovered by the next process;
         // non-retryable tasks are persisted as cancelled by manager.shutdown().
         if (manager.isShuttingDown()) {
+          // A tool that asked before shutdown aborted it keeps its question.
+          if (pendingSuspend) return suspendRun(pendingSuspend);
           manager.deregisterTaskContext(taskId);
           return { taskId, outcome: 'cancelled' as const };
         }
 
         // Treat any aborted-signal exit as a timeout. The cancel path is
         // already handled by the storage-status check above, so if we reach
-        // here with `signal.aborted`, it's the timeout abort. The
-        // `AbortError` / message checks are belt-and-braces for executors
-        // that throw their own abort error instead of propagating ours.
+        // here with `signal.aborted`, it's the timeout abort. The message
+        // checks cover executors that rethrow our abort reason. An executor's
+        // own `AbortError` while our signal is live is an ordinary failure.
         if (
           abortController.signal.aborted ||
-          error?.name === 'AbortError' ||
           error?.message === 'Task cancelled' ||
           error?.message?.startsWith('Task timed out after ')
         ) {
@@ -378,7 +346,7 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
           {
             retryCount: task.retryCount + 1,
             error: undefined,
-            startedAt: new Date(),
+            startedAt: nextAttemptStart(task.startedAt),
           },
           { expectedStatus: 'running', expectedOwnerId: manager.ownerId },
         );

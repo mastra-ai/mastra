@@ -52,14 +52,18 @@ export type ScenarioName =
   | 'browser-wizard-browserbase'
   | 'browser-wizard-export'
   | 'clipboard-image-paste'
+  | 'code-mode-nested-calls'
+  | 'code-mode-paused-calls'
   | 'connect-command'
   | 'commit-attribution-prompt'
+  | 'codex-fast-model-picker'
   | 'custom-config-dir'
   | 'custom-pack-import-overwrite'
   | 'custom-pack-import-rename'
   | 'custom-pack-rename-active'
   | 'custom-provider-delete'
   | 'custom-provider-edit-share-import'
+  | 'custom-provider-endpoint-checks'
   | 'custom-provider-management'
   | 'custom-provider-modal-validation'
   | 'custom-provider-model-selector'
@@ -71,12 +75,15 @@ export type ScenarioName =
   | 'experimental-agent-durable'
   | 'experimental-agent-evented'
   | 'experimental-agent-settings'
+  | 'experimental-code-mode-runtime'
+  | 'experimental-code-mode-settings'
   | 'file-attachment-blocked-retry'
   | 'file-attachment-history-reload'
   | 'file-autocomplete'
   | 'first-run-onboarding'
   | 'github-signals-command'
   | 'schedules-command'
+  | 'schedules-multiline-prompt'
   | 'github-signals-multi-subscribe'
   | 'github-signals-legacy-upgrade'
   | 'github-signals-tool-multi-subscribe'
@@ -112,6 +119,8 @@ export type ScenarioName =
   | 'persistent-goal-reload'
   | 'plugins-local-tool'
   | 'plugins-local-hot-reload'
+  | 'plugins-local-reload-failure'
+  | 'plugins-signal-provider-start-failure'
   | 'plugins-github-install-gh-cli-pnpm-10'
   | 'plugins-github-install-gh-cli-pnpm-11'
   | 'plugins-github-install-missing-corepack'
@@ -125,6 +134,7 @@ export type ScenarioName =
   | 'process-shortcuts'
   | 'provider-history-compat'
   | 'provider-history-rejection-retry'
+  | 'provider-safety-rejection'
   | 'prompt-context-instructions'
   | 'prompt-queue-interleave'
   | 'profile-command'
@@ -133,6 +143,7 @@ export type ScenarioName =
   | 'visible-commands'
   | 'integration-commands'
   | 'knowledge-browser'
+  | 'knowledge-settings'
   | 'lifecycle-hooks-configured'
   | 'lifecycle-hooks-events'
   | 'login-dialog-masked-input'
@@ -149,6 +160,8 @@ export type ScenarioName =
   | 'mcp-server-config'
   | 'mcp-skipped-validation'
   | 'model-search'
+  | 'mouse-modal-and-autocomplete'
+  | 'mouse-input-mode'
   | 'model-selection-api-key-prompt'
   | 'model-selection-cancel-env'
   | 'mode-switch-applies-pack-model'
@@ -165,6 +178,8 @@ export type ScenarioName =
   | 'om-auto-preview-google-api-key'
   | 'om-auto-preview-stored-google-key'
   | 'om-auto-preview-anthropic-only'
+  | 'missing-embedder-headless'
+  | 'missing-embedder-tui'
   | 'om-attachment-observation'
   | 'om-global-settings-persistence'
   | 'om-model-override-reload'
@@ -185,7 +200,6 @@ export type ScenarioName =
   | 'state-signal-browser-processor'
   | 'state-signal-reload'
   | 'state-signal-rendering'
-  | 'subconscious-activity-rendering'
   | 'setup-completion-persistence'
   | 'setup-custom-pack-completion'
   | 'setup-login-refresh'
@@ -221,6 +235,7 @@ export type ScenarioName =
   | 'task-prompt-context-next-turn'
   | 'resume-locked-thread'
   | 'resume-missing-thread'
+  | 'new-thread-flag'
   | 'thread-history'
   | 'tool-history-reload'
   | 'plugins-streaming-tool-output'
@@ -229,6 +244,7 @@ export type ScenarioName =
   | 'update-command-prompt'
   | 'update-startup-prompt'
   | 'web-search-rendering'
+  | 'gateway-web-search'
   | 'workspace-commands'
   | 'workspace-plan-mode-tools'
   | 'workspace-tool-names'
@@ -244,6 +260,18 @@ export type McE2eTerminal = {
   getByText: (text: string | RegExp, options?: { full?: boolean; strict?: boolean }) => any;
   flushInput?: () => Promise<void>;
   keyCtrlC: () => void;
+  /** Send an SGR left click at the first on-screen occurrence of `text`. */
+  clickText?: (text: string) => Promise<void>;
+  /** Press at `text` + `fromOffset` columns, drag and release at `text` + `toOffset` columns. */
+  dragText?: (text: string, fromOffset: number, toOffset: number) => Promise<void>;
+  /** Texts the app copied through OSC 52, oldest first. */
+  clipboardWrites?: () => string[];
+  /** Move the mouse (no button held) over the first on-screen occurrence of `text`. */
+  hoverText?: (text: string) => void;
+  /** Send SGR wheel events at the screen centre. */
+  wheel?: (direction: 'up' | 'down', count?: number) => void;
+  /** xterm's current mouse tracking mode ('none' when the terminal owns the mouse). */
+  mouseTracking?: () => string;
   resize: (columns: number, rows: number) => void;
   serialize: () => { view: string };
   serializeHistory?: () => { output: string };
@@ -268,6 +296,8 @@ export type McE2eScenarioRuntime = {
 };
 
 export type McE2ePrepareContext = {
+  /** AIMock server origin, set when the scenario uses `useOpenAIModel`. */
+  aimockUrl?: string;
   appDataDir: string;
   dbPath: string;
   homeDir: string;
@@ -297,6 +327,7 @@ export type McE2eStartMastraCodeAppOptions = {
       | 'inlineQuestions'
       | 'processMemoryDiagnostics'
       | 'resumeThreadId'
+      | 'startNewThread'
       | 'verbose'
     >
   >;
