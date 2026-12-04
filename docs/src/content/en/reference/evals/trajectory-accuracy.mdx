@@ -359,6 +359,8 @@ Only checks that each expected step is present. Order is ignored, and extra step
 }
 ```
 
+When neither the constructor nor the dataset item provides an expected trajectory, the scorer sets `error`, omits `expectedTrajectory` and `comparison`, and returns a `score` of `0` without running a comparison.
+
 ## Code-based scorer examples
 
 ### Agent trajectory with strict ordering
