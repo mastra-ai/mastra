@@ -161,6 +161,12 @@ describe('createRunCommandTool', () => {
     '. ./file',
     "trap 'rm x' EXIT",
     '! rm x',
+    'coproc rm x',
+    'call del x',
+    'start notepad',
+    'if exist x del x',
+    'runas /user:admin cmd',
+    'wsl rm x',
   ])('blocks the launcher in %s', async command => {
     const res = await run(createRunCommandTool(), { command });
     expect(res.success).toBe(false);

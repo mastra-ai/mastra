@@ -79,6 +79,7 @@ const BLOCKED_COMMANDS = [
   'builtin',
   'time',
   'trap',
+  'coproc',
   '!',
   '.',
   // Shells and launchers that run another command given as an argument.
@@ -104,6 +105,12 @@ const BLOCKED_COMMANDS = [
   'cmd',
   'powershell',
   'pwsh',
+  // cmd.exe builtins and Windows launchers that run another command named after them.
+  'call',
+  'start',
+  'if',
+  'runas',
+  'wsl',
 ];
 
 /**
