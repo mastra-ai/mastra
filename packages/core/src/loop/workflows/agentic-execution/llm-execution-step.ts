@@ -2015,6 +2015,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                       requestContext: requestContext || new RequestContext(),
                       outputWriter,
                       workspace: currentStep.workspace,
+                      model: currentStep.model,
                       requireApproval: (tool as any).requireApproval,
                       backgroundConfig: (tool as any).background,
                       agentBackgroundConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),

@@ -26,13 +26,15 @@ export interface ThreadTraceErrorProps {
   /** The error the host's thread request failed with. */
   error: unknown;
   title?: string;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** A thread that failed to load: session expired, access denied, or the error itself. */
-export function ThreadTraceError({ error, title = 'Failed to load traces' }: ThreadTraceErrorProps) {
+export function ThreadTraceError({ error, title = 'Failed to load traces', sessionExpired }: ThreadTraceErrorProps) {
   return (
     <div className="flex h-full items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="traces" errorTitle={title} />
+      <TracesErrorContent error={error} resource="traces" errorTitle={title} sessionExpired={sessionExpired} />
     </div>
   );
 }

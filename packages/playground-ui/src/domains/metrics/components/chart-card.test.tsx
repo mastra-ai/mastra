@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ChartCard } from './chart-card';
+import { ChartCard, ChartCardSkeleton, ChartCardTotalSkeleton } from './chart-card';
 
 const views = [
   { value: 'model', label: 'By model' },
@@ -25,11 +25,29 @@ describe('ChartCard', () => {
 
     it('swaps the total for a skeleton while loading', () => {
       render(
-        <ChartCard variant="compact" title="Tokens" total="992K" isLoading>
+        <ChartCardSkeleton variant="compact" title="Tokens">
+          <div />
+        </ChartCardSkeleton>,
+      );
+      expect(screen.getByRole('heading', { name: 'Tokens' })).toBeTruthy();
+      expect(screen.queryByText('992K')).toBeNull();
+    });
+
+    it('keeps the card, its title included, when a skeleton holds the total and the total then lands', () => {
+      const { rerender } = render(
+        <ChartCard variant="compact" title="Tokens" total={<ChartCardTotalSkeleton />}>
           <div />
         </ChartCard>,
       );
+      const heading = screen.getByRole('heading', { name: 'Tokens' });
       expect(screen.queryByText('992K')).toBeNull();
+      rerender(
+        <ChartCard variant="compact" title="Tokens" total="992K">
+          <div />
+        </ChartCard>,
+      );
+      expect(screen.getByText('992K')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Tokens' })).toBe(heading);
     });
   });
 
@@ -132,9 +150,9 @@ describe('ChartCard', () => {
 
     it('swaps the total for a skeleton while loading, without the change', () => {
       render(
-        <ChartCard variant="hero" title="Spend sum" total="$138.92" change="+71.4%" isLoading>
+        <ChartCardSkeleton variant="hero" title="Spend sum">
           <div />
-        </ChartCard>,
+        </ChartCardSkeleton>,
       );
       expect(screen.queryByText('$138.92')).toBeNull();
       expect(screen.queryByText('+71.4% vs previous')).toBeNull();

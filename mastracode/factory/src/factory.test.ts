@@ -754,6 +754,18 @@ describe('MastraFactory.prepare', () => {
     expect(config.coAuthor).toEqual({ name: 'Acme Bot' });
   });
 
+  it('keeps experimental Code Mode off by default', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null });
+
+    expect(config.experimentalCodeMode).toBe(false);
+  });
+
+  it('forwards experimental Code Mode when the Factory config turns it on', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null, experimentalCodeMode: true });
+
+    expect(config.experimentalCodeMode).toBe(true);
+  });
+
   it('warns and falls back to plaintext when auth is enabled without secret encryption', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {

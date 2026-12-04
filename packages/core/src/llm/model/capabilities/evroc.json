@@ -34,18 +34,19 @@
     "zai-org/GLM-5.2"
   ],
   "reasoning": {
-    "zai-org/GLM-5.2": [
+    "moonshotai/Kimi-K2.6": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "budget_tokens"
       }
     ],
     "google/gemma-4-26B-A4B-it": [
       {
         "type": "toggle"
+      }
+    ],
+    "evroc/roc": [
+      {
+        "type": "budget_tokens"
       }
     ],
     "openai/gpt-oss-120b": [
@@ -60,9 +61,9 @@
         "values": ["none", "high"]
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "Qwen/Qwen3.6-35B-A3B": [
       {
-        "type": "budget_tokens"
+        "type": "toggle"
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -74,14 +75,13 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B": [
+    "zai-org/GLM-5.2": [
       {
         "type": "toggle"
-      }
-    ],
-    "evroc/roc": [
+      },
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ]
   }

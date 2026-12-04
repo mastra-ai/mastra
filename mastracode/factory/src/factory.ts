@@ -334,6 +334,12 @@ export interface MastraFactoryConfig {
    */
   coAuthor?: MastraCodeConfig['coAuthor'];
   /**
+   * Experimental. Give the mounted code agent Code Mode: an `execute` tool that runs a program
+   * calling the session's tools, each nested call gated by the session's approval rules.
+   * Default: false.
+   */
+  experimentalCodeMode?: boolean;
+  /**
    * Vector store instance for recall search — `PgVector` (`@mastra/pg`) on
    * the same database as `storage`. Omitted → the SDK mount's default vector
    * store resolution applies.
@@ -2269,6 +2275,8 @@ export class MastraFactory {
         // rather than following the host's Mastra Code settings toggle.
         knowledge: this.#config.knowledge ?? false,
         scopes: this.#config.scopes,
+        // Like Knowledge, the host's Mastra Code setting must not turn this on for hosted sessions.
+        experimentalCodeMode: this.#config.experimentalCodeMode ?? false,
         // The environment signal tells the agent which repositories its
         // sandbox holds and where; the phase and work-item signals, when work
         // items are on, come after it.
