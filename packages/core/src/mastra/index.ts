@@ -133,7 +133,7 @@ import {
 import { computeScheduleDefinitionHash } from '../workflows/scheduler';
 import type { WorkflowScheduleConfig, SchedulerConfig, Scheduler } from '../workflows/scheduler';
 import { computeNextFire, toEpochMs } from '../workflows/scheduler/cron';
-import type { WorkflowRunStatus } from '../workflows/types';
+import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import type { AnyWorkspace, RegisteredWorkspace, Workspace } from '../workspace';
 import {
   declaredSchedulesOf,
@@ -928,6 +928,26 @@ const RECOVERY_OWNERSHIP_BATCH_SIZE = 100;
 const RECOVERY_LISTING_CONCURRENCY = 5;
 // The statuses of the runs a recovery pass looks at.
 const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'waiting'];
+
+/**
+ * Whether a `pending` run's stored snapshot is a top-level start that was written: an evented start stores the run
+ * `pending`, marked `startRequested`, until a worker takes it, while a run that was only created carries no mark. The
+ * input can't tell them apart, as a start without input stores none. A nested run is left to its parent.
+ */
+function isStartedTopLevelRun(snapshot: unknown): boolean {
+  const parsed =
+    typeof snapshot === 'string' ? safeParseSnapshot(snapshot) : (snapshot as WorkflowRunState | undefined);
+  return parsed?.startRequested === true && !parsed.parentWorkflow;
+}
+
+/** `snapshot` parsed, or undefined when it isn't JSON. */
+function safeParseSnapshot(snapshot: string): WorkflowRunState | undefined {
+  try {
+    return JSON.parse(snapshot) as WorkflowRunState;
+  } catch {
+    return undefined;
+  }
+}
 const DEFAULT_WORKFLOW_SCAN_INTERVAL_MS = 60_000;
 // A run the last pass found in its grace period moves the next pass up, but never closer than this,
 // so runs that keep coming due at once can't turn the loop into a busy one.
@@ -4969,6 +4989,17 @@ export class Mastra<
               if (!runs.has(run.runId) && !this.#brokerOwnsRun(workflow, run.runId)) {
                 runs.set(run.runId, run);
               }
+            }
+          }
+          // An evented start is stored `pending` with its input until a worker takes it. Here no broker redelivers
+          // it, so a start whose process stopped before a worker took it is restarted like a run that stopped while
+          // running. Read in full: a summary has no input to tell it from a run that was only created.
+          if (workflow.engineType === 'evented' && !redelivers) {
+            const { runs: pendingRuns } = await this.#recoveryListings.run(() =>
+              workflowsStore.listWorkflowRuns({ workflowName: workflow.id, status: 'pending', perPage: false }),
+            );
+            for (const run of pendingRuns) {
+              if (!runs.has(run.runId) && isStartedTopLevelRun(run.snapshot)) runs.set(run.runId, run);
             }
           }
 

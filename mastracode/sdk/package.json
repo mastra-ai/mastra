@@ -76,6 +76,7 @@
     "@mastra/observability": "workspace:*",
     "@mastra/parallel": "workspace:*",
     "@mastra/pg": "workspace:*",
+    "@mastra/psychoscript": "workspace:*",
     "@mastra/schema-compat": "workspace:*",
     "@mastra/stagehand": "workspace:*",
     "@mastra/tavily": "workspace:*",
