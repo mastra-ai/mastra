@@ -1276,7 +1276,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           description:
             'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
-            'Link other pages with [[ref]], using the ref a read or search gave. A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`.',
+            'Link other pages with [[ref]], using the ref a read or search gave. A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
         },
         range: {
           type: 'object',
