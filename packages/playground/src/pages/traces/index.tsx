@@ -1,11 +1,17 @@
 import type { EntityType } from '@mastra/core/observability';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
-import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
-import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
-import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
+import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
 import { TRACE_PROPERTY_FILTER_PARAM_BY_FIELD } from '@mastra/playground-ui/domains/traces/trace-filters';
+import {
+  useTraceColumnPreferencesStorageKey,
+  useTraceMetadataFilterFields,
+  useTracesCapabilities,
+  useTracesListSource,
+} from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { STUDIO_TRACES_FEATURES } from './features';
@@ -51,19 +57,23 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
   );
 
   // The explorer never fetches: the page loads its records through the Mastra client and picks each part.
-  const columns = useTraceColumnPreferences();
-  const list = useTracesListQuery({
-    filters: route.filters,
-    sort: route.sort,
-    columns: columns.preferences,
-    capabilities: capabilities.data,
-    features: STUDIO_TRACES_FEATURES,
-  });
-  const discovery = useTracesDiscoveryQuery({
-    filters: route.filters,
-    capabilities: capabilities.data,
-    features: STUDIO_TRACES_FEATURES,
-  });
+  const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
+  const list = useTracesListSource(
+    useTracesListRequest({
+      filters: route.filters,
+      sort: route.sort,
+      columns: columns.preferences,
+      capabilities: capabilities.data,
+      features: STUDIO_TRACES_FEATURES,
+    }),
+  );
+  const discovery = useTraceMetadataFilterFields(
+    useTracesDiscoveryRequest({
+      filters: route.filters,
+      capabilities: capabilities.data,
+      features: STUDIO_TRACES_FEATURES,
+    }),
+  );
 
   if (capabilities.isLoading) {
     return (
@@ -108,8 +118,8 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
       capabilities={capabilities.data}
-      rows={list.rows}
-      discovery={discovery.data}
+      traces={list.data}
+      discovery={discovery}
       scope={scope}
       features={STUDIO_TRACES_FEATURES}
     >
@@ -123,7 +133,13 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
             chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
             fallback={
               list.error &&
-              !list.isFetchNextPageError && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />
+              !list.isFetchNextPageError && (
+                <TracesExplorer.ListError
+                  sessionExpired={<SessionExpired />}
+                  error={list.error}
+                  onRetry={list.refetch}
+                />
+              )
             }
           >
             {listSlot}

@@ -1,7 +1,7 @@
 import type { ProviderInfo } from '@mastra/client-js';
-import { useOrgKeyAdminQuery, useSaveProviderKey } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
 import { providerDisplayName } from '../model-picker-catalog';
+import type { ProviderCredentialActions } from './provider-actions';
 import {
   Dialog,
   DialogAction,
@@ -25,9 +25,11 @@ const SCOPED_KEY_ACCESS: Record<KeyScope, string> = {
   user: 'Only you can use this key. Shared organization access stays unchanged.',
 };
 
-interface AddApiKeyDialogProps {
+export interface AddApiKeyDialogProps {
   provider: ProviderInfo;
   authEnabled: boolean;
+  /** Whether the viewer may share a key with the whole organization (the providers response's `orgKeyAdmin`). */
+  orgKeyAdmin: boolean;
   /**
    * Scope preselected when the dialog opens. Shared contexts (factory setup)
    * pass `'org'` so the whole team can use the key; personal settings keep the
@@ -36,6 +38,7 @@ interface AddApiKeyDialogProps {
    */
   defaultScope?: KeyScope;
   fixedScope?: KeyScope;
+  onSave: ProviderCredentialActions['saveKey'];
   /** `saved` is true when the dialog closes because the key was saved, false on cancel. */
   onClose: (saved: boolean) => void;
 }
@@ -44,14 +47,16 @@ interface AddApiKeyDialogProps {
 export function AddApiKeyDialog({
   provider,
   authEnabled,
+  orgKeyAdmin,
   defaultScope = 'user',
   fixedScope,
+  onSave,
   onClose,
 }: AddApiKeyDialogProps) {
   const displayName = providerDisplayName(provider.provider);
-  const saveKeyMutation = useSaveProviderKey();
-  const orgKeyAdminQuery = useOrgKeyAdminQuery();
-  const canWriteOrgKey = !authEnabled || (orgKeyAdminQuery.data ?? true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const canWriteOrgKey = !authEnabled || orgKeyAdmin;
   const preferredScope = provider.source === 'stored-org' ? 'org' : defaultScope;
   const [keyDraft, setKeyDraft] = useState('');
   const [chosenScope, setChosenScope] = useState<KeyScope>();
@@ -60,29 +65,34 @@ export function AddApiKeyDialog({
 
   const fixedScopeCredential = fixedScope === 'org' ? provider.orgCredential : provider.userCredential;
   const replacesSignIn = fixedScope !== undefined && fixedScopeCredential === 'oauth';
-  const error = saveKeyMutation.error instanceof Error ? saveKeyMutation.error.message : undefined;
   const personalOnlyWarning = authEnabled && preferredScope === 'org' && !canWriteOrgKey;
 
   const saveKey = async () => {
     const key = keyDraft.trim();
-    if (!key || saveKeyMutation.isPending) return;
+    if (!key || saving) return;
+    setError(undefined);
+    setSaving(true);
     try {
-      await saveKeyMutation.mutateAsync({
+      await onSave({
         provider: provider.provider,
         key,
         envVar: provider.envVar,
         ...(authEnabled ? { scope } : {}),
       });
       onClose(true);
-    } catch {}
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const close = () => {
-    if (!saveKeyMutation.isPending) onClose(false);
+    if (!saving) onClose(false);
   };
 
   return (
-    <Dialog open onOpenChange={open => !open && close()} pending={saveKeyMutation.isPending}>
+    <Dialog open onOpenChange={open => !open && close()} pending={saving}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>API key for {displayName}</DialogTitle>
@@ -99,7 +109,7 @@ export function AddApiKeyDialog({
             aria-label={`API key for ${displayName}`}
             placeholder="Paste API key"
             value={keyDraft}
-            disabled={saveKeyMutation.isPending}
+            disabled={saving}
             onChange={event => setKeyDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter') void saveKey();
@@ -115,7 +125,7 @@ export function AddApiKeyDialog({
                 aria-label="API key access"
                 value={scope}
                 onValueChange={setChosenScope}
-                disabled={saveKeyMutation.isPending}
+                disabled={saving}
               >
                 <SegmentedControlItem value="user">Just me</SegmentedControlItem>
                 <SegmentedControlItem
@@ -142,11 +152,7 @@ export function AddApiKeyDialog({
         </DialogBody>
         <DialogFooter>
           <DialogCancel>Cancel</DialogCancel>
-          <DialogAction
-            disabled={!keyDraft.trim()}
-            onConfirm={() => void saveKey()}
-            loading={saveKeyMutation.isPending}
-          >
+          <DialogAction disabled={!keyDraft.trim()} onConfirm={() => void saveKey()} loading={saving}>
             Save
           </DialogAction>
         </DialogFooter>

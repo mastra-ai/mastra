@@ -6,8 +6,8 @@ import { http, HttpResponse } from 'msw';
 import type { ChangeEvent, HTMLAttributes, PropsWithChildren, SelectHTMLAttributes } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ScoreAsItemDialog } from '../score-as-item-dialog';
 import { createScore } from './fixtures/score-as-item';
+import { StudioScoreAsItemDialog } from './studio-score-as-item-dialog';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
@@ -60,7 +60,7 @@ function renderDialog(input: unknown, output: unknown) {
   return render(
     <MastraReactProvider baseUrl={BASE_URL}>
       <QueryClientProvider client={queryClient}>
-        <ScoreAsItemDialog score={createScore(input, output)} isOpen onClose={vi.fn()} />
+        <StudioScoreAsItemDialog score={createScore(input, output)} isOpen onClose={vi.fn()} depth={2} />
       </QueryClientProvider>
     </MastraReactProvider>,
   );

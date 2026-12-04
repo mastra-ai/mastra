@@ -129,7 +129,8 @@ const filesystem = new GCSFilesystem({
   {
     name: 'readOnly',
     type: 'boolean',
-    description: 'When true, all write operations are blocked',
+    description:
+      'When true, workspace write tools are disabled if every mounted filesystem is read-only. When this filesystem is one of several `mounts` and others are writable, the tools stay available but writes to this mount fail. Sandbox mounts with `credentials` passed as a key object are not mounted read-only by gcsfuse, so whether they can write depends on the service account bucket permissions. Key file paths are not passed to sandbox mounts, so those mounts use anonymous access, and what they can read or write depends on the bucket permissions for unauthenticated users. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },

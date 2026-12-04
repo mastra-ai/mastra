@@ -184,15 +184,15 @@ The exporter uses standard GenAI semantic conventions with Sentry-specific attri
 - `gen_ai.tool.name`: Tool identifier
 - `gen_ai.tool.type`: `function`
 - `gen_ai.tool.call.id`: Tool call ID
-- `gen_ai.tool.input`: Tool input (JSON)
-- `gen_ai.tool.output`: Tool output (JSON)
+- `gen_ai.tool.call.arguments`: Tool input (JSON)
+- `gen_ai.tool.call.result`: Tool output (JSON)
 - `tool.success`: Whether the tool call succeeded
 
 **For AGENT_RUN spans:**
 
 - `gen_ai.agent.name`: Agent identifier
 - `gen_ai.pipeline.name`: Agent name (for Sentry AI view)
-- `gen_ai.agent.instructions`: Agent instructions
+- `gen_ai.system_instructions`: Agent instructions
 - `gen_ai.response.model`: Model from child generation
 - `gen_ai.response.text`: Output text from child generation
 - `gen_ai.usage.*`: Token usage from child generation

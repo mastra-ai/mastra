@@ -5,10 +5,12 @@ import { PageHeader } from '../page-header';
 import { AppShell } from './app-shell';
 import { MainCard } from './main-card';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
+import { Button } from '@/ds/components/Button';
 import { LogoWithoutText } from '@/ds/components/Logo';
 import { PageLayout } from '@/ds/components/PageLayout';
 import { Sidebar, SidebarProvider } from '@/ds/components/Sidebar';
 import { TooltipProvider } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
@@ -48,6 +50,27 @@ function MobileHeader() {
       <button type="button" aria-label="Search">
         <IconMagnifyingGlass className="size-5" />
       </button>
+    </div>
+  );
+}
+
+function InstallBanner() {
+  return (
+    <div className="flex items-center gap-3 border-b border-border bg-card px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <Txt tone="ink" as="p" variant="subheading">
+          Install app
+        </Txt>
+        <Txt tone="muted" as="p" variant="caption" className="truncate">
+          Get faster access from your home screen
+        </Txt>
+      </div>
+      <Button variant="ghost" size="sm" className="shrink-0">
+        Not now
+      </Button>
+      <Button variant="primary" size="sm" className="shrink-0">
+        Install
+      </Button>
     </div>
   );
 }
@@ -99,7 +122,7 @@ function FrameWithPanel({ children }: { children: ReactNode }) {
 }
 
 const meta = {
-  title: 'Layout/AppShell',
+  title: 'Design System/Layout/AppShell',
   component: AppShell,
   parameters: { layout: 'fullscreen' },
   args: { children: null },
@@ -162,6 +185,31 @@ export const Mobile: Story = {
       <SidebarProvider>
         <div className="h-dvh w-dvw bg-sidebar font-body">
           <AppShell sidebar={<DemoSidebar />} mobileHeader={<MobileHeader />}>
+            <MainCard>
+              <MainContent />
+            </MainCard>
+          </AppShell>
+        </div>
+      </SidebarProvider>
+    </TooltipProvider>
+  ),
+};
+
+export const MobileWithBanner: Story = {
+  parameters: {
+    viewport: { defaultViewport: 'mobile1' },
+    docs: {
+      description: {
+        story:
+          'Rows passed to `banner` sit above the sidebar and the page. The sidebar opens below them, and they fade while it is open because their buttons are out of reach until it closes.',
+      },
+    },
+  },
+  render: () => (
+    <TooltipProvider>
+      <SidebarProvider>
+        <div className="h-dvh w-dvw bg-sidebar font-body">
+          <AppShell banner={<InstallBanner />} sidebar={<DemoSidebar />} mobileHeader={<MobileHeader />}>
             <MainCard>
               <MainContent />
             </MainCard>

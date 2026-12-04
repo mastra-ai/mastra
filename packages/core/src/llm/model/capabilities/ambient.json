@@ -1,7 +1,8 @@
 {
-  "attachment": ["google/gemma-4-26b-a4b-it", "qwen/qwen3.6-35b-a3b", "qwen/qwen3.8-27b"],
+  "attachment": ["ambient/small", "google/gemma-4-26b-a4b-it", "qwen/qwen3.6-35b-a3b", "qwen/qwen3.8-27b"],
   "temperature": [
     "ambient/large",
+    "ambient/small",
     "deepseek/deepseek-v4.1-flash-1017",
     "google/gemma-4-26b-a4b-it",
     "minimax/minimax-m3",
@@ -12,6 +13,7 @@
   ],
   "structuredOutput": [
     "ambient/large",
+    "ambient/small",
     "deepseek/deepseek-v4.1-flash-1017",
     "google/gemma-4-26b-a4b-it",
     "minimax/minimax-m3",
@@ -21,7 +23,31 @@
     "qwen/qwen3.8-27b"
   ],
   "reasoning": {
-    "qwen/qwen3.6-27b": [
+    "google/gemma-4-26b-a4b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "minimax/minimax-m3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "ambient/large": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "ambient/small": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen/qwen3.6-35b-a3b": [
       {
         "type": "toggle"
       }
@@ -35,12 +61,7 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "google/gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "minimax/minimax-m3": [
+    "qwen/qwen3.6-27b": [
       {
         "type": "toggle"
       }
@@ -52,12 +73,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "ambient/large": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ]
   }

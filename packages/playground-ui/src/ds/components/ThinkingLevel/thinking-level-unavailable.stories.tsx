@@ -5,7 +5,7 @@ import { ThinkingLevelUnavailable } from './thinking-level-picker';
 import { ALL_LEVELS } from './thinking-level-story-data';
 
 const meta: Meta<typeof ThinkingLevelUnavailable> = {
-  title: 'Elements/ThinkingLevel/Unavailable',
+  title: 'Design System/Elements/ThinkingLevel/Unavailable',
   component: ThinkingLevelUnavailable,
   parameters: {
     layout: 'centered',

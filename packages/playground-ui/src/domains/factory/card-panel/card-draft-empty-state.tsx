@@ -1,10 +1,11 @@
 import type { WorkItem } from '@internal/factory-contract';
 import type { InstalledBoardInfo } from '@mastra/client-js';
-import { useRunQueue } from '@mastra/react/hooks/factory';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { cardControls, currentItemStage, useBoardDecisions, useBoardItems } from '..';
+import { cardControls, currentItemStage, useCardMoves } from '..';
 import { emptyThreadClass } from '../session/empty-thread-state';
+import type { CardControls } from './card-controls';
 import { Button } from '@/ds/components/Button';
 import { Logo } from '@/ds/components/Logo';
 import { Notice } from '@/ds/components/Notice';
@@ -15,14 +16,13 @@ import { Txt } from '@/ds/components/Txt';
 export function CardDraftEmptyState({
   item,
   board,
-  factoryProjectId,
-  currentUserId,
+  controls,
   notices,
 }: {
   item: WorkItem;
   board: InstalledBoardInfo | undefined;
-  factoryProjectId: string;
-  currentUserId: string | undefined;
+  /** Who holds the card, and the moves and decisions the host sends: `useCardControls` from `@mastra/react`. */
+  controls: CardControls | undefined;
   /** Host warnings drawn above the actions, e.g. a missing repository. */
   notices?: ReactNode;
 }) {
@@ -37,14 +37,7 @@ export function CardDraftEmptyState({
       </Txt>
       <div className="mt-7 flex w-full max-w-2xl flex-col items-center gap-3">
         {notices}
-        {board && (
-          <CardDraftActions
-            item={item}
-            board={board}
-            factoryProjectId={factoryProjectId}
-            currentUserId={currentUserId}
-          />
-        )}
+        {board && controls && <CardDraftActions item={item} board={board} controls={controls} />}
       </div>
     </section>
   );
@@ -53,45 +46,54 @@ export function CardDraftEmptyState({
 export function CardDraftActions({
   item,
   board,
-  factoryProjectId,
-  currentUserId,
+  controls: { data, actions },
 }: {
   item: WorkItem;
   board: InstalledBoardInfo;
-  factoryProjectId: string;
-  currentUserId: string | undefined;
+  controls: CardControls;
 }) {
-  const decisions = useBoardDecisions(factoryProjectId);
-  const queuePosition = useRunQueue(factoryProjectId).data?.queued.find(run => run.workItem?.id === item.id)?.position;
-  const items = useBoardItems({
-    factoryProjectId,
+  // A decision's failure shows above the actions until the next one.
+  const [decisionError, setDecisionError] = useState<Error>();
+  const [approvingId, setApprovingId] = useState<string>();
+  const [retryingId, setRetryingId] = useState<string>();
+  const decide =
+    (action: (decisionId: string) => Promise<unknown>, setPending: (decisionId: string | undefined) => void) =>
+    (decisionId: string) => {
+      setDecisionError(undefined);
+      setPending(decisionId);
+      action(decisionId)
+        .catch(error => setDecisionError(error instanceof Error ? error : new Error(String(error))))
+        .finally(() => setPending(undefined));
+    };
+  const items = useCardMoves({
+    boards: data.boards,
     kind: board.id,
     items: [item],
-    currentUserId,
+    transition: actions.transition,
     onFailure: message => toast.error(message),
   });
-  const { actions } = cardControls({
+  const { actions: cardActions } = cardControls({
     item,
     definition: board,
     columnStage: currentItemStage(item, board) ?? board.initialPhase,
-    evaluatingStage: items.evaluatingStages.get(item.id),
+    evaluatingStage: data.evaluatingStages.get(item.id),
     transitionReason: items.transitionReasons[item.id],
-    decision: decisions.effectByItem.get(item.id),
-    queuePosition,
-    proposal: decisions.proposalByItem.get(item.id),
-    approvingDecisionId: decisions.approvingId,
-    retryingDecisionId: decisions.retryingId,
-    onApproveProposal: decisions.approve,
-    onRetryDecision: decisions.retry,
+    decision: data.decisions.effectByItem.get(item.id),
+    queuePosition: data.runQueue?.queued.find(run => run.workItem?.id === item.id)?.position,
+    proposal: data.decisions.proposalByItem.get(item.id),
+    approvingDecisionId: approvingId,
+    retryingDecisionId: retryingId,
+    onApproveProposal: decide(actions.approveDecision, setApprovingId),
+    onRetryDecision: decide(actions.retryDecision, setRetryingId),
     onMove: stage => items.move(item.id, stage),
   });
 
   return (
     <>
-      {decisions.error && <Notice variant="destructive">{decisions.error.message}</Notice>}
-      {actions.length > 0 && (
+      {decisionError && <Notice variant="destructive">{decisionError.message}</Notice>}
+      {cardActions.length > 0 && (
         <div role="group" aria-label="Suggested actions" className="flex flex-wrap justify-center gap-2">
-          {actions.map((action, index) => (
+          {cardActions.map((action, index) => (
             <Button
               key={action.label}
               type="button"

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { loadProjectConfig, saveProjectConfig, PROJECT_CONFIG_FILE } from './project-config';
+import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig, PROJECT_CONFIG_FILE } from './project-config';
 
 let tempDir: string;
 
@@ -162,5 +162,30 @@ describe('saveProjectConfig', () => {
 
     const result = await loadProjectConfig(tempDir);
     expect(result).toEqual(config2);
+  });
+});
+
+describe('getProjectConfigToSave', () => {
+  const linked = {
+    projectId: 'proj-1',
+    projectName: 'local-name',
+    organizationId: 'org-1',
+    disablePlatformObservability: true,
+  };
+
+  it('keeps the local name when repairing metadata for the same project', () => {
+    // The config lacks projectSlug; the deploy fills it in but doesn't rename.
+    expect(getProjectConfigToSave('proj-1', 'platform-name', 'platform-slug', 'org-1', linked)).toEqual({
+      projectId: 'proj-1',
+      projectName: 'local-name',
+      projectSlug: 'platform-slug',
+      organizationId: 'org-1',
+      disablePlatformObservability: true,
+    });
+  });
+
+  it('uses the new name when linking a different project', () => {
+    expect(getProjectConfigToSave('proj-2', 'other', 'other', 'org-1', linked).projectName).toBe('other');
+    expect(getProjectConfigToSave('proj-2', 'other', 'other', 'org-1', null).projectName).toBe('other');
   });
 });

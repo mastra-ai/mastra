@@ -30,7 +30,7 @@ export const mastra = new Mastra({
 })
 ```
 
-The `withCaching` helper returns the same instance and reads better when wrapping inline:
+The `withCaching` helper creates and returns a new `CachingPubSub` that wraps the pub/sub you pass, and reads better when wrapping inline:
 
 ```typescript
 import { withCaching, EventEmitterPubSub } from '@mastra/core/events'

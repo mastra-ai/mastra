@@ -1,5 +1,66 @@
 # @mastra/mcp
 
+## 2.13.0-alpha.0
+
+### Minor Changes
+
+- Added experimental MCP Server Card support to `MCPServer`. Clients and registries can read a server's name, version, endpoint URL, and supported protocol versions before connecting. Set `serverCard` to serve the card at `<httpPath>/server-card`, or call `getServerCard()` to serve it from your own framework. ([#32309](https://github.com/mastra-ai/mastra/pull/32309))
+
+  ```typescript
+  const server = new MCPServer({
+    id: 'weather',
+    name: 'Weather',
+    version: '1.0.0',
+    tools: { getForecast },
+    serverCard: { name: 'com.example/weather', url: 'https://mcp.example.com/mcp' },
+  });
+  ```
+
+- Added argument completion for MCP prompts and resource templates. Clients can now ask a server to suggest values while a user fills in a prompt argument or a template variable. ([#32308](https://github.com/mastra-ai/mastra/pull/32308))
+
+  **Serve completions**
+
+  Add a `complete` callback to `prompts` or `resources`. It receives what the user has typed so far and the arguments they already chose. The server only accepts requests for prompts and templates the caller can list, and sends at most 100 values. Clients can reference a template by its `uriTemplate` or by a concrete URI that matches it; the callback always receives the `uriTemplate`.
+
+  ```ts
+  const server = new MCPServer({
+    id: 'review-server',
+    name: 'Review Server',
+    version: '1.0.0',
+    tools: {},
+    prompts: {
+      listPrompts: async () => [{ name: 'code-review', arguments: [{ name: 'language' }] }],
+      complete: async ({ argument }) => ({
+        values: ['python', 'typescript'].filter(value => value.startsWith(argument.value)),
+      }),
+    },
+  });
+  ```
+
+  **Request completions**
+
+  ```ts
+  const { values } = await mcp.prompts.complete({
+    serverName: 'reviewServer',
+    name: 'code-review',
+    argument: { name: 'language', value: 'py' },
+  });
+
+  const { values: cities } = await mcp.resources.complete({
+    serverName: 'weatherServer',
+    uri: 'weather://{city}',
+    argument: { name: 'city', value: 'Par' },
+  });
+  ```
+
+### Patch Changes
+
+- Fixed MCP tool validation on Cloudflare Workers ([#14503](https://github.com/mastra-ai/mastra/issues/14503)). MCP tool calls failed with "Code generation from strings disallowed for this context" because input and structured output were validated with Ajv. On Workers, `MCPClient` and `MCPServer` now validate with the `@cfworker/json-schema` interpreter, so you no longer need to pass `jsonSchemaValidator` there. A validator you pass is still used instead. ([#32139](https://github.com/mastra-ai/mastra/pull/32139))
+
+- Updated dependencies [[`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a)]:
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/schema-compat@1.4.3-alpha.0
+
 ## 2.12.0
 
 ### Minor Changes
