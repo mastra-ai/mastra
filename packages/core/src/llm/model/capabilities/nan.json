@@ -24,16 +24,22 @@
   ],
   "structuredOutput": ["deepseek-v4-flash", "gemma4", "glm5.3", "glm5.3-flash", "qwen3.6", "qwen3.8-flash"],
   "reasoning": {
-    "glm5.3-flash": [
+    "hy4": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
-    "qwen3.8-flash": [
+    "qwen3.8-max": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "gemma4": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "max"]
       },
       {
         "type": "budget_tokens",
@@ -41,10 +47,9 @@
         "max": 32768
       }
     ],
-    "deepseek-v4-flash": [
+    "mimo-v2.6-flash": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
     "deepseek-v4-pro": [
@@ -59,21 +64,15 @@
         "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "qwen3.8-max": [
+    "qwen3.8-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "mimo-v2.6-flash": [
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      },
       {
-        "type": "toggle"
-      }
-    ],
-    "hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
+        "type": "budget_tokens",
+        "min": 0,
+        "max": 32768
       }
     ],
     "kimi-k3.1-pro": [
@@ -93,15 +92,16 @@
         "max": 32768
       }
     ],
-    "gemma4": [
+    "glm5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high", "max"]
-      },
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "deepseek-v4-flash": [
       {
-        "type": "budget_tokens",
-        "min": 0,
-        "max": 32768
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

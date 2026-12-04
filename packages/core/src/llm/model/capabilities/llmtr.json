@@ -50,12 +50,12 @@
     "upstage/solar-pro4"
   ],
   "reasoning": {
-    "qwen3-6-35b": [
+    "gemma-4": [
       {
         "type": "toggle"
       }
     ],
-    "gemma-4": [
+    "qwen3-6-35b": [
       {
         "type": "toggle"
       }
@@ -66,28 +66,28 @@
         "values": ["high", "xhigh"]
       }
     ],
-    "qwen/qwen3-vl-plus": [
+    "thinkingmachines/inkling": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "qwen/qwen3.5-plus": [
+    "thinkingmachines/inkling-small": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "qwen/qwen3.5-397b-a17b": [
+    "meta/muse-spark-1.2-contributor": [
       {
-        "type": "toggle"
-      },
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "upstage/solar-pro4": [
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "qwen/qwen3.6-plus": [
@@ -98,7 +98,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.7-plus": [
+    "qwen/qwen3-vl-plus": [
       {
         "type": "toggle"
       },
@@ -114,7 +114,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-plus": [
+    "qwen/qwen3.7-plus": [
       {
         "type": "toggle"
       },
@@ -130,28 +130,28 @@
         "type": "budget_tokens"
       }
     ],
-    "meta/muse-spark-1.2-contributor": [
+    "qwen/qwen-plus": [
       {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
-    "thinkingmachines/inkling": [
+    "qwen/qwen3.5-397b-a17b": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
-    "thinkingmachines/inkling-small": [
+    "qwen/qwen3.5-plus": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "upstage/solar-pro4": [
+        "type": "toggle"
+      },
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "budget_tokens"
       }
     ]
   }

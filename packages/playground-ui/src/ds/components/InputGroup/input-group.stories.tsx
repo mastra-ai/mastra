@@ -18,7 +18,7 @@ import { IconSend } from '@/ds/icons/central/IconSend';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof InputGroup> = {
-  title: 'Composite/InputGroup',
+  title: 'Design System/Composite/InputGroup',
   component: InputGroup,
   parameters: {
     layout: 'centered',

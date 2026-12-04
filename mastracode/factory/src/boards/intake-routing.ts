@@ -11,7 +11,6 @@ import {
   LEGACY_ARRIVAL_EVENT,
   reconcileIntakeOrder,
   SETTLING_PULL_REQUEST_EVENTS,
-  testsField,
 } from '@internal/factory-contract';
 import type {
   BoardEventFacts,
@@ -33,10 +32,7 @@ export type IntakeRoutesReader = Pick<
   'listIntakeRoutes' | 'readIntakeOrder' | 'recordIntakeDecision' | 'resolveNotRouted' | 'intakeEvaluator'
 >;
 
-type IntakeRoute = Pick<
-  StoredIntakeRouteRecord,
-  'id' | 'enabled' | 'when' | 'on' | 'pullRequestOpenedMovesOnly' | 'outsiderPullRequestsGated'
-> & {
+type IntakeRoute = Pick<StoredIntakeRouteRecord, 'id' | 'enabled' | 'when' | 'on' | 'pullRequestOpenedMovesOnly'> & {
   target: Pick<StoredIntakeRouteRecord['target'], 'boardKey' | 'phaseKey' | 'joinClosedIssue'> & {
     moveToBoardKey?: string | null;
   };
@@ -467,32 +463,6 @@ export function routesHandleEvent(
   return routes.some(route => route.target.boardKey === board.id && route.on.includes(event.type));
 }
 
-/**
- * Whether the event is a pull request event that no trusted actor vouches for, and that doesn't
- * settle the pull request. A run that such an event queues is compute and code execution on an
- * outside actor's say-so: it waits for a person, whatever card it moves. A maintainer acting on
- * an outside author's pull request is that vouch, so this reads the actor's trust, never the
- * author's. Merging and closing settle the pull request either way, so they never count.
- */
-export function untrustedPullRequestEvent(event: BoardEventFacts): boolean {
-  return isPullRequestEvent(event.type) && !SETTLING_PULL_REQUEST_EVENTS.has(event.type) && event.actorTrusted !== true;
-}
-
-/**
- * Whether the event is an outside author's pull request event on an issue's card: an unsettling
- * pull request event an untrusted author wrote, on a card that isn't the pull request's own. The
- * legacy rule gate only ever held moves of linked cards back by the author's trust — what the
- * rules' `pullRequest.trusted` tests — so it keeps both that scope and that signal.
- */
-export function untrustedLinkedPullRequestEvent(event: BoardEventFacts, cardFacts: RuleFacts): boolean {
-  return (
-    cardFacts['source.kind'] !== 'pull_request' &&
-    isPullRequestEvent(event.type) &&
-    !SETTLING_PULL_REQUEST_EVENTS.has(event.type) &&
-    event.pullRequestTrusted !== true
-  );
-}
-
 /** A card-move route that matched but can't take the card where it points, and why. */
 export interface SkippedEventRoute {
   routeId: string;
@@ -550,12 +520,6 @@ export function traceEventRoute(
         }
       : {}),
   };
-  // Rules decide outsiders' pull requests themselves: one that should only act for a maintainer
-  // says so with a `pullRequest.trusted` condition. Only a rule stored before that
-  // (`outsiderPullRequestsGated`) keeps the old gate: an outsider's pull request linked to an
-  // issue's card moves the card only by a rule that asks about the pull request's trust. Merging
-  // and closing settle the pull request either way, so those still move the card.
-  const untrustedLinkedPullRequest = untrustedLinkedPullRequestEvent(event, cardFacts);
   const rules: EventRuleTrace[] = [];
   let move: EventMove | undefined;
   for (const route of routes) {
@@ -563,19 +527,6 @@ export function traceEventRoute(
     const named = { routeId: route.id, name: route.name ?? null };
     if (!route.enabled) {
       rules.push({ ...named, outcome: 'disabled' });
-      continue;
-    }
-    // Not a skip the dispatcher logs: the older rule was never meant for this pull request.
-    if (
-      untrustedLinkedPullRequest &&
-      route.outsiderPullRequestsGated &&
-      !testsField(route.when, 'pullRequest.trusted')
-    ) {
-      rules.push({
-        ...named,
-        outcome: 'skipped',
-        reason: "the pull request's author is an outsider, and this older rule skips outside authors' pull requests",
-      });
       continue;
     }
     const { matched, failed } = explainRuleGroup(route.when, facts);
@@ -630,7 +581,7 @@ export function resolveEventRoute(
  * What a status event does to a card: `moves` it where a route sends it; `stays` when a route on
  * its board handles the event but none moves it anywhere new; `rule_default` when the
  * integration's own move (`fallback`, if any) applies because no route handles the event, or a
- * pull request event's route didn't take the card; `ignored` when the event can't move a card in
+ * merge's or close's route didn't take the card; `ignored` when the event can't move a card in
  * its state (a reopen of an unfinished card, a close of a finished one) or its board is gone.
  */
 export type EventMovePlan = { rules: EventRuleTrace[] } & (
@@ -665,20 +616,30 @@ export function planEventMove(
       rules: [],
     };
   }
+  // Only routes move a card on a pull request event that doesn't settle the pull request (opened,
+  // pushed to, review requested): the rule's own move just carries its message and re-entry when a
+  // route agrees with it. Merging and closing keep the rule's move when no route takes the card, so
+  // disabling or narrowing a route never strands a merged card in review.
+  const settling = isPullRequestEvent(event.type) && SETTLING_PULL_REQUEST_EVENTS.has(event.type);
   const defaulted = { outcome: 'rule_default' as const, phase: fallback?.stage ?? null };
-  if (!routesHandleEvent(routes, event, board)) return { ...defaulted, rules: [] };
+  if (!routesHandleEvent(routes, event, board)) {
+    return isPullRequestEvent(event.type) && !settling ? { outcome: 'stays', rules: [] } : { ...defaulted, rules: [] };
+  }
   const facts = { ...cardRuleFacts(item), ...(stage !== undefined ? { 'card.phase': stage } : {}) };
   const { move, rules } = traceEventRoute(
     routes,
     event,
     facts,
     board,
-    { registry, carriesPullRequest: hasPullRequest(item), ...(input.onSkip && { onSkip: input.onSkip }) },
+    {
+      registry,
+      // The card's own pull request opening is on the card from now on, before its pointer is written.
+      carriesPullRequest: hasPullRequest(item) || (isPullRequestEvent(event.type) && event.pullRequestWorking === true),
+      ...(input.onSkip && { onSkip: input.onSkip }),
+    },
     options,
   );
-  // A pull request event the rules already decided keeps that decision when no enabled route
-  // takes the card: disabling or narrowing a route must not strand a merged card in review.
-  if (!move) return fallback && isPullRequestEvent(event.type) ? { ...defaulted, rules } : { outcome: 'stays', rules };
+  if (!move) return fallback && settling ? { ...defaulted, rules } : { outcome: 'stays', rules };
   const crossesBoards = move.board !== board.id;
   // A route that agrees with the rule's own pull request move keeps it whole: its message, and
   // the re-entry that restarts a review in the phase the card already sits in.

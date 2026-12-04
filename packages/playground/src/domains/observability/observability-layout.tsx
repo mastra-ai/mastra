@@ -1,11 +1,11 @@
 import { ObservabilityPageLayout } from '@mastra/playground-ui/domains/observability/components/observability-page-layout';
-import { useObservabilityViews } from '@mastra/playground-ui/domains/observability/hooks/use-observability-views';
 import { observabilityViewCrumbLabel } from '@mastra/playground-ui/domains/observability/observability-crumbs';
 import {
   TracesSpansSwitch,
   TracesSpansSwitchSkeleton,
 } from '@mastra/playground-ui/domains/traces/components/traces-spans-switch';
 import type { ObservabilityView } from '@mastra/playground-ui/domains/traces/components/traces-spans-switch';
+import { useObservabilityViews } from '@mastra/react/hooks/observability';
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';

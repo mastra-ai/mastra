@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityViews } from '@mastra/react/hooks/observability';
 import { fireEvent, screen } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { useObservabilityViews } from '../../hooks/use-observability-views';
 import { observabilityViewCrumbLabel } from '../../observability-crumbs';
 import type { ObservabilityBreadcrumbsState } from '../../observability-crumbs';
 import { ObservabilityPageLayout } from '../observability-page-layout';

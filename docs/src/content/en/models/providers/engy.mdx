@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -88,7 +88,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1178624,
+    "contextWindow": 1048576,
     "maxOutput": 131072,
     "inputCost": 0.65,
     "outputCost": 1.95
@@ -136,7 +136,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1113088,
+    "contextWindow": 1048576,
     "maxOutput": 65536,
     "inputCost": 0.4,
     "outputCost": 8.25
@@ -148,7 +148,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1113088,
+    "contextWindow": 1048576,
     "maxOutput": 65536,
     "inputCost": 0.24,
     "outputCost": 6
@@ -192,6 +192,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.engy.ai/v1",
     id: "engy/deepseek-v4-flash-0731",
@@ -211,8 +212,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "engy/qwen3.8-27b"
       : "engy/deepseek-v4-flash-0731";

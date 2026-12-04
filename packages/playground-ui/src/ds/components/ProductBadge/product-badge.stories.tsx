@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ProductBadge } from './ProductBadge';
 
 const meta = {
-  title: 'Elements/Products/ProductBadge',
+  title: 'Design System/Elements/Products/ProductBadge',
   component: ProductBadge,
   args: { product: 'studio' },
   argTypes: {

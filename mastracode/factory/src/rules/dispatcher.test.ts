@@ -2652,6 +2652,120 @@ describe('FactoryDecisionDispatcher', () => {
     });
   });
 
+  it('tells beforeSkillRun about the bound session before the skill starts, and starts it even when that hook fails', async () => {
+    for (const fails of [false, true]) {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'understand-issue',
+        arguments: 'Issue 42',
+        idempotencyKey: 'skill-1',
+      });
+      const { controller, session } = createSession();
+      await storage.prepareRunStart({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          id: item.id,
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+            title: 'Fix issue',
+            stages: ['execute'],
+            sessions: {},
+            metadata: {},
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: PROJECT_ID,
+        kickoffKey: 'kickoff-null',
+        kickoffMessage: null,
+      });
+      const order: string[] = [];
+      // Record the order but keep the mock's acceptance contract, so the dispatch itself succeeds.
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementation((...args: Parameters<typeof send>) => {
+        order.push('skill');
+        return send(...args);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const beforeSkillRun = vi.fn(
+        async (_input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
+          order.push('before');
+          if (fails) throw new Error('slack down');
+        },
+      );
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+        beforeSkillRun: beforeSkillRun as never,
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+      expect(beforeSkillRun).toHaveBeenCalledOnce();
+      const [input] = beforeSkillRun.mock.calls[0]!;
+      expect(input.item.id).toBe(item.id);
+      expect(input.binding.threadId).toBe('thread-1');
+      expect(input.session).toBe(session);
+      expect(order).toEqual(['before', 'skill']);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).toBe('succeeded');
+      warn.mockRestore();
+    }
+  });
+
+  it("doesn't tell beforeSkillRun about a replay whose kickoff already landed, since no run starts", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      arguments: 'Issue 42',
+      idempotencyKey: 'skill-1',
+    });
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, session } = createSession(undefined, { initialDeliveredSignalIds: [record!.id] });
+    await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: {
+        id: item.id,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+          title: 'Fix issue',
+          stages: ['execute'],
+          sessions: {},
+          metadata: {},
+        },
+      },
+      role: 'work',
+      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: PROJECT_ID,
+      kickoffKey: 'kickoff-null',
+      kickoffMessage: null,
+    });
+    const beforeSkillRun = vi.fn(async () => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      beforeSkillRun,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(session.sendSignal).not.toHaveBeenCalled();
+    expect(beforeSkillRun).not.toHaveBeenCalled();
+  });
+
   it('sends the resolved skill activation as the bound session kickoff prompt', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -10980,6 +11094,137 @@ describe('a skill run that ends in error (#27740)', () => {
   });
 });
 
+describe('provider-limited run (#28696)', () => {
+  const ACCOUNT_RATE_LIMIT = "This request would exceed your account's rate limit. Please try again later.";
+
+  /** The 429 Anthropic returns when the request itself exceeds the account's allowance. */
+  const accountRateLimited = () =>
+    Object.assign(new Error(ACCOUNT_RATE_LIMIT), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  const quotaExhausted = () =>
+    Object.assign(new Error('insufficient_quota'), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  async function seedProviderLimitedRun(runError: string | Error) {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      idempotencyKey: `skill-provider-limit-${randomUUID()}`,
+    });
+    await bindWorkRun(storage, item.id);
+    const sessionOptions: NonNullable<Parameters<typeof createSession>[1]> = { agentEndReason: 'error', runError };
+    const { controller } = createSession(undefined, sessionOptions);
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      boards: autoStartingBoards(),
+      // The clock jumps hours between attempts; keep the sweep from revoking the seat meanwhile.
+      staleBindingTtlMs: Number.MAX_SAFE_INTEGER,
+    });
+    return { storage, dispatcher, sessionOptions, item };
+  }
+
+  it('parks the reported account rate-limit after one attempt instead of replaying the whole run', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+      lastError: expect.stringContaining('rate limit'),
+    });
+
+    // Later ticks find the decision parked: no second attempt of the same run.
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+    await dispatcher.runOnce(new Date(start + 4 * 60 * 60_000));
+
+    const decisions = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      id: failed!.id,
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+    const provider = new DecisionAttentionProvider(
+      { workItems: storage, boards: autoStartingBoards() },
+      failedDecisionAttentionSpec,
+    );
+    expect(await provider.counts({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toMatchObject({ open: 1 });
+  });
+
+  it('parks a provider quota failure the same way, on the first attempt', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(quotaExhausted());
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+  });
+
+  it('leaves a provider outage to the normal run_failed retry, unchanged', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(
+      Object.assign(new Error('Provider stream closed unexpectedly (ECONNRESET)'), {
+        name: 'AI_APICallError',
+        statusCode: 529,
+      }),
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'retry',
+      failureCode: 'run_failed',
+    });
+  });
+
+  it('still lets a person retry by hand: the parked decision re-queues and the next run succeeds', async () => {
+    const { storage, dispatcher, sessionOptions } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({ status: 'failed', attempts: 1, failureCode: 'run_provider_limited' });
+
+    const retried = await retryFactoryDecision({
+      workItems: storage,
+      boards: autoStartingBoards(),
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      decisionId: failed!.id,
+    });
+    expect(retried).toMatchObject({
+      ok: true,
+      decision: { status: 'retry', attempts: 0, failureCode: null, lastError: null },
+    });
+
+    // The person's retry is a fresh run: let this one finish.
+    sessionOptions.agentEndReason = 'complete';
+    sessionOptions.runError = undefined;
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+  });
+});
+
 describe('board phase automation', () => {
   const LOW_EFFORT = {
     operator: 'AND' as const,
@@ -11405,7 +11650,9 @@ describe('review status comment lifecycle', () => {
     });
 
     const body = comments()[0]!.body;
-    expect(body).toContain('`Agent run ended in error (the model provider rate-limited the run, HTTP 429)`');
+    expect(body).toContain(
+      '`Provider rate limit or quota reached (the model provider rate-limited the run, HTTP 429)`',
+    );
     expect(body).not.toContain('org-secret-42');
     expect(body).not.toContain('sk-live');
     expect(body).not.toContain('internal-gateway');

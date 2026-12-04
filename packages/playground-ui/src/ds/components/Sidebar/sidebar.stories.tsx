@@ -38,7 +38,7 @@ import { useKeydown } from '@/lib/keyboard/use-keydown';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/Sidebar',
+  title: 'Design System/Layout/Sidebar',
   component: Sidebar,
   decorators: [
     (Story, context) => (
@@ -110,6 +110,13 @@ function SidebarSearchDialog() {
   );
 }
 
+function storyViewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/environments' || pathname.startsWith('/environments/')) return 'environments';
+  if (pathname === '/settings') return 'settings';
+  return undefined;
+}
+
 function SidebarStory({
   header = 'default',
   version,
@@ -155,7 +162,7 @@ function SidebarStory({
         )}
 
         <Sidebar.Nav>
-          <Sidebar.NavStack value={view} onValueChange={setView}>
+          <Sidebar.NavStack value={view} onValueChange={setView} viewForUrl={storyViewForUrl}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
                 customizable={customizable}
@@ -180,7 +187,7 @@ function SidebarStory({
                     title: 'Infrastructure',
                     links: [
                       { name: 'Deploys', url: '/deploys', icon: <IconBox /> },
-                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon />, opensView: true },
+                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon /> },
                       { name: 'Databases', url: '/databases', icon: <IconServer1 /> },
                     ],
                     moreLinks: [
@@ -202,8 +209,8 @@ function SidebarStory({
                     key: 'project-settings',
                     separator: true,
                     links: [
-                      { name: 'Environments', url: '/environments', icon: <IconAgents />, opensView: true },
-                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 />, opensView: true },
+                      { name: 'Environments', url: '/environments', icon: <IconAgents /> },
+                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> },
                     ],
                   },
                 ]}

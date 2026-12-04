@@ -72,6 +72,7 @@ import {
   getGoalJudgeModel,
   resolveModel,
   setHostModelRoute,
+  startHostModelRouteOnRecentFallback,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
@@ -1437,6 +1438,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       | undefined;
     const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
     setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
+    await startHostModelRouteOnRecentFallback(ctx.requestContext);
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
       defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
@@ -1653,6 +1655,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // `continue` nudge and spend the one retry this handler allows.
       new CyberRefusalHandler(),
       new RouteAwareStreamErrorRetryProcessor({
+        credentialStore: authStorage,
         matchers: [
           // Account rotation owns a stream the provider cut after accepting the
           // request, with its own per-step budget. The matcher walk stops at the
