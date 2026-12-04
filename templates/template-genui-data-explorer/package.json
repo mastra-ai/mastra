@@ -59,6 +59,9 @@
   "overrides": {
     "@ai-sdk/provider-utils@2": "4.0.66",
     "@ai-sdk/provider-utils@3": "4.0.66",
+    "@copilotkit/a2ui-renderer": {
+      "zod": "$zod"
+    },
     "@copilotkit/channels-core": {
       "zod": "$zod"
     },
@@ -71,7 +74,13 @@
     "@copilotkit/channels-teams": {
       "zod": "$zod"
     },
+    "@copilotkit/core": {
+      "zod": "$zod"
+    },
     "@copilotkit/runtime": {
+      "zod": "$zod"
+    },
+    "@copilotkit/shared": {
       "zod": "$zod"
     },
     "@graphql-tools/utils@<12.0.1": "12.0.3",
