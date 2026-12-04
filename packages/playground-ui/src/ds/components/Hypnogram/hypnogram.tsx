@@ -173,6 +173,11 @@ function splitBlock(block: HypnogramRect, broken?: boolean): HypnogramRect[] {
 }
 
 /** Two slanted strokes in a broken bar's gap, like an axis break. */
+/** Where a live marker sits: inside the end of its bar, so it never pokes past the container. */
+function markerX(block: HypnogramRect) {
+  return block.x + block.width - Math.min(block.height / 2, block.width / 2);
+}
+
 function breakMark(block: HypnogramRect) {
   const mid = block.x + block.width / 2;
   const [top, bottom] = [block.y + 1, block.y + block.height - 1];
@@ -265,7 +270,7 @@ function HypnogramSvg({
         </g>
       ))}
       <g aria-hidden>
-        {boxes.map(({ segment, block, x1, cy }, index) => (
+        {boxes.map(({ segment, block, cy }, index) => (
           <g
             key={segment.id}
             className={cn(segment.className, fade, dimmed(active, segment.id) && 'opacity-30')}
@@ -305,16 +310,16 @@ function HypnogramSvg({
             {segment.marker === 'pulse' ? (
               <>
                 <circle
-                  cx={x1}
+                  cx={markerX(block)}
                   cy={cy}
                   r={4}
                   fill="currentColor"
                   className="origin-center opacity-40 [transform-box:fill-box] motion-safe:animate-ping"
                 />
-                <circle cx={x1} cy={cy} r={2.5} fill="currentColor" />
+                <circle cx={markerX(block)} cy={cy} r={2} fill="var(--background)" />
               </>
             ) : segment.marker === 'open' ? (
-              <circle cx={x1} cy={cy} r={3} fill="none" stroke="currentColor" strokeWidth={1.5} />
+              <circle cx={markerX(block)} cy={cy} r={2.5} fill="none" stroke="var(--background)" strokeWidth={1.5} />
             ) : null}
           </g>
         ))}

@@ -155,7 +155,17 @@ function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): H
       .filter(other => (dy > 0 ? other.upper : other.lower) === shell && other.xl !== xl)
       .map(other => (dir < 0 ? xl - other.xr : other.xl - xr))
       .filter(gap => gap >= 0);
-    if (neighbours.length > 0) return fillet(x, edge, dir, dy, Math.min(FILLET, Math.min(...neighbours) / 2));
+    if (neighbours.length > 0) {
+      const gap = Math.min(...neighbours);
+      // Too close for a curve between them: fill the gap, so the two bands read as one instead of a slit.
+      if (gap < FILLET) {
+        const [x0, x1] = dir < 0 ? [xl - gap, xl] : [xr, xr + gap];
+        const y0 = upper.rect.y + upper.rect.height / 2;
+        const y1 = lower.rect.y + lower.rect.height / 2;
+        return `M${round(x0)} ${round(y0)}H${round(x1)}V${round(y1)}H${round(x0)}Z`;
+      }
+      return fillet(x, edge, dir, dy, Math.min(FILLET, gap / 2));
+    }
     const room = Math.max(0, dir < 0 ? xl - rect.x : rect.x + rect.width - xr);
     const corner = dy > 0 ? (dir < 0 ? 3 : 2) : dir < 0 ? 0 : 1;
     const share = room >= SHELL_RADIUS + FILLET ? 1 : room / (SHELL_RADIUS + FILLET);
