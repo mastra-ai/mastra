@@ -118,9 +118,9 @@ function explainRunError(error: RunErrorIdentity, memoryFailure: boolean): Omit<
       return {
         title: 'Provider rate limit reached',
         message: memoryFailure
-          ? 'The provider account behind the memory model’s credential hit a rate or usage limit. Continue once it resets, or use another credential or memory model in Memory settings.'
-          : 'The provider account behind this session’s credential hit a rate or usage limit. Continue once it resets, or use another credential or model.',
-        recoveries: ['continue', 'credentials', 'model'],
+          ? 'The provider account behind the memory model’s credential hit a rate or usage limit. Continue once it resets; if the provider says the request itself exceeds the allowance, reduce the context or start a new session. You can also use another credential or memory model in Memory settings.'
+          : 'The provider account behind this session’s credential hit a rate or usage limit. Continue once it resets; if the provider says the request itself exceeds the allowance, reduce the context or start a new session. You can also use another credential or model.',
+        recoveries: ['continue', 'credentials', 'model', 'new_session'],
       };
     case 'unavailable':
       return {

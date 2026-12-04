@@ -1,50 +1,53 @@
-import { useState } from 'react';
-import type { DrilldownScope } from '../drilldown';
-import { useMetricsScope } from '../hooks/use-metrics-scope';
-import { useSpanAggregateGate } from '../hooks/use-metrics-span-aggregate';
-import { useTraceAggregateGate } from '../hooks/use-metrics-trace-aggregate';
-import type { BreakdownTab } from '../lib/breakdown';
-import { BREAKDOWN_TITLE } from './breakdown/breakdown-frame';
-import { BreakdownProjectsFirst } from './breakdown/breakdown-projects-first';
-import { BreakdownTabBody } from './breakdown/breakdown-tab-body';
+import { BREAKDOWN_TITLE, BreakdownFrame } from './breakdown/breakdown-frame';
+import type { BreakdownFrameProps } from './breakdown/breakdown-frame';
+import { BreakdownTable, BreakdownTableSkeleton } from './breakdown/breakdown-table';
 import { ChartCard } from './chart-card';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 
-const PROJECT_TABS: BreakdownTab[] = ['projects', 'agents', 'workflows', 'tools', 'models', 'threads', 'environments'];
-const TABS: BreakdownTab[] = PROJECT_TABS.filter(t => t !== 'projects');
-
-export type BreakdownCardProps = {
-  /**
-   * Called with the clicked row as a drilldown scope: `span` for an agent, workflow or tool (its
-   * runs, nested ones included), `projectId` for a project, `environment` for an environment.
-   * Rows of an organization-wide page also carry their `projectId`.
-   */
-  onRowClick?: (scope: DrilldownScope) => void;
+const FILTER_NAMES: Record<string, string> = {
+  serviceName: 'service',
+  requestId: 'request ID',
+  experimentId: 'experiment',
+  tags: 'tags',
+  provider: 'provider',
+  model: 'model',
 };
 
 /**
- * One table for "where is the volume, the failures, the latency and the spend": per project
- * (organization pages only), agent, workflow, tool, model, thread or environment. Columns sort;
- * the strip and the Share column always show the share of runs or traces, whatever the sort.
+ * The card while the host loads the server's capabilities, which decide whether it shows (it needs
+ * trace and span aggregates) and which filters its tabs can apply.
  */
-export function BreakdownCard({ onRowClick }: BreakdownCardProps) {
-  const byProject = useMetricsScope().projectLabel !== undefined;
-  const traceGate = useTraceAggregateGate();
-  const spanGate = useSpanAggregateGate();
-  const [chosen, setChosen] = useState<BreakdownTab>();
-
-  if (traceGate.status === 'unavailable' || spanGate.status === 'unavailable') return null;
-  if (traceGate.status === 'loading' || spanGate.status === 'loading') {
-    return (
-      <ChartCard title={BREAKDOWN_TITLE} bodyHeight="fit">
-        <MetricsCard.Loading />
-      </ChartCard>
-    );
-  }
-
-  const frame = { tabs: byProject ? PROJECT_TABS : TABS, onTabChange: setChosen, onRowClick, byProject };
-  if (byProject && traceGate.status === 'ready') {
-    return <BreakdownProjectsFirst {...frame} chosen={chosen} traceScope={traceGate.scope} spanGate={spanGate} />;
-  }
-  return <BreakdownTabBody {...frame} tab={chosen ?? 'agents'} traceGate={traceGate} spanGate={spanGate} />;
+export function BreakdownCardSkeleton() {
+  return (
+    <ChartCard title={BREAKDOWN_TITLE} bodyHeight="fit">
+      <MetricsCard.Loading />
+    </ChartCard>
+  );
 }
+
+export type BreakdownUnsupportedFilterProps = {
+  /** The page filters the tab's aggregate has no equivalent for. */
+  unsupportedFields: string[];
+};
+
+/** In `BreakdownFrame`, a tab whose aggregate can't apply a page filter: a note, rather than numbers that ignore the filter. */
+export function BreakdownUnsupportedFilter({ unsupportedFields }: BreakdownUnsupportedFilterProps) {
+  return (
+    <MetricsCard.NoData
+      message={`Not available with a ${unsupportedFields.map(f => FILTER_NAMES[f] ?? f).join(' or ')} filter.`}
+    />
+  );
+}
+
+/**
+ * The Breakdown card: one table for "where is the volume, the failures, the latency and the spend":
+ * per project (organization pages only), agent, workflow, tool, model, thread or environment. Columns
+ * sort; the strip and the Share column always show the share of runs or traces, whatever the sort.
+ *
+ * The host loads each tab and renders `BreakdownFrame` around its state: `BreakdownTable` once its
+ * answers arrive, `BreakdownTableSkeleton` while they load, a `ChartCardError` with Retry on failure,
+ * and `BreakdownUnsupportedFilter` when a page filter doesn't apply.
+ */
+export { BreakdownFrame, BreakdownTable, BreakdownTableSkeleton };
+export type { BreakdownTableProps, BreakdownTableStateProps } from './breakdown/breakdown-table';
+export type { BreakdownFrameProps };

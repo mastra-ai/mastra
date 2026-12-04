@@ -1,9 +1,8 @@
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
-import { useAvailableModelsQuery, useModelReasoningOptions } from '@mastra/react/hooks/factory';
 import type { ChatThinkingApi } from '../../context/ChatThinkingContext';
 
+import { useChatModelCatalog } from '../../context/useChatModelCatalog';
 import { useChatModels } from '../../context/useChatModels';
-import { useChatModelScope } from '../../context/useChatModelScope';
 import { useOptionalChatThinking } from '../../context/useChatThinking';
 import {
   ALL_THINKING_LEVEL_OPTIONS,
@@ -14,22 +13,23 @@ import type { EffectiveThinkingLevel } from '../../services/thinkingLevels';
 import type { ThinkingLevelOption } from '@/ds/components/ThinkingLevel';
 import { toast } from '@/ds/components/Toaster';
 
+/** `waiting` while the chat engine is still reading what the level depends on. */
 type SessionThinkingState =
-  | { unavailableReason: string; loading: boolean }
+  | { unavailableReason: string; waiting: boolean }
   | { effective: EffectiveThinkingLevel; source: string; resettable: boolean };
 
 function sessionThinkingState(
   modelId: string | undefined,
-  catalogPending: boolean,
+  catalogKnown: boolean,
   thinking: ChatThinkingApi,
   switchingModel: boolean,
   packName: string | undefined,
 ): SessionThinkingState {
-  if (catalogPending) return { unavailableReason: "This model's thinking levels aren't loaded yet.", loading: true };
-  if (thinking.loadError) return { unavailableReason: "The thinking level couldn't be loaded.", loading: false };
-  if (!thinking.level) return { unavailableReason: "The thinking level isn't loaded yet.", loading: true };
-  if (switchingModel) return { unavailableReason: 'Switching model…', loading: true };
-  if (!modelId) return { unavailableReason: 'Pick a model first.', loading: false };
+  if (!catalogKnown) return { unavailableReason: "This model's thinking levels aren't loaded yet.", waiting: true };
+  if (thinking.loadError) return { unavailableReason: "The thinking level couldn't be loaded.", waiting: false };
+  if (!thinking.level) return { unavailableReason: "The thinking level isn't loaded yet.", waiting: true };
+  if (switchingModel) return { unavailableReason: 'Switching model…', waiting: true };
+  if (!modelId) return { unavailableReason: 'Pick a model first.', waiting: false };
   const { origin } = thinking.level;
   if (packName) return { effective: thinking.level, source: `${packName} pack`, resettable: false };
   return {
@@ -44,7 +44,7 @@ function showFailure(fallback: string) {
 }
 
 function levelSummary(options: ThinkingLevelOption<ThinkingLevelSetting>[], state: SessionThinkingState) {
-  if ('unavailableReason' in state) return state.loading ? 'loading' : 'unavailable';
+  if ('unavailableReason' in state) return state.waiting ? 'loading' : 'unavailable';
   return options.find(option => option.value === state.effective.level)?.label ?? state.effective.level;
 }
 
@@ -53,13 +53,13 @@ function levelSummary(options: ThinkingLevelOption<ThinkingLevelSetting>[], stat
 export function useSessionThinking(modelId: string | undefined, switchingModel: boolean) {
   const thinking = useOptionalChatThinking();
   const { selectedPack } = useChatModels();
-  const { catalogTarget } = useChatModelScope();
-  const catalog = useAvailableModelsQuery(catalogTarget);
-  const reasoningOptions = useModelReasoningOptions(modelId, catalogTarget);
+  const catalog = useChatModelCatalog();
+  const reasoningOptions = catalog?.models?.find(model => model.id === modelId)?.reasoningOptions;
   const options = modelId ? thinkingLevelOptionsForModel(modelId, reasoningOptions) : ALL_THINKING_LEVEL_OPTIONS;
 
   if (!thinking) return undefined;
-  const state = sessionThinkingState(modelId, catalog.isPending, thinking, switchingModel, selectedPack?.name);
+  const catalogKnown = catalog?.models !== undefined || catalog?.modelsError !== undefined;
+  const state = sessionThinkingState(modelId, catalogKnown, thinking, switchingModel, selectedPack?.name);
 
   return {
     options,

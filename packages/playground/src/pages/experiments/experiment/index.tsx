@@ -1,33 +1,30 @@
-import { Button } from '@mastra/playground-ui/components/Button';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
+import type { DatasetExperiment } from '@mastra/client-js';
+import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
 import {
   DeleteExperimentDialog,
   ExperimentHeaderActions,
-  ExperimentKpis,
-  ExperimentResultsSection,
+  ExperimentNotFound,
+  ExperimentPageError,
+  ExperimentPageLayout,
+  ExperimentResultsBulkActions,
+  ExperimentRunProgress,
 } from '@mastra/playground-ui/domains/experiments';
-import { ExperimentResultsBulkActions } from '@mastra/playground-ui/domains/experiments/components/experiment-results-bulk-actions';
-import { ExperimentRunProgress } from '@mastra/playground-ui/domains/experiments/components/experiment-run-progress';
-import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
-import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
+import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import {
   useDatasetExperiment,
   useDatasetExperimentResults,
   useDatasetMutations,
   useExperiment,
-  useScoresByExperimentId,
 } from '@mastra/react/hooks/datasets';
-import { useExperimentMetrics, useExperimentsItemUsage } from '@mastra/react/hooks/experiments';
-import type { ReactNode } from 'react';
 import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
 import { ExperimentItemSidePanel } from '@/domains/experiments/components/experiment-item-side-panel';
+import { ExperimentResults } from '@/domains/experiments/components/experiment-page/experiment-results';
+import { ExperimentRunKpis } from '@/domains/experiments/components/experiment-page/experiment-run-kpis';
+import { UnloadedResult } from '@/domains/experiments/components/experiment-page/unloaded-result';
 import { RerunExperimentButton } from '@/domains/experiments/components/rerun-experiment-button';
 import { ExperimentRouteItemPanelProvider } from '@/domains/experiments/context/experiment-route-item-panel-provider';
 import {
@@ -40,229 +37,152 @@ import { useRenameExperiment } from '@/domains/experiments/hooks/use-rename-expe
 import { navCrumb } from '@/domains/navigation/crumbs';
 import type { CrumbDef } from '@/domains/navigation/crumbs';
 
-// Stable fallback so the selection hook's memoised filters don't churn while results load.
-const EMPTY_RESULTS: never[] = [];
+// The selected item shows in the side panel, so it gets no crumb of its own.
+const crumbs: CrumbDef[] = [
+  navCrumb('/experiments'),
+  { id: 'experiment', Component: ExperimentCrumb, icon: ExperimentCrumbStatusIcon, Action: ExperimentCrumbItemCount },
+];
 
-function ExperimentPageShell({ crumbs, children }: { crumbs: CrumbDef[]; children?: ReactNode }) {
+const isSettled = (experiment: DatasetExperiment) =>
+  experiment.status === 'completed' || experiment.status === 'failed';
+
+/** The results of a settled run, with the bulk actions and the item panel that act on them. */
+function SettledExperimentBody({ experiment, datasetId }: { experiment: DatasetExperiment; datasetId: string }) {
+  const traceQuery = useTraceQueryAvailable();
+  const { supportsMetrics } = useObservabilityStorageCapabilities();
+  const results = useDatasetExperimentResults({
+    datasetId,
+    experimentId: experiment.id,
+    experimentStatus: experiment.status,
+  });
+  const loadedResults = results.data ?? [];
+  const selection = useExperimentResultsSelection({ datasetId, experimentId: experiment.id, results: loadedResults });
+
   return (
-    <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-      <h1 className="sr-only">Experiment</h1>
-      <div />
-      <div className="flex h-full items-center justify-center">{children}</div>
-    </PageLayout>
+    <ExperimentRouteItemPanelProvider
+      experimentId={experiment.id}
+      datasetId={datasetId}
+      experimentStatus={experiment.status}
+      results={loadedResults}
+    >
+      <div className="grid content-start gap-6">
+        <ExperimentRunKpis experiment={experiment} supportsMetrics={supportsMetrics} />
+        <div className="grid content-start gap-1">
+          <ExperimentResultsBulkActions
+            selectedResults={selection.selectedResults}
+            onClearSelection={selection.clearSelection}
+            onRequestReview={selection.flagSelectedForReview}
+            onAddTag={selection.addTagToSelected}
+            tagVocabulary={selection.tagVocabulary}
+          />
+          <ExperimentResults experiment={experiment} results={results} selection={selection} />
+        </div>
+      </div>
+
+      {/* Item detail in the route side panel (drawer on mobile); the `items/:itemId` child route only carries the selected item. */}
+      <ExperimentItemSidePanel
+        withFeedback={traceQuery.enabled}
+        fallback={results.isPending || results.hasNextPage ? <DataPanel.LoadingData /> : <UnloadedResult />}
+      />
+    </ExperimentRouteItemPanelProvider>
   );
+}
+
+/** The page once the experiment has loaded: its actions, then its progress or, once settled, its results. */
+function LoadedExperimentPage({ experiment, datasetId }: { experiment: DatasetExperiment; datasetId: string }) {
+  const navigate = useNavigate();
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const { deleteExperiment } = useDatasetMutations();
+  const renameHandlerFor = useRenameExperiment();
+
+  return (
+    <div className="h-full">
+      <ExperimentPageLayout
+        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
+        headerActions={
+          <ExperimentHeaderActions
+            experiment={experiment}
+            rerunSlot={<RerunExperimentButton experiment={experiment} />}
+            onRename={renameHandlerFor(experiment)}
+            onDeleteClick={() => setDeleteDialogOpen(true)}
+          />
+        }
+      >
+        <h1 className="sr-only">{experiment.id}</h1>
+        {isSettled(experiment) ? (
+          <SettledExperimentBody experiment={experiment} datasetId={datasetId} />
+        ) : (
+          <ExperimentRunProgress experiment={experiment} />
+        )}
+      </ExperimentPageLayout>
+
+      <DeleteExperimentDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        experimentId={experiment.id}
+        experimentName={experiment.name ?? undefined}
+        onDelete={async () => {
+          await deleteExperiment.mutateAsync(experiment.id);
+        }}
+        onSuccess={() => navigate('/experiments')}
+      />
+    </div>
+  );
+}
+
+function ExperimentPageErrorView({ error, experimentId }: { error: unknown; experimentId: string }) {
+  return (
+    <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <h1 className="sr-only">Experiment</h1>
+      <ExperimentPageError
+        error={error}
+        experimentId={experimentId}
+        experimentsHref="/experiments"
+        sessionExpired={<SessionExpired />}
+      />
+    </ExperimentPageLayout>
+  );
+}
+
+function ExperimentNotFoundView({ experimentId }: { experimentId: string }) {
+  return (
+    <ExperimentPageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <h1 className="sr-only">Experiment</h1>
+      <ExperimentNotFound experimentId={experimentId} experimentsHref="/experiments" />
+    </ExperimentPageLayout>
+  );
+}
+
+/** Loads the experiment within its dataset and picks what the page shows for each state. */
+function DatasetExperimentRoute({ datasetId, experimentId }: { datasetId: string; experimentId: string }) {
+  const experiment = useDatasetExperiment({ datasetId, experimentId });
+
+  // Nothing until the experiment is known, so the page doesn't shift on a fast load.
+  if (experiment.isPending) return null;
+  if (experiment.error && !experiment.data) {
+    return <ExperimentPageErrorView error={experiment.error} experimentId={experimentId} />;
+  }
+  if (!experiment.data) return <ExperimentNotFoundView experimentId={experimentId} />;
+  return <LoadedExperimentPage experiment={experiment.data} datasetId={datasetId} />;
+}
+
+/** Resolves the experiment's dataset from its id, then loads the experiment within it. */
+function ExperimentRoute({ experimentId }: { experimentId: string }) {
+  const resolved = useExperiment({ experimentId });
+
+  if (resolved.isPending) return null;
+  if (resolved.error && !resolved.data)
+    return <ExperimentPageErrorView error={resolved.error} experimentId={experimentId} />;
+  // The experiment has no dataset (orphaned by dataset deletion), or the fetch resolved empty.
+  const datasetId = resolved.data?.datasetId;
+  if (!datasetId) return <ExperimentNotFoundView experimentId={experimentId} />;
+  return <DatasetExperimentRoute datasetId={datasetId} experimentId={experimentId} />;
 }
 
 function ExperimentPage() {
   const { experimentId } = useParams<{ experimentId: string }>();
-  // The selected item shows in the side panel, so it gets no crumb of its own.
-  const crumbs: CrumbDef[] = [
-    navCrumb('/experiments'),
-    { id: 'experiment', Component: ExperimentCrumb, icon: ExperimentCrumbStatusIcon, Action: ExperimentCrumbItemCount },
-  ];
-  const navigate = useNavigate();
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const { deleteExperiment } = useDatasetMutations();
-  // Servers without the trace-query API don't expose feedback either.
-  const traceQuery = useTraceQueryAvailable();
-
-  // Resolve datasetId from experimentId (the URL has only the experiment id).
-  const {
-    data: resolvedExperiment,
-    isLoading: resolvedExperimentLoading,
-    error: resolveError,
-  } = useExperiment({ experimentId: experimentId ?? '', queryOptions: { enabled: Boolean(experimentId) } });
-  const datasetId = resolvedExperiment?.datasetId ?? '';
-
-  const {
-    data: experiment,
-    isLoading: experimentLoading,
-    error: datasetExperimentError,
-  } = useDatasetExperiment({
-    datasetId: datasetId,
-    experimentId: experimentId ?? '',
-    queryOptions: { enabled: Boolean(datasetId) && Boolean(experimentId) },
-  });
-
-  // Results and metrics stay unfetched until the run settles; meanwhile the page shows its progress only.
-  const isSettled = experiment?.status === 'completed' || experiment?.status === 'failed';
-
-  const {
-    data: results,
-    isLoading: resultsLoading,
-    setEndOfListElement,
-    isFetchingNextPage,
-    hasNextPage,
-  } = useDatasetExperimentResults({
-    datasetId,
-    experimentId: experimentId ?? '',
-    experimentStatus: experiment?.status,
-    queryOptions: { enabled: Boolean(datasetId) && Boolean(experimentId) && isSettled },
-  });
-
-  const { supportsMetrics } = useObservabilityStorageCapabilities();
-  const experimentMetrics = useExperimentMetrics({
-    experimentId,
-    experimentStatus: experiment?.status,
-    supportsMetrics,
-    queryOptions: { enabled: Boolean(experimentId) && supportsMetrics && isSettled },
-  });
-
-  // Shared by the KPIs, the results and the item panel.
-  const { data: scoresByItemId } = useScoresByExperimentId({
-    experimentId: experimentId ?? '',
-    experimentStatus: experiment?.status,
-    queryOptions: { enabled: Boolean(experimentId) && isSettled },
-  });
-  // Usage polling gives up after a few empty reads, so wait until the run is known to be over.
-  const { data: usageByExperimentId, isLoading: isUsageLoading } = useExperimentsItemUsage({
-    experiments: experimentId && isSettled ? [{ id: experimentId, status: experiment?.status }] : [],
-    supportsMetrics,
-  });
-  const usage = experimentId ? usageByExperimentId[experimentId] : undefined;
-
-  const renameHandlerFor = useRenameExperiment();
-
-  const selection = useExperimentResultsSelection({
-    datasetId,
-    experimentId: experimentId ?? '',
-    results: results ?? EMPTY_RESULTS,
-  });
-
-  const experimentError = resolveError ?? datasetExperimentError;
-
   if (!experimentId) return null;
-  if (resolvedExperimentLoading || experimentLoading) return null; // Avoid layout shift on initial load
-
-  if (experimentError && is401UnauthorizedError(experimentError)) {
-    return (
-      <ExperimentPageShell crumbs={crumbs}>
-        <SessionExpired />
-      </ExperimentPageShell>
-    );
-  }
-
-  if (experimentError && is403ForbiddenError(experimentError)) {
-    return (
-      <ExperimentPageShell crumbs={crumbs}>
-        <PermissionDenied resource="datasets" />
-      </ExperimentPageShell>
-    );
-  }
-
-  const notFound = (
-    <ExperimentPageShell crumbs={crumbs}>
-      <EmptyState
-        titleSlot="Experiment not found"
-        descriptionSlot={`No experiment with id "${experimentId}".`}
-        actionSlot={
-          <Button render={<Link to="/experiments" />} icon={<IconArrowLeft />}>
-            Back to experiments
-          </Button>
-        }
-      />
-    </ExperimentPageShell>
-  );
-
-  if (experimentError && is404NotFoundError(experimentError)) return notFound;
-
-  if (experimentError) {
-    return (
-      <ExperimentPageShell crumbs={crumbs}>
-        <EmptyState
-          tone="error"
-          titleSlot="Failed to load experiment"
-          descriptionSlot={
-            experimentError instanceof Error
-              ? experimentError.message
-              : 'An unexpected error occurred. Please try again.'
-          }
-        />
-      </ExperimentPageShell>
-    );
-  }
-
-  // Not found: the experiment has no dataset (orphaned by dataset deletion), or the fetch resolved empty.
-  if (!datasetId || !experiment) return notFound;
-
-  return (
-    <ExperimentRouteItemPanelProvider
-      experimentId={experimentId}
-      datasetId={datasetId}
-      experimentStatus={experiment.status}
-      results={results ?? []}
-      isLoadingResults={resultsLoading}
-      hasNextPage={hasNextPage}
-    >
-      <div className="h-full">
-        <PageLayout
-          variant="page"
-          breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-          headerActions={
-            <ExperimentHeaderActions
-              experiment={experiment}
-              rerunSlot={<RerunExperimentButton experiment={experiment} />}
-              onRename={renameHandlerFor(experiment)}
-              onDeleteClick={() => setDeleteDialogOpen(true)}
-            />
-          }
-        >
-          <h1 className="sr-only">{experimentId}</h1>
-          {isSettled ? (
-            <div className="grid content-start gap-6">
-              <ExperimentKpis
-                experiment={experiment}
-                metrics={experimentMetrics}
-                scoresByItemId={scoresByItemId}
-                usage={usage?.summary}
-                isUsageLoading={isUsageLoading}
-              />
-              <div className="grid content-start gap-1">
-                <ExperimentResultsBulkActions
-                  selectedResults={selection.selectedResults}
-                  onClearSelection={selection.clearSelection}
-                  onRequestReview={selection.flagSelectedForReview}
-                  isRequestingReview={selection.isFlagging}
-                  onAddTag={selection.addTagToSelected}
-                  isTagging={selection.isTagging}
-                  tagVocabulary={selection.tagVocabulary}
-                />
-                <ExperimentResultsSection
-                  results={results ?? []}
-                  isLoading={resultsLoading}
-                  setEndOfListElement={setEndOfListElement}
-                  isFetchingNextPage={isFetchingNextPage}
-                  hasNextPage={hasNextPage}
-                  selectedIds={selection.selectedIds}
-                  onToggleSelect={selection.toggleSelect}
-                  onToggleSelectAll={selection.toggleSelectAll}
-                  supportsMetrics={supportsMetrics}
-                  scoresByItemId={scoresByItemId}
-                  usageByTraceId={usage?.traces}
-                />
-              </div>
-            </div>
-          ) : (
-            <ExperimentRunProgress experiment={experiment} />
-          )}
-        </PageLayout>
-
-        {/* Item detail in the route side panel (drawer on mobile); the `items/:itemId` child route only carries the selected item. */}
-        <ExperimentItemSidePanel withFeedback={traceQuery.enabled} />
-
-        <DeleteExperimentDialog
-          open={deleteDialogOpen}
-          onOpenChange={setDeleteDialogOpen}
-          experimentId={experimentId}
-          experimentName={experiment.name ?? undefined}
-          onDelete={async () => {
-            await deleteExperiment.mutateAsync(experimentId);
-          }}
-          onSuccess={() => navigate('/experiments')}
-        />
-      </div>
-    </ExperimentRouteItemPanelProvider>
-  );
+  return <ExperimentRoute experimentId={experimentId} />;
 }
 
 export { ExperimentPage };

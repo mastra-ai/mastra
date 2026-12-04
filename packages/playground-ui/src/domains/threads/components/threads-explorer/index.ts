@@ -14,8 +14,9 @@ import { ThreadsExplorerRoot } from './threads-explorer-root';
 
 /**
  * The threads page as a compound component that never fetches and takes no loading or error flag. The host
- * loads the store's capabilities, the threads (`useThreadsListSource` with `useThreadsListRequest(…).query`),
- * the filter fields (`useThreadsFilterBarFields`) and the columns picker's support (`useColumnsMenuSupport`),
+ * loads the store's capabilities, the threads (`useThreadsListSource` from `@mastra/react/hooks/traces` with
+ * `useThreadsListRequest(…).query`), the filter fields (`useThreadsFilterBarFields` over its capabilities and
+ * suggestions) and the columns picker's support (`useTraceColumnsSupport`),
  * and renders each part's skeleton or error until its records arrive (`ListError` when the list failed,
  * `LoadMoreError` under the loaded rows when a later page failed). The open thread shows in the host's
  * own drawer (e.g. a `TraceThreadPanelView` around a `ThreadTrace` composition).

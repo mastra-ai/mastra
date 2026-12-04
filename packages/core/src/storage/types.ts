@@ -2652,7 +2652,7 @@ export type StorageBrowserRef = { type: 'inline'; config: StorageBrowserConfig }
 // Dataset Types
 // ============================================
 
-export type TargetType = 'agent' | 'workflow' | 'scorer' | 'processor';
+export type TargetType = 'agent' | 'agent-controller' | 'workflow' | 'scorer' | 'processor';
 
 export interface DatasetRecord {
   id: string;
