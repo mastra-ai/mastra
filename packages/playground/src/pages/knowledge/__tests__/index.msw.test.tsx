@@ -109,7 +109,7 @@ describe('Knowledge page', () => {
       withoutKnowledge();
       renderPage();
       expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
-      expect(screen.getByRole('link', { name: /Setup guide/ }).getAttribute('href')).toBe(
+      expect(screen.getByRole('link', { name: /Knowledge setup guide/ }).getAttribute('href')).toBe(
         'https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project',
       );
       expect(screen.queryByText(/mastra init --knowledge/)).toBeNull();
