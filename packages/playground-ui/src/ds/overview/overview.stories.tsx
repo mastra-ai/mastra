@@ -66,7 +66,7 @@ import {
 } from '../components/InputNumber';
 import { Kbd } from '../components/Kbd';
 import { KeyValueList } from '../components/KeyValueList';
-import { KpiCard } from '../components/KpiCard';
+import { KpiCard, KpiCardChange } from '../components/KpiCard';
 import { Label } from '../components/Label';
 import { Logo } from '../components/Logo';
 import { Message } from '../components/Message';
@@ -1235,9 +1235,7 @@ function RunsKpiCard() {
       label="Agent runs"
       icon={<IconRobot />}
       value={<CompactNumber value={12310} />}
-      change={15.3}
-      comparison="vs previous 24h"
-      previous="10,676"
+      change={<KpiCardChange changePct={15.3} comparison="vs previous 24h" previous="10,676" />}
     />
   );
 }

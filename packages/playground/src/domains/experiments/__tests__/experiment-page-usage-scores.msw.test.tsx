@@ -75,7 +75,8 @@ beforeEach(() => {
 /** Waits for the KPI card a label heads (its label sits in the card's label row) to show `text`. */
 const expectKpi = (label: string, text: string | RegExp) =>
   waitFor(() => {
-    const card = screen.getByText(label).parentElement?.parentElement as HTMLElement;
+    const card = screen.getByText(label).parentElement?.parentElement;
+    if (!card) throw new Error(`No KPI card for ${label}`);
     expect(within(card).getByText(text)).toBeDefined();
   });
 

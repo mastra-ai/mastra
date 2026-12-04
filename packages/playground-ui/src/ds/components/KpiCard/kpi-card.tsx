@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { KpiCardChange } from './kpi-card-change';
 import { Card } from '@/ds/components/Card';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
@@ -9,7 +8,7 @@ export type KpiCardProps = {
   label: string;
   /** A glyph at the end of the label row, e.g. `<IconCoins />`. */
   icon?: ReactNode;
-  /** The figure. `null` reads as "No data yet". Ignored while `isLoading` or on `error`. */
+  /** The figure. Without one (and not loading or failed), the card reads "No data yet". */
   value?: ReactNode;
   /** A value-sized skeleton in the value's place. The label and icon stay, so the card keeps its size. */
   isLoading?: boolean;
@@ -17,13 +16,8 @@ export type KpiCardProps = {
   error?: boolean | string;
   /** The host loads a newer figure over the one shown: it stays, dimmed, and the card is marked busy. */
   updating?: boolean;
-  /** Change from the previous period, in percent, as a badge beside the value. */
-  change?: number;
-  lowerIsBetter?: boolean;
-  /** The previous period's value, formatted. Shown in the change badge's tooltip. */
-  previous?: string;
-  /** Names the window the change compares against, e.g. "vs previous 7d". Shown in the change badge's tooltip. */
-  comparison?: string;
+  /** The change beside the value: a `KpiCardChange`. */
+  change?: ReactNode;
   /** Before the value, e.g. a `StatusDot`. */
   indicator?: ReactNode;
   /** Short muted text after the value, e.g. when it was measured. */
@@ -36,21 +30,7 @@ export type KpiCardProps = {
  * `MetricsCardGroup`. Every state (loading, no data, error) keeps the same height, so a row of cards
  * never shifts as their figures arrive.
  */
-export function KpiCard({
-  label,
-  icon,
-  value,
-  isLoading = false,
-  error,
-  updating = false,
-  change,
-  lowerIsBetter,
-  previous,
-  comparison,
-  indicator,
-  aside,
-  className,
-}: KpiCardProps) {
+export function KpiCard({ label, icon, isLoading = false, updating = false, className, ...figure }: KpiCardProps) {
   return (
     <Card className={cn('grid grid-cols-1 gap-1 px-4 py-3', className)} aria-busy={isLoading || updating || undefined}>
       <span className="flex items-center justify-between gap-2">
@@ -69,36 +49,41 @@ export function KpiCard({
           updating && 'opacity-50',
         )}
       >
-        {isLoading ? (
-          <Skeleton className="h-5 w-20" />
-        ) : error ? (
-          <Txt as="span" variant="meta" className="text-destructive-foreground">
-            {error === true ? "Couldn't load" : error}
-          </Txt>
-        ) : value === null ? (
-          <Txt as="span" variant="meta" tone="faint">
-            No data yet
-          </Txt>
-        ) : (
-          <>
-            {indicator}
-            <strong className="text-title text-foreground [text-box:trim-both_cap_alphabetic]">{value}</strong>
-            {change !== undefined && (
-              <KpiCardChange
-                changePct={change}
-                comparison={comparison}
-                previous={previous}
-                lowerIsBetter={lowerIsBetter}
-              />
-            )}
-            {aside && (
-              <Txt as="span" variant="body-sm" tone="muted" className="min-w-0 truncate">
-                {aside}
-              </Txt>
-            )}
-          </>
-        )}
+        <KpiCardFigure isLoading={isLoading} {...figure} />
       </div>
     </Card>
+  );
+}
+
+type KpiCardFigureProps = Pick<KpiCardProps, 'value' | 'isLoading' | 'error' | 'change' | 'indicator' | 'aside'>;
+
+/** The value row's content in the card's state: a skeleton, the error, no data, or the figure. */
+function KpiCardFigure({ value, isLoading, error, change, indicator, aside }: KpiCardFigureProps) {
+  if (isLoading) return <Skeleton className="h-5 w-20" />;
+  if (error) {
+    return (
+      <Txt as="span" variant="meta" className="text-destructive-foreground">
+        {error === true ? "Couldn't load" : error}
+      </Txt>
+    );
+  }
+  if (value === undefined) {
+    return (
+      <Txt as="span" variant="meta" tone="faint">
+        No data yet
+      </Txt>
+    );
+  }
+  return (
+    <>
+      {indicator}
+      <strong className="text-title text-foreground [text-box:trim-both_cap_alphabetic]">{value}</strong>
+      {change}
+      {aside && (
+        <Txt as="span" variant="body-sm" tone="muted" className="min-w-0 truncate">
+          {aside}
+        </Txt>
+      )}
+    </>
   );
 }

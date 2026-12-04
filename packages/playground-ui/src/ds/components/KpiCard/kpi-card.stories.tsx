@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { CompactNumber } from '../CompactNumber';
 import { StatusDot } from '../StatusIndicators';
 import { KpiCard } from './kpi-card';
+import { KpiCardChange } from './kpi-card-change';
 import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconCoins } from '@/ds/icons/central/IconCoins';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
@@ -26,14 +27,17 @@ export const WithPositiveChange: Story = {
     label: 'Agent runs',
     icon: <IconRobot />,
     value: <CompactNumber value={12310} />,
-    change: 15.3,
-    comparison: 'vs previous 24h',
-    previous: '10,676',
+    change: <KpiCardChange changePct={15.3} comparison="vs previous 24h" previous="10,676" />,
   },
 };
 
 export const WithNegativeChange: Story = {
-  args: { label: 'Tokens', icon: <IconHashtag />, value: '8.2k', change: -12.5, previous: '9.4k' },
+  args: {
+    label: 'Tokens',
+    icon: <IconHashtag />,
+    value: '8.2k',
+    change: <KpiCardChange changePct={-12.5} previous="9.4k" />,
+  },
 };
 
 export const LowerIsBetter: Story = {
@@ -41,9 +45,7 @@ export const LowerIsBetter: Story = {
     label: 'Model cost',
     icon: <IconCoins />,
     value: <CompactNumber value={1284.37} currency="USD" />,
-    change: -8.2,
-    previous: '$1,399.12',
-    lowerIsBetter: true,
+    change: <KpiCardChange changePct={-8.2} previous="$1,399.12" lowerIsBetter />,
   },
 };
 
@@ -58,7 +60,7 @@ export const Loading: Story = {
 };
 
 export const NoData: Story = {
-  args: { label: 'Agent runs', icon: <IconRobot />, value: null },
+  args: { label: 'Agent runs', icon: <IconRobot /> },
 };
 
 export const Error: Story = {
@@ -67,7 +69,13 @@ export const Error: Story = {
 
 /** A newer figure loads over the one shown. */
 export const Updating: Story = {
-  args: { label: 'Agent runs', icon: <IconRobot />, value: '12.3k', change: 15.3, previous: '10.7k', updating: true },
+  args: {
+    label: 'Agent runs',
+    icon: <IconRobot />,
+    value: '12.3k',
+    change: <KpiCardChange changePct={15.3} previous="10.7k" />,
+    updating: true,
+  },
 };
 
 const firing = { label: 'Firing', tone: 'error', description: 'The condition holds for at least one group.' } as const;

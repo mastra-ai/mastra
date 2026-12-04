@@ -6,7 +6,7 @@ import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
 import { kpiFigures } from './options';
 import type { KpisOptions } from './options';
 import { Card } from '@/ds/components/Card';
-import { KpiCard } from '@/ds/components/KpiCard';
+import { KpiCard, KpiCardChange } from '@/ds/components/KpiCard';
 import type { KpiCardProps } from '@/ds/components/KpiCard';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import { MetricsCardGroup } from '@/ds/components/MetricsCardGroup';
@@ -79,6 +79,7 @@ function KpisView({
         const figures = kpiFigures(item.value, answers);
         const format = FORMATTERS[item.format].value;
         const Icon = item.icon && ICONS[item.icon];
+        const changePct = change(figures.change);
         return (
           <KpiItem
             key={i}
@@ -86,10 +87,16 @@ function KpisView({
             label={item.label}
             icon={Icon && <Icon />}
             value={figures.value === undefined ? '—' : format(figures.value)}
-            change={change(figures.change)}
-            lowerIsBetter={item.lowerIsBetter}
-            previous={figures.previous === undefined ? undefined : format(figures.previous)}
-            comparison={comparisonLabel}
+            change={
+              changePct !== undefined && (
+                <KpiCardChange
+                  changePct={changePct}
+                  lowerIsBetter={item.lowerIsBetter}
+                  previous={figures.previous === undefined ? undefined : format(figures.previous)}
+                  comparison={comparisonLabel}
+                />
+              )
+            }
           />
         );
       })}

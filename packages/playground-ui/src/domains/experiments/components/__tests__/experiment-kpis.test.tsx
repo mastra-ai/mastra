@@ -33,8 +33,8 @@ function HostKpis({
   );
 }
 
-/** The card a KPI label sits in. */
-const cardOf = (label: string) => screen.getByText(label).closest('[aria-busy]') as HTMLElement;
+/** Whether the card a KPI label sits in is loading. */
+const isBusy = (label: string) => screen.getByText(label).closest('[aria-busy="true"]') !== null;
 
 describe('ExperimentKpis', () => {
   afterEach(cleanup);
@@ -75,8 +75,8 @@ describe('ExperimentKpis', () => {
     it('keeps the cost and token cards loading', () => {
       render(<HostKpis experiment={runningExperiment} supportsMetrics usage={experimentTotalsUsage} />);
 
-      expect(cardOf('Total cost').getAttribute('aria-busy')).toBe('true');
-      expect(cardOf('Total tokens').getAttribute('aria-busy')).toBe('true');
+      expect(isBusy('Total cost')).toBe(true);
+      expect(isBusy('Total tokens')).toBe(true);
       expect(screen.queryByText('$0.012')).toBeNull();
     });
   });
@@ -101,7 +101,7 @@ describe('ExperimentKpis', () => {
         </ExperimentKpis>,
       );
 
-      expect(cardOf('Avg score').getAttribute('aria-busy')).toBe('true');
+      expect(isBusy('Avg score')).toBe(true);
       expect(screen.queryByText('—')).toBeNull();
     });
   });

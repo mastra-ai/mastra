@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { KpiCard } from '../KpiCard';
+import { KpiCard, KpiCardChange } from '../KpiCard';
 import { MetricsCardGroup } from '../MetricsCardGroup';
 import { MetricsLineChart } from '../MetricsLineChart';
 import { MetricsStackedBarChart } from '../MetricsStackedBarChart';
@@ -91,9 +91,7 @@ function Kpis({ isLoading }: { isLoading: boolean }) {
           icon={kpi.icon}
           value={kpi.value}
           isLoading={isLoading}
-          change={kpi.changePct}
-          previous={kpi.prev}
-          lowerIsBetter={kpi.lowerIsBetter}
+          change={<KpiCardChange changePct={kpi.changePct} previous={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />}
         />
       ))}
     </MetricsCardGroup>

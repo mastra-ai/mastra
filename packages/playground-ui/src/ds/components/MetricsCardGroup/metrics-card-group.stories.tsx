@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { KpiCard } from '../KpiCard';
+import { KpiCard, KpiCardChange } from '../KpiCard';
 import { MetricsCardGroup } from './metrics-card-group';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
 import { IconChip } from '@/ds/icons/central/IconChip';
@@ -20,23 +20,31 @@ export default meta;
 type Story = StoryObj<typeof MetricsCardGroup>;
 
 const kpis = [
-  { label: 'Agent runs', icon: <IconRobot />, value: '12.3k', change: 15.3, previous: '10.7k' },
+  {
+    label: 'Agent runs',
+    icon: <IconRobot />,
+    value: '12.3k',
+    change: <KpiCardChange changePct={15.3} previous="10.7k" comparison="vs previous 24h" />,
+  },
   {
     label: 'Model cost',
     icon: <IconCoins />,
     value: '$75.21',
-    change: -45.3,
-    previous: '$137.52',
-    lowerIsBetter: true,
+    change: <KpiCardChange changePct={-45.3} previous="$137.52" comparison="vs previous 24h" lowerIsBetter />,
   },
-  { label: 'Tokens', icon: <IconHashtag />, value: '8.2M', change: -12.5, previous: '9.4M' },
+  {
+    label: 'Tokens',
+    icon: <IconHashtag />,
+    value: '8.2M',
+    change: <KpiCardChange changePct={-12.5} previous="9.4M" comparison="vs previous 24h" />,
+  },
 ];
 
 export const KpiCards: Story = {
   render: args => (
     <MetricsCardGroup {...args}>
       {kpis.map(kpi => (
-        <KpiCard key={kpi.label} comparison="vs previous 24h" {...kpi} />
+        <KpiCard key={kpi.label} {...kpi} />
       ))}
     </MetricsCardGroup>
   ),
@@ -48,7 +56,7 @@ export const TwoKpiCardsAtMediumWidth: Story = {
     <div className="w-200">
       <MetricsCardGroup {...args}>
         {kpis.slice(0, 2).map(kpi => (
-          <KpiCard key={kpi.label} comparison="vs previous 24h" {...kpi} />
+          <KpiCard key={kpi.label} {...kpi} />
         ))}
       </MetricsCardGroup>
     </div>
@@ -74,9 +82,14 @@ export const SixKpiCards: Story = {
 export const MixedStates: Story = {
   render: args => (
     <MetricsCardGroup {...args}>
-      <KpiCard label="Agent runs" icon={<IconRobot />} value="12.3k" change={15.3} previous="10.7k" />
+      <KpiCard
+        label="Agent runs"
+        icon={<IconRobot />}
+        value="12.3k"
+        change={<KpiCardChange changePct={15.3} previous="10.7k" />}
+      />
       <KpiCard label="Model cost" icon={<IconCoins />} isLoading />
-      <KpiCard label="Tokens" icon={<IconHashtag />} value={null} />
+      <KpiCard label="Tokens" icon={<IconHashtag />} />
       <KpiCard label="Threads" icon={<IconChatBubbles />} error />
     </MetricsCardGroup>
   ),
