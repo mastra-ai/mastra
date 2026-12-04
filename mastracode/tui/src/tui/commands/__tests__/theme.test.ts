@@ -77,6 +77,17 @@ describe('handleThemeCommand', () => {
     mocks.getThemesDir.mockReturnValue('/home/user/.mastracode/themes');
   });
 
+  it('saves a /theme choice in the same step that applies it, so a theme sync never sees one without the other', async () => {
+    const savedWhenApplied: boolean[] = [];
+    mocks.applyThemeMode.mockImplementationOnce(() => {
+      queueMicrotask(() => savedWhenApplied.push(mocks.saveSettings.mock.calls.length > 0));
+    });
+
+    await handleThemeCommand(createCtx(), ['auto']);
+
+    expect(savedWhenApplied).toEqual([true]);
+  });
+
   it('lists built-in, bundled, and custom themes via /theme list', async () => {
     mocks.loadSettings.mockReturnValue({ preferences: { theme: 'nord' } });
     mocks.listCustomThemes.mockReturnValue(['my-theme']);

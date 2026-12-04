@@ -43,10 +43,18 @@ type ThemeApplyResult = { applied: string; error?: string };
  * unstyled).
  */
 export async function applyThemePreference(pref: string): Promise<ThemeApplyResult & { stale?: boolean }> {
+  const detected = await detectForPreference(pref);
+  if (detected.stale) return { applied: pref, stale: true };
+  return applyThemePreferenceWithDetection(pref, detected.detection);
+}
+
+/** Detect the terminal when `pref` depends on it. Stale when a newer apply started meanwhile. */
+async function detectForPreference(
+  pref: string,
+): Promise<{ stale: true } | { stale?: false; detection?: ThemeDetectionResult }> {
   const requestId = ++applyRequestId;
   const detection = isDetectionDependentPreference(pref) ? await detectTerminalTheme() : undefined;
-  if (requestId !== applyRequestId) return { applied: pref, stale: true };
-  return applyThemePreferenceWithDetection(pref, detection);
+  return requestId === applyRequestId ? { detection } : { stale: true };
 }
 
 /**
@@ -117,8 +125,10 @@ export function isDetectionDependentPreference(pref: string): boolean {
 }
 
 async function setThemePreference(ctx: SlashCommandContext, pref: string): Promise<boolean> {
-  const result = await applyThemePreference(pref);
-  if (result.stale) return false;
+  const detected = await detectForPreference(pref);
+  if (detected.stale) return false;
+  // Apply and save in one synchronous step, so a theme sync never sees the new theme with the old preference.
+  const result = applyThemePreferenceWithDetection(pref, detected.detection);
   repaintTheme(ctx.state);
   if (result.error) {
     ctx.showError(`Could not load theme: ${result.error}`);
