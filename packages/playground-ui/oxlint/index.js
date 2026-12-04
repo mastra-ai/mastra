@@ -510,17 +510,18 @@ function buttonLoading(context) {
   }
   // What a value renders when it's truthy: `a && b` renders `b`, a condition one of its truthy branches, a state
   // on its own (a boolean) nothing.
-  function shownWhenTruthy(node) {
+  function shownWhenTruthy(node, rendered = false) {
     const value = unwrap(node);
     if (isNothing(value) || (value.type === 'Literal' && !value.value)) return [];
-    if (value.type === 'LogicalExpression' && value.operator === '&&') return shownWhenTruthy(value.right);
+    if (value.type === 'LogicalExpression' && value.operator === '&&') return shownWhenTruthy(value.right, true);
     if (value.type === 'ConditionalExpression')
-      return [...shownWhenTruthy(value.consequent), ...shownWhenTruthy(value.alternate)];
-    if (isStateLike(value)) return [''];
+      return [...shownWhenTruthy(value.consequent, true), ...shownWhenTruthy(value.alternate, true)];
+    // A bare test (`saving`, `!done`) is a boolean React renders as nothing; a value after `&&` or in a branch, a
+    // call like `t('save')` included, is text.
+    if (!rendered && ['Identifier', 'MemberExpression', 'UnaryExpression', 'BinaryExpression'].includes(value.type))
+      return [''];
     return [labelText(value)];
   }
-  const isStateLike = node =>
-    ['Identifier', 'MemberExpression', 'UnaryExpression', 'BinaryExpression', 'CallExpression'].includes(node.type);
 
   function changesWith(states, node) {
     const changes =
