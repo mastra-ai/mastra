@@ -15,7 +15,7 @@ import type { MastraMemory } from '../../memory/memory';
 import { isObservationalMemoryEnabled } from '../../memory/types';
 import type { MemoryConfig, MemoryConfig as _MemoryConfig, StorageThreadType } from '../../memory/types';
 import { EntityType, SpanType, createObservabilityContext, getOrCreateSpan } from '../../observability';
-import type { AIModelGenerationSpan, ExportedSpan, Span } from '../../observability';
+import type { AIModelGenerationSpan, ExportedSpan, Span, TracingContext } from '../../observability';
 import type {
   InputProcessorOrWorkflow,
   LLMRequestProcessorOrWorkflow,
@@ -124,6 +124,7 @@ interface DurablePreparationAgent {
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
   listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
@@ -147,6 +148,10 @@ interface DurablePreparationAgent {
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
+  /** Lets dynamic resolutions for `requestContext` be reused until the returned function is called. */
+  __openPreparationScope?(requestContext: RequestContext): () => void;
+  /** Turns the open scope's memo off until the returned function turns it back on, empty. */
+  __pausePreparationScope?(requestContext: RequestContext): () => void;
 }
 
 /**
@@ -262,6 +267,26 @@ export interface PreparationOptions<OUTPUT = undefined> {
 export async function prepareForDurableExecution<OUTPUT = undefined>(
   options: PreparationOptions<OUTPUT>,
 ): Promise<PreparationResult<OUTPUT>> {
+  // While this scope is open, resolver calls below reuse an earlier result while the request
+  // context is unchanged (see `Agent.__openPreparationScope`).
+  let closeScope: (() => void) | undefined;
+  try {
+    return await prepareInScope(options, requestContext => {
+      closeScope = (options.agent as unknown as DurablePreparationAgent).__openPreparationScope?.(requestContext);
+    });
+  } finally {
+    closeScope?.();
+  }
+}
+
+/**
+ * The body of `prepareForDurableExecution`. Calls `openScope` once, as soon as the request
+ * context every resolver receives is final.
+ */
+async function prepareInScope<OUTPUT>(
+  options: PreparationOptions<OUTPUT>,
+  openScope: (requestContext: RequestContext) => void,
+): Promise<PreparationResult<OUTPUT>> {
   const {
     agent,
     messages,
@@ -350,6 +375,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       requestContext = execOptions.requestContext ?? requestContext;
     }
   }
+  openScope(requestContext);
 
   validateModelTimeoutSettings(execOptions.modelSettings?.timeout);
 
@@ -641,6 +667,9 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // memory, OM, message history) can access it here.
   let tripwireData: RunRegistryEntry['tripwire'];
   if (inputProcessors.length > 0) {
+    // Input processors may change an object in the context in place, which the memo cannot see,
+    // so it is off while they run and starts empty after them, however they end.
+    const resumeScope = typedAgent.__pausePreparationScope?.(requestContext);
     try {
       const { ProcessorRunner } = await import('../../processors/runner');
       const runner = new ProcessorRunner({
@@ -691,6 +720,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
           });
         throw inputProcessorError;
       }
+    } finally {
+      resumeScope?.();
     }
   }
 
@@ -751,6 +782,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       backgroundTaskEnabled: Boolean(backgroundTaskManager),
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
       model,
+      // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
+      tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
