@@ -15,12 +15,7 @@ import type { Settings } from './settings';
 import type { CodeModeSuspendPayload, PsychoscriptCodeModeResult, PsychoscriptToolOptions } from './types';
 
 const inputSchema = z.object({
-  code: z
-    .string()
-    .describe(
-      'A JavaScript program. Call tools as `await tools["<name>"](input)`; end with `return <value>`. ' +
-        'No TypeScript, timers, Intl or private class fields.',
-    ),
+  code: z.string().describe('The JavaScript program body. Send the code itself, not a markdown code block.'),
 });
 
 const callErrorSchema = z.object({ message: z.string(), name: z.string().optional() });
@@ -75,9 +70,9 @@ function isApprovalDecision(value: unknown): boolean {
   return typeof value === 'object' && value !== null && typeof (value as { approved?: unknown }).approved === 'boolean';
 }
 
-function report(session: Session, options?: { modelFacing?: boolean }) {
+function report(session: Session) {
   const logs = session.logs();
-  const { toolCalls, omitted } = session.toolCalls(options);
+  const { toolCalls, omitted } = session.toolCalls();
   return {
     ...(logs.length > 0 ? { logs } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -102,6 +97,12 @@ function resumeSchemaObject(schema: unknown): Record<string, unknown> | undefine
     ? (schema as Record<string, unknown>)
     : undefined;
 }
+
+/**
+ * Before suspending for an approval or a nested `suspend()`, how long the program's other running
+ * calls may take to finish. Calls still running then are stopped and run again on resume.
+ */
+const SETTLE_TIMEOUT_MS = 30_000;
 
 /** Tool invocation states of a call that has ended (an approval in progress has not). */
 const FINISHED_STATES = new Set(['result', 'output-error', 'output-denied']);
@@ -180,30 +181,18 @@ async function openCheckpoint(settings: Settings, ctx: OuterContext, code: strin
   const store = createCheckpointStore({
     cache: resolveCache(settings.cache, ctx.mastra),
     key: checkpointKey({ resourceId: ctx.agent?.resourceId, runId: ctx.runId, toolCallId, code }),
-    secret: settings.checkpointSecret,
     ttls: { runningTtlMs: settings.runningCheckpointTtlMs, suspendedTtlMs: settings.suspendedCheckpointTtlMs },
   });
 
   const evidence = await callEvidence(ctx, toolCallId);
   if (evidence?.finished) {
-    // Left by an earlier call that reused this id (and its "was suspended" marker with it); never
-    // resume, or approve, from it.
+    // Left by an earlier call that reused this id; never resume, or approve, from it.
     await store.delete();
     return { store, checkpoint: undefined, approvalGranted: false };
   }
+  // Without a checkpoint (never written, or expired) the program starts over, and a nested call
+  // that needs approval asks again.
   const checkpoint = await store.load();
-  if (!checkpoint && (await store.wasSuspended())) {
-    const resumeData = ctx.agent?.resumeData;
-    // Only when this call is known to be the parked one: open in the conversation, or resumed
-    // with data for its nested suspend.
-    if (evidence || (resumeData != null && !isApprovalDecision(resumeData))) {
-      throw new CheckpointError(
-        'This `execute` call was suspended, but its checkpoint has expired (`suspendedCheckpointTtlMs`), so the ' +
-          'program cannot continue where it stopped. Refusing to run it again from the start.',
-      );
-    }
-    await store.delete();
-  }
   // Core does not tell a tool that its call was approved: a bare `{ approved: true }` is dropped
   // before `execute` reruns. So a rerun that finds a `suspended` approval checkpoint counts as
   // approved only when the conversation shows this call open and its approval request answered. A
@@ -267,7 +256,7 @@ async function runProgram({
 
   let program = checkpoint
     ? runtime.resume(checkpoint.bytes)
-    : runtime.program(code, { runId: ctx.agent?.toolCallId ?? crypto.randomUUID() });
+    : runtime.program(stripCodeFence(code), { runId: ctx.agent?.toolCallId ?? crypto.randomUUID() });
   let running = program.run({ signal: runStop.signal });
 
   let onAbort: (() => void) | undefined;
@@ -333,7 +322,7 @@ async function runProgram({
       const request = session.suspensionRequest();
       if (request) {
         // Let sibling calls finish, so their results are in the snapshot instead of run again.
-        await session.settleRunning(aborted, settings.settleTimeoutMs);
+        await session.settleRunning(aborted, SETTLE_TIMEOUT_MS);
         session.markSuspended();
         session.syncMetadata(request);
         const approval = request.kind === 'approval';
@@ -356,9 +345,7 @@ async function runProgram({
         session.abortInFlight();
         nestedAbort.abort();
         await session.flush();
-        // The payload is stored with the conversation and can reach the model (auto-resume), so
-        // nested outputs appear as the model would see them.
-        const rows = report(session, { modelFacing: true });
+        const rows = report(session);
         const payload: CodeModeSuspendPayload = {
           type: 'code-mode-suspended',
           checkpoint: store!.key,
@@ -375,9 +362,9 @@ async function runProgram({
         // Approval shows the nested tool's name and input in the client's existing approval UI. A
         // decline denies the whole `execute` call; the program never sees it.
         const handedOver = async () => {
+          if (!approval) return;
           try {
-            if (approval) await store!.save('suspended', taken.bytes!);
-            await store!.markSuspended();
+            await store!.save('suspended', taken.bytes!);
           } catch (error) {
             // Left as `pending-approval`, the approval is asked again on resume: safe, just repetitive.
             logger?.warn?.('Code Mode could not mark its checkpoint as suspended', { error });
@@ -520,9 +507,29 @@ async function runProgram({
   const { error } = result;
   return {
     success: false,
-    error: { message: error.message, name: error.kind, ...(error.location ? { line: error.location.line } : {}) },
+    error: {
+      message: withSuggestions(error.message, error.suggestions),
+      name: error.kind,
+      ...(error.location ? { line: error.location.line } : {}),
+    },
     ...report(session),
   };
+}
+
+/** psychoscript's hints for a failure, on lines after the message, which is all the model reads. */
+function withSuggestions(message: string, suggestions: readonly string[] | undefined): string {
+  const extra = (suggestions ?? []).filter(suggestion => suggestion && !message.includes(suggestion));
+  return extra.length > 0 ? `${message}\n${extra.join('\n')}` : message;
+}
+
+const WHOLE_PROGRAM_FENCE = /^\s*```[\w+-]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$/;
+
+/**
+ * The program without a markdown code fence around all of it, which models sometimes send. Fences
+ * inside the program are left alone.
+ */
+export function stripCodeFence(code: string): string {
+  return WHOLE_PROGRAM_FENCE.exec(code)?.[1] ?? code;
 }
 
 /**
@@ -532,7 +539,7 @@ async function runProgram({
  * Programs are checkpointed to `cache`, else the Mastra server cache. With the default
  * `InMemoryServerCache`, nested approval and nested suspend work within the same process, and
  * periodic and shutdown checkpoints stay in process memory; resuming after a restart or on another
- * instance needs a persistent cache (Redis, Valkey, Convex). `checkpointSecret` is required.
+ * instance needs a persistent cache (Redis, Valkey, Convex).
  */
 export function createPsychoscriptTool(
   options: PsychoscriptToolOptions,

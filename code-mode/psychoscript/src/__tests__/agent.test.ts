@@ -11,7 +11,7 @@ import { createTool } from '@mastra/core/tools';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { PsychoscriptCodeModeProcessor } from '../processor';
-import { collect, programModel, sleep, TEST_SECRET, toolResultSentToModel } from '../test-utils';
+import { collect, programModel, sleep, toolResultSentToModel } from '../test-utils';
 import type { CodeModeProgressEvent, PsychoscriptCodeModeResult } from '../types';
 
 /** An order lookup that records how it was called and how many lookups overlapped. */
@@ -57,7 +57,7 @@ describe('an agent with psychoscript Code Mode', () => {
       instructions: 'Answer questions about orders.',
       model,
       tools: { getOrder: orders.tool },
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
     const requestContext = new RequestContext();
     requestContext.set('tenant', 'acme');
@@ -124,7 +124,7 @@ describe('an agent with psychoscript Code Mode', () => {
       model,
       memory,
       tools: { getOrder: orders.tool },
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
 
     await collect(await agent.stream('Total of order a?', { memory: { thread: 'thread-1', resource: 'user-1' } }));
@@ -164,7 +164,7 @@ describe('an agent with psychoscript Code Mode', () => {
         instructions: 'Answer questions about orders.',
         model,
         tools: { getOrder: orders.tool },
-        inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
       });
       new Mastra({ agents: { agent }, storage, logger: false });
       return agent;
@@ -197,7 +197,7 @@ describe('an agent with psychoscript Code Mode', () => {
       instructions: 'Answer questions about orders.',
       model,
       tools: { getOrder: orders.tool },
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
 
     await collect(await agent.stream('hi', { activeTools: ['getOrder'] }));

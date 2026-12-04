@@ -18,7 +18,7 @@ import {
   createRestartScenario,
 } from '../../../../packages/core/src/agent/durable/__tests__/restart-harness';
 import { PsychoscriptCodeModeProcessor } from '../processor';
-import { programModel, SharedTestCache, TEST_SECRET, toolResultSentToModel } from '../test-utils';
+import { programModel, SharedTestCache, toolResultSentToModel } from '../test-utils';
 
 const PROGRAM = `
   const a = await tools.step({ n: 1 });
@@ -95,7 +95,6 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
           inputProcessors: [
             new PsychoscriptCodeModeProcessor({
               cache,
-              checkpointSecret: TEST_SECRET,
               checkpointIntervalMs: NO_INTERVAL,
             }),
           ],
@@ -181,7 +180,6 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
           inputProcessors: [
             new PsychoscriptCodeModeProcessor({
               cache,
-              checkpointSecret: TEST_SECRET,
               checkpointIntervalMs: NO_INTERVAL,
             }),
           ],

@@ -15,7 +15,7 @@ export type PsychoscriptCodeModeProcessorOptions = PsychoscriptCodeModeOptions;
  * Programs are checkpointed to `cache`, else the Mastra server cache. With the default
  * `InMemoryServerCache`, nested approval and nested suspend work within the same process, and
  * periodic and shutdown checkpoints stay in process memory; resuming after a restart or on another
- * instance needs a persistent cache (Redis, Valkey, Convex). `checkpointSecret` is required.
+ * instance needs a persistent cache (Redis, Valkey, Convex).
  *
  * @example
  * ```ts
@@ -23,7 +23,7 @@ export type PsychoscriptCodeModeProcessorOptions = PsychoscriptCodeModeOptions;
  *   id: 'support',
  *   model,
  *   tools: { getOrder, refund },
- *   inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: process.env.CODE_MODE_SECRET! })],
+ *   inputProcessors: [new PsychoscriptCodeModeProcessor()],
  * });
  * ```
  */
@@ -35,9 +35,8 @@ export class PsychoscriptCodeModeProcessor implements Processor<'psychoscript-co
   private readonly options: PsychoscriptCodeModeOptions;
   private readonly toolId: string;
 
-  constructor(options: PsychoscriptCodeModeProcessorOptions) {
-    // Builds a throwaway tool so invalid limits and a missing checkpoint secret fail at construction,
-    // not on the first step.
+  constructor(options: PsychoscriptCodeModeProcessorOptions = {}) {
+    // Builds a throwaway tool so invalid limits fail at construction, not on the first step.
     createPsychoscriptTool({ ...options, tools: {} });
     this.options = options;
     this.toolId = options.id ?? DEFAULT_TOOL_ID;

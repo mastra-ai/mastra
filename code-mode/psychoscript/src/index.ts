@@ -13,7 +13,7 @@ export type {
   PsychoscriptCodeModeResult,
   PsychoscriptToolOptions,
 } from './types';
-export { CheckpointError, DurabilityConfigError } from './checkpoint';
+export { CheckpointError } from './checkpoint';
 export { PsychoscriptCodeModeProcessor } from './processor';
 export type { PsychoscriptCodeModeProcessorOptions } from './processor';
 export { createInstructions } from './instructions';

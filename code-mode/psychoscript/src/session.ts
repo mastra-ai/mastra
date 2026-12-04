@@ -24,7 +24,6 @@ import type { CodeModeCallError, CodeModeProgressEvent, CodeModeToolCall } from 
 
 type ExecutableTool = ApprovalTool & {
   execute?: (args: unknown, options: MastraToolInvocationOptions) => Promise<unknown>;
-  toModelOutput?: (output: unknown) => unknown;
 };
 
 type OutputWriter = (chunk: unknown, options?: { messageId?: string }) => Promise<void>;
@@ -51,11 +50,6 @@ interface Row {
   error?: CodeModeCallError;
   startedAt: number;
   durationMs?: number;
-  /**
-   * Set for tools with `toModelOutput`: what the model may see of the output (capped), or `null`
-   * when that could not be computed. Used wherever a row can reach the model.
-   */
-  modelOutput?: unknown;
 }
 
 export interface CheckpointCounts {
@@ -97,7 +91,7 @@ export interface PendingSuspension {
 
 /**
  * Everything about a run that must survive a suspend, kept in psychoscript's run metadata so it is
- * saved, and signed, with the snapshot.
+ * saved with the snapshot.
  */
 interface SessionState {
   v: 1;
@@ -175,22 +169,6 @@ class ToolOutputError extends Error {
     super(message);
     this.name = 'ToolError';
   }
-}
-
-/**
- * What the program receives from a nested call: what the model would see had it called the tool
- * directly, so a tool's `toModelOutput` (which may leave data out) also applies to programs, whose
- * return value reaches the model. `json` and `text` results are unwrapped to their value.
- */
-async function programValue(tool: ExecutableTool, output: unknown): Promise<unknown> {
-  if (typeof tool.toModelOutput !== 'function') return output;
-  const mapped = await tool.toModelOutput(output);
-  if (!mapped || typeof mapped !== 'object' || !('type' in mapped)) return mapped;
-  const { type, value } = mapped as { type: unknown; value?: unknown };
-  if (type === 'error-text' || type === 'error-json') {
-    throw new ToolOutputError(typeof value === 'string' ? value : (safeStringify(value) ?? 'Tool error'));
-  }
-  return type === 'json' || type === 'text' || type === 'content' ? value : mapped;
 }
 
 /**
@@ -492,16 +470,8 @@ export function createSession({
               );
             }
           }
-          // The row keeps the tool's own output, as a direct call's result does; the program gets
-          // what the model would. The call succeeded even if that conversion fails.
           finishRow(key, 'success', { output, outputJson: json });
-          const row = rowsByKey.get(key);
-          if (typeof tool.toModelOutput === 'function' && row) row.modelOutput = null;
-          const value = await programValue(tool, output);
-          if (typeof tool.toModelOutput === 'function' && row) {
-            row.modelOutput = capValue(value, settings.maxEventValueBytes) ?? null;
-          }
-          return { kind: 'ok', value };
+          return { kind: 'ok', value: output };
         });
       } catch (error) {
         return { kind: 'error', error };
@@ -789,20 +759,14 @@ export function createSession({
     flush: () => events,
 
     /** `toolCalls` within `maxToolCallsBytes`, in start order, and how many calls were left out. */
-    toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): {
-      toolCalls: CodeModeToolCall[];
-      omitted: number;
-    } {
+    toolCalls(): { toolCalls: CodeModeToolCall[]; omitted: number } {
       const kept: CodeModeToolCall[] = [];
       let bytes = 2;
       let omitted = 0;
       for (const row of state.rows) {
         if (row.status === 'running') continue;
-        const { startedAt: _startedAt, status, modelOutput, output, ...rest } = row;
-        // Where the rows can reach the model (the suspend payload), a tool's `toModelOutput`
-        // applies, as it does to the program.
-        const shown = modelFacing && modelOutput !== undefined ? (modelOutput ?? undefined) : output;
-        const full: CodeModeToolCall = { ...rest, status, ...(shown !== undefined ? { output: shown } : {}) };
+        const { startedAt: _startedAt, status, ...rest } = row;
+        const full: CodeModeToolCall = { ...rest, status };
         const { input: _input, output: _output, ...bare } = full;
         const candidate = [full, bare].find(item => bytes + jsonBytes(item) + 1 <= settings.maxToolCallsBytes);
         if (!candidate) {

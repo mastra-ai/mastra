@@ -3,7 +3,6 @@ import { formatToolResult } from '../../handlers/tool.js';
 import {
   formatNestedCallArgs,
   getPausedCodeModeView,
-  isNestedApproval,
   parseCodeModeResult,
   parseCodeModeSuspension,
 } from '../code-mode-result.js';
@@ -186,6 +185,16 @@ describe('Code Mode tool rendering', () => {
   });
 });
 
+describe('Code Mode call without a result value', () => {
+  it.each([null, undefined])('a %s tool result counts as no result yet', result => {
+    const output = render(result);
+    // The program header, as while running, with no rows and no result line.
+    expect(output).toContain("const comments = await tools['mastra_linear.list_comments']");
+    expect(output).not.toContain('│');
+    expect(output).not.toContain('→');
+  });
+});
+
 describe('parseCodeModeResult', () => {
   it('applies the shared detection rule', () => {
     expect(parseCodeModeResult({ code: 'x' }, '{"success":true,"result":1}')).toEqual({
@@ -217,14 +226,28 @@ describe('parseCodeModeResult', () => {
     for (const value of [0, -1, 1.5, '3', null]) expect(omitted(value)).toBeUndefined();
   });
 
-  it('drops malformed nested calls instead of failing', () => {
+  it('skips nested calls that do not match the contract instead of failing', () => {
     const parsed = parseCodeModeResult(
       { code: 'x' },
-      JSON.stringify({ success: true, toolCalls: [{ tool: 'a', status: 'success' }, { status: 'success' }, 'x'] }),
+      JSON.stringify({
+        success: false,
+        error: 'boom',
+        toolCalls: [
+          { key: 'k1', tool: 'a', status: 'success' },
+          { tool: 'no-key', status: 'success' },
+          { key: 7, tool: 'numeric-key', status: 'success' },
+          { key: 'k2', tool: 'bad-status', status: 'done' },
+          'x',
+        ],
+      }),
     );
-    expect(parsed?.toolCalls).toEqual([
-      { key: '0', tool: 'a', status: 'success', input: undefined, output: undefined, error: undefined },
-    ]);
+    expect(parsed?.toolCalls?.map(call => call.tool)).toEqual(['a']);
+    // `error` must be `{ message, name? }`.
+    expect(parsed?.error).toBeUndefined();
+  });
+
+  it('requires args to be the `{ code }` object itself', () => {
+    expect(parseCodeModeResult(JSON.stringify({ code: 'x' }), '{"success":true,"result":1}')).toBeUndefined();
   });
 });
 
@@ -241,6 +264,7 @@ describe('paused Code Mode calls', () => {
     expect(parseCodeModeSuspension(payload)).toMatchObject({ kind: 'suspended', call: { tool: 'deploy' } });
     expect(parseCodeModeSuspension({ ...payload, type: 'other' })).toBeUndefined();
     expect(parseCodeModeSuspension({ ...payload, call: {} })).toBeUndefined();
+    expect(parseCodeModeSuspension({ ...payload, call: { tool: 'deploy' } })).toBeUndefined();
   });
 
   it('does not list the suspended call twice when toolCalls already has it', () => {
@@ -271,139 +295,6 @@ describe('formatNestedCallArgs', () => {
     expect(formatNestedCallArgs(undefined)).toBe('');
     expect(formatNestedCallArgs('{"issueId":"COR-1…[truncated]')).toBe('[{"issueId":"COR-1…[truncated]]');
     expect(formatNestedCallArgs({ query: 'x'.repeat(50), more: 'y'.repeat(40) })).toBe(`[query=${'x'.repeat(30)}…, …]`);
-  });
-});
-
-/**
- * Edge inputs of the shared detection rule. Studio keeps the mirrored list
- * (packages/playground-ui/src/domains/chat/tools); change both together.
- */
-describe('detection parity with Studio', () => {
-  const code = 'return 1;';
-  const resultCases: Array<{ name: string; args: unknown; result: unknown; expected: unknown }> = [
-    {
-      name: 'object args',
-      args: { code },
-      result: { success: true, result: 1 },
-      expected: { success: true, result: 1 },
-    },
-    {
-      name: 'args as JSON text',
-      args: JSON.stringify({ code }),
-      result: { success: true, result: 1 },
-      expected: { success: true, result: 1 },
-    },
-    {
-      name: 'args with another key',
-      args: { code, lang: 'js' },
-      result: { success: true, result: 1 },
-      expected: undefined,
-    },
-    {
-      name: 'args JSON text with another key',
-      args: '{"code":"x","lang":"js"}',
-      result: { success: true, result: 1 },
-      expected: undefined,
-    },
-    { name: 'non-string code', args: { code: 1 }, result: { success: true, result: 1 }, expected: undefined },
-    { name: 'unparsable args text', args: '{code', result: { success: true, result: 1 }, expected: undefined },
-    { name: 'success alone', args: { code }, result: { success: true }, expected: undefined },
-    {
-      name: 'success with other fields only',
-      args: { code },
-      result: { success: true, message: 'ok' },
-      expected: undefined,
-    },
-    {
-      name: 'string error',
-      args: { code },
-      result: { success: false, error: 'boom' },
-      expected: { success: false, error: { message: 'boom' } },
-    },
-    {
-      name: 'toolCalls entry without key',
-      args: { code },
-      result: {
-        success: true,
-        toolCalls: [
-          { tool: 'a', status: 'success' },
-          { key: 7, tool: 'b', status: 'error' },
-        ],
-      },
-      expected: {
-        toolCalls: [
-          { key: '0', tool: 'a' },
-          { key: '1', tool: 'b' },
-        ],
-      },
-    },
-    {
-      name: 'positive integer toolCallsOmitted',
-      args: { code },
-      result: { success: true, toolCalls: [], toolCallsOmitted: 3 },
-      expected: { toolCallsOmitted: 3 },
-    },
-    ...[0, -2, 1.5, '3', null].map(value => ({
-      name: `toolCallsOmitted ${JSON.stringify(value)} dropped`,
-      args: { code },
-      result: { success: true, toolCalls: [], toolCallsOmitted: value },
-      expected: { toolCallsOmitted: undefined },
-    })),
-  ];
-
-  it.each(resultCases)('result: $name', ({ args, result, expected }) => {
-    const parsed = parseCodeModeResult(args, formatToolResult(result));
-    if (expected === undefined) expect(parsed).toBeUndefined();
-    else expect(parsed).toMatchObject(expected as object);
-  });
-
-  const suspensionCases: Array<{ name: string; payload: unknown; expected: unknown }> = [
-    {
-      name: 'call with key',
-      payload: { type: 'code-mode-suspended', checkpoint: 'c', call: { key: 'k', tool: 't' } },
-      expected: { call: { key: 'k', tool: 't' } },
-    },
-    {
-      name: 'call without key',
-      payload: { type: 'code-mode-suspended', checkpoint: 'c', call: { tool: 't' } },
-      expected: { call: { key: '', tool: 't' } },
-    },
-    { name: 'call without tool', payload: { type: 'code-mode-suspended', call: { key: 'k' } }, expected: undefined },
-    { name: 'other payload type', payload: { type: 'approval', call: { tool: 't' } }, expected: undefined },
-  ];
-
-  it.each(suspensionCases)('suspension: $name', ({ payload, expected }) => {
-    const parsed = parseCodeModeSuspension(payload);
-    if (expected === undefined) expect(parsed).toBeUndefined();
-    else expect(parsed).toMatchObject(expected as object);
-  });
-
-  const approvalCases: Array<{
-    name: string;
-    approval: { toolName: string; args: unknown; parentToolName?: string };
-    nested: boolean;
-  }> = [
-    { name: 'own name and args', approval: { toolName: 'execute', args: { code } }, nested: false },
-    { name: 'own args as JSON text', approval: { toolName: 'execute', args: JSON.stringify({ code }) }, nested: false },
-    { name: 'other tool name', approval: { toolName: 'save', args: { code } }, nested: true },
-    { name: 'same name, other args', approval: { toolName: 'execute', args: { code: 'other' } }, nested: true },
-    {
-      name: 'parentToolName present',
-      approval: { toolName: 'execute', args: { code }, parentToolName: 'execute' },
-      nested: true,
-    },
-  ];
-
-  it.each(approvalCases)('approval: $name', ({ approval, nested }) => {
-    expect(isNestedApproval({ toolName: 'execute', args: { code } }, approval)).toBe(nested);
-  });
-
-  it.each([null, undefined])('a %s tool result counts as no result yet', result => {
-    const output = render(result, { args: JSON.stringify({ code: program }) });
-    // The program header, as while running, with no rows and no result line.
-    expect(output).toContain("const comments = await tools['mastra_linear.list_comments']");
-    expect(output).not.toContain('│');
-    expect(output).not.toContain('→');
   });
 });
 

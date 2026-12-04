@@ -14,7 +14,7 @@ const agent = new Agent({
   instructions: 'You help customers with their orders.',
   model: 'openai/gpt-6.2-sol',
   tools: { getOrder, refund },
-  inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: process.env.CODE_MODE_CHECKPOINT_SECRET! })],
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
 });
 ```
 

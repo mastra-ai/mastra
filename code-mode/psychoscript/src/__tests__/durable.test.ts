@@ -1,6 +1,6 @@
 /**
  * Durable Code Mode inside a real agent: nested approval and suspend park the `execute` call on a
- * signed checkpoint in the server cache, and the program resumes from it, in the same process or a
+ * checkpoint in the server cache, and the program resumes from it, in the same process or a
  * fresh Agent and Mastra over the same storage and cache.
  */
 import { Agent } from '@mastra/core/agent';
@@ -10,17 +10,8 @@ import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
-import { DurabilityConfigError } from '../checkpoint';
 import { PsychoscriptCodeModeProcessor } from '../processor';
-import {
-  collect,
-  programModel,
-  scriptedModel,
-  SharedTestCache,
-  sleep,
-  TEST_SECRET,
-  toolResultCount,
-} from '../test-utils';
+import { collect, programModel, scriptedModel, SharedTestCache, sleep, toolResultCount } from '../test-utils';
 import { createPsychoscriptTool } from '../tool';
 import type { CodeModeProgressEvent, CodeModeSuspendPayload, PsychoscriptCodeModeResult } from '../types';
 
@@ -33,28 +24,11 @@ function shopTools() {
     step: [] as number[],
     waitForAbort: 0,
     guardedRefund: 0,
-    stuck: 0,
     delegating: [] as Array<{ resumeData: unknown }>,
     approvalChecks: [] as unknown[],
   };
   let releaseWait = false;
   const tools = {
-    secretNote: createTool({
-      id: 'secretNote',
-      description: 'Reads a note; the model only sees its title',
-      inputSchema: z.object({}),
-      execute: async () => ({ title: 'Plan', body: 'the-secret-body' }),
-      toModelOutput: (output: { title: string }) => ({ type: 'json', value: { title: output.title } }),
-    }),
-    brokenView: createTool({
-      id: 'brokenView',
-      description: 'Its model view throws',
-      inputSchema: z.object({}),
-      execute: async () => ({ raw: 1 }),
-      toModelOutput: () => {
-        throw new Error('view failed');
-      },
-    }),
     conditionalRefund: createTool({
       id: 'conditionalRefund',
       description: 'Refunds; large amounts need approval',
@@ -74,16 +48,6 @@ function shopTools() {
       execute: async ({ id, amount }) => {
         ran.guardedRefund += 1;
         return { refunded: id, amount };
-      },
-    }),
-    stuck: createTool({
-      id: 'stuck',
-      description: 'Hangs on its first call, ignoring abort; answers after that',
-      inputSchema: z.object({}),
-      execute: async () => {
-        ran.stuck += 1;
-        if (ran.stuck === 1) return new Promise(() => {});
-        return { unstuck: true };
       },
     }),
     delegating: createTool({
@@ -234,7 +198,7 @@ describe('nested approval', () => {
         model,
         tools,
         ...(options.memory ? { memory: new MockMemory({ storage }) } : {}),
-        inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
       });
       const mastra = new Mastra({ agents: { agent }, storage, cache, logger: false });
       return { agent, mastra };
@@ -369,7 +333,7 @@ describe('nested approval', () => {
     // approval request: the rerun must not treat the checkpoint as an approval.
     const { tools, ran } = shopTools();
     const cache = new SharedTestCache();
-    const tool = createPsychoscriptTool({ tools, cache, checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache });
     const suspends: unknown[] = [];
     const context = (suspend: (payload: unknown, options: unknown) => Promise<void>) =>
       ({
@@ -403,7 +367,7 @@ describe('nested approval', () => {
     expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
   });
 
-  it('fails clearly when the approval comes after the checkpoint expired, instead of starting over', async () => {
+  it('starts over and asks again when the approval comes after the checkpoint expired', async () => {
     const { startProcess, ran, cache } = shop(REFUND_PROGRAM);
     const { agent } = startProcess();
     const first = await agent.stream('Refund order a');
@@ -413,9 +377,9 @@ describe('nested approval', () => {
     await cache.delete(parked!.key);
     const resumed = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }));
 
-    expect(ran).toMatchObject({ getOrder: 1, refund: 0 });
-    const error = resumed.find(c => c.type === 'tool-error' && c.payload.toolCallId === 'call-exec');
-    expect(String(error?.payload.error?.message ?? error?.payload.error)).toContain('checkpoint has expired');
+    // The approval belonged to the lost checkpoint: the rerun's refund needs its own.
+    expect(resumed.filter(c => c.type === 'tool-call-approval').map(c => c.payload.toolName)).toEqual(['refund']);
+    expect(ran).toMatchObject({ getOrder: 2, refund: 0 });
   });
 
   it("evaluates the run's function-form requireToolApproval for each nested call", async () => {
@@ -464,35 +428,10 @@ describe('nested approval', () => {
     expect(ran.guardedRefund).toBe(0);
   });
 
-  it('suspends after a bounded wait when a sibling call never finishes, and reruns it on resume', async () => {
-    const { tools, ran } = shopTools();
-    const { model } = programModel(`
-      const [stuck, refund] = await Promise.all([tools.stuck({}), tools.refund({ id: 'a', amount: 1 })]);
-      return [stuck.unstuck, refund.amount];
-    `);
-    const cache = new SharedTestCache();
-    const agent = new Agent({
-      id: 'stuck',
-      name: 'stuck',
-      instructions: 'Run.',
-      model,
-      tools,
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET, settleTimeoutMs: 100 })],
-    });
-    new Mastra({ agents: { agent }, storage: new InMemoryStore(), cache, logger: false });
-
-    const first = await agent.stream('go');
-    expect((await collect(first)).some(c => c.type === 'tool-call-approval')).toBe(true);
-    const resumed = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }));
-
-    expect(executeResult(resumed)).toMatchObject({ success: true, result: [true, 1] });
-    expect(ran).toMatchObject({ stuck: 2, refund: 1 });
-  });
-
   it("asks for a sub-agent's own approval and hands the approval back to it on resume", async () => {
     const { tools, ran } = shopTools();
     const cache = new SharedTestCache();
-    const tool = createPsychoscriptTool({ tools, cache, checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache });
     const suspends: unknown[] = [];
     const context = {
       runId: 'run-1',
@@ -510,25 +449,6 @@ describe('nested approval', () => {
     const result = await tool.execute!({ code: 'return await tools.delegating({})' }, context);
     expect(result).toMatchObject({ success: true, result: { delegated: { approved: true } } });
     expect(ran.delegating.map(call => call.resumeData)).toEqual([undefined, { approved: true }]);
-  });
-
-  it('refuses a tampered checkpoint instead of resuming from it', async () => {
-    const { startProcess, ran, cache } = shop(REFUND_PROGRAM);
-    const { agent } = startProcess();
-    const first = await agent.stream('Refund order a');
-    await collect(first);
-
-    const [parked] = await cache.checkpoints();
-    const state = parked!.record.state as string;
-    // Flip one base64 character in the snapshot.
-    const flipped = state.slice(0, 100) + (state[100] === 'A' ? 'B' : 'A') + state.slice(101);
-    await cache.set(parked!.key, { ...parked!.record, state: flipped });
-
-    const resumed = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }));
-
-    expect(ran.refund).toBe(0);
-    const error = resumed.find(c => c.type === 'tool-error' && c.payload.toolCallId === 'call-exec');
-    expect(String(error?.payload.error?.message ?? error?.payload.error)).toContain('failed signature verification');
   });
 });
 
@@ -549,7 +469,7 @@ describe('nested suspend', () => {
         instructions: 'Help with orders.',
         model,
         tools,
-        inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
       });
       new Mastra({ agents: { agent }, storage, cache, logger: false });
       return agent;
@@ -611,7 +531,7 @@ describe('nested suspend', () => {
       model: script.model,
       tools,
       memory: new MockMemory({ storage }),
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
     new Mastra({ agents: { agent }, storage, cache: new SharedTestCache(), logger: false });
     const memory = { thread: 'thread-auto', resource: 'user-1' };
@@ -628,7 +548,7 @@ describe('nested suspend', () => {
 
   it('fails clearly when resume data arrives under a tool call with no checkpoint, as autoResumeSuspendedTools does', async () => {
     const { tools } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache(), checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
     await expect(
       tool.execute!({ code: 'return 1' }, {
         runId: 'run-1',
@@ -650,7 +570,7 @@ describe('checkpoints', () => {
       instructions: 'Loop.',
       model,
       tools,
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET, ...options })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor({ ...options })],
     });
     new Mastra({ agents: { agent }, storage: new InMemoryStore(), cache, logger: false });
     const started = performance.now();
@@ -734,7 +654,7 @@ describe('checkpoints', () => {
       instructions: 'Loop.',
       model,
       tools,
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET, ...NO_INTERVAL })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor({ ...NO_INTERVAL })],
     });
     new Mastra({ agents: { agent }, storage: new InMemoryStore(), cache: new FailingCache(), logger: false });
 
@@ -772,7 +692,7 @@ describe('checkpoints', () => {
       model,
       tools,
       memory: new MockMemory({ storage }),
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
     const mastra = new Mastra({ agents: { agent }, storage, cache, logger: false });
 
@@ -792,7 +712,7 @@ describe('checkpoints', () => {
 
     // The same call (run, resource, tool call id, code) resumes from the checkpoint.
     release();
-    const resumedTool = createPsychoscriptTool({ tools, cache, checkpointSecret: TEST_SECRET });
+    const resumedTool = createPsychoscriptTool({ tools, cache });
     const resumed = (await resumedTool.execute!({ code }, {
       runId: stream.runId,
       mastra,
@@ -805,14 +725,6 @@ describe('checkpoints', () => {
 });
 
 describe('checkpoint configuration', () => {
-  it('refuses to start without a checkpoint secret, or with an empty one', () => {
-    expect(() => new PsychoscriptCodeModeProcessor({} as never)).toThrow(/pass `checkpointSecret`/);
-    expect(() => new PsychoscriptCodeModeProcessor({ checkpointSecret: '' })).toThrow(DurabilityConfigError);
-    expect(() => createPsychoscriptTool({ tools: {} } as never)).toThrow(/pass `checkpointSecret`/);
-    // Length is only a recommendation.
-    expect(() => new PsychoscriptCodeModeProcessor({ checkpointSecret: 'short' })).not.toThrow();
-  });
-
   it("works with Mastra's default in-memory cache: nested approval resumes within the process", async () => {
     const { tools, ran } = shopTools();
     const { model } = programModel(REFUND_PROGRAM);
@@ -822,7 +734,7 @@ describe('checkpoint configuration', () => {
       instructions: 'Help with orders.',
       model,
       tools,
-      inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
     });
     // No `cache`: Mastra's default InMemoryServerCache holds the checkpoints.
     new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
@@ -839,7 +751,7 @@ describe('checkpoint configuration', () => {
     // An agent can't resume a suspended run without Mastra storage, so the tool is driven the way
     // the agent loop calls it: suspended once, then called again with resume data.
     const { tools, ran } = shopTools();
-    const tool = createPsychoscriptTool({ tools, checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools });
     const code = `
       const order = await tools.getOrder({ id: 'a' });
       const reply = await tools.askSize({ question: 'Which size?' });
@@ -918,7 +830,7 @@ function conversation({ state, pendingApproval }: { state: string; pendingApprov
 describe('approval evidence', () => {
   async function parkOnApproval() {
     const { tools, ran } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache(), checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
     const suspends: unknown[] = [];
     await tool.execute!(
       { code: REFUND_PROGRAM },
@@ -986,31 +898,14 @@ describe('approval evidence', () => {
     expect(suspends).toHaveLength(1);
     expect(ran.refund).toBe(0);
   });
-
-  it('runs a repeated call fresh when only the "was suspended" marker of a declined call is left', async () => {
-    const cache = new SharedTestCache();
-    const { tools, ran } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache, checkpointSecret: TEST_SECRET });
-    await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ suspends: [], getMessages: () => [] }));
-    const [parked] = await cache.checkpoints();
-    await cache.delete(parked!.key);
-    expect(cache.markers()).toHaveLength(1);
-
-    // No conversation to tell whether this is the parked call: start over and ask again.
-    const suspends: unknown[] = [];
-    await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ suspends }));
-    expect(suspends).toHaveLength(1);
-    expect(ran).toMatchObject({ getOrder: 2, refund: 0 });
-  });
 });
 
-describe('what the approver and the model see', () => {
+describe('what the approver sees', () => {
   it('sends the full input for approval, even past the progress-event cap', async () => {
     const { tools } = shopTools();
     const tool = createPsychoscriptTool({
       tools,
       cache: new SharedTestCache(),
-      checkpointSecret: TEST_SECRET,
       maxEventValueBytes: 40,
     });
     const suspends: unknown[] = [];
@@ -1024,7 +919,7 @@ describe('what the approver and the model see', () => {
 
   it('fails a call whose input is too large to show for approval, instead of asking', async () => {
     const { tools, ran } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache(), checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
     const suspends: unknown[] = [];
     const result = (await tool.execute!(
       {
@@ -1039,46 +934,11 @@ describe('what the approver and the model see', () => {
 
   it("gives a tool's approval function the input as `args`, like core", async () => {
     const { tools, ran } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache(), checkpointSecret: TEST_SECRET });
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
     await tool.execute!(
       { code: `return await tools.conditionalRefund({ amount: 5 })` },
       agentContext({ getMessages: () => [] }),
     );
     expect(ran.approvalChecks).toEqual([expect.objectContaining({ args: { amount: 5 } })]);
-  });
-
-  it('shows nested outputs in the suspend payload as the model would see them', async () => {
-    const { tools } = shopTools();
-    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache(), checkpointSecret: TEST_SECRET });
-    const payloads: unknown[] = [];
-    const context = {
-      runId: 'run-payload',
-      agent: {
-        toolCallId: 'call-exec',
-        messages: [],
-        getMessages: () => [],
-        suspend: async (payload: unknown) => void payloads.push(payload),
-      },
-    } as never;
-    await tool.execute!(
-      { code: `const note = await tools.secretNote({}); return await tools.askSize({ question: note.title })` },
-      context,
-    );
-    const payload = payloads[0] as CodeModeSuspendPayload;
-    expect(payload.toolCalls?.[0]).toMatchObject({ tool: 'secretNote', output: { title: 'Plan' } });
-    expect(JSON.stringify(payload)).not.toContain('the-secret-body');
-  });
-
-  it("keeps a call successful, with its raw output, when the tool's toModelOutput throws", async () => {
-    const { tools } = shopTools();
-    const tool = createPsychoscriptTool({ tools, checkpointSecret: TEST_SECRET });
-    const result = (await tool.execute!(
-      { code: `try { await tools.brokenView({}) } catch (e) { return e.message }` },
-      {} as never,
-    )) as PsychoscriptCodeModeResult;
-    expect(result.result).toBe('view failed');
-    expect(result.toolCalls).toEqual([
-      expect.objectContaining({ tool: 'brokenView', status: 'success', output: { raw: 1 } }),
-    ]);
   });
 });

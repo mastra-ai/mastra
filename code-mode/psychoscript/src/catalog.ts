@@ -56,18 +56,9 @@ export interface ToolDescription {
 }
 
 export function describeTool(entry: CatalogEntry): ToolDescription {
-  const tool = entry.tool as {
-    parameters?: unknown;
-    inputSchema?: unknown;
-    outputSchema?: unknown;
-    toModelOutput?: unknown;
-  };
+  const tool = entry.tool as { parameters?: unknown; inputSchema?: unknown; outputSchema?: unknown };
   const input = jsonSchemaToTsString(toJsonSchema(tool.parameters ?? tool.inputSchema, 'input'));
-  // A program receives what `toModelOutput` makes of the result, which the output schema doesn't describe.
-  const output =
-    typeof tool.toModelOutput === 'function'
-      ? 'unknown'
-      : jsonSchemaToTsString(toJsonSchema(tool.outputSchema, 'output'));
+  const output = jsonSchemaToTsString(toJsonSchema(tool.outputSchema, 'output'));
   return {
     name: entry.name,
     description: entry.description,

@@ -9,11 +9,10 @@ import {
   getCodeModeCall,
   getCodeModeSuspension,
   nestedApproval,
-  readCodeModeError,
   reduceCodeModeProgress,
   summarizeCodeModeInput,
 } from '../code-mode';
-import type { CodeModeCallRow, CodeModeProgressEvent, CodeModeResult, CodeModeSuspension } from '../code-mode';
+import type { CodeModeProgressEvent, CodeModeResult, CodeModeSuspension } from '../code-mode';
 
 describe('getCodeModeCall', () => {
   describe('when args are an object with a string code field', () => {
@@ -50,20 +49,9 @@ describe('getCodeModeCall', () => {
     });
   });
 
-  describe('when args are a JSON string', () => {
-    it('parses the code and keeps the result', () => {
-      const result = { success: false, error: { message: 'x' } };
-
-      expect(getCodeModeCall(JSON.stringify({ code: 'return 3;' }), result)).toEqual({ code: 'return 3;', result });
-    });
-
-    it('returns null when the JSON is invalid', () => {
-      expect(getCodeModeCall('not json', undefined)).toBeNull();
-    });
-
-    it('returns null when the JSON parses to null', () => {
-      expect(getCodeModeCall('null', undefined)).toBeNull();
-    });
+  it('returns null for args that are not an object', () => {
+    expect(getCodeModeCall(JSON.stringify({ code: 'return 3;' }), { success: true, result: 3 })).toBeNull();
+    expect(getCodeModeCall(null, undefined)).toBeNull();
   });
 
   describe('when args have no string code field', () => {
@@ -121,10 +109,6 @@ describe('getCodeModeCall', () => {
       expect(getCodeModeCall(args, { success: true, result: 1 })).toBeNull();
       expect(getCodeModeCall(args, undefined)).toBeNull();
       expect(getCodeModeCall(args, [started('a', 't')])).toBeNull();
-    });
-
-    it('returns null for JSON args with extra keys', () => {
-      expect(getCodeModeCall(JSON.stringify({ code: 'x', lang: 'js' }), { success: true, result: 1 })).toBeNull();
     });
   });
 
@@ -275,6 +259,20 @@ describe('codeModeCallRows', () => {
     expect(codeModeCallRows({ result: { success: true, toolCalls: [] } }).omitted).toBeUndefined();
   });
 
+  it('skips toolCalls entries that do not match the contract', () => {
+    const rows = codeModeCallRows({
+      result: {
+        success: true,
+        toolCalls: [
+          { tool: 'a', status: 'success' },
+          { key: 'k', tool: 'b', status: 'success' },
+        ] as CodeModeResult['toolCalls'],
+      },
+    });
+
+    expect(rows.calls.map(row => row.key)).toEqual(['k']);
+  });
+
   it('has no rows for a core Code Mode result without toolCalls', () => {
     expect(codeModeCallRows({ result: { success: true, result: 1 } })).toEqual({ calls: [], logs: [] });
   });
@@ -307,6 +305,7 @@ describe('getCodeModeSuspension', () => {
     expect(getCodeModeSuspension(undefined)).toBeUndefined();
     expect(getCodeModeSuspension({ type: 'approval' })).toBeUndefined();
     expect(getCodeModeSuspension({ type: 'code-mode-suspended', call: { key: 'k', tool: 1 } })).toBeUndefined();
+    expect(getCodeModeSuspension({ type: 'code-mode-suspended', call: { tool: 't' } })).toBeUndefined();
   });
 });
 
@@ -384,129 +383,6 @@ describe('codeModeCallRows while the program is suspended', () => {
     });
 
     expect(rows.calls).toEqual([]);
-  });
-});
-
-/*
- * The TUI keeps the mirrored list in
- * mastracode/tui/src/tui/components/__tests__/code-mode-tool-execution.test.ts ("detection parity
- * with Studio"); change both together.
- */
-describe('detection parity with the TUI', () => {
-  const code = 'return 1;';
-  type Expected = { calls?: Array<Partial<CodeModeCallRow>>; omitted?: number; error?: unknown } | null;
-  const resultCases: Array<{ name: string; args: unknown; result: unknown; expected: Expected }> = [
-    { name: 'object args', args: { code }, result: { success: true, result: 1 }, expected: {} },
-    { name: 'args as JSON text', args: JSON.stringify({ code }), result: { success: true, result: 1 }, expected: {} },
-    { name: 'args with another key', args: { code, lang: 'js' }, result: { success: true, result: 1 }, expected: null },
-    {
-      name: 'args JSON text with another key',
-      args: '{"code":"x","lang":"js"}',
-      result: { success: true, result: 1 },
-      expected: null,
-    },
-    { name: 'non-string code', args: { code: 1 }, result: { success: true, result: 1 }, expected: null },
-    { name: 'unparsable args text', args: '{code', result: { success: true, result: 1 }, expected: null },
-    { name: 'success alone', args: { code }, result: { success: true }, expected: null },
-    {
-      name: 'success with other fields only',
-      args: { code },
-      result: { success: true, message: 'ok' },
-      expected: null,
-    },
-    {
-      name: 'string error',
-      args: { code },
-      result: { success: false, error: 'boom' },
-      expected: { error: { message: 'boom' } },
-    },
-    {
-      name: 'toolCalls entry without key',
-      args: { code },
-      result: {
-        success: true,
-        toolCalls: [
-          { tool: 'a', status: 'success' },
-          { key: 7, tool: 'b', status: 'error', error: 'nope' },
-        ],
-      },
-      expected: {
-        calls: [
-          { key: '0', tool: 'a' },
-          { key: '1', tool: 'b', error: { message: 'nope' } },
-        ],
-      },
-    },
-    {
-      name: 'positive integer toolCallsOmitted',
-      args: { code },
-      result: { success: true, toolCalls: [], toolCallsOmitted: 3 },
-      expected: { omitted: 3 },
-    },
-    ...[0, -2, 1.5, '3', null].map(value => ({
-      name: `toolCallsOmitted ${JSON.stringify(value)} dropped`,
-      args: { code },
-      result: { success: true, toolCalls: [], toolCallsOmitted: value },
-      expected: { omitted: undefined },
-    })),
-  ];
-
-  it.each(resultCases)('result: $name', ({ args, result, expected }) => {
-    const call = getCodeModeCall(args, result);
-    if (expected === null) {
-      expect(call).toBeNull();
-      return;
-    }
-    expect(call?.result).toBe(result);
-    const rows = codeModeCallRows({ result: call?.result });
-    if (expected.calls) expect(rows.calls).toMatchObject(expected.calls);
-    if ('omitted' in expected) expect(rows.omitted).toBe(expected.omitted);
-    if (expected.error) expect(readCodeModeError(call?.result?.error)).toEqual(expected.error);
-  });
-
-  const suspensionCases: Array<{ name: string; payload: unknown; expected: unknown }> = [
-    {
-      name: 'call with key',
-      payload: { type: 'code-mode-suspended', checkpoint: 'c', call: { key: 'k', tool: 't' } },
-      expected: { call: { key: 'k', tool: 't' } },
-    },
-    {
-      name: 'call without key',
-      payload: { type: 'code-mode-suspended', checkpoint: 'c', call: { tool: 't' } },
-      expected: { call: { key: '', tool: 't' } },
-    },
-    { name: 'call without tool', payload: { type: 'code-mode-suspended', call: { key: 'k' } }, expected: undefined },
-    { name: 'other payload type', payload: { type: 'approval', call: { tool: 't' } }, expected: undefined },
-  ];
-
-  it.each(suspensionCases)('suspension: $name', ({ payload, expected }) => {
-    const parsed = getCodeModeSuspension(payload);
-    if (expected === undefined) expect(parsed).toBeUndefined();
-    else expect(parsed).toMatchObject(expected as object);
-  });
-
-  const approvalCases: Array<{
-    name: string;
-    approval: { toolName: string; args: unknown; parentToolName?: string };
-    nested: boolean;
-  }> = [
-    { name: 'own name and args', approval: { toolName: 'execute', args: { code } }, nested: false },
-    { name: 'own args as JSON text', approval: { toolName: 'execute', args: JSON.stringify({ code }) }, nested: false },
-    { name: 'other tool name', approval: { toolName: 'save', args: { code } }, nested: true },
-    { name: 'same name, other args', approval: { toolName: 'execute', args: { code: 'other' } }, nested: true },
-    {
-      name: 'parentToolName present',
-      approval: { toolName: 'execute', args: { code }, parentToolName: 'execute' },
-      nested: true,
-    },
-  ];
-
-  it.each(approvalCases)('approval: $name', ({ approval, nested }) => {
-    expect(nestedApproval(approval, { toolName: 'execute', code }) !== undefined).toBe(nested);
-  });
-
-  it.each([null, undefined])('a %s result counts as no result yet', result => {
-    expect(getCodeModeCall({ code }, result)).toEqual({ code });
   });
 });
 

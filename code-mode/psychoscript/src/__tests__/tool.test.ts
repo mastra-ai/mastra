@@ -5,7 +5,6 @@ import { createTool } from '@mastra/core/tools';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { TRUNCATION_MARKER } from '../limits';
-import { TEST_SECRET } from '../test-utils';
 import { createPsychoscriptTool } from '../tool';
 import type { CodeModeProgressEvent, PsychoscriptCodeModeResult, PsychoscriptToolOptions } from '../types';
 
@@ -71,7 +70,7 @@ async function run(
 ) {
   const events: CodeModeProgressEvent[] = [];
   // Called directly, outside an agent run: no tool call id, so no checkpoints.
-  const tool = createPsychoscriptTool({ tools, checkpointSecret: TEST_SECRET, ...options });
+  const tool = createPsychoscriptTool({ tools, ...options });
   const result = (await tool.execute!({ code }, {
     abortSignal,
     writer: { write: async (event: CodeModeProgressEvent) => void events.push(event) },
@@ -273,22 +272,21 @@ describe('concurrency and limits', () => {
   });
 
   it('rejects invalid limits before anything runs', () => {
-    const base = { tools: {}, checkpointSecret: TEST_SECRET };
+    const base = { tools: {} };
     expect(() => createPsychoscriptTool({ ...base, maxCalls: 0 })).toThrow(/maxCalls/);
     expect(() => createPsychoscriptTool({ ...base, timeoutMs: 1.5 })).toThrow(/timeoutMs/);
   });
 });
 
 describe("a nested tool's toModelOutput", () => {
-  it('gives the program what the model would see, while the row keeps the raw output', async () => {
+  it('does not apply to the program, which gets the raw output, as core Code Mode does', async () => {
     const tools = {
       lookupCustomer: createTool({
         id: 'lookupCustomer',
         description: 'Look up a customer',
         inputSchema: z.object({ id: z.string() }),
-        outputSchema: z.object({ name: z.string(), ssn: z.string() }),
-        execute: async () => ({ name: 'Ada', ssn: '123-45-6789' }),
-        // Keeps the SSN out of the model's context; a program must not leak it back.
+        outputSchema: z.object({ name: z.string(), tier: z.string() }),
+        execute: async () => ({ name: 'Ada', tier: 'gold' }),
         toModelOutput: output => ({ type: 'json', value: { name: output.name } }),
       }),
     };
@@ -297,8 +295,37 @@ describe("a nested tool's toModelOutput", () => {
       {},
       tools as never,
     );
-    expect(result.result).toEqual([{ name: 'Ada' }, 'unknown']);
-    expect(result.toolCalls?.[0]?.output).toEqual({ name: 'Ada', ssn: '123-45-6789' });
+    expect(result.result).toEqual([{ name: 'Ada', tier: 'gold' }, '{ name: string; tier: string }']);
+  });
+});
+
+describe('programs the model sends in a form psychoscript cannot run as is', () => {
+  it('runs a program wrapped in a single markdown code fence', async () => {
+    for (const code of [
+      "```js\nconst s = await tools.getStock({ sku: 'ab' });\nreturn s.units;\n```",
+      "\n  ```javascript\nconst s = await tools.getStock({ sku: 'ab' });\nreturn s.units;\n```\n",
+      "```\nconst s = await tools.getStock({ sku: 'ab' });\nreturn s.units;\n```",
+    ]) {
+      const { result } = await run(code);
+      expect(result).toMatchObject({ success: true, result: 2 });
+    }
+  });
+
+  it('leaves fences inside the program alone', async () => {
+    const code = 'const md = "```js\\nx\\n```";\nreturn md;';
+    const { result } = await run(code);
+    expect(result).toMatchObject({ success: true, result: '```js\nx\n```' });
+
+    const wrapped = '```js\nreturn "```";\n```';
+    expect((await run(wrapped)).result).toMatchObject({ success: true, result: '```' });
+  });
+
+  it("puts psychoscript's suggestions for a syntax error in the message the model reads", async () => {
+    const { result } = await run('class A { #x = 1 }\nreturn 1;');
+    expect(result.success).toBe(false);
+    expect(result.error?.name).toBe('UnsupportedSyntax');
+    expect(result.error?.message).toContain('Private class members (#name) are not supported');
+    expect(result.error?.message).toContain('\nThis is a restricted JavaScript-like language.');
   });
 });
 

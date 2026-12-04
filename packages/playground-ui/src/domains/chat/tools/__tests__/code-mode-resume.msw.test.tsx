@@ -108,7 +108,6 @@ function serveAgent() {
   const storage = new InMemoryStore();
   const memory = new Memory({ storage });
   const execute = createPsychoscriptTool({
-    checkpointSecret: 'x'.repeat(16),
     tools: {
       'linear.get_issue': createTool({
         id: 'linear.get_issue',

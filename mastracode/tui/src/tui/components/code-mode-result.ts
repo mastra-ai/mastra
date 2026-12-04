@@ -47,21 +47,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * The program of Code Mode input: an object whose only key is `code`, holding a string (the
- * contract's detection rule). Args can arrive as their JSON text; that is parsed first.
- */
+/** The program of Code Mode input: an object whose only key is `code`, holding a string. */
 export function getCodeModeProgram(args: unknown): string | undefined {
-  let value = args;
-  if (typeof value === 'string') {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
-  }
-  if (!isRecord(value) || typeof value.code !== 'string' || Object.keys(value).length !== 1) return undefined;
-  return value.code;
+  if (!isRecord(args) || typeof args.code !== 'string' || Object.keys(args).length !== 1) return undefined;
+  return args.code;
 }
 
 export function isCodeModeArgs(args: unknown): boolean {
@@ -71,7 +60,6 @@ export function isCodeModeArgs(args: unknown): boolean {
 const RESULT_FIELDS = ['result', 'logs', 'error', 'toolCalls'] as const;
 
 function parseError(value: unknown): CodeModeResult['error'] {
-  if (typeof value === 'string') return { message: value };
   if (!isRecord(value) || typeof value.message !== 'string') return undefined;
   return {
     message: value.message,
@@ -84,13 +72,13 @@ function parseStatus(value: unknown): CodeModeCallStatus | undefined {
   return value === 'success' || value === 'error' || value === 'suspended' ? value : undefined;
 }
 
-function parseNestedCall(value: unknown, index: number): CodeModeNestedCall | undefined {
-  if (!isRecord(value) || typeof value.tool !== 'string') return undefined;
+function parseNestedCall(value: unknown): CodeModeNestedCall | undefined {
+  if (!isRecord(value) || typeof value.key !== 'string' || typeof value.tool !== 'string') return undefined;
   const status = parseStatus(value.status);
   if (!status) return undefined;
   const error = parseError(value.error);
   return {
-    key: typeof value.key === 'string' ? value.key : String(index),
+    key: value.key,
     tool: value.tool,
     status,
     input: value.input,
@@ -135,7 +123,7 @@ function parseOmitted(value: unknown): number | undefined {
 }
 
 function parseNestedCalls(value: unknown): CodeModeNestedCall[] {
-  return Array.isArray(value) ? value.flatMap((call, index) => parseNestedCall(call, index) ?? []) : [];
+  return Array.isArray(value) ? value.flatMap(call => parseNestedCall(call) ?? []) : [];
 }
 
 /**
@@ -172,10 +160,10 @@ export function isNestedApproval(
 export function parseCodeModeSuspension(payload: unknown): Extract<CodeModePause, { kind: 'suspended' }> | undefined {
   if (!isRecord(payload) || payload.type !== 'code-mode-suspended') return undefined;
   const call = payload.call;
-  if (!isRecord(call) || typeof call.tool !== 'string') return undefined;
+  if (!isRecord(call) || typeof call.key !== 'string' || typeof call.tool !== 'string') return undefined;
   return {
     kind: 'suspended',
-    call: { key: typeof call.key === 'string' ? call.key : '', tool: call.tool },
+    call: { key: call.key, tool: call.tool },
     toolCalls: parseNestedCalls(payload.toolCalls),
     toolCallsOmitted: parseOmitted(payload.toolCallsOmitted),
   };
@@ -190,7 +178,7 @@ export function getPausedCodeModeView(pause: CodeModePause): CodeModeResult {
       toolCalls: [{ key: '', tool: pause.toolName, status: 'suspended', input: pause.args, awaitingApproval: true }],
     };
   }
-  const listed = pause.call.key !== '' && pause.toolCalls.some(call => call.key === pause.call.key);
+  const listed = pause.toolCalls.some(call => call.key === pause.call.key);
   return {
     success: true,
     logs: [],

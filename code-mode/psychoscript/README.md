@@ -22,11 +22,9 @@ const agent = new Agent({
   instructions: 'You help customers with their orders.',
   model: 'openai/gpt-6.2-sol',
   tools: { getOrder, refund },
-  inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: process.env.CODE_MODE_CHECKPOINT_SECRET! })],
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
 });
 ```
-
-`checkpointSecret` signs checkpoints. Use a random value of at least 16 characters, the same on every instance and across deploys.
 
 Checkpoints go to Mastra's server cache. To resume after a restart or on another instance, configure a persistent cache (Redis, Valkey, or Convex).
 

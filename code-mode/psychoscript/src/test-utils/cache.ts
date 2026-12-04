@@ -1,4 +1,4 @@
-/** A shared checkpoint cache and secret for the durability suites. */
+/** A shared checkpoint cache for the durability suites. */
 import { InMemoryServerCache } from '@mastra/core/cache';
 
 /**
@@ -27,16 +27,8 @@ export class SharedTestCache extends InMemoryServerCache {
     this.live.delete(key);
   }
 
-  /** The checkpoint records still stored (not the "was suspended" markers). */
+  /** The checkpoint records still stored. */
   async checkpoints() {
-    const keys = [...this.live].filter(key => !key.endsWith(':suspended'));
-    return Promise.all(keys.map(async key => ({ key, record: (await this.get(key)) as any })));
-  }
-
-  /** Keys of the "was suspended" markers still stored. */
-  markers() {
-    return [...this.live].filter(key => key.endsWith(':suspended'));
+    return Promise.all([...this.live].map(async key => ({ key, record: (await this.get(key)) as any })));
   }
 }
-
-export const TEST_SECRET = 'test-checkpoint-secret-0123456789';

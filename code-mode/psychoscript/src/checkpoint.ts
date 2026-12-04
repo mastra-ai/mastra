@@ -1,34 +1,15 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { InMemoryServerCache } from '@mastra/core/cache';
 import type { MastraServerCache } from '@mastra/core/cache';
 
 const KEY_PREFIX = 'mastra:psychoscript:checkpoint:';
 
-/** A checkpoint is missing a valid signature, belongs to another scope, or is malformed. */
+/** A checkpoint is malformed, or resume data arrives for a call that has none. */
 export class CheckpointError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'CheckpointError';
   }
-}
-
-/** The checkpoint configuration is invalid: thrown at construction, before any program runs. */
-export class DurabilityConfigError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'DurabilityConfigError';
-  }
-}
-
-/** Checks the checkpoint secret; throws when it is missing or empty. */
-export function resolveSecret(secret: string | undefined): string {
-  if (typeof secret !== 'string' || secret.length === 0) {
-    throw new DurabilityConfigError(
-      '@mastra/psychoscript signs its checkpoints: pass `checkpointSecret`, a random secret that is the same on ' +
-        'every instance and across deploys.',
-    );
-  }
-  return secret;
 }
 
 /** Used when the tool runs without a Mastra instance and no `cache` was passed. */
@@ -80,8 +61,6 @@ interface CheckpointRecord {
   savedAt: number;
   /** The psychoscript snapshot, base64. */
   state: string;
-  /** HMAC-SHA256 over the key and every other field. */
-  mac: string;
 }
 
 export interface LoadedCheckpoint {
@@ -97,22 +76,12 @@ export interface CheckpointTtls {
 export function createCheckpointStore({
   cache,
   key,
-  secret,
   ttls,
 }: {
   cache: MastraServerCache;
   key: string;
-  secret: string;
   ttls: CheckpointTtls;
 }) {
-  // The key is signed with the record, so a snapshot copied to another run's key does not verify.
-  const sign = (record: Omit<CheckpointRecord, 'mac'>) =>
-    createHmac('sha256', secret)
-      .update(JSON.stringify([key, record.v, record.phase, record.savedAt, record.state]))
-      .digest('hex');
-
-  const markerKey = `${key}:suspended`;
-
   return {
     key,
 
@@ -125,18 +94,9 @@ export function createCheckpointStore({
         record.v !== 1 ||
         !PHASES.has(record.phase) ||
         typeof record.state !== 'string' ||
-        typeof record.mac !== 'string' ||
         typeof record.savedAt !== 'number'
       ) {
         throw new CheckpointError(`Code Mode checkpoint ${key} is malformed; refusing to resume from it.`);
-      }
-      const expected = Buffer.from(sign(record as CheckpointRecord), 'hex');
-      const actual = Buffer.from(record.mac, 'hex');
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
-        throw new CheckpointError(
-          `Code Mode checkpoint ${key} failed signature verification; refusing to resume from it. ` +
-            'It was changed, or written with a different checkpoint secret.',
-        );
       }
       return {
         phase: record.phase as CheckpointPhase,
@@ -146,38 +106,21 @@ export function createCheckpointStore({
 
     /** Writes the checkpoint and returns its stored size in bytes (base64). */
     async save(phase: CheckpointPhase, bytes: Uint8Array): Promise<number> {
-      const unsigned = {
-        v: 1 as const,
+      const record: CheckpointRecord = {
+        v: 1,
         phase,
         savedAt: Date.now(),
         state: Buffer.from(bytes).toString('base64'),
       };
-      const record: CheckpointRecord = { ...unsigned, mac: sign(unsigned) };
       await cache.set(key, record, phase === 'running' ? ttls.runningTtlMs : ttls.suspendedTtlMs);
-      return unsigned.state.length;
-    },
-
-    /**
-     * Records that this call is parked. Outlives the checkpoint, so a call resumed after its
-     * checkpoint expired fails clearly instead of quietly running the program from the start.
-     */
-    async markSuspended(): Promise<void> {
-      await cache.set(markerKey, { suspendedAt: Date.now() }, ttls.suspendedTtlMs + MARKER_GRACE_MS);
-    },
-
-    async wasSuspended(): Promise<boolean> {
-      const marker = await cache.get(markerKey);
-      return marker !== undefined && marker !== null;
+      return record.state.length;
     },
 
     async delete(): Promise<void> {
-      await Promise.all([cache.delete(key), cache.delete(markerKey)]);
+      await cache.delete(key);
     },
   };
 }
-
-/** How much longer than a suspended checkpoint the "was suspended" marker is kept. */
-const MARKER_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type CheckpointStore = ReturnType<typeof createCheckpointStore>;
 

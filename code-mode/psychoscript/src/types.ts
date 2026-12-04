@@ -42,13 +42,6 @@ export interface PsychoscriptCodeModeOptions {
    */
   cache?: MastraServerCache;
   /**
-   * Signs every checkpoint (HMAC-SHA256 over the snapshot, its phase and its key), so a resumed run
-   * only continues from a snapshot this app wrote. Use a random value of at least 16 characters. It
-   * must be the same on every instance that may resume a run, and stay the same across deploys: a
-   * checkpoint signed with another secret is refused. Missing or empty throws at construction.
-   */
-  checkpointSecret: string;
-  /**
    * Checkpoint right after a nested call finishes when that tool may change something, so a
    * restart resumes past it instead of running it again. A finished mutation is only repeated after
    * a crash if the crash lands between the tool finishing and the checkpoint being saved: calls
@@ -78,13 +71,6 @@ export interface PsychoscriptCodeModeOptions {
    * @default 16000000
    */
   maxCheckpointBytes?: number;
-  /**
-   * Before suspending for an approval or a nested `suspend()`, how long to let the program's other
-   * running calls finish, in milliseconds. Calls still running then are stopped and run again on
-   * resume.
-   * @default 30000
-   */
-  settleTimeoutMs?: number;
 }
 
 export interface PsychoscriptToolOptions extends PsychoscriptCodeModeOptions {

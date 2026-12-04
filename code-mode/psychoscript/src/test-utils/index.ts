@@ -1,5 +1,5 @@
 /** Test-only helpers. Not part of the package entry or its build output. */
-export { SharedTestCache, TEST_SECRET } from './cache';
+export { SharedTestCache } from './cache';
 export {
   collect,
   programModel,

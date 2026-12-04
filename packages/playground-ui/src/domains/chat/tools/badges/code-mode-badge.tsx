@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { SectionLabel } from '../../components/section-label';
 import type { MessageMetadata } from '../../messages/message-metadata';
-import { codeModeCallRows, getCodeModeSuspension, nestedApproval, readCodeModeError } from '../code-mode';
+import { codeModeCallRows, getCodeModeSuspension, nestedApproval } from '../code-mode';
 import type { CodeModeResult } from '../code-mode';
 import { awaitsToolApproval } from './awaits-tool-approval';
 import { CodeModeCalls } from './code-mode-calls';
@@ -82,7 +82,7 @@ export const CodeModeBadge = ({
     [result, progress, suspendPayload, lastSuspension, resumed, toolApprovalMetadata, toolName, code],
   );
   const callCount = calls.length + omitted;
-  const error = readCodeModeError(result?.error);
+  const error = result?.error;
   const resultValue = result?.result;
   const hasResultValue = resultValue !== undefined;
 
@@ -165,7 +165,7 @@ export const CodeModeBadge = ({
             <ToolResume
               // A new suspension starts with a fresh form.
               key={suspension?.checkpoint}
-              tool={suspension ? suspension.call.tool || toolName : toolName}
+              tool={suspension ? suspension.call.tool : toolName}
             >
               <ToolResume.Question
                 payload={suspension ? suspension.suspendPayload : withoutResumeSchema(suspendPayload)}

@@ -1,4 +1,3 @@
-import { resolveSecret } from './checkpoint';
 import { EXECUTE_TOOL_DESCRIPTION } from './instructions';
 import { assertLimit } from './limits';
 import type { PsychoscriptCodeModeOptions } from './types';
@@ -20,7 +19,6 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
   assertLimit(options.runningCheckpointTtlMs, 'runningCheckpointTtlMs', 1);
   assertLimit(options.suspendedCheckpointTtlMs, 'suspendedCheckpointTtlMs', 1);
   assertLimit(options.maxCheckpointBytes, 'maxCheckpointBytes', 1);
-  assertLimit(options.settleTimeoutMs, 'settleTimeoutMs', 0);
   return {
     id: options.id ?? DEFAULT_TOOL_ID,
     description: options.description ?? EXECUTE_TOOL_DESCRIPTION,
@@ -35,14 +33,11 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
     maxEventValueBytes: options.maxEventValueBytes ?? 4096,
     maxToolCallsBytes: options.maxToolCallsBytes ?? 64_000,
     cache: options.cache,
-    // Checked up front so a missing secret fails at construction, not on the first program.
-    checkpointSecret: resolveSecret(options.checkpointSecret),
     checkpointOnMutation: options.checkpointOnMutation ?? true,
     checkpointIntervalMs: options.checkpointIntervalMs ?? 5_000,
     runningCheckpointTtlMs: options.runningCheckpointTtlMs ?? 60 * 60 * 1000,
     suspendedCheckpointTtlMs: options.suspendedCheckpointTtlMs ?? 7 * 24 * 60 * 60 * 1000,
     maxCheckpointBytes: options.maxCheckpointBytes ?? 16_000_000,
-    settleTimeoutMs: options.settleTimeoutMs ?? 30_000,
   };
 }
 

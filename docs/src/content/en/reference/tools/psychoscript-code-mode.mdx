@@ -29,11 +29,7 @@ export const support = new Agent({
   instructions: 'You help customers with their orders.',
   model: '__GATEWAY_OPENAI_MODEL__',
   tools: { getOrder, refund },
-  inputProcessors: [
-    new PsychoscriptCodeModeProcessor({
-      checkpointSecret: process.env.CODE_MODE_CHECKPOINT_SECRET!,
-    }),
-  ],
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
 })
 ```
 
@@ -45,7 +41,7 @@ An input processor. On every step it adds the `execute` tool and a system prompt
 - When the step sets `activeTools`, the program can call only those tools. If `activeTools` doesn't include `execute`, the processor adds nothing.
 - When the step has no callable tools, the processor adds nothing.
 
-`options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit, a `DurabilityConfigError` for a missing or empty `checkpointSecret`, and an `Error` on Node.js older than 24.
+`options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit and an `Error` on Node.js older than 24.
 
 ## `createPsychoscriptTool(options)`
 
@@ -68,12 +64,6 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
 
 <PropertiesTable
   content={[
-  {
-    name: 'checkpointSecret',
-    type: 'string',
-    description:
-      'Signs every checkpoint with HMAC-SHA256 over the snapshot, its phase, and its key. A checkpoint signed with another secret is refused. Use a random value of at least 16 characters, the same on every instance and across deploys. Missing or empty throws a `DurabilityConfigError`.',
-  },
   {
     name: 'id',
     type: 'string',
@@ -196,25 +186,17 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
     isOptional: true,
     defaultValue: '16000000',
   },
-  {
-    name: 'settleTimeoutMs',
-    type: 'number',
-    description:
-      "Before suspending for an approval or a nested `suspend()`, how long to let the program's other running calls finish, in milliseconds. Calls still running then are stopped and run again on resume.",
-    isOptional: true,
-    defaultValue: '30000',
-  },
 ]}
 />
 
-Counts and durations must be positive integers. `maxResultBytes`, `maxOutputBytes`, `maxLogBytes`, `maxLogLines`, `maxEventValueBytes`, `maxToolCallsBytes`, and `settleTimeoutMs` also accept `0`. An invalid value throws a `RangeError` at construction.
+Counts and durations must be positive integers. `maxResultBytes`, `maxOutputBytes`, `maxLogBytes`, `maxLogLines`, `maxEventValueBytes`, and `maxToolCallsBytes` also accept `0`. An invalid value throws a `RangeError` at construction.
 
 ## Program globals
 
 | Global | Description |
 | - | - |
-| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's `toModelOutput` value when it defines one. |
-| `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings, and `output` is `unknown` for a tool with `toModelOutput`. Throws for an unknown name. |
+| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's raw output, without `toModelOutput`. |
+| `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings. Throws for an unknown name. |
 | `search(query, limit?)` | Returns `{ name, description }[]` for tools matching the keywords, best first. `limit` defaults to 10, at most 50. |
 | `console` | `log`, `info`, `debug`, `warn`, and `error` write to `logs`. `warn` and `error` lines start with `[warn]` and `[error]`. |
 
@@ -245,7 +227,8 @@ interface CodeModeToolCall {
 }
 ```
 
-- `success` is `false` when the program throws, times out, exceeds a limit, or is aborted. `error.name` is then the psychoscript error kind (for example `TimeoutExceeded`), `AbortError`, `CheckpointError`, or `PsychoscriptLimitError`.
+- `success` is `false` when the program throws, times out, exceeds a limit, or is aborted. `error.name` is then the psychoscript error kind (for example `TimeoutExceeded`), `AbortError`, `CheckpointError`, or `PsychoscriptLimitError`. psychoscript's suggestions for the error follow the message on separate lines.
+- A program wrapped in a single markdown code fence runs without the fence.
 - `result` is truncated to `maxOutputBytes`.
 - `toolCalls` lists nested calls in start order with the tool's raw output. A call still running when the program ended has `status: 'error'` and an `error.name` of `TimeoutError`, `AbortError`, or `Interrupted`.
 - `toolCallsOmitted` is absent when no row was left out.
@@ -298,7 +281,7 @@ interface CodeModeSuspendPayload {
 - `call` is the nested call that suspended.
 - `suspendPayload` is what the nested tool passed to `suspend()`, capped at `maxEventValueBytes`.
 - `resumeSchema` is the JSON Schema of the resume data the nested tool expects. Absent for tools without a resume schema.
-- `toolCalls` are the nested calls so far, with `toModelOutput` applied to their outputs.
+- `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`.
 
 Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `execute` call's `toolCallId`.
 
@@ -306,8 +289,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 
 | Error | When |
 | - | - |
-| `DurabilityConfigError` | Thrown at construction when `checkpointSecret` is missing or empty. |
-| `CheckpointError` | Thrown by `execute` when a checkpoint is malformed or fails signature verification, a paused call's checkpoint expired, or resume data arrives for a call with no checkpoint (for example through `autoResumeSuspendedTools`). |
+| `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or resume data arrives for a call with no checkpoint (for example through `autoResumeSuspendedTools`). |
 | `PsychoscriptLimitError` | A program exceeds `maxCalls` or `maxResultBytes`. The result has `success: false` and this error, even when the program caught it. The class has `option` and `value`. |
 
 ## Exports
@@ -320,7 +302,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 | `toModelOutput()` | Removes `toolCalls` and `toolCallsOmitted` from a result. The tool uses it for what the model sees. |
 | `DEFAULT_TOOL_ID` | `'execute'` |
 | `TRUNCATION_MARKER` | The text that ends a truncated value. |
-| `DurabilityConfigError`, `CheckpointError`, `PsychoscriptLimitError` | See [Errors](#errors). |
+| `CheckpointError`, `PsychoscriptLimitError` | See [Errors](#errors). |
 
 Types: `PsychoscriptCodeModeOptions`, `PsychoscriptCodeModeProcessorOptions`, `PsychoscriptToolOptions`, `PsychoscriptCodeModeResult`, `CodeModeToolCall`, `CodeModeCallError`, `CodeModeProgressEvent`, `CodeModeCallStartEvent`, `CodeModeCallEndEvent`, `CodeModeLogEvent`, and `CodeModeSuspendPayload`.
 

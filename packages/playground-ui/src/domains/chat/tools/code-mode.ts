@@ -82,21 +82,8 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 const END_STATUSES = new Set<unknown>(['success', 'error', 'suspended']);
 
-/** A program's or a nested call's error; a bare string is read as its message. */
-export function readCodeModeError(value: unknown): { message: string; name?: string; line?: number } | undefined {
-  if (typeof value === 'string') return { message: value };
-  if (!isObject(value) || typeof value.message !== 'string') return undefined;
-  return {
-    message: value.message,
-    ...(typeof value.name === 'string' ? { name: value.name } : {}),
-    ...(typeof value.line === 'number' ? { line: value.line } : {}),
-  };
-}
-
-function callError(value: unknown): CodeModeCallError | undefined {
-  const error = readCodeModeError(value);
-  return error && { message: error.message, ...(error.name !== undefined ? { name: error.name } : {}) };
-}
+const callError = (value: unknown): CodeModeCallError | undefined =>
+  isObject(value) && typeof value.message === 'string' ? (value as unknown as CodeModeCallError) : undefined;
 
 function isProgressEvent(value: unknown): value is CodeModeProgressEvent {
   if (!isObject(value)) return false;
@@ -105,20 +92,12 @@ function isProgressEvent(value: unknown): value is CodeModeProgressEvent {
   return value.status === 'running' || END_STATUSES.has(value.status);
 }
 
-/** The program, when the args are an object whose only key is a string `code`; JSON args are parsed first. */
+/** The program, when the args are an object whose only key is a string `code`. */
 export function codeModeProgram(args: unknown): string | undefined {
-  let parsed: unknown = args;
-  if (typeof args === 'string') {
-    try {
-      parsed = JSON.parse(args);
-    } catch {
-      return undefined;
-    }
-  }
-  if (!isObject(parsed) || Array.isArray(parsed)) return undefined;
-  const keys = Object.keys(parsed);
+  if (!isObject(args) || Array.isArray(args)) return undefined;
+  const keys = Object.keys(args);
   if (keys.length !== 1 || keys[0] !== 'code') return undefined;
-  return typeof parsed.code === 'string' ? parsed.code : undefined;
+  return typeof args.code === 'string' ? args.code : undefined;
 }
 
 const RESULT_KEYS = ['result', 'logs', 'error', 'toolCalls'] as const;
@@ -218,13 +197,12 @@ export interface CodeModeSuspension {
   resumeSchema?: unknown;
 }
 
-/** The suspend payload, when it is a Code Mode suspension. A `call` without a string key reads as key `''`. */
+/** The suspend payload, when it is a Code Mode suspension. */
 export function getCodeModeSuspension(payload: unknown): CodeModeSuspension | undefined {
   if (!isObject(payload) || payload.type !== 'code-mode-suspended') return undefined;
   const call = payload.call;
-  if (!isObject(call) || typeof call.tool !== 'string') return undefined;
-  const suspension = payload as unknown as CodeModeSuspension;
-  return typeof call.key === 'string' ? suspension : { ...suspension, call: { key: '', tool: call.tool } };
+  if (!isObject(call) || typeof call.key !== 'string' || typeof call.tool !== 'string') return undefined;
+  return payload as unknown as CodeModeSuspension;
 }
 
 /** A nested call the run is parked on for approval: core's approval record names it, not the Code Mode tool. */
@@ -270,23 +248,23 @@ export interface CodeModeCallRows {
 const omittedCount = (value: unknown) =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 
-/** `toolCalls` items as rows. An item without a string key is kept under its index; one without a tool or status is dropped. */
+function isToolCall(value: unknown): value is CodeModeToolCall {
+  return (
+    isObject(value) && typeof value.key === 'string' && typeof value.tool === 'string' && END_STATUSES.has(value.status)
+  );
+}
+
 function toolCallRows(toolCalls: unknown): CodeModeCallRow[] {
   if (!Array.isArray(toolCalls)) return [];
-  return toolCalls.flatMap((call: unknown, index) => {
-    if (!isObject(call) || typeof call.tool !== 'string' || !END_STATUSES.has(call.status)) return [];
-    return [
-      {
-        key: typeof call.key === 'string' ? call.key : String(index),
-        tool: call.tool,
-        status: call.status as CodeModeToolCall['status'],
-        input: call.input,
-        output: call.output,
-        error: callError(call.error),
-        durationMs: typeof call.durationMs === 'number' ? call.durationMs : undefined,
-      },
-    ];
-  });
+  return toolCalls.filter(isToolCall).map(call => ({
+    key: call.key,
+    tool: call.tool,
+    status: call.status,
+    input: call.input,
+    output: call.output,
+    error: callError(call.error),
+    durationMs: typeof call.durationMs === 'number' ? call.durationMs : undefined,
+  }));
 }
 
 /**

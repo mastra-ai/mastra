@@ -11,7 +11,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { PsychoscriptCodeModeProcessor } from '../processor';
-import { programModel, SharedTestCache, TEST_SECRET } from '../test-utils';
+import { programModel, SharedTestCache } from '../test-utils';
 import type { PsychoscriptCodeModeResult } from '../types';
 
 const PROGRAM = `
@@ -92,7 +92,7 @@ describe.each(engines)('nested approval on DurableAgent (%s engine)', (engine, w
         model,
         tools: built.tools,
         memory: new MockMemory({ storage: shared.storage }),
-        inputProcessors: [new PsychoscriptCodeModeProcessor({ checkpointSecret: TEST_SECRET })],
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
       }),
     });
     const mastra = new Mastra({

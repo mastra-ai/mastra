@@ -166,7 +166,7 @@ function SchemaSuspensionCard({
   const nested = getCodeModeSuspension(prompt.suspendPayload);
   return (
     <div className={promptCardSuspension} role="group" aria-label={`${prompt.toolName} is waiting for input`}>
-      <ToolResume key={prompt.id} tool={nested?.call.tool || prompt.toolName}>
+      <ToolResume key={prompt.id} tool={nested?.call.tool ?? prompt.toolName}>
         <ToolResume.Question payload={nested ? nested.suspendPayload : withoutResumeSchema(prompt.suspendPayload)} />
         <ToolResume.Answer
           schema={schema}

@@ -87,7 +87,6 @@ function serveCodeModeAgent() {
   const comments = latch();
   const issue = latch();
   const execute = createPsychoscriptTool({
-    checkpointSecret: 'x'.repeat(16),
     tools: {
       'linear.list_comments': createTool({
         id: 'linear.list_comments',
@@ -188,8 +187,8 @@ describe('a @mastra/psychoscript call in Studio chat', () => {
     // The second event for a key updates its row; a new key adds one; logs show while it runs.
     comments.open();
     await waitFor(() => expect(statuses()).toEqual(['success', 'running']), TURN);
-    // The program sees what toModelOutput makes of the result, as the model would.
-    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 10');
+    // The program gets the raw output too, not what toModelOutput makes of it.
+    expect(screen.getByTestId('code-mode-logs').textContent).toContain('fetched 2');
 
     // Finished: the rows come from the result's toolCalls, next to the result.
     issue.open();
