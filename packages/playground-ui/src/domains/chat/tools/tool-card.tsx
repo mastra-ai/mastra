@@ -18,6 +18,7 @@ import {
   useChatRunning,
   useChatSend,
 } from '@/domains/chat/context/chat-context';
+import { useOptionalToolCall } from '@/domains/chat/context/tool-call-context';
 import { AskUserTool } from '@/domains/chat/tools/ask-user-tool';
 import { CodeModeBadge } from '@/domains/chat/tools/badges/code-mode-badge';
 import { ObservationMarkerBadge } from '@/domains/chat/tools/badges/observation-marker-badge';
@@ -29,6 +30,7 @@ import {
   isDeferredCall,
   isSettledState,
   isWorkflowCall,
+  ownSuspension,
   toolCardKind,
   toolInteraction,
 } from '@/domains/chat/tools/tool-card-kind';
@@ -93,6 +95,7 @@ export const ToolCardInner = ({
   const send = useChatSend();
   const chatAgent = useContext(ChatAgentContext);
   const { isRunning } = useChatRunning();
+  const toolCallContext = useOptionalToolCall();
   const handleMcpAppSendMessage = useCallback(
     (content: string) => {
       void send({ message: content });
@@ -133,6 +136,17 @@ export const ToolCardInner = ({
       request={deferredRequest}
     />
   );
+
+  // This call's own suspension: one saved under the tool name may belong to another call of it.
+  const suspension = ownSuspension(suspendedToolMetadata, toolCallId);
+  // A network run resumes through its own route, which can't carry resume data yet.
+  const resumeWith = suspension && !readOnly && !isNetwork ? toolCallContext?.approveToolcall : undefined;
+  const onResume = resumeWith
+    ? async (resumeData: unknown) => {
+        // Typed void, but the chat's approval returns the resumed stream's promise.
+        await Promise.resolve(resumeWith(toolCallId, resumeData));
+      }
+    : undefined;
 
   const body = renderKind();
   // A deferred call's question shows under whichever badge draws the call. One fragment either way, so
@@ -301,11 +315,17 @@ export const ToolCardInner = ({
               toolName={toolName}
               code={call.code}
               result={call.result}
+              progress={call.progress}
+              suspendPayload={suspension?.suspendPayload}
+              resumeSchema={suspension?.resumeSchema}
+              onResume={onResume}
+              resumeDisabled={toolCallContext?.isRunning}
               metadata={metadata}
               toolCallId={toolCallId}
               toolApprovalMetadata={toolApprovalMetadata}
               isNetwork={isNetwork}
               toolCalled={toolCalled}
+              status={status}
             />
           );
         }
@@ -347,6 +367,9 @@ export const ToolCardInner = ({
           toolCallId={toolCallId}
           toolApprovalMetadata={toolApprovalMetadata}
           suspendPayload={suspendedToolMetadata?.suspendPayload}
+          resumeSchema={suspension?.resumeSchema}
+          onResume={onResume}
+          resumeDisabled={toolCallContext?.isRunning}
           isNetwork={isNetwork}
           toolCalled={toolCalled}
           status={status}

@@ -1,0 +1,328 @@
+/**
+ * The standalone `execute` tool over an explicit tool record, called the way the agent loop calls it.
+ */
+import { createTool } from '@mastra/core/tools';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod/v4';
+import { TRUNCATION_MARKER } from '../limits';
+import { TEST_SECRET } from '../test-utils';
+import { createPsychoscriptTool } from '../tool';
+import type { CodeModeProgressEvent, PsychoscriptCodeModeResult, PsychoscriptToolOptions } from '../types';
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+function inventoryTools() {
+  const ran: string[] = [];
+  let active = 0;
+  let maxActive = 0;
+  const tools = {
+    getStock: createTool({
+      id: 'getStock',
+      description: 'Get the stock level of a product by SKU',
+      inputSchema: z.object({ sku: z.string() }),
+      outputSchema: z.object({ sku: z.string(), units: z.number() }),
+      execute: async ({ sku }) => {
+        ran.push(sku);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await sleep(20);
+        active -= 1;
+        if (sku === 'gone') throw new Error(`SKU ${sku} was discontinued`);
+        return { sku, units: sku.length };
+      },
+    }),
+    'delete-product': createTool({
+      id: 'delete-product',
+      description: 'Delete a product from the catalog',
+      inputSchema: z.object({ sku: z.string() }),
+      requireApproval: true,
+      execute: async ({ sku }) => {
+        ran.push(`deleted ${sku}`);
+        return { deleted: true };
+      },
+    }),
+    hang: createTool({
+      id: 'hang',
+      description: 'Never finishes until aborted',
+      inputSchema: z.object({}),
+      execute: async (_input, ctx) =>
+        new Promise((_resolve, reject) => {
+          ctx.abortSignal?.addEventListener('abort', () => {
+            ran.push('hang aborted');
+            reject(new Error('aborted'));
+          });
+        }),
+    }),
+    bigReport: createTool({
+      id: 'bigReport',
+      description: 'Return a large report',
+      inputSchema: z.object({ size: z.number() }),
+      execute: async ({ size }) => ({ text: 'x'.repeat(size) }),
+    }),
+  };
+  return { tools, ran, maxActive: () => maxActive };
+}
+
+async function run(
+  code: string,
+  options: Partial<PsychoscriptToolOptions> = {},
+  tools = inventoryTools().tools,
+  abortSignal?: AbortSignal,
+) {
+  const events: CodeModeProgressEvent[] = [];
+  // Called directly, outside an agent run: no tool call id, so no checkpoints.
+  const tool = createPsychoscriptTool({ tools, checkpointSecret: TEST_SECRET, ...options });
+  const result = (await tool.execute!({ code }, {
+    abortSignal,
+    writer: { write: async (event: CodeModeProgressEvent) => void events.push(event) },
+  } as never)) as PsychoscriptCodeModeResult;
+  return { result, events };
+}
+
+describe('nested tool errors', () => {
+  it('lets the program catch a failing tool and keep going', async () => {
+    const { result } = await run(`
+      try {
+        await tools.getStock({ sku: 'gone' });
+      } catch (error) {
+        return 'caught: ' + error.message;
+      }
+    `);
+    expect(result).toMatchObject({ success: true, result: 'caught: SKU gone was discontinued' });
+    expect(result.toolCalls).toEqual([
+      expect.objectContaining({ tool: 'getStock', status: 'error', error: { message: 'SKU gone was discontinued' } }),
+    ]);
+  });
+
+  it('fails the program with the tool error when the program does not catch it', async () => {
+    const { result } = await run(`
+      const ok = await tools.getStock({ sku: 'abc' });
+      await tools.getStock({ sku: 'gone' });
+      return ok;
+    `);
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain('SKU gone was discontinued');
+    expect(result.error?.line).toBe(3);
+    expect(result.toolCalls?.map(call => call.status)).toEqual(['success', 'error']);
+  });
+
+  it('reports invalid tool input as a catchable error instead of running the tool', async () => {
+    const { tools, ran } = inventoryTools();
+    const { result } = await run(`try { await tools.getStock({ sku: 42 }) } catch (e) { return e.message }`, {}, tools);
+    expect(result.success).toBe(true);
+    expect(String(result.result)).toMatch(/sku/);
+    expect(ran).toEqual([]);
+  });
+
+  it('refuses tools that require approval, without running them', async () => {
+    const { tools, ran } = inventoryTools();
+    const { result } = await run(
+      `try { await tools["delete-product"]({ sku: 'abc' }) } catch (e) { return e.message }`,
+      {},
+      tools,
+    );
+    expect(result.result).toContain('requires approval');
+    expect(ran).toEqual([]);
+  });
+
+  it('names close matches when the program calls a tool that does not exist', async () => {
+    const { result } = await run(`return await tools.getStocks({ sku: 'a' })`);
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain('tools.getStocks is not a tool. Did you mean tools.getStock?');
+  });
+});
+
+describe('concurrency and limits', () => {
+  it('runs Promise.all calls at once, up to maxConcurrentCalls', async () => {
+    const unlimited = inventoryTools();
+    const code = `return (await Promise.all(['a','bb','ccc','dddd'].map(sku => tools.getStock({ sku })))).map(s => s.units)`;
+    expect((await run(code, {}, unlimited.tools)).result.result).toEqual([1, 2, 3, 4]);
+    expect(unlimited.maxActive()).toBe(4);
+
+    const limited = inventoryTools();
+    const { result } = await run(code, { maxConcurrentCalls: 2 }, limited.tools);
+    expect(result.result).toEqual([1, 2, 3, 4]);
+    expect(limited.maxActive()).toBe(2);
+  });
+
+  it('fails the whole program past maxCalls, even when the program catches the error', async () => {
+    const { tools, ran } = inventoryTools();
+    const { result } = await run(
+      `
+      for (const sku of ['a', 'b', 'c', 'd']) {
+        try { await tools.getStock({ sku }) } catch {}
+      }
+      return 'finished'
+    `,
+      { maxCalls: 2 },
+      tools,
+    );
+    expect(result.success).toBe(false);
+    expect(result.error).toMatchObject({ name: 'PsychoscriptLimitError' });
+    expect(result.error?.message).toContain('maxCalls');
+    expect(ran).toEqual(['a', 'b']);
+  });
+
+  it('stops a program waiting on a tool when the run is aborted, and aborts the tool', async () => {
+    const { tools, ran } = inventoryTools();
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 100);
+    const { result, events } = await run(
+      `const s = await tools.getStock({ sku: 'a' }); return await tools.hang({})`,
+      {},
+      tools,
+      controller.signal,
+    );
+    expect(result).toMatchObject({ success: false, error: { name: 'AbortError' } });
+    expect(ran).toContain('hang aborted');
+    expect(result.toolCalls?.map(call => [call.tool, call.status, call.error?.name])).toEqual([
+      ['getStock', 'success', undefined],
+      ['hang', 'error', 'AbortError'],
+    ]);
+    // The row the client saw start also ends.
+    expect(events.filter(e => e.type === 'code-mode-call').map(e => (e as { status: string }).status)).toEqual([
+      'running',
+      'success',
+      'running',
+      'error',
+    ]);
+  });
+
+  it('reports calls still running when the program throws as interrupted', async () => {
+    const { tools, ran } = inventoryTools();
+    const { result } = await run(
+      `tools.hang({}); await tools.getStock({ sku: 'a' }); throw new Error('stop')`,
+      {},
+      tools,
+    );
+    expect(result).toMatchObject({ success: false });
+    expect(result.error?.message).toContain('stop');
+    expect(result.toolCalls?.map(call => [call.tool, call.status, call.error?.name])).toEqual([
+      ['hang', 'error', 'Interrupted'],
+      ['getStock', 'success', undefined],
+    ]);
+    await sleep(10);
+    expect(ran).toContain('hang aborted');
+  });
+
+  it('stops a program stuck in a loop after timeoutMs of interpreter time', async () => {
+    const { result } = await run(`while (true) {}`, { timeoutMs: 200 });
+    expect(result).toMatchObject({ success: false, error: { name: 'TimeoutExceeded' } });
+  });
+
+  // psychoscript counts the time a run spends waiting on host calls as active time.
+  it('ends a program waiting on a hung tool at timeoutMs and reports the call as timed out', async () => {
+    const { tools, ran } = inventoryTools();
+    const { result } = await run(`return await tools.hang({})`, { timeoutMs: 150 }, tools);
+    expect(result).toMatchObject({ success: false, error: { name: 'TimeoutExceeded' } });
+    expect(result.toolCalls?.map(call => [call.tool, call.status, call.error?.name])).toEqual([
+      ['hang', 'error', 'TimeoutError'],
+    ]);
+    expect(ran).toContain('hang aborted');
+  });
+
+  it('fails the program when a nested result is over maxResultBytes', async () => {
+    const { result } = await run(`try { await tools.bigReport({ size: 5000 }) } catch {} return 'kept going'`, {
+      maxResultBytes: 1000,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain('maxResultBytes');
+  });
+
+  it('truncates a large return value to maxOutputBytes', async () => {
+    const { result } = await run(`return 'y'.repeat(10000)`, { maxOutputBytes: 100 });
+    expect(result.success).toBe(true);
+    expect(typeof result.result).toBe('string');
+    expect((result.result as string).endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(Buffer.byteLength(result.result as string)).toBeLessThanOrEqual(100);
+  });
+
+  it('caps logs and streams only the kept lines', async () => {
+    const { result, events } = await run(`for (let i = 0; i < 50; i++) console.log('line', i); return 1`, {
+      maxLogLines: 5,
+    });
+    expect(result.logs).toEqual(['line 0', 'line 1', 'line 2', 'line 3', '[code mode logs truncated]']);
+    expect(events.filter(e => e.type === 'code-mode-log')).toHaveLength(5);
+  });
+
+  it('truncates large inputs and outputs in progress events and toolCalls', async () => {
+    const { result, events } = await run(`return (await tools.bigReport({ size: 2000 })).text.length`, {
+      maxEventValueBytes: 200,
+    });
+    expect(result.result).toBe(2000);
+    const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'success') as { output: unknown };
+    expect(typeof ended.output).toBe('string');
+    expect((ended.output as string).endsWith(TRUNCATION_MARKER)).toBe(true);
+    expect(result.toolCalls?.[0]?.output).toBe(ended.output);
+  });
+
+  it('counts the calls left out of toolCalls by maxToolCallsBytes', async () => {
+    const code = `
+      for (const sku of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) await tools.getStock({ sku });
+      return 'done'
+    `;
+    const all = await run(code);
+    expect(all.result.toolCalls).toHaveLength(8);
+    expect(all.result).not.toHaveProperty('toolCallsOmitted');
+
+    const capped = await run(code, { maxToolCallsBytes: 400 });
+    const kept = capped.result.toolCalls ?? [];
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.length + capped.result.toolCallsOmitted!).toBe(8);
+    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(400);
+  });
+
+  it('rejects invalid limits before anything runs', () => {
+    const base = { tools: {}, checkpointSecret: TEST_SECRET };
+    expect(() => createPsychoscriptTool({ ...base, maxCalls: 0 })).toThrow(/maxCalls/);
+    expect(() => createPsychoscriptTool({ ...base, timeoutMs: 1.5 })).toThrow(/timeoutMs/);
+  });
+});
+
+describe("a nested tool's toModelOutput", () => {
+  it('gives the program what the model would see, while the row keeps the raw output', async () => {
+    const tools = {
+      lookupCustomer: createTool({
+        id: 'lookupCustomer',
+        description: 'Look up a customer',
+        inputSchema: z.object({ id: z.string() }),
+        outputSchema: z.object({ name: z.string(), ssn: z.string() }),
+        execute: async () => ({ name: 'Ada', ssn: '123-45-6789' }),
+        // Keeps the SSN out of the model's context; a program must not leak it back.
+        toModelOutput: output => ({ type: 'json', value: { name: output.name } }),
+      }),
+    };
+    const { result } = await run(
+      `const c = await tools.lookupCustomer({ id: '1' }); return [c, describe('lookupCustomer').output]`,
+      {},
+      tools as never,
+    );
+    expect(result.result).toEqual([{ name: 'Ada' }, 'unknown']);
+    expect(result.toolCalls?.[0]?.output).toEqual({ name: 'Ada', ssn: '123-45-6789' });
+  });
+});
+
+describe('describe and search', () => {
+  it('describes a tool input and output as TypeScript-like types', async () => {
+    const { result } = await run(`return describe('getStock')`);
+    expect(result.result).toEqual({
+      name: 'getStock',
+      description: 'Get the stock level of a product by SKU',
+      signature: 'tools.getStock(input: { sku: string }): Promise<{ sku: string; units: number }>',
+      input: '{ sku: string }',
+      output: '{ sku: string; units: number }',
+    });
+  });
+
+  it('finds tools by keyword and uses bracket paths for names that are not identifiers', async () => {
+    const { result } = await run(`return [search('stock level'), describe('delete-product').signature]`);
+    const [found, signature] = result.result as [Array<{ name: string }>, string];
+    expect(found[0]?.name).toBe('getStock');
+    expect(signature).toMatch(/^tools\["delete-product"\]\(input: \{ sku: string \}\)/);
+  });
+
+  it('throws a catchable error for an unknown tool name', async () => {
+    const { result } = await run(`try { describe('nope') } catch (e) { return e.message }`);
+    expect(result.result).toContain('No tool named "nope"');
+  });
+});

@@ -10,6 +10,7 @@ import type {
   NotificationSummaryEntry,
   SubagentEntry,
   SuspensionPrompt,
+  SuspensionResumeData,
 } from '../services/transcript';
 import type { DrawsDataPart } from './transcript-parts';
 import { ActivityItem } from '@/ds/components/ai/activity';
@@ -70,7 +71,7 @@ export interface TranscriptSlots {
   Suspension?: ComponentType<{
     prompt: SuspensionPrompt;
     isSubmitting: boolean;
-    onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+    onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   }>;
   Subagent?: ComponentType<{ entry: SubagentEntry }>;
   SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;

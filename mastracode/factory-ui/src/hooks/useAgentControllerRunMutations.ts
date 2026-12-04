@@ -89,7 +89,8 @@ export function useRespondAgentControllerSuspensionMutation(args: AgentControlle
       resumeData,
     }: {
       toolCallId: string;
-      resumeData: string | string[] | PlanResume;
+      /** Passed to the server as is: a string for ask_user, a plan decision, or an object a tool's resume schema describes. */
+      resumeData: string | string[] | PlanResume | Record<string, unknown>;
       /** The caller handles a reply to an ended prompt itself, so don't report it. */
       quietWhenEnded?: boolean;
     }) => requireAgentControllerSession(session).respondToToolSuspension(toolCallId, resumeData).then(requireAccepted),

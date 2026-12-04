@@ -2,6 +2,8 @@ import type { McpInputRequestPayload } from '../mcp-input-request';
 import { isDeferredCall } from '../tool-card-kind';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import { BackgroundMcpTaskChip, McpTaskChip } from './mcp-task-chip';
+import { ToolResume } from './tool-resume';
+import { resumeSchemaOf, withoutResumeSchema } from './tool-resume-schema';
 import { useMcpTaskProgress } from './use-mcp-task-progress';
 import type { MessageMetadata } from '@/domains/chat';
 import { NetworkChoiceMetadataDialogTrigger } from '@/domains/chat/components/network-choice-metadata-dialog';
@@ -36,6 +38,12 @@ export interface ToolBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> 
   metadata?: MessageMetadata;
   toolOutput: Array<{ toolId: string }>;
   suspendPayload?: any;
+  /** The resume schema core stored with the call's suspension (JSON text); the payload's own `resumeSchema` wins. */
+  resumeSchema?: unknown;
+  /** Resumes the suspended call with an answer. With it and a resume schema, the card asks through a form. */
+  onResume?: (resumeData: unknown) => Promise<void>;
+  /** The chat is busy, so an answer can't be sent yet. */
+  resumeDisabled?: boolean;
   toolCalled?: boolean;
   withoutArgs?: boolean;
   status?: ActivityStatus;
@@ -56,6 +64,9 @@ export const ToolBadge = ({
   toolCallId,
   toolApprovalMetadata,
   suspendPayload,
+  resumeSchema,
+  onResume,
+  resumeDisabled,
   isNetwork,
   toolCalled: toolCalledProp,
   withoutArgs,
@@ -82,6 +93,9 @@ export const ToolBadge = ({
 
   const toolCalled = toolCalledProp ?? (result || toolOutput.length > 0);
   const needsApproval = awaitsToolApproval({ toolApprovalMetadata, toolCalled });
+  // A suspension that says what answer it takes gets a form; any other shows its payload as before.
+  const answerSchema =
+    suspendPayload !== undefined && onResume ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
   const hasBody = toolCallHasBody(view) || Boolean(suspendPayload) || toolOutput.length > 0 || needsApproval;
 
   const deferred = isDeferredCall(backgroundTaskId, backgroundTaskStatus);
@@ -132,15 +146,23 @@ export const ToolBadge = ({
         <>
           <ToolCallBody {...view} showFullArguments={needsApproval} />
 
-          {suspendPayload !== undefined && suspendPayload && (
-            <div>
-              <SectionLabel>Suspend payload</SectionLabel>
-              {typeof suspendPayload === 'string' ? (
-                <ToolCallOutput text={suspendPayload} />
-              ) : (
-                <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
-              )}
-            </div>
+          {answerSchema && onResume ? (
+            <ToolResume tool={label}>
+              <ToolResume.Question payload={withoutResumeSchema(suspendPayload)} />
+              <ToolResume.Answer schema={answerSchema} onResume={onResume} disabled={resumeDisabled} />
+            </ToolResume>
+          ) : (
+            suspendPayload !== undefined &&
+            suspendPayload && (
+              <div>
+                <SectionLabel>Suspend payload</SectionLabel>
+                {typeof suspendPayload === 'string' ? (
+                  <ToolCallOutput text={suspendPayload} />
+                ) : (
+                  <CodeEditor data={suspendPayload} data-testid="tool-suspend-payload" />
+                )}
+              </div>
+            )
           )}
 
           {toolOutput.length > 0 && (

@@ -1,8 +1,14 @@
-import type { PlanResume } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { memo, useMemo, useState } from 'react';
 import type { ThreadOwner } from '../services/reply-credential';
-import type { MessageEntry, NoticeEntry, SuspensionPrompt, TimelineEntry } from '../services/transcript';
+import type {
+  MessageEntry,
+  NoticeEntry,
+  SuspensionPrompt,
+  SuspensionResumeData,
+  TimelineEntry,
+} from '../services/transcript';
+import { suspensionResumeSchema } from '../services/transcript';
 import { replySteps } from '../services/turns';
 import { hasLiveStretch, planTurnActivity, sameEntryActivity } from './activity/activity-plan';
 import type { EntryActivity } from './activity/activity-plan';
@@ -58,7 +64,7 @@ export function TranscriptEntries({
   restoredHistory?: boolean;
   isSubmitting?: boolean;
   onApprove: (toolCallId: string, approved: boolean, promptId: string) => void;
-  onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   /** Holds the room open under the live turn, and releases it when the agent stops. */
   running?: boolean;
   /** The signed-in user; anyone else's message gets their avatar beside it. */
@@ -140,6 +146,8 @@ export function TranscriptEntries({
                         redundantSuspension={
                           entry.kind === 'suspension' &&
                           entry.toolName !== 'request_access' &&
+                          // A schema's form is the suspension card's: the tool row only asks questions.
+                          !suspensionResumeSchema(entry) &&
                           canonicalToolCallIds.has(entry.toolCallId)
                         }
                         isSubmitting={isSubmitting}
@@ -171,7 +179,7 @@ interface TranscriptEntryContentProps {
   viewerId?: string;
   owner?: ThreadOwner;
   onApprove: (toolCallId: string, approved: boolean, promptId: string) => void;
-  onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   activity?: EntryActivity;
 }
 

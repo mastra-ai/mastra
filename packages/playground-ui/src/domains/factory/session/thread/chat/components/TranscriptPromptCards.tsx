@@ -1,7 +1,10 @@
-import type { PlanResume } from '@mastra/client-js';
-import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
+import { suspensionResumeSchema } from '../services/transcript';
+import type { SubagentEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
+import { ToolResume } from '@/domains/chat/tools/badges/tool-resume';
+import { withoutResumeSchema } from '@/domains/chat/tools/badges/tool-resume-schema';
+import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
 import * as AskUser from '@/ds/components/ai/ask-user';
 import type { AskUserAnswer, AskUserPayload } from '@/ds/components/ai/ask-user';
 
@@ -79,7 +82,7 @@ export function SuspensionCard({
 }: {
   prompt: SuspensionPrompt;
   isSubmitting: boolean;
-  onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
 }) {
   const payload = suspensionPayloadShape(prompt.suspendPayload);
 
@@ -129,7 +132,50 @@ export function SuspensionCard({
     );
   }
 
+  // A tool that says what answer it takes gets a form from that schema; ask_user keeps its own card.
+  const resumeSchema = suspensionResumeSchema(prompt);
+  if (resumeSchema) {
+    return (
+      <SchemaSuspensionCard prompt={prompt} schema={resumeSchema} isSubmitting={isSubmitting} onRespond={onRespond} />
+    );
+  }
+
   return <AskUserCard prompt={prompt} payload={payload} isSubmitting={isSubmitting} onRespond={onRespond} />;
+}
+
+/** Answer data a form can produce, in the shapes a suspended tool is resumed with. */
+function toResumeData(value: unknown): SuspensionResumeData {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.every(item => typeof item === 'string')) return value;
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  throw new Error('This answer cannot be sent to the tool.');
+}
+
+function SchemaSuspensionCard({
+  prompt,
+  schema,
+  isSubmitting,
+  onRespond,
+}: {
+  prompt: SuspensionPrompt;
+  schema: Record<string, unknown>;
+  isSubmitting: boolean;
+  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
+}) {
+  // A Code Mode program parks on its nested call: show that tool and what it asked.
+  const nested = getCodeModeSuspension(prompt.suspendPayload);
+  return (
+    <div className={promptCardSuspension} role="group" aria-label={`${prompt.toolName} is waiting for input`}>
+      <ToolResume key={prompt.id} tool={nested?.call.tool || prompt.toolName}>
+        <ToolResume.Question payload={nested ? nested.suspendPayload : withoutResumeSchema(prompt.suspendPayload)} />
+        <ToolResume.Answer
+          schema={schema}
+          disabled={isSubmitting}
+          onResume={async resumeData => onRespond(prompt.toolCallId, toResumeData(resumeData), prompt.id)}
+        />
+      </ToolResume>
+    </div>
+  );
 }
 
 function AskUserCard({

@@ -753,11 +753,12 @@ export class AgentControllerSession extends BaseResource {
   /**
    * Resume a suspended interactive tool (`tool_suspended`). The resume shape
    * depends on the tool: a string (or string[]) for `ask_user`, "Yes"/"No" for
-   * `request_access`, and a {@link PlanResume} for `submit_plan`.
+   * `request_access`, a {@link PlanResume} for `submit_plan`, and for any other tool an
+   * object matching the `resumeSchema` it suspended with.
    */
   async respondToToolSuspension(
     toolCallId: string,
-    resumeData: string | string[] | PlanResume,
+    resumeData: string | string[] | PlanResume | Record<string, unknown>,
     options?: AgentControllerRequestOptions,
   ): Promise<AgentControllerCommandAck> {
     const requestContext = parseClientRequestContext(options?.requestContext);
