@@ -2411,7 +2411,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
             metadata: { origin: 'c17' },
           });
         } catch (error) {
-          if (String(error).includes('is not implemented by this storage adapter')) return;
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
           throw error;
         }
         await memoryStorage.createReflectionGeneration({
@@ -2466,7 +2466,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         try {
           await memoryStorage.insertObservationalMemoryRecord(duplicate(`b-${randomUUID()}`, at(2000)));
         } catch (error) {
-          if (String(error).includes('is not implemented by this storage adapter')) return;
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
           throw error;
         }
         const earliest = duplicate(`c-${randomUUID()}`, at(1000));

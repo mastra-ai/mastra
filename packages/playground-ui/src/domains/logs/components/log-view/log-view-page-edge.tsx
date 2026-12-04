@@ -1,4 +1,7 @@
+import type { ReactNode } from 'react';
+import { Button } from '@/ds/components/Button';
 import { Spinner } from '@/ds/components/Spinner';
+import { Txt } from '@/ds/components/Txt';
 
 const PREFETCH_MARGIN = '100% 0px';
 
@@ -11,17 +14,25 @@ function scrollParent(node: HTMLElement) {
 }
 
 export interface LogViewPageEdgeProps {
-  label: string;
-  isFetching?: boolean;
+  /**
+   * `LogViewPageLoading` while the next page loads, `LogViewPageError` once it failed; the edge keeps its
+   * place and height either way.
+   */
+  children?: ReactNode;
+  /** Called when the edge comes into view, and again on each render while it stays in view. */
   onVisible: () => void;
+  /** Called when the edge is out of view. */
+  onHidden: () => void;
 }
 
-export function LogViewPageEdge({ label, isFetching, onVisible }: LogViewPageEdgeProps) {
+export function LogViewPageEdge({ children, onVisible, onHidden }: LogViewPageEdgeProps) {
   const observe = (node: HTMLDivElement | null) => {
     if (!node) return;
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.isIntersecting) onVisible();
+        if (!entry) return;
+        if (entry.isIntersecting) onVisible();
+        else onHidden();
       },
       { root: scrollParent(node), rootMargin: PREFETCH_MARGIN },
     );
@@ -31,12 +42,43 @@ export function LogViewPageEdge({ label, isFetching, onVisible }: LogViewPageEdg
 
   return (
     <div ref={observe} role="status" className="col-span-full flex min-h-6 items-center justify-center px-3">
-      {isFetching && (
-        <>
-          <Spinner size="sm" aria-hidden className="text-muted-foreground" />
-          <span className="sr-only">{label}</span>
-        </>
-      )}
+      {children}
     </div>
+  );
+}
+
+export interface LogViewPageLoadingProps {
+  /** Announced to assistive tech, e.g. `Loading older logs`. */
+  label: string;
+}
+
+/** The spinner in the page edge while the next page loads. */
+export function LogViewPageLoading({ label }: LogViewPageLoadingProps) {
+  return (
+    <>
+      <Spinner size="sm" aria-hidden className="text-muted-foreground" />
+      <span className="sr-only">{label}</span>
+    </>
+  );
+}
+
+export interface LogViewPageErrorProps {
+  /** What failed, e.g. `Couldn't load older logs`. */
+  label: string;
+  /** Asks for the page again. */
+  onRetry: () => void;
+}
+
+/** The page edge once the next page failed. The list asks for it again from Retry, or once the edge comes back into view. */
+export function LogViewPageError({ label, onRetry }: LogViewPageErrorProps) {
+  return (
+    <span className="flex items-center gap-2">
+      <Txt as="span" variant="body-sm" tone="muted">
+        {label}
+      </Txt>
+      <Button size="sm" variant="ghost" onClick={onRetry}>
+        Retry
+      </Button>
+    </span>
   );
 }
