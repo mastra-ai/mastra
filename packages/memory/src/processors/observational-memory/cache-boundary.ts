@@ -6,11 +6,16 @@ type Prompt = ProcessLLMRequestArgs['prompt'];
  * Hints where the stable parts of the prompt end around memory's context, for a prompt cache.
  *
  * Memory renders each observation chunk as its own closed `<observations>` block, newest last, and puts what
- * changes more often (date hints, the current task, the suggested response) after them. Two hints follow from that:
- * - `providerOptions.mastra.cacheBoundary: 'before-memory'` on the system message just before memory's context (the
- *   end of the agent's instructions), so a cache that ends there stays valid when memory rewrites its observations.
- * - `providerOptions.mastra.cacheBoundary: true` on the last observation chunk, so a cache that ends there stays valid
- *   when an update only adds chunks.
+ * changes more often (date hints, the current task, the suggested response) after them. Two hints follow from that,
+ * each `providerOptions.mastra.cacheBoundary: true` with a `boundaryName`:
+ * - `'before-observations'` on the system message just before memory's context (the end of the agent's instructions),
+ *   so a cache that ends there stays valid when memory rewrites its observations.
+ * - `'after-observations'` on the last observation chunk, so a cache that ends there stays valid when an update only
+ *   adds chunks.
+ *
+ * Memory before `boundaryName` set `cacheBoundary: true` on the last chunk only, so a hint without a name means
+ * `'after-observations'`. A reader that knows only `cacheBoundary: true` and looks for it after memory's context
+ * still finds the last chunk alone.
  *
  * The hints are set on the prompt of one model call only, so they are never stored. Provider adapters never forward
  * `providerOptions.mastra`; a model adapter that supports prompt caching can turn them into real cache marks within
@@ -35,13 +40,20 @@ export function markObservationCacheBoundary(
   const memoryStart = prompt.findIndex(isMemory);
   const beforeMemory = memoryStart > 0 && prompt[memoryStart - 1]!.role === 'system' ? memoryStart - 1 : -1;
 
-  const hint = (message: Prompt[number], cacheBoundary: true | 'before-memory') =>
+  const hint = (message: Prompt[number], boundaryName: 'before-observations' | 'after-observations') =>
     ({
       ...message,
-      providerOptions: { ...message.providerOptions, mastra: { ...message.providerOptions?.mastra, cacheBoundary } },
+      providerOptions: {
+        ...message.providerOptions,
+        mastra: { ...message.providerOptions?.mastra, cacheBoundary: true, boundaryName },
+      },
     }) as Prompt[number];
   return prompt.map((message, index) =>
-    index === boundary ? hint(message, true) : index === beforeMemory ? hint(message, 'before-memory') : message,
+    index === boundary
+      ? hint(message, 'after-observations')
+      : index === beforeMemory
+        ? hint(message, 'before-observations')
+        : message,
   ) as Prompt;
 }
 

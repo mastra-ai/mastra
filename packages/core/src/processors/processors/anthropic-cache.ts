@@ -40,9 +40,15 @@ const countPromptMarks = (prompt: LanguageModelV2Prompt) => {
   return count;
 };
 
-/** Memory's hint for this call: `'before-memory'` on the message before its context, `true` on its last chunk. */
-const cacheBoundaryHint = (message: PromptMessage) =>
-  (message.providerOptions?.mastra as { cacheBoundary?: unknown } | undefined)?.cacheBoundary;
+/**
+ * Which boundary memory hinted on this message for this call: `'before-observations'` on the message before its context,
+ * `'after-observations'` on its last chunk. Older memory sets `cacheBoundary: true` with no name, on the last chunk only.
+ */
+const cacheBoundaryHint = (message: PromptMessage) => {
+  const mastra = message.providerOptions?.mastra as { cacheBoundary?: unknown; boundaryName?: unknown } | undefined;
+  if (mastra?.cacheBoundary !== true) return undefined;
+  return mastra.boundaryName === 'before-observations' ? 'before-observations' : 'after-observations';
+};
 
 const isObservationChunk = (content: string) =>
   content.startsWith('<observations>\n') && content.endsWith('\n</observations>');
@@ -64,10 +70,13 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * 1. The last system message: the end of the instructions and memory's context.
  * 2. The latest message: the conversation so far.
  * 3. The system message just before observational memory's context, so the instructions stay cached when memory
- *    rewrites its observations. Memory hints it with `providerOptions.mastra.cacheBoundary: 'before-memory'`; without
+ *    rewrites its observations. Memory hints it with `boundaryName: 'before-observations'`; without
  *    the hint, memory's context is found by the system messages it tagged `observational-memory` in the message list.
- * 4. The last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary:
- *    true`, else the last chunk by its text), so an update that only adds chunks still reads the older ones back.
+ * 4. The last observation chunk of memory's context (the one memory hints with `boundaryName: 'after-observations'`,
+ *    else the last chunk by its text), so an update that only adds chunks still reads the older ones back.
+ *
+ * Memory's hints are `providerOptions.mastra.cacheBoundary: true` with a `boundaryName`. A hint without a name comes
+ * from an older memory and means `'after-observations'`.
  *
  * Marks the tools carry, request-level caching (`providerOptions.anthropic.cacheControl`) and marks already on the
  * prompt count toward the four. A mark that would make a fifth is left out, from the end of the list first.
@@ -141,9 +150,9 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
         .filter((content): content is string => typeof content === 'string'),
     );
     const hintedBeforeMemory = out.findIndex(
-      message => message.role === 'system' && cacheBoundaryHint(message) === 'before-memory',
+      message => message.role === 'system' && cacheBoundaryHint(message) === 'before-observations',
     );
-    // Without memory's tags, everything after its 'before-memory' hint up to the last system message is its context.
+    // Without memory's tags, everything after its 'before-observations' hint up to the last system message is its context.
     const isMemory = (message: PromptMessage, index: number) =>
       message.role === 'system' &&
       (memory.size > 0 ? memory.has(message.content) : hintedBeforeMemory >= 0 && index > hintedBeforeMemory);
@@ -158,7 +167,7 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     const chunks = out
       .map((message, index) => ({ message, index }))
       .filter(({ message, index }) => index > memoryStart && index <= lastSystemIndex && isMemory(message, index));
-    const hinted = chunks.findLast(({ message }) => cacheBoundaryHint(message) === true);
+    const hinted = chunks.findLast(({ message }) => cacheBoundaryHint(message) === 'after-observations');
     const boundary =
       hinted ??
       chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
