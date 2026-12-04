@@ -11,7 +11,7 @@ Organizations using Platform GitHub can now move onto the new Mastra Factory Git
 - Accounts both apps are installed on later are picked up when Source control loads.
 - Agent sandboxes get a token scoped to their session's repositories, never one for the whole installation.
 
-**New organizations start on the Mastra Factory apps.** When an organization admin connects GitHub during onboarding, Factory asks them to install both apps, with what each one does, and switches the organization once both are in. Members who can't switch the organization connect the Mastra GitHub App as before.
+**New organizations start on the Mastra Factory apps.** When an organization admin connects GitHub during onboarding, Factory asks them to install both apps, with what each one does, and switches the organization once both are in. Members who can't switch the organization connect the Mastra GitHub App as before, and an organization already on it keeps using it in onboarding; it switches only from Settings.
 
 **A reminder to switch.** Organization admins still on the Mastra GitHub App see a banner explaining why to switch, with a link to Source control. **Not now** hides it until their next visit.
 

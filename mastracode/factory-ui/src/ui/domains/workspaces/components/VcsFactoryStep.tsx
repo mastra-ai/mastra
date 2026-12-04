@@ -64,12 +64,15 @@ export function VcsFactoryStep({
   const search = query === '' ? '' : debouncedQuery;
   const queryClient = useQueryClient();
   const githubStatus = useGithubStatusQuery();
-  // An org admin on a server that offers the Mastra Factory apps sets GitHub up on them, not the legacy
-  // app; anyone else (or a server without the apps) connects GitHub as before.
-  const githubSwitch = useGithubSwitchQuery(githubStatus.data?.mode === 'legacy');
-  const awaitingSwitch = githubStatus.data?.mode === 'legacy' && githubSwitch.isPending;
-  const switchStatus = githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
-  const connected = githubStatus.data?.connected === true && !switchStatus && !awaitingSwitch;
+  const connected = githubStatus.data?.connected === true;
+  // An org admin with no GitHub yet, on a server that offers the Mastra Factory apps, sets GitHub up on them,
+  // not the legacy app; with nothing to move, it switches on its own. An org with any legacy installation keeps
+  // using it here and switches only from Settings, where it confirms moving every project. Anyone else (or a
+  // server without the apps) connects GitHub as before.
+  const offerApps = githubStatus.data?.mode === 'legacy' && !connected && githubStatus.data.installations.length === 0;
+  const githubSwitch = useGithubSwitchQuery(offerApps);
+  const awaitingSwitch = offerApps && githubSwitch.isPending;
+  const switchStatus = offerApps && githubSwitch.data?.mode === 'legacy' ? githubSwitch.data : undefined;
   const gitlabStatus = useGitLabStatusQuery();
   const gitlabConfigured = Boolean(gitlabStatus.data?.enabled && gitlabStatus.data.configured);
   const anyHostReady = connected || gitlabConfigured;
