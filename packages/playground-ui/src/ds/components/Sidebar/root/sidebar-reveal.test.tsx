@@ -300,7 +300,7 @@ describe('Sidebar mobile reveal', () => {
     });
   });
 
-  describe('when navigation is open under a banner', () => {
+  describe('when the shell has a banner', () => {
     it('keeps the banner out of reach until navigation closes', () => {
       renderApp(<p>Agent overview</p>, <button type="button">Install app</button>);
       const install = screen.getByRole('button', { name: 'Install app' });
@@ -310,6 +310,18 @@ describe('Sidebar mobile reveal', () => {
 
       fireEvent.click(scrim());
       expect(install.closest('[inert]')).toBeNull();
+    });
+
+    it('opens inside the shell frame, leaving the banner above it uncovered', () => {
+      renderApp(<p>Agent overview</p>, <button type="button">Install app</button>);
+      const frame = document.querySelector('[data-slot="app-shell-frame"]');
+
+      expect(frame?.contains(screen.getByRole('button', { name: 'Install app' }))).toBe(false);
+      for (const layer of ['panel', 'scrim']) {
+        const element = document.querySelector(`[data-sidebar-reveal-layer="${layer}"]`);
+        expect(frame?.contains(element)).toBe(true);
+        expect(element?.classList.contains('fixed')).toBe(false);
+      }
     });
   });
 

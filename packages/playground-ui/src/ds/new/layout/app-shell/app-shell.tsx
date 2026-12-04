@@ -37,7 +37,7 @@ export function AppShell({
       {...props}
     >
       {banner && (
-        <div data-slot="app-shell-banner" className="shrink-0 transition-opacity inert:opacity-50">
+        <div data-slot="app-shell-banner" data-sidebar-reveal-layer="banner" className="shrink-0">
           {banner}
         </div>
       )}

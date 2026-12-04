@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Added a `banner` slot to `AppShell` for full-width rows above the sidebar and the page, such as an install prompt or a server problem. The mobile sidebar now opens inside `AppShell`, below those rows, instead of over the whole screen. While it is open the rows fade, because their buttons can't be reached until it closes.
+Added a `banner` slot to `AppShell` for full-width rows above the sidebar and the page, such as an install prompt or a server problem. The mobile sidebar now opens inside `AppShell`, below those rows, instead of over the whole screen. The rows dim as the sidebar opens, following a swipe, because their buttons can't be reached until it closes.
 
 ```tsx
 <AppShell banner={<InstallBanner />} sidebar={<AppSidebar />} mobileHeader={<MobileHeader />}>
