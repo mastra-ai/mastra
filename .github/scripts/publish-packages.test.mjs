@@ -31,6 +31,7 @@ async function startRegistry(
     lagMs = 0,
     latest = {},
     failDistTag = [],
+    readToken,
   } = {},
 ) {
   const versions = new Set(published);
@@ -71,6 +72,11 @@ async function startRegistry(
       }
       const name = decodeURIComponent(req.url.slice(1));
       if (req.method === 'GET') {
+        if (readToken && req.headers.authorization !== `Bearer ${readToken}`) {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end('{"error":"Unauthenticated"}');
+          return;
+        }
         const [, scope, rest] = req.url.match(/^\/(@[^%]+)%2f(.+)$/) ?? [];
         const id = scope ? `${scope}/${decodeURIComponent(rest).replace('/', '@')}` : '';
         const visible = versions.has(id) && Date.now() >= (visibleAt.get(id) ?? 0);
@@ -262,6 +268,31 @@ test('a re-run after everything is published does nothing', async t => {
   assert.equal(status, 0, output);
   assert.equal(registry.state.puts.length, 0);
   assert.match(output, /nothing to publish/);
+});
+
+// Google Artifact Registry answers anonymous reads on a private repository
+// with 401, even for a version that isn't there.
+test('PUBLISH_REGISTRY_TOKEN authenticates the published-version checks on a private registry', async t => {
+  const registry = await startRegistry(t, {
+    published: ['@fx/stable@1.0.0'],
+    dependencies: releaseDependencies,
+    readToken: 'read-token',
+  });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const anonymous = await run(cwd, registry.url);
+  assert.notEqual(anonymous.status, 0, anonymous.output);
+  assert.match(anonymous.output, /Could not check .*: 401/);
+  assert.equal(registry.state.puts.length, 0);
+
+  const { status, output } = await run(cwd, registry.url, [], { PUBLISH_REGISTRY_TOKEN: 'read-token' });
+  assert.equal(status, 0, output);
+  assert.deepEqual(registry.state.puts.map(put => put.name).sort(), [
+    '@fx/core',
+    '@fx/memory',
+    '@fx/server',
+    '@fx/voice',
+  ]);
 });
 
 test('--move-latest points latest at every version once all are published, and a re-run finishes a partial move', async t => {

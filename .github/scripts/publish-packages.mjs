@@ -47,6 +47,11 @@
 //
 // Lifecycle scripts (prepack etc.) and env such as NPM_CONFIG_PROVENANCE
 // apply exactly as they do for `pnpm publish -r`.
+//
+// `pnpm publish` authenticates through .npmrc. The script's own registry reads
+// (is this version published yet?) are anonymous, which a private registry
+// such as Google Artifact Registry answers with 401: set PUBLISH_REGISTRY_TOKEN
+// to send it as a bearer token on those reads.
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -130,7 +135,12 @@ async function registryGet(url, what) {
   for (let attempt = 1; ; attempt++) {
     let status;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const response = await fetch(url, {
+        headers: process.env.PUBLISH_REGISTRY_TOKEN
+          ? { authorization: `Bearer ${process.env.PUBLISH_REGISTRY_TOKEN}` }
+          : {},
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
       status = response.status;
       if (status === 200) return response;
       await response.body?.cancel();
