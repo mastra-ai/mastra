@@ -16,7 +16,7 @@ A classifier only returns evaluation results. Your application decides how to us
 
 ## Basic usage
 
-This example uses the [TypeSafe AI provider](https://ai-sdk.dev/providers/ai-sdk-providers/typesafe-ai). Make sure to set the `TYPESAFE_AI_API_KEY` environment variable. To use another provider, see [Decision models](#decision-models).
+This example uses the [TypeSafe AI provider](https://ai-sdk.dev/providers/ai-sdk-providers/typesafe-ai). Ensure you set the `TYPESAFE_AI_API_KEY` environment variable. To use another provider, see [Decision models](#decision-models).
 
 Install the provider package:
 
@@ -79,6 +79,8 @@ const model = createTypeSafeAi({ apiKey: process.env.TYPESAFE_AI_API_KEY }).deci
   '__AI_SDK_TYPESAFE_DECISION_MODEL__',
 )
 ```
+
+To send requests to a different endpoint, set `baseURL` on the provider factory as described in [Custom base URL](/models#custom-base-url), then call `.decisionModel()` on the provider.
 
 ## Constructor
 

@@ -3,6 +3,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
@@ -14,11 +15,14 @@ import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
   useKnowledgeActivity,
+  useKnowledgeLinkCounts,
+  useKnowledgePageLinks,
   useKnowledgeInstances,
   useKnowledgeLiveUpdates,
   useKnowledgePage,
   useKnowledgePageGraph,
   useKnowledgeSearch,
+  useKnowledgeLinkedPages,
   useKnowledgeTreeLevels,
 } from '@/domains/knowledge/use-studio-knowledge';
 import { navCrumb } from '@/domains/navigation/crumbs';
@@ -27,7 +31,7 @@ const crumbs = [navCrumb('/knowledge')];
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+    <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
       <h1 className="sr-only">Knowledge</h1>
       {children}
     </PageLayout>
@@ -58,10 +62,27 @@ function Explorer({
       usePage: (pageId, noteCursor) => useKnowledgePage(knowledgeKey, live, pageId, noteCursor),
       useSearch: query => useKnowledgeSearch(knowledgeKey, query),
       useTreeLevels: requests => useKnowledgeTreeLevels(knowledgeKey, live, requests),
+      useLinkCounts: pageIds => useKnowledgeLinkCounts(knowledgeKey, live, pageIds),
+      usePageLinks: pageId => useKnowledgePageLinks(knowledgeKey, pageId),
+      useLinkedPages: keys => useKnowledgeLinkedPages(knowledgeKey, keys),
       useActivity: pageId => useKnowledgeActivity(knowledgeKey, live, pageId),
     }),
     [knowledgeKey, live],
   );
+  // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
+  // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
+  const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
+  useEffect(() => {
+    if (!selectedPageById || !selectedPageId || selectedPageById === selectedPageId) return;
+    setSearchParams(
+      current => {
+        const next = new URLSearchParams(current);
+        next.set('page', selectedPageById);
+        return next;
+      },
+      { replace: true },
+    );
+  }, [selectedPageById, selectedPageId, setSearchParams]);
   // Opening a page sets `page` then `view` in one tick. react-router builds each update from the params of
   // the last render, so the changes are merged here until the URL catches up.
   const pending = useRef<URLSearchParams | null>(null);
@@ -165,7 +186,7 @@ export default function KnowledgePage() {
           </select>
         ) : null}
         {!knowledgeKey || graph.isPending ? (
-          <p className="text-ui-md p-4 text-muted-foreground">Loading knowledge…</p>
+          <KnowledgeGraphLoader />
         ) : !graph.data ? (
           <EmptyState
             tone="error"

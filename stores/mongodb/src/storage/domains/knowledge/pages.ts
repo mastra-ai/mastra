@@ -1,30 +1,40 @@
 import {
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
+  compareKnowledgeSearchHits,
+  KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
   knowledgePageKeyProblem,
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
+  KnowledgeInvalidCursorError,
 } from '@internal/core/knowledge-compat';
-import type { KnowledgePagesSchemaInspection } from '@internal/core/knowledge-compat';
+import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
   CreateKnowledgePageInput,
+  KnowledgeListedPin,
   KnowledgeNote,
   KnowledgeNoteListOutput,
   KnowledgePage,
   KnowledgePageActivityAction,
   KnowledgePageActivityEvent,
+  KnowledgePageActivityInput,
+  KnowledgePageBodyLink,
+  KnowledgePageLinkCounts,
+  KnowledgePageLinkEdge,
+  KnowledgePageLinkKind,
   KnowledgePageListOutput,
   KnowledgePageSearchHit,
-  KnowledgePageTemplateInput,
   KnowledgePageStore,
-  KnowledgeListedPin,
+  KnowledgePageTemplateInput,
   KnowledgePin,
+  KnowledgePinKind,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeScopeDeclarationCount,
@@ -44,12 +54,14 @@ const loadPagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import(
 
 const DEFAULT_LIST_LIMIT = 50;
 const MONGO_DUPLICATE_KEY = 11000;
+const DEFAULT_LINK_LIMIT = 1_000;
 
 export const MONGO_KNOWLEDGE_PAGES_COLLECTIONS = {
   pages: 'mastra_knowledge_pages',
   notes: 'mastra_knowledge_notes',
   pins: 'mastra_knowledge_pins',
   activity: 'mastra_knowledge_activity',
+  links: 'mastra_knowledge_page_links',
   state: 'mastra_knowledge_access_state',
 } as const;
 
@@ -93,7 +105,7 @@ function decodeCursor(cursor: string): [string, string] {
   } catch {
     // fall through
   }
-  throw new Error('Invalid Knowledge cursor');
+  throw new KnowledgeInvalidCursorError(cursor);
 }
 
 function clampLimit(limit: number | undefined, max: number): number {
@@ -170,10 +182,18 @@ function toListedPin(row: Row): KnowledgeListedPin {
   return { ...toPin(row), pageName: String(row.pageName) };
 }
 
+/** IndexNotFound, or NamespaceNotFound when the collection doesn't exist yet. */
+function isMissingIndex(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 27 || code === 26;
+}
+
 function toPin(row: Row): KnowledgePin {
   return {
     id: String(row.id),
     pageId: String(row.pageId),
+    kind: (row.kind ?? 'page') as KnowledgePinKind,
+    ...(row.depth == null ? {} : { depth: Number(row.depth) }),
     audience: [...((row.audience as string[] | undefined) ?? [])],
     createdBy: String(row.createdBy),
     createdAt: new Date(row.createdAt),
@@ -260,12 +280,19 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     );
     const inspection = await this.inspectSchema();
     if (inspection.status === 'incompatible-reset-required') throw new MongoKnowledgeResetRequiredError(inspection);
-    const [pages, notes, pins, activity] = await Promise.all([
+    const [pages, notes, pins, activity, links] = await Promise.all([
       this.#c('pages'),
       this.#c('notes'),
       this.#c('pins'),
       this.#c('activity'),
+      this.#c('links'),
     ]);
+    // Pin kinds arrived after schema 4 shipped: pins from before stay page pins, and a page now holds
+    // one pin per kind, so the one-pin-per-page index goes.
+    await pins.updateMany({ kind: { $exists: false } }, { $set: { kind: 'page' } });
+    await pins.dropIndex('pageId_1').catch((error: unknown) => {
+      if (!isMissingIndex(error)) throw error;
+    });
     await Promise.all([
       pages.createIndex({ id: 1 }, { unique: true }),
       pages.createIndex({ address: 1 }, { unique: true, partialFilterExpression: { isScope: true } }),
@@ -283,17 +310,21 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       notes.createIndex({ pageScopeId: 1 }),
       notes.createIndex({ stampScopeIds: 1 }),
       pins.createIndex({ id: 1 }, { unique: true }),
-      pins.createIndex({ pageId: 1 }, { unique: true }),
+      pins.createIndex({ pageId: 1, kind: 1 }, { unique: true }),
       pins.createIndex({ audience: 1 }),
       activity.createIndex({ id: 1 }, { unique: true }),
       activity.createIndex({ pageScopeId: 1, createdAt: -1, id: -1 }),
       activity.createIndex({ pageId: 1, createdAt: -1, id: -1 }),
+      links.createIndex({ fromPageId: 1, ref: 1 }, { unique: true }),
+      links.createIndex({ toPageId: 1 }),
+      links.createIndex({ ref: 1 }),
     ]);
   }
 
   /** Drops exactly the Knowledge collections (never Memory's) and recreates schema 4. */
   async reset(): Promise<void> {
     for (const name of KNOWLEDGE_RESETTABLE_TABLE_NAMES) await this.#drop(name);
+    await this.#drop(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.links);
     await this.init();
   }
 
@@ -709,12 +740,19 @@ export class MongoKnowledgePages implements KnowledgePageStore {
 
   async listChildScopes(input: {
     parentId: string | null;
+    read?: KnowledgeReadScope;
     cursor?: string;
     limit?: number;
   }): Promise<KnowledgePageListOutput> {
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const filter: Filter<Document> = { isScope: true, parentId: input.parentId, ...live };
+    const readable = input.read ? await this.#readable(input.read) : null;
+    const filter: Filter<Document> = {
+      isScope: true,
+      parentId: input.parentId,
+      ...live,
+      ...this.#inScopes('id', readable),
+    };
     if (input.cursor) {
       const [position, id] = decodeCursor(input.cursor);
       filter.$or = [{ position: { $gt: position } }, { position, id: { $gt: id } }];
@@ -1159,15 +1197,20 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#refreshMentionScopes([target.id, ...tree.ids], session);
 
       const pins = await this.#c('pins');
-      const sourcePin = await pins.findOne({ pageId: source.id }, { ...noProjection, session });
-      if (sourcePin) {
-        await this.#upsertPinAudience(
-          session,
-          target.id,
-          (sourcePin.audience as string[]) ?? [],
-          String(sourcePin.createdBy),
+      const sourcePins = await pins
+        .find({ pageId: source.id }, { ...noProjection, session })
+        .sort({ kind: 1 })
+        .toArray();
+      for (const sourcePin of sourcePins) {
+        await this.#upsertPinAudience(session, {
+          pageId: target.id,
+          kind: (sourcePin.kind ?? 'page') as KnowledgePinKind,
+          depth: sourcePin.depth == null ? null : Number(sourcePin.depth),
+          audience: (sourcePin.audience as string[]) ?? [],
+          createdBy: String(sourcePin.createdBy),
           now,
-        );
+          keepDepth: true,
+        });
         await pins.deleteOne({ id: sourcePin.id }, { session });
       }
 
@@ -1258,6 +1301,183 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       .limit(limit + 1)
       .toArray();
     return this.#noteOutput(rows, limit);
+  }
+
+  async countChildScopes(input: { parentIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {
+    const ids = [...new Set(input.parentIds)];
+    const counts: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]));
+    if (!ids.length) return counts;
+    const readable = await this.#readable(input.read);
+    const rows = await (
+      await this.#c('pages')
+    )
+      .aggregate([
+        { $match: { parentId: { $in: ids }, isScope: true, ...live, ...this.#inScopes('id', readable) } },
+        { $group: { _id: '$parentId', count: { $sum: 1 } } },
+      ])
+      .toArray();
+    for (const row of rows) counts[row._id as string] = row.count as number;
+    return counts;
+  }
+
+  async countChildPages(input: { parentIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {
+    const ids = [...new Set(input.parentIds)];
+    const counts: Record<string, number> = Object.fromEntries(ids.map(id => [id, 0]));
+    if (!ids.length) return counts;
+    const readable = await this.#readable(input.read);
+    const rows = await (
+      await this.#c('pages')
+    )
+      .aggregate([
+        { $match: { parentId: { $in: ids }, ...notScope, ...live, ...this.#inScopes('scopeId', readable) } },
+        { $group: { _id: '$parentId', count: { $sum: 1 } } },
+      ])
+      .toArray();
+    for (const row of rows) counts[row._id as string] = row.count as number;
+    return counts;
+  }
+
+  async replacePageBodyLinks(input: { pageId: string; links: KnowledgePageBodyLink[] }): Promise<void> {
+    await this.#tx(async session => {
+      const links = await this.#c('links');
+      await links.deleteMany({ fromPageId: input.pageId }, { session });
+      if (!input.links.length) return;
+      await links.insertMany(
+        input.links.map(link => ({
+          fromPageId: input.pageId,
+          ref: link.ref,
+          toPageId: link.toPageId,
+          count: link.count,
+        })),
+        { session },
+      );
+    });
+  }
+
+  async listPageBodyLinkSources(input: { refs?: string[]; toPageIds?: string[] }): Promise<string[]> {
+    const any: Filter<Document>[] = [];
+    if (input.refs?.length) any.push({ toPageId: null, ref: { $in: input.refs } });
+    if (input.toPageIds?.length) any.push({ toPageId: { $in: input.toPageIds } });
+    if (!any.length) return [];
+    const ids = await (await this.#c('links')).distinct('fromPageId', { $or: any });
+    return ids.map(String);
+  }
+
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const ids = await (
+      await this.#c('links')
+    ).distinct('fromPageId', {
+      toPageId: { $in: input.toPageIds },
+      ref: { $in: input.refs },
+    });
+    return ids.map(String);
+  }
+
+  /** Resolved links touching `pageIds`, both ends live and readable, notes only through visible notes. */
+  async #visibleLinks(
+    pageIds: string[],
+    read: KnowledgeReadScope,
+    direction: 'in' | 'out' | 'both',
+    kinds: KnowledgePageLinkKind[] | undefined,
+  ): Promise<KnowledgePageLinkEdge[]> {
+    const ids = [...new Set(pageIds)];
+    if (!ids.length) return [];
+    const wanted = new Set(kinds ?? ['body', 'note']);
+    const touching = (from: string, to: string | null | undefined) =>
+      (direction !== 'in' && ids.includes(from)) || (direction !== 'out' && !!to && ids.includes(to));
+    const readable = await this.#readable(read);
+    const raw = new Map<string, KnowledgePageLinkEdge>();
+    const add = (fromPageId: string, toPageId: string, kind: KnowledgePageLinkKind, count: number) => {
+      if (fromPageId === toPageId) return;
+      const key = `${fromPageId}\u0000${toPageId}\u0000${kind}`;
+      const edge = raw.get(key);
+      if (edge) edge.count += count;
+      else raw.set(key, { fromPageId, toPageId, kind, count });
+    };
+    const side: Filter<Document>[] = [];
+    if (direction !== 'in') side.push({ fromPageId: { $in: ids } });
+    if (direction !== 'out') side.push({ toPageId: { $in: ids } });
+    if (wanted.has('body')) {
+      const rows = await (
+        await this.#c('links')
+      )
+        .find({ toPageId: { $ne: null }, $or: side }, { projection: { _id: 0, fromPageId: 1, toPageId: 1, count: 1 } })
+        .toArray();
+      for (const row of rows) {
+        if (touching(String(row.fromPageId), String(row.toPageId))) {
+          add(String(row.fromPageId), String(row.toPageId), 'body', Number(row.count));
+        }
+      }
+    }
+    if (wanted.has('note')) {
+      const noteSide: Filter<Document>[] = [];
+      if (direction !== 'in') noteSide.push({ pageId: { $in: ids } });
+      if (direction !== 'out') noteSide.push({ mentions: { $in: ids } });
+      const rows = await (
+        await this.#c('notes')
+      )
+        .find(
+          { ...live, ...this.#visibleNotes(readable), mentions: { $exists: true, $ne: [] }, $or: noteSide },
+          { projection: { _id: 0, pageId: 1, mentions: 1 } },
+        )
+        .toArray();
+      for (const row of rows) {
+        for (const mentioned of new Set((row.mentions as string[]) ?? [])) {
+          if (touching(String(row.pageId), mentioned)) add(String(row.pageId), mentioned, 'note', 1);
+        }
+      }
+    }
+    if (!raw.size) return [];
+    const ends = [...new Set([...raw.values()].flatMap(edge => [edge.fromPageId, edge.toPageId]))];
+    const visible = new Set(
+      (
+        await (
+          await this.#c('pages')
+        )
+          .find(
+            { id: { $in: ends }, ...live, ...this.#inScopes('scopeId', readable) },
+            { projection: { _id: 0, id: 1 } },
+          )
+          .toArray()
+      ).map(row => String(row.id)),
+    );
+    return [...raw.values()].filter(edge => visible.has(edge.fromPageId) && visible.has(edge.toPageId));
+  }
+
+  async countPageLinks(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+    kinds?: KnowledgePageLinkKind[];
+  }): Promise<Record<string, KnowledgePageLinkCounts>> {
+    const linked = new Map(input.pageIds.map(id => [id, { in: new Set<string>(), out: new Set<string>() }]));
+    for (const edge of await this.#visibleLinks(input.pageIds, input.read, 'both', input.kinds)) {
+      linked.get(edge.fromPageId)?.out.add(edge.toPageId);
+      linked.get(edge.toPageId)?.in.add(edge.fromPageId);
+    }
+    return Object.fromEntries([...linked].map(([id, sets]) => [id, { in: sets.in.size, out: sets.out.size }]));
+  }
+
+  async listPageLinks(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+    direction?: 'in' | 'out' | 'both';
+    kinds?: KnowledgePageLinkKind[];
+    limit?: number;
+  }): Promise<KnowledgePageLinkEdge[]> {
+    const limit = input.limit ?? DEFAULT_LINK_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
+    const core = await loadPagesCore();
+    const kindOrder = (kind: KnowledgePageLinkKind) => (kind === 'body' ? 0 : 1);
+    const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    return (await this.#visibleLinks(input.pageIds, input.read, input.direction ?? 'both', input.kinds))
+      .sort(
+        (a, b) =>
+          compare(a.fromPageId, b.fromPageId) ||
+          compare(a.toPageId, b.toPageId) ||
+          kindOrder(a.kind) - kindOrder(b.kind),
+      )
+      .slice(0, Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS));
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {
@@ -1437,7 +1657,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async removeNote(input: { id: string; deletedBy: string; provenance: KnowledgeProvenance }): Promise<KnowledgeNote> {
     return this.#tx(async session => {
       const note = await this.#requireNote(input.id, session);
-      if (note.deletedAt) return toNote(note);
+      if (note.deletedAt) throw new KnowledgeNotFoundError('note', input.id);
       const now = new Date();
       const updated = await (
         await this.#c('notes')
@@ -1498,83 +1718,159 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       return { [field]: { $in: allowed } };
     };
     const matcher = (word: string) => ({ $regex: escapeRegex(word), $options: 'i' });
+    const has = (field: string, word: string) => ({
+      $regexMatch: { input: { $ifNull: [`$${field}`, ''] }, regex: escapeRegex(word), options: 'i' },
+    });
+    const pageHas = (word: string) => ({ $or: [has('name', word), has('description', word), has('body', word)] });
     const pages = await this.#c('pages');
-    const pageFilter = {
+    const notes = await this.#c('notes');
+    const searchablePages = { ...live, ...notScope, ...inScope('scopeId') };
+    const searchableNotes = {
       ...live,
-      ...notScope,
-      ...inScope('scopeId'),
-      $and: words.map(word => ({
-        $or: [{ name: matcher(word) }, { description: matcher(word) }, { body: matcher(word) }],
-      })),
+      ...this.#visibleNotes(ids),
+      ...(scopes ? { pageScopeId: { $in: ids === null ? scopes : scopes.filter(id => ids.includes(id)) } } : {}),
     };
+    // Notes count only while their page is live, as in the SQL stores' join on live pages.
+    const liveParent = [
+      {
+        $lookup: {
+          from: MONGO_KNOWLEDGE_PAGES_COLLECTIONS.pages,
+          localField: 'pageId',
+          foreignField: 'id',
+          pipeline: [{ $match: live }, { $project: { _id: 1 } }],
+          as: 'livePage',
+        },
+      },
+      { $match: { livePage: { $ne: [] } } },
+      { $project: { livePage: 0 } },
+    ];
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const count = (hasWord: (word: string) => Document) => ({
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        ...Object.fromEntries(words.map((word, i) => [`df${i}`, { $sum: { $cond: [hasWord(word), 1, 0] } }])),
+      },
+    });
+    const [pageStats] = await pages.aggregate([{ $match: searchablePages }, count(pageHas)]).toArray();
+    const [noteStats] = await notes
+      .aggregate([{ $match: searchableNotes }, ...liveParent, count(word => has('text', word))])
+      .toArray();
+    const stat = (row: Document | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
+      stat(pageStats, 'total') + stat(noteStats, 'total'),
+    );
+
     const rows = await pages
       .aggregate([
-        { $match: pageFilter },
+        {
+          $match: {
+            ...searchablePages,
+            $or: words.flatMap(word => [
+              { name: matcher(word) },
+              { description: matcher(word) },
+              { body: matcher(word) },
+            ]),
+          },
+        },
         {
           $addFields: {
-            searchTier: {
-              $cond: [
-                { $regexMatch: { input: '$canonicalName', regex: escapeRegex(phrase) } },
-                0,
-                {
-                  $cond: [
-                    {
-                      $and: words.map(word => ({
-                        $regexMatch: { input: '$name', regex: escapeRegex(word), options: 'i' },
-                      })),
-                    },
-                    1,
-                    2,
+            searchTier: { $cond: [{ $regexMatch: { input: '$canonicalName', regex: escapeRegex(phrase) } }, 0, 1] },
+            searchScore: { $add: words.map((word, i) => ({ $cond: [pageHas(word), weights[i], 0] })) },
+            searchMatched: { $add: words.map(word => ({ $cond: [pageHas(word), 1, 0] })) },
+            searchPoints: {
+              $add: words.map(word => ({
+                $switch: {
+                  branches: [
+                    { case: has('name', word), then: KNOWLEDGE_SEARCH_WEIGHTS.name },
+                    { case: has('description', word), then: KNOWLEDGE_SEARCH_WEIGHTS.description },
+                    { case: has('body', word), then: KNOWLEDGE_SEARCH_WEIGHTS.body },
                   ],
+                  default: 0,
                 },
-              ],
+              })),
             },
           },
         },
-        { $sort: { searchTier: 1, updatedAt: -1, id: 1 } },
+        { $sort: { searchTier: 1, searchScore: -1, searchMatched: -1, searchPoints: -1, updatedAt: -1, id: 1 } },
         { $limit: limit },
-        { $project: { searchTier: 0, _id: 0 } },
+        { $project: { _id: 0 } },
       ])
       .toArray();
-    const hits: KnowledgePageSearchHit[] = rows.map(row => ({ type: 'page' as const, page: toPage(row) }));
-    if (hits.length >= limit) return hits;
-
-    const noteRows = await (
-      await this.#c('notes')
-    )
-      .find(
+    const noteRows = await notes
+      .aggregate([
+        { $match: { ...searchableNotes, $or: words.map(word => ({ text: matcher(word) })) } },
+        ...liveParent,
         {
-          ...live,
-          ...this.#visibleNotes(ids),
-          ...(scopes ? { pageScopeId: { $in: ids === null ? scopes : scopes.filter(id => ids.includes(id)) } } : {}),
-          $and: words.map(word => ({ text: matcher(word) })),
+          $addFields: {
+            searchScore: { $add: words.map((word, i) => ({ $cond: [has('text', word), weights[i], 0] })) },
+            searchMatched: { $add: words.map(word => ({ $cond: [has('text', word), 1, 0] })) },
+          },
         },
-        noProjection,
-      )
-      .sort({ updatedAt: -1, id: -1 })
-      .limit(limit - hits.length)
+        { $sort: { searchScore: -1, searchMatched: -1, updatedAt: -1, id: 1 } },
+        { $limit: limit },
+        { $project: { _id: 0 } },
+      ])
       .toArray();
     const notePages = new Map(
       (
         await pages
-          .find({ id: { $in: [...new Set(noteRows.map(row => String(row.pageId)))] }, ...live }, noProjection)
+          // Parents are read again, so check their scope again: a page moved out of the reader's scopes
+          // since the note query must not come back with its note.
+          .find(
+            { id: { $in: [...new Set(noteRows.map(row => String(row.pageId)))] }, ...live, ...inScope('scopeId') },
+            noProjection,
+          )
           .toArray()
       ).map(row => [String(row.id), toPage(row)]),
     );
-    for (const row of noteRows) {
-      const page = notePages.get(String(row.pageId));
-      if (page) hits.push({ type: 'note', note: toNote(row), page });
+
+    const ranked: (KnowledgeSearchRank & { hit: KnowledgePageSearchHit })[] = [];
+    for (const row of rows) {
+      const { searchTier, searchScore, searchMatched, searchPoints, ...pageRow } = row;
+      const page = toPage(pageRow);
+      ranked.push({
+        tier: Number(searchTier),
+        score: Number(searchScore),
+        matched: Number(searchMatched),
+        points: Number(searchPoints),
+        updatedAt: page.updatedAt,
+        type: 'page',
+        id: page.id,
+        hit: { type: 'page', page },
+      });
     }
-    return hits;
+    for (const row of noteRows) {
+      const { searchScore, searchMatched, ...noteRow } = row;
+      const page = notePages.get(String(noteRow.pageId));
+      if (!page) continue;
+      const note = toNote(noteRow);
+      ranked.push({
+        tier: 1,
+        score: Number(searchScore),
+        matched: Number(searchMatched),
+        points: Number(searchMatched) * KNOWLEDGE_SEARCH_WEIGHTS.body,
+        updatedAt: note.updatedAt,
+        type: 'note',
+        id: note.id,
+        hit: { type: 'note', note, page },
+      });
+    }
+    return ranked
+      .sort(compareKnowledgeSearchHits)
+      .slice(0, limit)
+      .map(rank => rank.hit);
   }
 
-  async listPageActivity(input: {
-    read: KnowledgeReadScope;
-    scopeId?: string;
-    pageId?: string;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+  async listPageActivity(
+    input: KnowledgePageActivityInput,
+  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }> {
+    // This store doesn't report supportsActivityAscending: refuse rather than answer newest first.
+    if (input.order === 'asc' || input.after !== undefined) {
+      throw new RangeError('This Knowledge store does not support oldest-first activity (supportsActivityAscending)');
+    }
     const core = await loadPagesCore();
     const limit = clampLimit(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
     const ids = await this.#readable(input.read);
@@ -1649,17 +1945,25 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
     await this.#tx(async session => {
-      for (const name of ['activity', 'pins', 'notes', 'pages'] as const) {
+      for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }
     });
   }
 
-  async addPinAudience(input: { pageId: string; audience: string[]; createdBy: string }): Promise<KnowledgePin> {
+  async addPinAudience(input: Parameters<KnowledgePageStore['addPinAudience']>[0]): Promise<KnowledgePin> {
+    const kind = input.kind ?? 'page';
     return this.#tx(async session => {
       const page = await this.#requireLivePage(input.pageId, session);
       const now = new Date();
-      const { pin, changed } = await this.#upsertPinAudience(session, page.id, input.audience, input.createdBy, now);
+      const { pin, changed } = await this.#upsertPinAudience(session, {
+        pageId: page.id,
+        kind,
+        depth: kind === 'list' ? (input.depth ?? 1) : null,
+        audience: input.audience,
+        createdBy: input.createdBy,
+        now,
+      });
       if (changed) {
         await this.#log(session, {
           action: 'pin-added',
@@ -1673,21 +1977,30 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     });
   }
 
+  /** `keepDepth` (merges) leaves an existing pin's depth as it is instead of setting `depth`. */
   async #upsertPinAudience(
     session: Session,
-    pageId: string,
-    audience: string[],
-    createdBy: string,
-    now: Date,
+    input: {
+      pageId: string;
+      kind: KnowledgePinKind;
+      depth: number | null;
+      audience: string[];
+      createdBy: string;
+      now: Date;
+      keepDepth?: boolean;
+    },
   ): Promise<{ pin: KnowledgePin; changed: boolean }> {
+    const { pageId, kind, audience, now } = input;
     const pins = await this.#c('pins');
-    const existing = await pins.findOne({ pageId }, { ...noProjection, session });
+    const existing = await pins.findOne({ pageId, kind }, { ...noProjection, session });
     if (!existing) {
       const doc = {
         id: createKnowledgeUlid(),
         pageId,
+        kind,
+        ...(input.depth === null ? {} : { depth: input.depth }),
         audience: [...new Set(audience)],
-        createdBy,
+        createdBy: input.createdBy,
         createdAt: now,
         updatedAt: now,
       };
@@ -1701,23 +2014,26 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     }
     const current = (existing.audience as string[]) ?? [];
     const merged = [...new Set([...current, ...audience])];
-    if (merged.length === current.length) return { pin: toPin(existing), changed: false };
+    const currentDepth = existing.depth == null ? null : Number(existing.depth);
+    const depth = input.keepDepth ? currentDepth : input.depth;
+    if (merged.length === current.length && depth === currentDepth) return { pin: toPin(existing), changed: false };
     const updated = await pins.findOneAndUpdate(
       { id: existing.id },
-      { $set: { audience: merged, updatedAt: now } },
+      depth === null
+        ? { $set: { audience: merged, updatedAt: now }, $unset: { depth: '' } }
+        : { $set: { audience: merged, depth, updatedAt: now } },
       { returnDocument: 'after', projection: { _id: 0 }, session },
     );
     return { pin: toPin(updated!), changed: true };
   }
 
-  async removePinAudience(input: {
-    pageId: string;
-    audience: string[];
-    removedBy: string;
-  }): Promise<KnowledgePin | null> {
+  async removePinAudience(input: Parameters<KnowledgePageStore['removePinAudience']>[0]): Promise<KnowledgePin | null> {
     return this.#tx(async session => {
       const pins = await this.#c('pins');
-      const existing = await pins.findOne({ pageId: input.pageId }, { ...noProjection, session });
+      const existing = await pins.findOne(
+        { pageId: input.pageId, kind: input.kind ?? 'page' },
+        { ...noProjection, session },
+      );
       if (!existing) return null;
       const current = (existing.audience as string[]) ?? [];
       const remaining = current.filter(entry => !input.audience.includes(entry));
@@ -1772,6 +2088,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   async listPins(input: {
     audience: string[] | 'all';
     read: KnowledgeReadScope;
+    kind?: KnowledgePinKind;
     pageIds?: string[];
     excludePageIds?: string[];
     withBody?: boolean;
@@ -1784,10 +2101,14 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     const ids = await this.#readable(input.read);
     const match: Filter<Document> = {};
     if (input.audience !== 'all') match.audience = { $in: input.audience };
-    const pageId: Document = {};
-    if (input.pageIds) pageId.$in = input.pageIds;
-    if (input.excludePageIds?.length) pageId.$nin = input.excludePageIds;
-    if (Object.keys(pageId).length) match.pageId = pageId;
+    if (input.kind) match.kind = input.kind;
+    if (input.pageIds) match.pageId = { $in: input.pageIds };
+    // Page exclusions and the body check concern page pins; a listing pin stands for the tree below.
+    const pageOnly: Document[] = [];
+    if (input.excludePageIds?.length) {
+      pageOnly.push({ $or: [{ kind: { $ne: 'page' } }, { pageId: { $nin: input.excludePageIds } }] });
+    }
+    if (input.withBody) pageOnly.push({ $or: [{ kind: { $ne: 'page' } }, { 'page.body': { $regex: '\\S' } }] });
     const pins = await this.#c('pins');
     // Every condition except the cursor and the limit, so `total` counts the same pins.
     const base: Document[] = [
@@ -1804,7 +2125,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         $match: {
           'page.deletedAt': { $exists: false },
           ...(ids === null ? {} : { 'page.scopeId': { $in: ids } }),
-          ...(input.withBody ? { 'page.body': { $regex: '\\S' } } : {}),
+          ...(pageOnly.length ? { $and: pageOnly } : {}),
         },
       },
     ];

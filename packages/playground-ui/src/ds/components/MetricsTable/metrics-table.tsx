@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { MetricsTableHeaderLabel } from './metrics-table-header';
-import { MetricsTableBody } from './metrics-table-rows';
+import { MetricsTableBody, MetricsTableFiller } from './metrics-table-rows';
 import type { MetricsTableColumn, MetricsTableProps, MetricsTableSort } from './metrics-table-types';
 import { ScrollArea } from '@/ds/components/ScrollArea/scroll-area';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
@@ -61,7 +61,7 @@ const columnWidth = <Row,>(column: MetricsTableColumn<Row>) =>
  * A table for the numbers behind a chart: one row per series or group, columns for its figures,
  * separated by lines that fade at the ends. With `SeriesMark` and `Sparkline` cells and the row
  * hover and click hooks it doubles as the chart's legend; without them it's a plain data table.
- * With `pageSize` it pages long lists. For a share of a total, a compact `ShareBar` fits better.
+ * With `pageSize` it pages long lists, and is always a full page tall. For a share of a total, a compact `ShareBar` fits better.
  */
 export function MetricsTable<Row>({
   columns,
@@ -77,12 +77,19 @@ export function MetricsTable<Row>({
   rowTitle,
   empty,
   pageSize,
+  page: controlledPage,
+  onPageChange,
   isLoading = false,
   'aria-label': ariaLabel,
   className,
 }: MetricsTableProps<Row>) {
   const [ownSort, setOwnSort] = useState(defaultSort);
-  const [page, setPage] = useState(0);
+  const [ownPage, setOwnPage] = useState(0);
+  const page = controlledPage ?? ownPage;
+  const setPage = (next: number) => {
+    setOwnPage(next);
+    onPageChange?.(next);
+  };
   const current = sort ?? ownSort;
   const sorted = sortRows(rows, columns, current);
   const pageCount = pageSize ? Math.ceil(sorted.length / pageSize) : 1;
@@ -115,7 +122,7 @@ export function MetricsTable<Row>({
           <div
             role="row"
             className={cn(
-              'relative col-span-full grid grid-cols-subgrid items-end px-3 pb-1.5 text-body-sm font-medium text-placeholder',
+              'relative col-span-full grid grid-cols-subgrid items-end px-3 pb-1.5 text-label text-muted-foreground',
               HEADER_LINE,
             )}
           >
@@ -148,10 +155,14 @@ export function MetricsTable<Row>({
             isRowActive={isRowActive}
             rowTitle={rowTitle}
             empty={empty}
-            skeletonRows={pageSize ?? 5}
+            pageSize={pageSize}
             isLoading={isLoading}
           />
         </div>
+        {/* Always a full page tall, so loading, paging and switching data don't move what's below. */}
+        {pageSize !== undefined && !isLoading && shown.length > 0 && (
+          <MetricsTableFiller count={pageSize - shown.length} />
+        )}
       </ScrollArea>
       {showsPagination && <TablePagination page={safePage} pageCount={pageCount} onPageChange={setPage} />}
     </div>

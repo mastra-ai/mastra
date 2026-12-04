@@ -1,6 +1,7 @@
-import { CodeEditor } from '@/ds/components/CodeEditor';
+import { useId } from 'react';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
+import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Txt } from '@/ds/components/Txt';
 
@@ -14,6 +15,23 @@ export interface SkillSimpleFormProps {
   readOnly?: boolean;
   /** Locks only the name, for skills whose name is their identity. */
   nameReadOnly?: boolean;
+  /** The skill's own file paths, such as `examples/table.md`: typing `@` in the instructions suggests them. */
+  files?: readonly string[];
+}
+
+/** A value the user can't change: plain text, so it never looks like a field to fill in. */
+function LockedValue({ label, value }: { label: string; value: string }) {
+  const labelId = useId();
+  return (
+    <div role="group" aria-labelledby={labelId} className="grid min-w-0 gap-2">
+      <Txt as="span" id={labelId} variant="label" tone="muted">
+        {label}
+      </Txt>
+      <Txt as="p" variant="body" tone={value ? 'ink' : 'muted'} className="break-words">
+        {value || 'None'}
+      </Txt>
+    </div>
+  );
 }
 
 export function SkillSimpleForm({
@@ -25,28 +43,37 @@ export function SkillSimpleForm({
   onInstructionsChange,
   readOnly,
   nameReadOnly,
+  files,
 }: SkillSimpleFormProps) {
   return (
     <div className="flex h-full flex-col gap-4">
-      <Field disabled={readOnly || nameReadOnly}>
-        <FieldLabel>Name</FieldLabel>
-        <Input value={name} onChange={e => onNameChange(e.target.value)} placeholder="Skill name" />
-      </Field>
+      {readOnly || nameReadOnly ? (
+        <LockedValue label="Name" value={name} />
+      ) : (
+        <Field>
+          <FieldLabel>Name</FieldLabel>
+          <Input value={name} onChange={e => onNameChange(e.target.value)} placeholder="Skill name" />
+        </Field>
+      )}
 
-      <Field disabled={readOnly}>
-        <FieldLabel>Description</FieldLabel>
-        <Input
-          value={description}
-          onChange={e => onDescriptionChange(e.target.value)}
-          placeholder="Brief description of the skill"
-        />
-      </Field>
+      {readOnly ? (
+        <LockedValue label="Description" value={description} />
+      ) : (
+        <Field>
+          <FieldLabel>Description</FieldLabel>
+          <Input
+            value={description}
+            onChange={e => onDescriptionChange(e.target.value)}
+            placeholder="Brief description of the skill"
+          />
+        </Field>
+      )}
 
       <Field className="flex min-h-0 flex-1 flex-col gap-1.5">
         <FieldLabel>Instructions</FieldLabel>
 
         {readOnly ? (
-          <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-background p-4">
+          <div className="min-h-0 flex-1 overflow-y-auto rounded-lg bg-nested p-4">
             {instructions ? (
               <MarkdownRenderer>{instructions}</MarkdownRenderer>
             ) : (
@@ -56,18 +83,12 @@ export function SkillSimpleForm({
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <CodeEditor
-              data-testid="skill-instructions-input"
-              value={instructions}
-              onChange={onInstructionsChange}
-              language="markdown"
-              editable
-              placeholder="You are a helpful assistant that…"
-              showCopyButton={false}
-              className="size-full"
-            />
-          </div>
+          <MarkdownEditor
+            value={instructions}
+            onChange={onInstructionsChange}
+            placeholder="Write the instructions agents follow"
+            files={files}
+          />
         )}
       </Field>
     </div>

@@ -7,11 +7,13 @@ import type {
   ClientCapabilities,
   ElicitRequestParams,
   ElicitResult,
+  JSONObject,
   LoggingLevel,
   ProgressNotification,
   ToolAnnotations,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
+import type { MCPTaskInputRequests } from '../shared/tasks';
 import type { MCPTraceContext } from '../shared/trace-context';
 import type { EventsWebhookSetup } from './events/types';
 
@@ -32,37 +34,32 @@ type MCPClientTool<Input, Output> = Omit<Tool<Input, Output | CallToolResult, an
 };
 
 /** Flat discovery remains partial because servers and tools may be unavailable. */
-export type MCPClientTools<TServers extends MCPClientServers<TServers>> =
-  string extends keyof TServers
-    ? Record<string, Tool<any, any, any, any>>
-    : Partial<{
-        [
-          Entry in {
-            [Server in keyof TServers & string]: {
-              [Name in keyof TServers[Server]['tools'] & string]: {
-                key: `${Server}_${Name}`;
-                tool: MCPClientTool<
-                  TServers[Server]['tools'][Name]['input'],
-                  TServers[Server]['tools'][Name]['output']
-                >;
-              };
-            }[keyof TServers[Server]['tools'] & string];
-          }[keyof TServers & string] as Entry['key']
-        ]: Entry['tool'];
-      }>;
+export type MCPClientTools<TServers extends MCPClientServers<TServers>> = string extends keyof TServers
+  ? Record<string, Tool<any, any, any, any>>
+  : Partial<{
+      [
+        Entry in {
+          [Server in keyof TServers & string]: {
+            [Name in keyof TServers[Server]['tools'] & string]: {
+              key: `${Server}_${Name}`;
+              tool: MCPClientTool<TServers[Server]['tools'][Name]['input'], TServers[Server]['tools'][Name]['output']>;
+            };
+          }[keyof TServers[Server]['tools'] & string];
+        }[keyof TServers & string] as Entry['key']
+      ]: Entry['tool'];
+    }>;
 
 /** Grouped discovery preserves raw tool names and potentially absent servers. */
-export type MCPClientToolsets<TServers extends MCPClientServers<TServers>> =
-  string extends keyof TServers
-    ? Record<string, Record<string, Tool<any, any, any, any>>>
-    : Partial<{
-        [Server in keyof TServers]: Partial<{
-          [Name in keyof TServers[Server]['tools'] & string]: MCPClientTool<
-            TServers[Server]['tools'][Name]['input'],
-            TServers[Server]['tools'][Name]['output']
-          >;
-        }>;
+export type MCPClientToolsets<TServers extends MCPClientServers<TServers>> = string extends keyof TServers
+  ? Record<string, Record<string, Tool<any, any, any, any>>>
+  : Partial<{
+      [Server in keyof TServers]: Partial<{
+        [Name in keyof TServers[Server]['tools'] & string]: MCPClientTool<
+          TServers[Server]['tools'][Name]['input'],
+          TServers[Server]['tools'][Name]['output']
+        >;
       }>;
+    }>;
 
 // FetchLike is used internally when wrapping MastraFetchLike for transport compatibility
 export type { FetchLike } from '@modelcontextprotocol/client';
@@ -96,8 +93,11 @@ export type MCPClientProtocolVersion = typeof MCP_CLIENT_PROTOCOL_VERSION | 'leg
  * This allows custom fetch implementations to access request-scoped data (e.g., authentication
  * cookies, bearer tokens) from the incoming request and forward them to the MCP server.
  *
- * The `requestContext` parameter is `null` when no context is available (e.g., during
- * initial connection or when a tool is called without a request context).
+ * The `requestContext` parameter is `null` when no context is available (e.g., during a
+ * connection handshake that no tool call started, such as the one `listTools()` opens, or when a
+ * tool is called without a request context). When a tool call opens the connection (a tool rebuilt
+ * from a cached definition on its first execution, or a reconnect during a call), the handshake
+ * receives that call's `requestContext`, and streams the connection keeps open afterwards keep it.
  *
  * @example
  * ```typescript
@@ -186,7 +186,20 @@ export type MCPInputRequestHandler = (request: MCPInputRequest) => Promise<Elici
  * form support when a handler is configured. The deprecated roots and sampling
  * capabilities are not supported.
  */
-export type MCPClientCapabilities = Pick<ClientCapabilities, 'elicitation' | 'extensions'>;
+export type MCPClientCapabilities = Omit<Pick<ClientCapabilities, 'elicitation' | 'extensions'>, 'extensions'> & {
+  /**
+   * Client extensions to advertise, keyed by extension id.
+   *
+   * Set an entry to `false` or `null` to opt out of an extension Mastra advertises by default,
+   * such as `io.modelcontextprotocol/ui` (MCP Apps). Any other value is sent as-is, so you can
+   * customise an extension's settings.
+   *
+   * One exception: enabling the dedicated `tasks` option for the server always advertises the
+   * Tasks extension as `{}`, overriding any `io.modelcontextprotocol/tasks` entry set here
+   * (including `false`, `null` or a custom object).
+   */
+  extensions?: Record<string, JSONObject | false | null>;
+};
 
 /**
  * Context passed to `requireToolApproval` when it's a function.
@@ -358,11 +371,10 @@ export type BaseServerOptions = {
    * Optional custom JSON Schema validator forwarded to the underlying MCP
    * client. Use this to opt into a non-default validator implementation.
    *
-   * Pass `CfWorkerJsonSchemaValidator` (from
-   * `@modelcontextprotocol/client/validators/cf-worker`) when running in
-   * Cloudflare Workers / V8 isolates: the default `AjvJsonSchemaValidator`
-   * compiles validators with `new Function(...)`, which workerd refuses to
-   * evaluate when a tool advertises an `outputSchema`.
+   * By default tool output is validated with `AjvJsonSchemaValidator`. On
+   * Cloudflare Workers, which forbid the code generation Ajv compiles with,
+   * the default is `CfWorkerJsonSchemaValidator`. A validator passed here is
+   * always used instead.
    */
   jsonSchemaValidator?: jsonSchemaValidator;
   /**
@@ -419,6 +431,37 @@ export interface MCPTaskProgress {
   status: 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
   createdAt: string;
   serverName: string;
+}
+
+/**
+ * What a tool call suspends with when its MCP task needs input and no `inputRequests` handler is
+ * configured. Resume the call with {@link MCPInputRequestResumeData} to answer `requests`.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPInputRequestSuspendPayload {
+  type: 'mcp-input-request';
+  serverName: string;
+  toolName: string;
+  /** The MCP task id issued by the server, which the answers are sent to. */
+  taskId: string;
+  createdAt: string;
+  /**
+   * When the call suspended on these requests. Unlike `createdAt`, it differs for each time the same task
+   * asks again, so a UI can tell a new request from one it already answered.
+   */
+  requestedAt: string;
+  /** The requests still waiting for an answer, keyed as the server sent them. */
+  requests: MCPTaskInputRequests;
+}
+
+/**
+ * Resume data answering an {@link MCPInputRequestSuspendPayload}: one answer per request key.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPInputRequestResumeData {
+  inputResponses: Record<string, ElicitResult>;
 }
 
 /**

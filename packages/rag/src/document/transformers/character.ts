@@ -2,66 +2,87 @@ import { Language } from '../types';
 import type { BaseChunkOptions, CharacterChunkOptions, RecursiveChunkOptions } from '../types';
 
 import { TextTransformer } from './text';
+import type { LocatedChunk } from './text';
 
-function splitTextWithRegex(text: string, separator: string, separatorPosition?: 'start' | 'end'): string[] {
+function splitTextWithRegexWithStartIndexes(
+  text: string,
+  separator: string,
+  separatorPosition?: 'start' | 'end',
+): LocatedChunk[] {
   if (!separator) {
-    return text.split('');
-  }
-
-  if (!separatorPosition) {
-    return text.split(new RegExp(separator)).filter(s => s !== '');
+    // Split by code point, not UTF-16 code unit, so a chunk never ends inside a
+    // surrogate pair (emoji, supplementary-plane CJK) and leaves a lone surrogate.
+    const located: LocatedChunk[] = [];
+    let index = 0;
+    for (const codePoint of text) {
+      located.push({ text: codePoint, startIndex: index });
+      index += codePoint.length;
+    }
+    return located;
   }
 
   if (!text) {
     return [];
   }
 
-  // Split with capturing group to keep separators
-  const splits = text.split(new RegExp(`(${separator})`));
-  const result: string[] = [];
+  // Slice at full-match boundaries instead of using String.split, which would
+  // inject the pattern's capture groups (or undefined for unmatched ones) into the output.
+  const result: LocatedChunk[] = [];
+  let lastIndex = 0;
+  let pendingSeparator = '';
+  // Start of the text currently held in `pendingSeparator` (separatorPosition: 'start').
+  let pendingStart = 0;
 
-  if (separatorPosition === 'end') {
-    // Process all complete pairs
-    for (let i = 0; i < splits.length - 1; i += 2) {
-      if (i + 1 < splits.length) {
-        // Current text + separator
-        const chunk = splits[i] + (splits[i + 1] || '');
-        if (chunk) result.push(chunk);
-      }
-    }
-    // Handle the last element if it exists and isn't a separator
-    if (splits.length % 2 === 1 && splits[splits.length - 1]) {
-      result.push(splits?.[splits.length - 1]!);
-    }
-  } else {
-    if (splits[0]) result.push(splits[0]);
+  for (const match of text.matchAll(new RegExp(separator, 'g'))) {
+    const matched = match[0];
+    const piece = text.slice(lastIndex, match.index);
 
-    for (let i = 1; i < splits.length - 1; i += 2) {
-      const separator = splits[i];
-      const text = splits[i + 1] ?? '';
-      if (separator) {
-        result.push(separator + text);
-      }
+    if (separatorPosition === 'end') {
+      // The matched separator is appended to the piece, so it starts at `lastIndex`.
+      result.push({ text: piece + matched, startIndex: lastIndex });
+    } else if (separatorPosition === 'start') {
+      // This piece begins with the previous match's separator, at `pendingStart`.
+      result.push({ text: pendingSeparator + piece, startIndex: pendingStart });
+      pendingSeparator = matched;
+      pendingStart = match.index;
+    } else {
+      result.push({ text: piece, startIndex: lastIndex });
     }
+
+    lastIndex = match.index + matched.length;
   }
 
-  return result.filter(s => s !== '');
+  const tail = text.slice(lastIndex);
+  result.push({
+    text: separatorPosition === 'start' ? pendingSeparator + tail : tail,
+    startIndex: separatorPosition === 'start' ? pendingStart : lastIndex,
+  });
+
+  return result.filter(chunk => chunk.text !== '');
+}
+
+function splitTextWithRegex(text: string, separator: string, separatorPosition?: 'start' | 'end'): string[] {
+  return splitTextWithRegexWithStartIndexes(text, separator, separatorPosition).map(chunk => chunk.text);
 }
 
 /**
  * Splits `text` on a regex `separator` and records the text each match consumed.
  * `joiners[i]` is the original text that preceded `splits[i]`, so merged chunks can
  * be rejoined with what was actually in the document rather than the pattern source.
+ * Each split also carries the offset of its first character in `text`.
  */
-function splitTextWithMatchedSeparators(text: string, separator: string): { splits: string[]; joiners: string[] } {
-  const splits: string[] = [];
+function splitTextWithMatchedSeparators(
+  text: string,
+  separator: string,
+): { splits: LocatedChunk[]; joiners: string[] } {
+  const splits: LocatedChunk[] = [];
   const joiners: string[] = [];
   let pending = '';
   let lastIndex = 0;
 
-  const push = (piece: string) => {
+  const push = (piece: string, startIndex: number) => {
     if (piece !== '') {
-      splits.push(piece);
+      splits.push({ text: piece, startIndex });
       joiners.push(pending);
       pending = '';
     }
@@ -69,11 +90,11 @@ function splitTextWithMatchedSeparators(text: string, separator: string): { spli
 
   for (const match of text.matchAll(new RegExp(separator, 'g'))) {
     if (match[0] === '' && (match.index === 0 || match.index === text.length)) continue;
-    push(text.slice(lastIndex, match.index));
+    push(text.slice(lastIndex, match.index), lastIndex);
     pending += match[0];
     lastIndex = match.index + match[0].length;
   }
-  push(text.slice(lastIndex));
+  push(text.slice(lastIndex), lastIndex);
 
   return { splits, joiners };
 }
@@ -178,8 +199,8 @@ export class RecursiveCharacterTransformer extends TextTransformer {
     this.isSeparatorRegex = isSeparatorRegex;
   }
 
-  private _splitText(text: string, separators: string[]): string[] {
-    const finalChunks: string[] = [];
+  private _splitTextWithStartIndexes(text: string, separators: string[], baseOffset: number): LocatedChunk[] {
+    const finalChunks: LocatedChunk[] = [];
 
     let separator = separators?.[separators.length - 1]!;
     let newSeparators: string[] = [];
@@ -207,16 +228,18 @@ export class RecursiveCharacterTransformer extends TextTransformer {
     const useMatchedSeparators = this.isSeparatorRegex && !this.separatorPosition && !!_separator;
     const { splits, joiners } = useMatchedSeparators
       ? splitTextWithMatchedSeparators(text, _separator)
-      : { splits: splitTextWithRegex(text, _separator, this.separatorPosition), joiners: undefined };
+      : { splits: splitTextWithRegexWithStartIndexes(text, _separator, this.separatorPosition), joiners: undefined };
 
-    const goodSplits: string[] = [];
+    const goodSplits: LocatedChunk[] = [];
     const goodJoiners: string[] = [];
     const mergeSeparator = this.separatorPosition ? '' : separator;
-    const merge = () => this.mergeSplits(goodSplits, mergeSeparator, joiners ? goodJoiners : undefined);
+    const merge = () => this.mergeSplitsWithStartIndexes(goodSplits, mergeSeparator, joiners ? goodJoiners : undefined);
 
     splits.forEach((s, index) => {
-      if (this.lengthFunction(s) < this.maxSize) {
-        goodSplits.push(s);
+      // Splitter offsets are relative to `text`; rebase them against the source.
+      const located: LocatedChunk = { text: s.text, startIndex: baseOffset + s.startIndex };
+      if (this.lengthFunction(s.text) < this.maxSize) {
+        goodSplits.push(located);
         goodJoiners.push(joiners?.[index] ?? '');
       } else {
         if (goodSplits.length > 0) {
@@ -225,10 +248,11 @@ export class RecursiveCharacterTransformer extends TextTransformer {
           goodJoiners.length = 0;
         }
         if (newSeparators.length === 0) {
-          finalChunks.push(s);
+          finalChunks.push(located);
         } else {
-          const otherInfo = this._splitText(s, newSeparators);
-          finalChunks.push(...otherInfo);
+          // Recurse with the oversized piece's absolute start; the nested chunks come
+          // back already rebased, so they must not be shifted again.
+          finalChunks.push(...this._splitTextWithStartIndexes(s.text, newSeparators, located.startIndex));
         }
       }
     });
@@ -238,6 +262,14 @@ export class RecursiveCharacterTransformer extends TextTransformer {
     }
 
     return finalChunks;
+  }
+
+  private _splitText(text: string, separators: string[]): string[] {
+    return this._splitTextWithStartIndexes(text, separators, 0).map(chunk => chunk.text);
+  }
+
+  protected splitTextWithStartIndexes({ text }: { text: string }): LocatedChunk[] {
+    return this._splitTextWithStartIndexes(text, this.separators, 0);
   }
 
   splitText({ text }: { text: string }): string[] {

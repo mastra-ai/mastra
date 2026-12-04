@@ -3,6 +3,8 @@ import type { ScoringFilter } from '../../../evals/predicate';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
 import type { ToolCallConcurrency } from '../../../loop/types';
 import type { MemoryConfig } from '../../../memory/types';
+import { getSpanErrorOrigin } from '../../../observability/error-count';
+import type { SpanErrorOrigin } from '../../../observability/error-count';
 import type { CoreTool } from '../../../tools/types';
 import { boundedStringify } from '../../../utils/safe-stringify';
 import type { MessageList } from '../../message-list';
@@ -22,9 +24,14 @@ import type {
 
 /**
  * Extract serializable metadata from a CoreTool
- * This strips out the execute function and converts the schema to JSON Schema
+ * This strips out the execute function and converts the schema to JSON Schema.
+ * It keeps the description and schema because `serializeClientTools` stores them, and a
+ * worker in another process rebuilds call-time client tools from them.
  */
-export function serializeToolMetadata(name: string, tool: CoreTool): SerializableToolMetadata {
+export function serializeToolMetadata(
+  name: string,
+  tool: CoreTool,
+): SerializableToolMetadata & { inputSchema: JSONSchema7 } {
   // Extract JSON Schema from the parameters
   let inputSchema: JSONSchema7 = { type: 'object' };
 
@@ -56,10 +63,17 @@ export function serializeToolMetadata(name: string, tool: CoreTool): Serializabl
 }
 
 /**
- * Extract serializable metadata from all tools
+ * Extract the tool metadata stored in `workflowInput.toolsMetadata`.
+ * Only the fields the durable loop reads are kept: the record is stored and reloaded
+ * on every step, and descriptions and input schemas can make it hundreds of KB.
  */
 export function serializeToolsMetadata(tools: Record<string, CoreTool>): SerializableToolMetadata[] {
-  return Object.entries(tools).map(([name, tool]) => serializeToolMetadata(name, tool));
+  return Object.entries(tools).map(([name, tool]) => ({
+    id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
+    name,
+    requireApproval: (tool as any).requireApproval,
+    hasSuspendSchema: (tool as any).hasSuspendSchema,
+  }));
 }
 
 /**
@@ -368,6 +382,7 @@ export function createWorkflowInput(params: {
   runId: string;
   agentId: string;
   agentName?: string;
+  signalsStored?: boolean;
   agentVersionId?: string;
   messageList: MessageList;
   tools: Record<string, CoreTool>;
@@ -398,6 +413,7 @@ export function createWorkflowInput(params: {
     runId: params.runId,
     agentId: params.agentId,
     agentName: params.agentName,
+    ...(params.signalsStored ? { signalsStored: true } : {}),
     agentVersionId: params.agentVersionId,
     messageListState: params.messageList.serialize(),
     toolsMetadata: serializeToolsMetadata(params.tools),
@@ -417,12 +433,18 @@ export function createWorkflowInput(params: {
 /**
  * Serialize an error for workflow state
  */
-export function serializeError(error: unknown): { name: string; message: string; stack?: string } {
+export function serializeError(error: unknown): {
+  name: string;
+  message: string;
+  stack?: string;
+  __mastraSpanErrorOrigin?: SpanErrorOrigin;
+} {
   if (error instanceof Error) {
     return {
       name: error.name,
       message: error.message,
       stack: error.stack,
+      __mastraSpanErrorOrigin: getSpanErrorOrigin(error),
     };
   }
   return {

@@ -231,22 +231,14 @@ describe('DataListNumberCell', () => {
 });
 
 describe('DataListIdCell', () => {
-  it('shortens a long id to its first eight characters', () => {
-    const { container } = render(<DataListIdCell id="0123456789abcdef" />);
+  it.each([
+    ['shortens a long id to its first eight characters', '0123456789abcdef', '01234567'],
+    ['leaves an id of exactly eight characters whole', '01234567', '01234567'],
+    ['leaves a short id whole', 'abc', 'abc'],
+  ] as const)('%s', (_title, value, expected) => {
+    const { container } = render(<DataListIdCell id={value} />);
 
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves an id of exactly eight characters whole', () => {
-    const { container } = render(<DataListIdCell id="01234567" />);
-
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves a short id whole', () => {
-    const { container } = render(<DataListIdCell id="abc" />);
-
-    expect(container.textContent).toBe('abc');
+    expect(container.textContent).toBe(expected);
   });
 
   it('shows nothing for an id it was never given', () => {
@@ -273,6 +265,24 @@ describe('DataListSelectCell', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }), { shiftKey: true });
 
     expect(onToggle).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps a shift-click from selecting the text between rows', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    expect(fireEvent.mouseDown(checkbox, { shiftKey: true })).toBe(false);
+    expect(fireEvent.mouseDown(checkbox)).toBe(true);
+  });
+
+  it('focuses the shift-clicked checkbox, so Space toggles that row', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    fireEvent.mouseDown(checkbox, { shiftKey: true });
+    fireEvent.click(checkbox, { shiftKey: true });
+
+    expect(document.activeElement).toBe(checkbox);
   });
 
   it('marks the cell as selected so the host row can highlight itself', () => {
@@ -336,12 +346,15 @@ describe('DataListSelectCell', () => {
 
 describe('DataListDateCell', () => {
   it('shows only the date for today', () => {
-    const today = new Date();
-    const { container } = render(<DataListDateCell timestamp={today} />);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 4, 19, 15, 30, 0));
+    try {
+      const { container } = render(<DataListDateCell timestamp={new Date()} />);
 
-    expect(container.textContent).toBe(
-      new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(today),
-    );
+      expect(container.textContent).toBe('May 19');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names the month and day for any other date', () => {

@@ -114,7 +114,7 @@ const result = await agent.generate('message for agent')
                 parameters: [
                   {
                     name: 'context.toolCalls',
-                    type: 'ToolCall[]',
+                    type: 'Array<{ id: string; name: string; args: Record<string, unknown> }>',
                     description: 'Tool calls made in this iteration.',
                   },
                 ],
@@ -522,7 +522,7 @@ const result = await agent.generate('message for agent')
             type: 'string[]',
             isOptional: true,
             description:
-              "Scopes the run acts as, written as `<type>:<value>` (for example `org:acme`, `resource:user-123`, `thread:conversation-123`). Memory reads its resource and thread from `resource:` and `thread:` scopes. Other scopes are passed to tools and processors. Combined with the agent's `scopes` and the `mastra__scopes` request context key. Throws if a `resource:` or `thread:` scope conflicts with another resource or thread value.",
+              "Scopes the run acts as, written as `<type>:<value>` (for example `org:acme`, `resource:user-123`, `thread:conversation-123`). Memory reads its resource and thread from `resource:` and `thread:` scopes. Other scopes are passed to tools and processors. Combined with `defaultOptions.scopes` and the `mastra__scopes` request context key, then passed through the agent's `scopes` option: a list adds to them, a function replaces them. Throws if a `resource:` or `thread:` scope conflicts with another resource or thread value.",
           },
           {
             name: 'memory',
@@ -655,7 +655,7 @@ const result = await agent.generate('message for agent')
             type: 'ToolHooks',
             isOptional: true,
             description:
-              'Per-execution hooks that run before and after tool calls. Overrides matching agent-level hooks for this execution. `beforeToolCall` can return `{ proceed: false, output }` to skip the tool call.',
+              'Per-execution hooks that run before and after tool calls, for example to log or save audit records. `afterToolCall: (context) => void | Promise<void>` receives `toolName`, `input`, and `output` or `error`. `beforeToolCall` can return `{ proceed: false, output }` to skip the tool call. Overrides matching agent-level hooks for this execution. See [Run logic around tool calls](/docs/agents/tools#run-logic-around-tool-calls).',
           },
           {
             name: 'savePerStep',
@@ -745,6 +745,13 @@ const result = await agent.generate('message for agent')
                 ],
               },
             ],
+          },
+          {
+            name: 'disableBackgroundTasks',
+            type: 'boolean',
+            isOptional: true,
+            description:
+              'Disables background-task dispatch for this run. Background-eligible tools run inline instead. See [BackgroundTaskWorker](/reference/workers/overview#backgroundtaskworker).',
           },
           {
             name: 'tracingOptions',

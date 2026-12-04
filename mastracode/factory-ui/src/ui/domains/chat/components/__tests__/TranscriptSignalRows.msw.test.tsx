@@ -5,8 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import type { TimelineEntry } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 const CREATED_AT = new Date('2026-07-15T10:00:00.000Z');
 
@@ -143,6 +143,36 @@ describe('TranscriptEntries signal rows', () => {
 
     const row = screen.getByRole('group', { name: 'Signal: System reminder' });
     expect(row).toHaveAttribute('data-signal-kind', 'reminder');
+  });
+
+  it('names the project instructions a reminder loaded, by their path in the working directory', () => {
+    renderEntries([
+      {
+        kind: 'message',
+        id: 'sig-environment',
+        message: signalDBMessage({
+          id: 'sig-environment',
+          type: 'state',
+          tagName: 'factory-environment',
+          text: 'Factory environment: 1 repository at /sandboxes/7b45/mastra, your working directory.',
+          attributes: { workingDirectory: '/sandboxes/7b45/mastra', repositories: 1 },
+        }),
+      },
+      {
+        kind: 'message',
+        id: 'sig-agents',
+        message: signalDBMessage({
+          id: 'sig-agents',
+          type: 'reactive',
+          tagName: 'system-reminder',
+          text: 'Build from root: pnpm build:core',
+          attributes: { type: 'dynamic-agents-md', path: '/sandboxes/7b45/mastra/packages/core/AGENTS.md' },
+        }),
+      },
+    ]);
+
+    const row = screen.getByRole('group', { name: 'Signal: Project instructions' });
+    expect(within(row).getByText('packages/core/AGENTS.md')).toBeVisible();
   });
 
   it('renders the contents of a live system reminder data part on its line', () => {

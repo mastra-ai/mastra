@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AuditEventPage } from './services/audit';
-import type { WorkItem } from './services/workItems';
-import { workItemActivity } from './workItemActivity';
+import type { AuditEventPage } from '@mastra/playground-ui/domains/factory';
+import type { WorkItem } from '@internal/factory-contract';
+import { workItemActivity } from '@mastra/playground-ui/domains/factory';
 
 const item: WorkItem = {
   id: 'item-1',
@@ -20,8 +20,7 @@ const item: WorkItem = {
   metadata: {},
   triageType: null,
   acceptedAt: null,
-  commentCount: 0,
-  feedActivityAt: null,
+  description: null,
   revision: 1,
   createdAt: '2026-08-01T09:00:00.000Z',
   updatedAt: '2026-08-05T09:00:00.000Z',
@@ -169,7 +168,7 @@ describe('workItemActivity', () => {
     expect(activity.lastWorker).toEqual({
       id: 'github:octocat',
       name: 'octocat',
-      avatarUrl: 'https://github.com/octocat.png?size=64',
+      avatarUrl: 'https://avatars.githubusercontent.com/octocat?s=64',
     });
   });
 

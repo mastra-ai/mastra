@@ -1,9 +1,9 @@
 import { THREAD_QUERY_FIELD_REGISTRY } from '@mastra/core/storage';
 import type { TraceQueryScalarPredicate } from '@mastra/core/storage';
-import { MessagesSquareIcon } from 'lucide-react';
 import { describe, expect, it } from 'vitest';
 import type { TraceFilterGroup, TraceFilterToken } from '../traces/trace-query-filters';
 import { buildThreadQueryWhere, createThreadFilterBarFields, THREAD_FILTER_FIELD_IDS } from './thread-filters';
+import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
 
 const eq = (path: string, literal: string | number): TraceQueryScalarPredicate => ({
   op: 'eq',
@@ -43,11 +43,7 @@ describe('thread filter fields', () => {
       for (const id of THREAD_FILTER_FIELD_IDS) expect(registryPaths).toContain(id);
     });
 
-    it('offers every thread filter field', () => {
-      expect(fields.map(field => field.id).sort()).toEqual([...THREAD_FILTER_FIELD_IDS].sort());
-    });
-
-    it('leaves the start and end timestamps to the time-range chip', () => {
+    it('leaves the start and end timestamps to the time range', () => {
       expect(fields.map(field => field.id)).not.toContain('startedAt');
       expect(fields.map(field => field.id)).not.toContain('endedAt');
     });
@@ -98,7 +94,7 @@ describe('thread filter fields', () => {
     });
 
     it('labels the trace count as Messages with the Threads message icon', () => {
-      expect(byId('traceCount')).toMatchObject({ label: 'Messages', icon: MessagesSquareIcon });
+      expect(byId('traceCount')).toMatchObject({ label: 'Messages', icon: IconChatBubbles });
     });
 
     it('treats time to first chunk and time to first token as numbers', () => {

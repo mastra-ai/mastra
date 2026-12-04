@@ -17,6 +17,7 @@ import { AuthStorage } from '../auth/storage.js';
 import type { CredentialStore } from '../auth/types.js';
 import { runCatalogThinkingLevel } from '../thinking-catalog.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
+import type { CodexServiceTier } from './model-ids.js';
 export { supportsMaxReasoningEffort } from '../thinking.js';
 
 // Codex API endpoint (not standard OpenAI API)
@@ -75,15 +76,21 @@ export const THINKING_LEVEL_TO_REASONING_EFFORT: Record<ThinkingLevel, string | 
 /**
  * Create Codex middleware with the given reasoning effort level.
  */
-export function createCodexMiddleware(reasoningEffort?: string): LanguageModelMiddleware {
+export function createCodexMiddleware(
+  reasoningEffort?: string,
+  oauthOptions?: { serviceTier?: CodexServiceTier },
+): LanguageModelMiddleware {
   return {
-    specificationVersion: 'v3',
+    specificationVersion: 'v4',
     transformParams: async ({ params }) => {
       // Remove topP if temperature is set (OpenAI doesn't like both)
       if (params.temperature !== undefined && params.temperature !== null) {
         delete params.topP;
       }
 
+      const fast =
+        oauthOptions &&
+        (oauthOptions.serviceTier === 'fast' || params.providerOptions?.mastracode?.codexServiceTier === 'fast');
       // Codex API requires specific settings via providerOptions
       // Use type assertion to satisfy JSONValue constraints
       params.providerOptions = {
@@ -97,6 +104,7 @@ export function createCodexMiddleware(reasoningEffort?: string): LanguageModelMi
           // skips the reasoning/action phase and goes straight to final_answer,
           // resulting in narration instead of tool calls.
           ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(fast ? { serviceTier: 'priority' } : {}),
         },
       } as typeof params.providerOptions;
 
@@ -129,7 +137,7 @@ export function getRequestThreadId(headers?: Record<string, string>): string | u
 export function createPromptCacheKeyMiddleware(promptCacheKey?: string): LanguageModelMiddleware | undefined {
   if (!promptCacheKey) return undefined;
   return {
-    specificationVersion: 'v3',
+    specificationVersion: 'v4',
     transformParams: async ({ params }) => {
       params.providerOptions = {
         ...params.providerOptions,
@@ -160,7 +168,7 @@ export function createReasoningEffortMiddleware(
 ): LanguageModelMiddleware | undefined {
   if (!reasoningEffort) return undefined;
   return {
-    specificationVersion: 'v3',
+    specificationVersion: 'v4',
     transformParams: async ({ params }) => {
       params.providerOptions = {
         ...params.providerOptions,
@@ -526,22 +534,28 @@ async function aggregateCodexStream(response: Response): Promise<string> {
  */
 export function openaiCodexProvider(
   modelId: string = 'codex-mini-latest',
-  options?: { thinkingLevel?: ThinkingLevel; headers?: Record<string, string>; authStorage?: CredentialStore },
+  options?: {
+    thinkingLevel?: ThinkingLevel;
+    headers?: Record<string, string>;
+    authStorage?: CredentialStore;
+    serviceTier?: CodexServiceTier;
+  },
 ): MastraModelConfig {
   const requestedLevel: ThinkingLevel = options?.thinkingLevel ?? 'medium';
   const effectiveLevel = getEffectiveThinkingLevel(modelId, requestedLevel);
   const reasoningEffort = THINKING_LEVEL_TO_REASONING_EFFORT[effectiveLevel];
   const headers = options?.headers;
   const promptCacheKeyMiddleware = createPromptCacheKeyMiddleware(getRequestThreadId(headers));
+  const useTestApiKey = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
   const middleware = [
-    createCodexMiddleware(reasoningEffort),
+    createCodexMiddleware(reasoningEffort, { serviceTier: options?.serviceTier }),
     ...(promptCacheKeyMiddleware ? [promptCacheKeyMiddleware] : []),
   ];
 
   const baseURL = process.env.OPENAI_BASE_URL;
 
   // Test environment: use API key
-  if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+  if (useTestApiKey) {
     const openai = createOpenAI({
       apiKey: 'test-api-key',
       baseURL,

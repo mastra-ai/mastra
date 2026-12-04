@@ -1,0 +1,71 @@
+import type { MastraDBMessage } from '@mastra/core/agent-controller';
+import { useQueryClient } from '@tanstack/react-query';
+
+import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
+import type { WorkItemSessionRepository } from '../../../../api/types';
+import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
+import { useCardDraftStart } from '@mastra/playground-ui/domains/factory/card-session';
+import type { CardDraftStart, CardDraftStartOptions } from '@mastra/playground-ui/domains/factory/card-session';
+import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
+import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
+import type { FactoryProject } from '../../workspaces/services/github';
+import { createUserSession, getUserSession } from '../../workspaces/services/user-sessions';
+import { itemSessionSpec } from '@mastra/playground-ui/domains/factory';
+import { startFactoryRun } from '../services/workItems';
+import type { WorkItem } from '@internal/factory-contract';
+
+/**
+ * Creates without a session id, so the server reuses the person's session on the card's branch, e.g.
+ * one whose start failed. The run start records the session on the card, so nothing else binds it.
+ */
+export function useStartCardSessionFromDraft(
+  factory: FactoryProject | undefined,
+  item: WorkItem | undefined,
+  sessionRepository: WorkItemSessionRepository | undefined,
+): CardDraftStart {
+  const { baseUrl } = useChatSessionContext();
+  const { activeModelId } = useChatModels();
+  const queryClient = useQueryClient();
+  const repository = sessionRepository?.status === 'resolved' ? sessionRepository : undefined;
+
+  const createSession: CardDraftStartOptions['createSession'] = async (card, created) => {
+    if (!factory || !repository) throw new Error("the card's repository is not known");
+    if (!activeModelId) throw new Error('Session configuration is not ready');
+    try {
+      const metadata = card.workItem ? {} : (card.metadata ?? {});
+      const { branch, threadTitle } = itemSessionSpec(card);
+      const { sessionId } = await createUserSession(baseUrl, repository.projectRepositoryId, { branch });
+      created({ sessionId, threadId: sessionId });
+      await startFactoryRun(baseUrl, factory.id, {
+        sessionId,
+        threadTitle,
+        kickoffKey: crypto.randomUUID(),
+        workItem: {
+          id: card.id,
+          role: 'chat',
+          input: { source: card.source, sourceKey: card.sourceKey, title: card.title, url: null, metadata },
+        },
+      });
+      const session = await getUserSession(baseUrl, sessionId);
+      queryClient.setQueryData(queryKeys.userSession(sessionId), session);
+      addCachedSession(queryClient, factory.id, session);
+      void invalidateSessionQueries(queryClient, factory.id);
+      // A session that never got a message has no history, so its thread opens on an empty transcript.
+      queryClient.setQueryData<MastraDBMessage[]>(
+        queryKeys.agentControllerThreadMessages(
+          AGENT_CONTROLLER_ID,
+          sessionId,
+          sessionId,
+          INITIAL_THREAD_MESSAGE_LIMIT,
+        ),
+        [],
+      );
+      return { sessionId, threadId: sessionId };
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workItems(factory.id) });
+    }
+  };
+
+  return useCardDraftStart(item, { ready: factory !== undefined && repository !== undefined, createSession });
+}

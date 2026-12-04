@@ -1,12 +1,51 @@
-import { PubSub } from '@mastra/core/events';
+import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
-import { createClient, createCluster } from 'redis';
+import {
+  ClientOfflineError,
+  ConnectionTimeoutError,
+  createClient,
+  createCluster,
+  SocketClosedUnexpectedlyError,
+  SocketTimeoutError,
+} from 'redis';
 import type { RedisClientOptions, RedisClientType, RedisClusterOptions, RedisClusterType } from 'redis';
 
 /** Page size for the reclaim loop's XPENDING scan and the max entries claimed per tick. */
 const RECLAIM_PAGE_SIZE = 100;
 const DEFAULT_STREAM_IDLE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TRIM_PAGE_SIZE = 500;
+// A restarted Redis answers `-LOADING` until it has replayed its RDB/AOF, which
+// takes from seconds to minutes, and a dropped connection fails the commands in
+// flight on it. node-redis retries neither, so a publish that fails there loses
+// the event (e.g. a finished step's step.end, whose step then runs again).
+const PUBLISH_RETRY_BUDGET_MS = 120_000;
+const PUBLISH_RETRY_DELAY_MS = 250;
+const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED']);
+
+function isLoadingError(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('LOADING');
+}
+
+/**
+ * Whether a publish failed for a reason that a later attempt can get past: the
+ * server is still loading, or the connection dropped. Other server replies
+ * (wrong type, OOM, auth) are not retried.
+ */
+function isTransientPublishError(error: unknown): boolean {
+  if (isLoadingError(error)) return true;
+  if (
+    error instanceof SocketClosedUnexpectedlyError ||
+    error instanceof ClientOfflineError ||
+    error instanceof ConnectionTimeoutError ||
+    error instanceof SocketTimeoutError
+  ) {
+    return true;
+  }
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code);
+}
+
+type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -232,6 +271,14 @@ export interface RedisStreamsPubSubConfig {
    * then live until an explicit `clearTopic`, and a stream that never reaches
    * one stays in Redis forever.
    *
+   * Applies to every topic except those carrying a single agent run's or
+   * thread's events (`agent.stream.*`, `agent.control.*`,
+   * `agent.thread-stream.*`), which take the shorter retention their cached
+   * replay log uses — a day for run topics, matching the lifetime of the
+   * record that authorizes reading them, and an hour for thread streams.
+   * This value still caps those, so lowering it lowers them too, and `0`
+   * disables expiry for every topic.
+   *
    * Why a TTL matters: topics fall into two classes.
    * - *Lifecycle-owned* topics (workflow/agent run streams, request/reply
    *   topics) are cleaned up eagerly via `clearTopic` when their lifecycle
@@ -258,7 +305,10 @@ export interface RedisStreamsPubSubConfig {
   /**
    * Minimum idle time (in ms) before a pending message is eligible for
    * reclaim. Should be much larger than typical in-flight processing time to
-   * avoid double-delivery. Defaults to 60_000 ms.
+   * avoid double-delivery. The orchestration worker's heartbeat resets an
+   * event's idle time every `leaseRenewIntervalMs` (10 seconds by default);
+   * keep this above that interval, or an evented workflow step that's still
+   * running can be delivered again. Defaults to 60_000 ms.
    */
   reclaimIdleMs?: number;
   /**
@@ -292,6 +342,23 @@ export interface RedisStreamsPubSubConfig {
    * operators can see what's happening without noise on the happy path.
    */
   logger?: { debug?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void };
+  /**
+   * How long `publish` keeps retrying a write that failed with a transient
+   * connection error (or `-LOADING`) before giving up. Defaults to 120000.
+   */
+  publishRetryBudgetMs?: number;
+}
+
+/**
+ * Thrown when a publish could not reach Redis before the retry budget ran
+ * out, including when an attempt never settled (node-redis parks commands in
+ * its offline queue while disconnected).
+ */
+export class PublishRetryBudgetExhaustedError extends Error {
+  constructor(budgetMs: number, options?: { cause?: unknown }) {
+    super(`redis-streams: publish did not reach Redis within ${budgetMs}ms`, options);
+    this.name = 'PublishRetryBudgetExhaustedError';
+  }
 }
 
 export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
@@ -303,6 +370,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
 
   override get supportsOffsets(): boolean {
     return false;
+  }
+
+  /**
+   * True while the reclaim loop runs (`reclaimIntervalMs > 0`): a message a dead
+   * consumer held goes to a sibling once it has been idle for `reclaimIdleMs`.
+   */
+  override get redeliversUnacked(): boolean {
+    return this.#reclaimIntervalMs > 0;
   }
 
   protected override onUnsupportedOffset(offset: number): void {
@@ -324,6 +399,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #reclaimIdleMs: number;
   #maxDeliveryAttempts: number;
   #inFlightTimeoutMs: number;
+  #publishRetryBudgetMs: number;
   #logger?: RedisStreamsPubSubConfig['logger'];
   // Keyed by `${topic}::${cbId}` so the same callback can be subscribed to
   // multiple topics independently. Without the topic in the key,
@@ -392,6 +468,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       );
     }
     this.#inFlightTimeoutMs = inFlightTimeout;
+    this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
   }
 
   /**
@@ -525,6 +602,46 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     return `${this.#keyPrefix}:${topic}`;
   }
 
+  /**
+   * The idle TTL to stamp on `topic`'s stream, in milliseconds (`0` = none).
+   *
+   * `streamIdleTtlMs` is sized for the topics that need it: work queues whose
+   * grouped consumers must still find their backlog after an outage. A topic
+   * belonging to one agent run or thread has no such consumer, so it takes the
+   * shorter retention its cached replay log already uses — otherwise a
+   * finished run's stream sits in Redis for the full backstop.
+   *
+   * A configured `streamIdleTtlMs` still caps every topic, so lowering it
+   * lowers these too, and `0` disables expiry everywhere as documented.
+   */
+  #idleTtlFor(topic: string): number {
+    if (this.#streamIdleTtlMs === 0) return 0;
+    const scoped = streamTopicIdleTtlMs(topic);
+    return scoped === undefined ? this.#streamIdleTtlMs : Math.min(scoped, this.#streamIdleTtlMs);
+  }
+
+  /** The Redis key of `topic`'s stream, for read-only inspection (e.g. `XINFO GROUPS`). */
+  streamKey(topic: string): string {
+    return this.#streamKey(topic);
+  }
+
+  /**
+   * A new, unconnected client with this pubsub's connection options, for health checks that must
+   * not queue behind pub/sub traffic. Commands fail fast while disconnected instead of queueing.
+   * The caller owns it: connect it, and close it when done.
+   */
+  createMonitorClient(): RedisClientType {
+    const cluster = this.#writeClient as unknown as Partial<Pick<RedisClusterType, '_options'>>;
+    if (cluster._options) {
+      // A cluster's node clients take their options from `defaults`, not the root.
+      const duplicate = (this.#writeClient as unknown as RedisClusterType).duplicate({
+        defaults: { ...cluster._options.defaults, disableOfflineQueue: true },
+      });
+      return duplicate as unknown as RedisClientType;
+    }
+    return this.#writeClient.duplicate({ disableOfflineQueue: true }) as RedisClientType;
+  }
+
   async publish(
     topic: string,
     event: Omit<Event, 'id' | 'createdAt'>,
@@ -571,17 +688,49 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     };
     const xaddOptions = this.#xaddTrimOptions();
     const streamKey = this.#streamKey(topic);
+    const idleTtlMs = this.#idleTtlFor(topic);
+    // A retry after a lost reply can append the event twice with the same event
+    // id. Every event is handled as an at-least-once delivery.
+    const budgetMs = this.#publishRetryBudgetMs;
+    const deadline = Date.now() + budgetMs;
+    let lastError: unknown;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
+      // While disconnected, node-redis parks commands in its offline queue and
+      // their promises never settle, so each attempt is bounded by what is left
+      // of the budget. Running out is final: the caller nacks as before.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const budgetExhausted = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new PublishRetryBudgetExhaustedError(budgetMs, { cause: lastError })),
+          remaining,
+        );
+      });
+      try {
+        return await Promise.race([this.#xaddEvent(streamKey, payload, xaddOptions, idleTtlMs), budgetExhausted]);
+      } catch (error) {
+        if (!isTransientPublishError(error) || this.#closed || Date.now() >= deadline) throw error;
+        lastError = error;
+        await new Promise(resolve => setTimeout(resolve, PUBLISH_RETRY_DELAY_MS));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async #xaddEvent(streamKey: string, payload: Event, xaddOptions: XaddTrimOptions, idleTtlMs: number): Promise<void> {
     // When a TTL is configured the write and its PEXPIRE run in one MULTI
     // transaction. A detached PEXPIRE could fail or be skipped (process exit)
     // after a successful XADD — and on the *last* write before a topic is
     // abandoned there is no "next write" to self-heal, leaving an immortal
     // stream despite the TTL. Atomicity closes that window.
     const promise =
-      this.#streamIdleTtlMs > 0
+      idleTtlMs > 0
         ? this.#writeClient
             .multi()
             .xAdd(streamKey, '*', { event: JSON.stringify(payload) }, xaddOptions)
-            .pExpire(streamKey, this.#streamIdleTtlMs)
+            .pExpire(streamKey, idleTtlMs)
             .exec()
             .then(replies => {
               // XADD in the same transaction guarantees the key exists, so
@@ -598,7 +747,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     await promise;
   }
 
-  #xaddTrimOptions(): { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } } {
+  #xaddTrimOptions(): XaddTrimOptions {
     if (this.#maxStreamLength <= 0) return {};
     return { TRIM: { strategy: 'MAXLEN', strategyModifier: '~', threshold: this.#maxStreamLength } };
   }
@@ -759,8 +908,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // '$' with startFrom: 'latest' when they only want future events. Existing
     // groups (BUSYGROUP path) always keep their checkpoint. Stream growth is
     // bounded by the MAXLEN ~ trim applied on every publish.
+    const idleTtlMs = this.#idleTtlFor(topic);
     try {
-      if (this.#streamIdleTtlMs > 0) {
+      if (idleTtlMs > 0) {
         // MKSTREAM may create an empty stream key, so the TTL must be stamped
         // in the same MULTI — otherwise a topic that is subscribed to but
         // never published to (e.g. a per-run control topic) has no expiry and
@@ -772,7 +922,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         await this.#writeClient
           .multi()
           .xGroupCreate(streamKey, group, groupAnchor, { MKSTREAM: true })
-          .pExpire(streamKey, this.#streamIdleTtlMs)
+          .pExpire(streamKey, idleTtlMs)
           .exec();
       } else {
         await this.#writeClient.xGroupCreate(streamKey, group, groupAnchor, { MKSTREAM: true });
@@ -1180,7 +1330,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    * from other processes.
    */
   async releaseLease(key: string, owner: string): Promise<void> {
-    if (this.#closed) return;
+    // Not `#closed`: a run that releases its agent thread lease and nacks during
+    // close() still republishes through the writer, so the release has to reach
+    // Redis too, or the process that gets the redelivery finds the lease held.
+    if (this.#writerReleased) return;
     await this.#ensureWriterConnected();
     const script = `
       if redis.call("GET", KEYS[1]) == ARGV[1] then
@@ -1241,6 +1394,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       arguments: [fromOwner, toOwner, String(ttlMs)],
     });
     return result === 1;
+  }
+
+  /** A server replaying its dataset after a restart answers `LOADING` to every client. */
+  isUnavailableToAll(error: unknown): boolean {
+    return isLoadingError(error);
   }
 
   /**
@@ -1307,8 +1465,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           // published during recovery remain visible. Before the first delivery,
           // preserve the subscription's original earliest/latest anchor.
           const recoveryAnchor = sub.lastId ?? sub.groupAnchor;
+          const recoveryTtlMs = this.#idleTtlFor(sub.topic);
           try {
-            if (this.#streamIdleTtlMs > 0) {
+            if (recoveryTtlMs > 0) {
               // MKSTREAM recreates an (empty) stream key, so the TTL must be
               // stamped in the same MULTI — a detached PEXPIRE that fails or is
               // skipped would leave an abandoned-but-recreated topic lingering
@@ -1321,7 +1480,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
               await this.#writeClient
                 .multi()
                 .xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true })
-                .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+                .pExpire(sub.streamKey, recoveryTtlMs)
                 .exec();
             } else {
               await this.#writeClient.xGroupCreate(sub.streamKey, sub.group, recoveryAnchor, { MKSTREAM: true });
@@ -1439,8 +1598,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         ...event,
         deliveryAttempt: attempt + 1,
       };
+      const republishTtlMs = this.#idleTtlFor(sub.topic);
       try {
-        if (this.#streamIdleTtlMs > 0) {
+        if (republishTtlMs > 0) {
           // A nack republish is a write that keeps this stream in use, so it
           // must refresh the TTL too — otherwise a retry near the end of the
           // original window inherits the old expiry and the stream can be
@@ -1450,7 +1610,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           await this.#writeClient
             .multi()
             .xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+            .pExpire(sub.streamKey, republishTtlMs)
             .exec();
         } else {
           await this.#writeClient.xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions());
@@ -1506,7 +1666,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
             sub.consumer,
             streamId,
             payload,
-            String(this.#streamIdleTtlMs),
+            String(this.#idleTtlFor(sub.topic)),
             String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
           ],
         });
@@ -1674,12 +1834,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         return;
       }
       const payload = { event: JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event) };
+      const replayTtlMs = this.#idleTtlFor(sub.topic);
       try {
-        if (this.#streamIdleTtlMs > 0) {
+        if (replayTtlMs > 0) {
           await this.#writeClient
             .multi()
             .xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, this.#streamIdleTtlMs)
+            .pExpire(sub.streamKey, replayTtlMs)
             .exec();
         } else {
           await this.#writeClient.xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions());

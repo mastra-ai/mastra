@@ -3,7 +3,6 @@ title: "Reference: Trajectory accuracy scorers | Evals"
 description: "Use trajectory accuracy scorers to compare an agent or workflow's tool and step sequence with an expected execution path or ordered trajectory."
 packages:
   - "@mastra/evals"
-  - "@mastra/core"
 ---
 
 # Trajectory accuracy scorers
@@ -21,11 +20,11 @@ The `runEvals` pipeline uses two extraction strategies, depending on whether obs
 
 ### Trace-based extraction (preferred)
 
-When the target's `Mastra` instance has storage configured, the pipeline fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that captures the complete execution tree. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
+When the target's `Mastra` instance has storage configured, the pipeline tries to fetch the full execution trace from the observability store. If storage has no observability store, the trace isn't found, or reading it fails, the pipeline uses [fallback extraction](#fallback-extraction) instead. Otherwise, it fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that mirrors the execution tree. Internal spans are left out, and their children are promoted to the nearest kept parent. Skipped span types are scorer runs and steps, generic spans, legacy skill resolution spans, model steps, model inferences, model chunks, and workflow condition evaluations. For example, a model generation is attached directly to its agent run rather than under a model step. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
 
 For example, a workflow that calls an agent, which in turn calls tools, produces:
 
-```
+```text
 workflow_run
   └─ workflow_step (validate-input)
   └─ workflow_step (process-data)
@@ -157,7 +156,7 @@ Omit `stepType` entirely to match any step by name only.
 ]}
 />
 
-### Simple expected steps
+### Expected steps
 
 ```typescript
 const steps: ExpectedStep[] = [
@@ -322,7 +321,7 @@ Only an exact match (the same steps in the same order, with nothing extra or mis
 
 #### Relaxed mode (`ordering: 'relaxed'`, default)
 
-Allows extra steps. Expected steps must appear in the correct relative order. The score is calculated based on how many expected steps were matched, with optional penalties for extra or repeated steps.
+Allows extra steps. Expected steps must appear in the correct relative order. The score reflects how many expected steps were matched, minus an optional penalty for repeated steps, and extra steps don't lower it.
 
 #### Unordered mode (`ordering: 'unordered'`)
 
@@ -405,7 +404,7 @@ const scorer = createTrajectoryAccuracyScorerCode({
 
 // Agent called search-tool → log-tool → summarize-tool
 // The extra log-tool is allowed in relaxed mode
-// score: 0.75 — all expected steps matched, small penalty for extra step
+// score: 1 — all expected steps matched, and extra steps are not penalized
 ```
 
 ### Workflow trajectory
@@ -740,7 +739,7 @@ const result = await runEvals({
 })
 ```
 
-### Example: efficiency and blacklist
+### Example: Efficiency and blacklist
 
 ```typescript title="src/unified-scorer.ts"
 import { createTrajectoryScorerCode } from '@mastra/evals/scorers/prebuilt'

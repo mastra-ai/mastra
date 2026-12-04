@@ -34,6 +34,8 @@ export interface AgentScheduleFireEventData {
   target: Extract<ScheduleTarget, { type: 'agent' }>;
   /** Defaults to `'schedule-fire'`. `'manual'` for fire-now invocations. */
   triggerKind?: 'schedule-fire' | 'manual';
+  /** True when the fired schedule is a one-off (`runAt`) schedule. */
+  oneOff?: boolean;
 }
 
 /**
@@ -53,7 +55,6 @@ export class AgentScheduleWorker extends MastraWorker {
   #transport?: WorkerTransport;
   #pushCb?: EventCallback;
   #running = false;
-  #startPromise?: Promise<void>;
 
   constructor(config: AgentScheduleWorkerConfig = {}) {
     super();
@@ -72,51 +73,38 @@ export class AgentScheduleWorker extends MastraWorker {
     if (this.#running) return;
     if (!this.deps) throw new Error('AgentScheduleWorker: call init() before start()');
 
-    // Concurrent callers share one in-flight start so only one subscription
-    // is created (#29085).
-    if (!this.#startPromise) {
-      this.#startPromise = this.#doStart(this.deps).finally(() => {
-        this.#startPromise = undefined;
-      });
-    }
-    await this.#startPromise;
-  }
-
-  async #doStart(deps: WorkerDeps): Promise<void> {
     // Push-only pubsubs (EventEmitter, UnixSocketPubSub) don't support the
     // grouped pull subscription a PullTransport requires. They deliver every
     // event to every in-process subscriber, so subscribe directly without a
     // group — mirroring how Mastra.startWorkers handles workflow events for
     // push-only transports instead of running the pull-based worker.
-    const modes = deps.pubsub.supportedModes ?? ['pull'];
+    const modes = this.deps.pubsub.supportedModes ?? ['pull'];
     if (!modes.includes('pull')) {
       const cb: EventCallback = (event, ack, nack) => {
         void this.#handleEvent(event, ack, nack);
       };
-      await deps.pubsub.subscribe(TOPIC_AGENT_SCHEDULES, cb);
       this.#pushCb = cb;
+      await this.deps.pubsub.subscribe(TOPIC_AGENT_SCHEDULES, cb);
       this.#running = true;
       return;
     }
 
     const group = this.#config.group ?? DEFAULT_GROUP;
-    const transport = new PullTransport({
-      pubsub: deps.pubsub,
+    this.#transport = new PullTransport({
+      pubsub: this.deps.pubsub,
       group,
       topic: TOPIC_AGENT_SCHEDULES,
-      logger: deps.logger,
+      logger: this.deps.logger,
     });
 
-    await transport.start({
+    await this.#transport.start({
       route: (event, ack, nack) => this.#handleEvent(event, ack, nack),
     });
 
-    this.#transport = transport;
     this.#running = true;
   }
 
   async stop(): Promise<void> {
-    await this.#startPromise?.catch(() => {});
     if (!this.#running) return;
     try {
       if (this.#transport) {
@@ -164,6 +152,7 @@ export class AgentScheduleWorker extends MastraWorker {
 
     const result = await executeAgentSchedule(mastra, scheduleId, target, {
       triggerKind: data.triggerKind ?? 'schedule-fire',
+      oneOff: data.oneOff,
       firedAt: new Date(actualFireAt),
       logger: this.deps?.logger,
     });
@@ -244,6 +233,7 @@ type LooseLogger = {
 /** Optional context the `AgentScheduleWorker` passes to `executeAgentSchedule`. */
 export interface ExecuteAgentScheduleContext {
   triggerKind?: 'schedule-fire' | 'manual';
+  oneOff?: boolean;
   firedAt?: Date;
   logger?: LooseLogger;
 }
@@ -267,7 +257,7 @@ export async function executeAgentSchedule(
 ): Promise<{ status: ScheduleRunStatus; outcome: ScheduleTriggerOutcome; reason?: string; runId?: string }> {
   const { agentId } = target;
   const trigger: ScheduleTriggerInfo = {
-    kind: ctx.triggerKind === 'manual' ? 'manual' : 'cron',
+    kind: ctx.triggerKind === 'manual' ? 'manual' : ctx.oneOff ? 'once' : 'cron',
     firedAt: ctx.firedAt ?? new Date(),
   };
   const log = ctx.logger ?? mastra.getLogger?.();

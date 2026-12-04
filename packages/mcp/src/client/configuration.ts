@@ -6,6 +6,7 @@ import type { MCPServerBase } from '@mastra/core/mcp';
 import type { Tool } from '@mastra/core/tools';
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/client';
 import type { ProgressNotification, Prompt, Resource, ResourceTemplateType } from '@modelcontextprotocol/client';
+import type { Skill, SkillFile } from '@modelcontextprotocol/client/ext/skills';
 import equal from 'fast-deep-equal';
 import { UnauthorizedError } from '../shared/oauth-types';
 import type { MCPDetailedTask, MCPTaskInputResponses } from '../shared/tasks';
@@ -121,7 +122,8 @@ export interface MCPClientOptions<TServers extends MCPClientServers<TServers> = 
   /**
    * Install process exit and signal hooks that disconnect servers and end the process (default: true).
    * Set to false when the host handles shutdown, and call disconnect() from its shutdown handler.
-   * Set this on every client: exit-hook's global signal listeners persist after disconnect().
+   * The hooks are shared and reference-counted: the first client that registers them installs them,
+   * and the last one to disconnect removes them, so a later signal reaches the host's own handler.
    */
   registerProcessHooks?: boolean;
   /**
@@ -132,6 +134,9 @@ export interface MCPClientOptions<TServers extends MCPClientServers<TServers> = 
    */
   webhook?: MCPClientWebhookOptions;
 }
+
+/** Which server and tool each `serverName_toolName` key came from, to detect two pairs producing one key. */
+type NamespacedToolKeySources = Map<string, { serverName: string; toolName: string }>;
 
 /**
  * Manages Model Context Protocol (MCP) server connections and tool namespacing,
@@ -534,6 +539,43 @@ To fix this you have three different options:
         }
       },
       /**
+       * Asks a server to suggest values for a variable of one of its resource templates.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.uri - The template's `uriTemplate` or a concrete URI matching it
+       * @param params.argument - The variable being completed and what has been typed so far
+       * @param params.context - Values of the template's other, already-chosen variables
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.resources.complete({
+       *   serverName: 'files',
+       *   uri: 'file:///{path}',
+       *   argument: { name: 'path', value: 'src/' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['resources']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.resources.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_RESOURCE_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, uri: params.uri, argument: params.argument.name },
+            },
+            error,
+          );
+        }
+      },
+      /**
        * Subscribes to update notifications for a resource on a server. Subscriptions ride
        * the client's single `subscriptions/listen` stream and are restored after reconnects.
        *
@@ -680,6 +722,78 @@ To fix this you have three different options:
    * });
    * ```
    */
+  /**
+   * Agent Skills served by the configured servers over the MCP Skills extension (SEP-2640).
+   * When a skill lists its files, every file read is checked against the size and digest the
+   * server listed for it, and a file that fails the check throws a `SkillVerificationError`.
+   * A skill with `resources: 'dynamic'` lists no files, so its reads come back with
+   * `verified: false`. Loading a skill into an agent,
+   * and asking a user before doing so, is up to the caller.
+   *
+   * @example
+   * ```typescript
+   * const skills = await mcp.skills.list();
+   * const [skill] = skills.docsServer;
+   * const manifest = await mcp.skills.read('docsServer', skill);
+   * console.log(manifest.frontmatter, manifest.body);
+   * const reference = await mcp.skills.read('docsServer', skill, 'references/API.md');
+   * ```
+   */
+  public get skills() {
+    this.addToInstanceCache();
+    const call = async <T>(
+      id: Uppercase<string>,
+      serverName: string,
+      details: Record<string, string>,
+      fn: (client: InternalMastraMCPClient) => Promise<T>,
+    ): Promise<T> => {
+      try {
+        return await fn(await this.getConnectedClientForServer(serverName));
+      } catch (error) {
+        throw new MastraError(
+          { id, domain: ErrorDomain.MCP, category: ErrorCategory.THIRD_PARTY, details: { serverName, ...details } },
+          error,
+        );
+      }
+    };
+    return {
+      /**
+       * Lists the skills of every configured server. Servers without the extension list none;
+       * a server that fails is logged and left out.
+       */
+      list: async (): Promise<Record<string, Skill[]>> =>
+        (
+          await this.discoverValuesWithErrors(
+            async serverName => {
+              const { skills } = await this.getConnectedClientForServer(serverName);
+              return skills.supported ? (await skills.list()).skills : [];
+            },
+            { errorId: 'MCP_CLIENT_LIST_SKILLS_FAILED', logMessage: 'Failed to list skills from server:' },
+          )
+        ).values,
+      /** One skill entry by its `SKILL.md` URI. */
+      get: (serverName: string, uri: string): Promise<Skill> =>
+        call('MCP_CLIENT_GET_SKILL_FAILED', serverName, { uri }, async client => (await client.skills.get(uri)).skill),
+      /**
+       * Reads one file of a skill, verified when the skill lists its files (`verified` says
+       * which). `ref` is a path relative to the skill
+       * (`references/API.md`) or an absolute URI; the default is its `SKILL.md`, returned
+       * with its parsed `frontmatter` and `body`.
+       */
+      read: (serverName: string, skill: Skill, ref?: string): Promise<SkillFile> =>
+        call('MCP_CLIENT_READ_SKILL_FAILED', serverName, { uri: skill.uri, ref: ref ?? 'SKILL.md' }, client =>
+          client.skills.read(skill, ref),
+        ),
+      /** The direct children of a skill directory, on servers that support directory reads. */
+      readDirectory: async (serverName: string, uri: string) =>
+        (
+          await call('MCP_CLIENT_READ_SKILL_DIRECTORY_FAILED', serverName, { uri }, client =>
+            client.skills.readDirectory(uri),
+          )
+        ).resources,
+    };
+  }
+
   public get prompts() {
     this.addToInstanceCache();
     return {
@@ -737,6 +851,43 @@ To fix this you have three different options:
                 serverName,
                 name,
               },
+            },
+            error,
+          );
+        }
+      },
+      /**
+       * Asks a server to suggest values for an argument of one of its prompts.
+       *
+       * @param params.serverName - Name of the server
+       * @param params.name - Name of the prompt
+       * @param params.argument - The argument being completed and what has been typed so far
+       * @param params.context - Values of the prompt's other, already-chosen arguments
+       * @throws {MastraError} If the server doesn't support completions or the request fails
+       *
+       * @example
+       * ```typescript
+       * const { values } = await mcp.prompts.complete({
+       *   serverName: 'weatherServer',
+       *   name: 'forecast',
+       *   argument: { name: 'city', value: 'Lon' },
+       * });
+       * ```
+       */
+      complete: async ({
+        serverName,
+        ...params
+      }: { serverName: string } & Parameters<InternalMastraMCPClient['prompts']['complete']>[0]) => {
+        try {
+          const internalClient = await this.getConnectedClientForServer(serverName);
+          return await internalClient.prompts.complete(params);
+        } catch (error) {
+          throw new MastraError(
+            {
+              id: 'MCP_CLIENT_COMPLETE_PROMPT_FAILED',
+              domain: ErrorDomain.MCP,
+              category: ErrorCategory.THIRD_PARTY,
+              details: { serverName, name: params.name, argument: params.argument.name },
             },
             error,
           );
@@ -1225,7 +1376,7 @@ To fix this you have three different options:
     const durations: Record<string, number> = {};
 
     const settled = await this.discoverAcrossServers(
-      serverName => this.getToolsForServer(serverName),
+      async serverName => modelVisibleTools(await this.getToolsForServer(serverName)),
       {
         errorId: 'MCP_CLIENT_GET_TOOLS_FAILED',
         logMessage: 'Failed to list tools from server:',
@@ -1233,6 +1384,7 @@ To fix this you have three different options:
       options,
     );
 
+    const keySources: NamespacedToolKeySources = new Map();
     for (const { serverName, value, error, duration } of settled) {
       durations[serverName] = duration;
       if (error !== undefined) {
@@ -1241,7 +1393,7 @@ To fix this you have three different options:
         continue;
       }
       for (const [toolName, toolConfig] of Object.entries(value)) {
-        connectedTools[`${serverName}_${toolName}`] = toolConfig;
+        this.setNamespacedTool(connectedTools, keySources, serverName, toolName, toolConfig);
       }
     }
 
@@ -1313,7 +1465,7 @@ To fix this you have three different options:
     const durations: Record<string, number> = {};
 
     const settled = await this.discoverAcrossServers(
-      serverName => this.getToolsForServer(serverName),
+      async serverName => modelVisibleTools(await this.getToolsForServer(serverName)),
       {
         errorId: 'MCP_CLIENT_GET_TOOLSETS_FAILED',
         logMessage: 'Failed to list toolsets from server:',
@@ -1388,7 +1540,7 @@ To fix this you have three different options:
     const settled = await this.discoverAcrossServers(
       async serverName => {
         const client = await this.getConnectedClientForServer(serverName);
-        return client.toolDefinitions();
+        return modelVisibleDefinitions(await client.toolDefinitions());
       },
       {
         errorId: 'MCP_CLIENT_GET_TOOL_DEFINITIONS_FAILED',
@@ -1464,6 +1616,7 @@ To fix this you have three different options:
   }): Promise<Record<string, Tool<any, any, any, any>>> {
     const configuredServers = new Set(Object.keys(this.serverConfigs));
     const tools: Record<string, Tool<any, any, any, any>> = {};
+    const keySources: NamespacedToolKeySources = new Map();
 
     for (const [serverName, definitions] of Object.entries(catalog)) {
       if (!configuredServers.has(serverName)) {
@@ -1473,9 +1626,10 @@ To fix this you have three different options:
         continue;
       }
 
-      for (const [toolName, definition] of Object.entries(definitions)) {
+      for (const [toolName, definition] of Object.entries(modelVisibleDefinitions(definitions))) {
         try {
-          tools[`${serverName}_${toolName}`] = await this.toolFromDefinition({ serverName, definition });
+          const tool = await this.toolFromDefinition({ serverName, definition });
+          this.setNamespacedTool(tools, keySources, serverName, toolName, tool);
         } catch (error) {
           // The client already logged which tool was skipped and why.
           if (!(error instanceof MastraError && error.id === 'MCP_CLIENT_INVALID_TOOL_INPUT_SCHEMA')) throw error;
@@ -1559,6 +1713,30 @@ To fix this you have three different options:
 
     const result = { values, errors, errorDetails };
     return options ? { ...result, durations } : result;
+  }
+
+  /**
+   * Stores a tool under its `serverName_toolName` key. Server and tool names can both contain `_`,
+   * so two different pairs can produce one key (`local` + `x_status` and `local_x` + `status`).
+   * The later pair keeps the key, as before; this logs a warning instead of dropping a tool silently.
+   */
+  private setNamespacedTool(
+    tools: Record<string, Tool<any, any, any, any>>,
+    keySources: NamespacedToolKeySources,
+    serverName: string,
+    toolName: string,
+    tool: Tool<any, any, any, any>,
+  ): void {
+    const key = `${serverName}_${toolName}`;
+    const replaced = keySources.get(key);
+    if (replaced) {
+      this.logger.warn(
+        `MCP tool key "${key}" from server "${serverName}" (tool "${toolName}") replaces the tool from server "${replaced.serverName}" (tool "${replaced.toolName}"), which produces the same key. Only the tool from "${serverName}" is kept. Rename one of the servers in \`servers\` to keep both.`,
+        { key, replaced, replacedBy: { serverName, toolName } },
+      );
+    }
+    keySources.set(key, { serverName, toolName });
+    tools[key] = tool;
   }
 
   /**
@@ -1853,4 +2031,25 @@ To fix this you have three different options:
 
     return {};
   }
+}
+
+/**
+ * Whether a tool may be handed to the model. MCP App servers mark helpers their app calls itself
+ * with `_meta.ui.visibility` lacking `'model'`; per the MCP Apps spec, hosts must not give those
+ * to the model. They stay callable by the app through the server.
+ */
+function isModelVisible(meta: Record<string, unknown> | undefined): boolean {
+  const ui = meta?.ui;
+  const visibility = ui && typeof ui === 'object' && 'visibility' in ui ? ui.visibility : undefined;
+  return !Array.isArray(visibility) || visibility.includes('model');
+}
+
+function modelVisibleTools(tools: Record<string, Tool<any, any, any, any>>): Record<string, Tool<any, any, any, any>> {
+  return Object.fromEntries(Object.entries(tools).filter(([, tool]) => isModelVisible(tool.mcp?._meta)));
+}
+
+function modelVisibleDefinitions(
+  definitions: Record<string, SerializableMCPToolDefinition>,
+): Record<string, SerializableMCPToolDefinition> {
+  return Object.fromEntries(Object.entries(definitions).filter(([, definition]) => isModelVisible(definition._meta)));
 }

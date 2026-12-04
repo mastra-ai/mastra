@@ -1,11 +1,10 @@
 import type { DashboardQuery } from '@mastra/client-js';
-import { useState } from 'react';
+import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { formatCount } from '../../../metrics/lib/chart-format';
-import { useDashboardRequests } from '../../hooks/use-dashboard-requests';
 import { useDrilldown } from '../../hooks/use-widget-views';
-import { aggregateSource, buildPreviousRequest, buildRequest } from '../../lib/requests';
+import { aggregateSource } from '../../lib/requests';
 import type { DashboardPageContext } from '../../lib/requests';
 import { isValueColumn, parseColumns, rowDrilldown, rowQueries, tableContent, valueChange } from '../../lib/table';
 import type { TableRow } from '../../lib/table';
@@ -18,40 +17,58 @@ import { Txt } from '@/ds/components/Txt';
 
 const isAggregate = (query: DashboardQuery | undefined) => query !== undefined && aggregateSource(query) !== undefined;
 
-export function TableView(props: TableTabProps & { page: DashboardPageContext }) {
-  const { view, page, widget, onDrilldown } = props;
+export function TableView(props: TableTabProps & { index: number; page: DashboardPageContext }) {
+  const {
+    view,
+    index,
+    page,
+    widget,
+    onDrilldown,
+    state,
+    onStateChange,
+    results,
+    onRetry,
+    sessionExpired,
+    projectLabel,
+  } = props;
   const { options, queries } = view;
   const onClick = useDrilldown(widget, view, onDrilldown);
   const { columns } = parseColumns(view.columns);
   const values = columns.filter(isValueColumn);
-  const [sort, setSort] = useState<MetricsTableSort>(options.defaultSort);
+  const sort = state.sort ?? options.defaultSort;
   // % Change compares the value column sorted last, starting from the default sort's.
-  const [compared, setCompared] = useState(
-    () => values.find(c => c.id === options.defaultSort.column)?.id ?? values[0]?.id,
-  );
-  const onSortChange = (next: MetricsTableSort = options.defaultSort) => {
-    setSort(next);
-    if (values.some(c => c.id === next.column)) setCompared(next.column);
-  };
+  const compared = state.compared ?? values.find(c => c.id === options.defaultSort.column)?.id ?? values[0]?.id;
+  // Sorting keeps the open tab, so a late row count can't switch it under the new sort.
+  const onSortChange = (next: MetricsTableSort = options.defaultSort) =>
+    onStateChange({
+      ...state,
+      view: index,
+      sort: next,
+      compared: values.some(c => c.id === next.column) ? next.column : compared,
+    });
 
   const rowIds = new Set(rowQueries(columns, queries));
   const isRowQuery = (i: number) => {
     const id = queries[i]?.id;
     return id !== undefined && rowIds.has(id);
   };
-  const current = useDashboardRequests(queries.map(q => buildRequest(q, page, {})));
+  const current = results.slice(0, queries.length);
   // The previous window never holds the table up: until it answers, or if it fails, Change shows a dash.
-  const previous = useDashboardRequests(queries.map(q => buildPreviousRequest(q, page, {})));
+  const previous = results.slice(queries.length);
 
   const waited = current.flatMap((r, i) => (r && isRowQuery(i) ? [r] : []));
   if (waited.some(r => r.isError)) {
+    // The loaded card's tree, so the card (and its drag handle) stays mounted when a retry lands.
     return (
-      <TableFrame {...props}>
-        <ChartCardError
-          error={waited.find(r => r.isError)?.error}
-          onRetry={() => waited.forEach(r => r.isError && void r.refetch())}
-        />
-      </TableFrame>
+      <CardUpdating updating={false}>
+        <TableFrame {...props}>
+          <ChartCardError
+            error={waited.find(r => r.isError)?.error}
+            onRetry={onRetry}
+            sessionExpired={sessionExpired}
+          />
+        </TableFrame>
+      </CardUpdating>
     );
   }
 
@@ -76,27 +93,29 @@ export function TableView(props: TableTabProps & { page: DashboardPageContext })
       : undefined;
 
   return (
-    <TableFrame {...props} isUpdating={aggregates.length ? aggregates.some(r => r.isRefetching) : undefined}>
-      <ChartArea>
-        <MetricsTable
-          aria-label={options.ariaLabel}
-          columns={columns.map(c => tableColumn(c, page.window, comparedColumn, changeOf))}
-          rows={content?.rows ?? []}
-          getRowKey={row => row.key}
-          sort={sort}
-          defaultSort={options.defaultSort}
-          onSortChange={onSortChange}
-          onRowClick={onClick && (row => onClick(rowDrilldown(options, row)))}
-          pageSize={options.pageSize}
-          isLoading={isLoading}
-          empty={options.emptyMessage}
-        />
-        {content?.truncated && content.limit !== undefined && (
-          <Txt variant="caption" tone="muted" className="pt-2">
-            Showing the {formatCount(content.limit)} busiest; sorting covers only these.
-          </Txt>
-        )}
-      </ChartArea>
-    </TableFrame>
+    <CardUpdating updating={aggregates.some(r => r.isRefetching)}>
+      <TableFrame {...props}>
+        <ChartArea>
+          <MetricsTable
+            aria-label={options.ariaLabel}
+            columns={columns.map(c => tableColumn(c, page.window, comparedColumn, changeOf, projectLabel))}
+            rows={content?.rows ?? []}
+            getRowKey={row => row.key}
+            sort={sort}
+            defaultSort={options.defaultSort}
+            onSortChange={onSortChange}
+            onRowClick={onClick && (row => onClick(rowDrilldown(options, row)))}
+            pageSize={options.pageSize}
+            isLoading={isLoading}
+            empty={options.emptyMessage ?? 'No data'}
+          />
+          {content?.truncated && content.limit !== undefined && (
+            <Txt variant="caption" tone="muted" className="pt-2">
+              Showing the {formatCount(content.limit)} busiest; sorting covers only these.
+            </Txt>
+          )}
+        </ChartArea>
+      </TableFrame>
+    </CardUpdating>
   );
 }

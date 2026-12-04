@@ -9,6 +9,7 @@ import { WORKFLOW_RUN_STATUSES } from '../../storage/domains/workflows/run-statu
 import { WORKFLOW_CANCELLED_SYMBOL } from '../constants';
 import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
+import type { RunJournal } from '../run-journal';
 import type {
   EntryExecutionResult,
   ExecutionContext,
@@ -168,6 +169,43 @@ export interface PersistStepUpdateParams {
    * Used when a resumed step starts, so its resume data survives a crash mid-step.
    */
   recordResumedStepStart?: boolean;
+  /**
+   * Persist a resumed parallel/conditional block's `running` completion even when the last persisted
+   * status is still `suspended`. A payload-free resume of a nested run re-enters the parent block
+   * while the parent's snapshot is left `suspended` on purpose; this flag is set only once the block
+   * has completed successfully, so the completion checkpoint lands without the nested re-entry itself
+   * flipping the parent back to `running`.
+   */
+  recordResumedEntryCompletion?: boolean;
+  /**
+   * Storage v2: set by a step's start write, which can be in flight together with the start writes
+   * of other steps of a parallel or branch block. Only these steps' results are written, and no
+   * other write in flight may name them. Unset, the write sends every change.
+   */
+  stepIds?: string[];
+  /**
+   * Storage v2: set by a running foreach's progress write. The foreach's result differs from the
+   * one it last wrote only by these indices' `metadata.foreachProgress` entries, so the journal can
+   * send just those (see `RunJournal.write`).
+   */
+  foreachItems?: { stepId: string; indices: readonly number[] };
+  /**
+   * Storage v2: the journal of the execution this write belongs to, set by the engine's own writes,
+   * which aren't made from one of the execution's entries. Unset, the write uses the journal of the
+   * execution it is made from (see `getRunJournal`).
+   */
+  journal?: RunJournal;
+  /**
+   * Storage v2: set by the engine's last write of an execution. When the run finished, this write
+   * prunes it (see `DefaultExecutionEngine.prunesLastWrite`).
+   */
+  lastWrite?: boolean;
+  /**
+   * Storage v2: the step results as the persistence predicate must see them (evicted results as
+   * stubs), captured by the engine before it hydrated `stepResults` for the last write's prune.
+   * Unset, the predicate sees `stepResults`.
+   */
+  predicateStepResults?: Record<string, StepResult<any, any, any, any>>;
 }
 
 // Every status but `canceled`, so only a persisted cancellation rejects the write.
@@ -181,6 +219,8 @@ export async function isWorkflowRunCanceled(
   workflowId: string,
   runId: string,
 ): Promise<boolean> {
+  // These runs are never stored, so the read could only miss.
+  if (engine.options?.localCancellationOnly) return false;
   try {
     const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
     const status = await workflowsStore?.loadWorkflowRunStatus({ workflowName: workflowId, runId });
@@ -208,6 +248,9 @@ export async function persistStepUpdate(
     tracingContext,
     phase,
     recordResumedStepStart,
+    recordResumedEntryCompletion,
+    stepIds,
+    foreachItems,
   } = params;
 
   const operationId = `workflow.${workflowId}.run.${runId}.path.${JSON.stringify(executionContext.executionPath)}.stepUpdate${phase ? `.${phase}` : ''}`;
@@ -220,12 +263,19 @@ export async function persistStepUpdate(
   const evaluateBeforeDurableOperation =
     engine.options?.evaluatePersistencePredicateBeforeDurableOperation && !runPersistenceOverride;
 
-  if (evaluateBeforeDurableOperation && !persistencePredicate?.({ stepResults, workflowStatus })) {
+  const predicateStepResults = params.predicateStepResults ?? stepResults;
+  if (
+    evaluateBeforeDurableOperation &&
+    !persistencePredicate?.({ stepResults: predicateStepResults, workflowStatus })
+  ) {
     return;
   }
 
   const write = async () => {
-    if (!evaluateBeforeDurableOperation && !persistencePredicate?.({ stepResults, workflowStatus })) {
+    if (
+      !evaluateBeforeDurableOperation &&
+      !persistencePredicate?.({ stepResults: predicateStepResults, workflowStatus })
+    ) {
       return;
     }
 
@@ -235,7 +285,7 @@ export async function persistStepUpdate(
     // otherwise clobber the suspend record before the resume actually
     // completes. The engine tracks its own last-persisted status for this
     // run (process-local) so we don't need an extra storage read per step.
-    if (workflowStatus === 'running' && !recordResumedStepStart) {
+    if (workflowStatus === 'running' && !recordResumedStepStart && !recordResumedEntryCompletion) {
       const lastPersisted = engine.getLastPersistedStatus(runId);
       if (lastPersisted === 'suspended' || lastPersisted === 'paused') {
         return;
@@ -265,26 +315,46 @@ export async function persistStepUpdate(
       tracingContext,
     };
 
-    const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
-    // A run canceled from another process must not be overwritten. Stores that
-    // support it reject the write atomically; others get a status read first.
+    // A run canceled from another process must not be overwritten. Storage v2 stores and v1 stores
+    // that support it reject the write atomically; other v1 stores get a status read first.
     const guardCancellation = workflowStatus !== 'canceled' && engine.honorsStoredCancellation(runId);
-    const atomicGuard = guardCancellation && !!workflowsStore?.supportsGuardedSnapshotWrites?.();
-    if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId))) {
-      engine.setLastPersistedStatus(runId, 'canceled');
-      return;
-    }
+    const journal = params.journal ?? engine.getRunJournal(runId);
+    if (journal) {
+      const prune =
+        params.lastWrite && engine.prunesLastWrite(journal, workflowStatus) ? engine.options.pruneSnapshot : undefined;
+      // The hook reads every result, so the evicted ones are loaded first. A pruned copy of a stub
+      // isn't a stub, and writing it would replace the stored result with its summary.
+      if (prune) await journal.hydrate(stepResults);
+      const written = await journal.write({
+        resourceId,
+        snapshot: prune ? prune({ snapshot, workflowStatus }) : snapshot,
+        stepIds,
+        foreachItems,
+        ...(guardCancellation ? { expectedStatus: NOT_CANCELED_STATUSES } : {}),
+      });
+      if (!written) {
+        engine.setLastPersistedStatus(runId, 'canceled');
+        return;
+      }
+    } else {
+      const workflowsStore = await engine.mastra?.getStorage()?.getStore('workflows');
+      const atomicGuard = guardCancellation && !!workflowsStore?.supportsGuardedSnapshotWrites?.();
+      if (guardCancellation && !atomicGuard && (await isWorkflowRunCanceled(engine, workflowId, runId))) {
+        engine.setLastPersistedStatus(runId, 'canceled');
+        return;
+      }
 
-    const written = await workflowsStore?.persistWorkflowSnapshot({
-      workflowName: workflowId,
-      runId,
-      resourceId,
-      snapshot: engine.options?.pruneSnapshot ? engine.options.pruneSnapshot({ snapshot, workflowStatus }) : snapshot,
-      ...(atomicGuard ? { expectedStatus: NOT_CANCELED_STATUSES } : {}),
-    });
-    if (atomicGuard && written === false) {
-      engine.setLastPersistedStatus(runId, 'canceled');
-      return;
+      const written = await workflowsStore?.persistWorkflowSnapshot({
+        workflowName: workflowId,
+        runId,
+        resourceId,
+        snapshot: engine.options?.pruneSnapshot ? engine.options.pruneSnapshot({ snapshot, workflowStatus }) : snapshot,
+        ...(atomicGuard ? { expectedStatus: NOT_CANCELED_STATUSES } : {}),
+      });
+      if (atomicGuard && written === false) {
+        engine.setLastPersistedStatus(runId, 'canceled');
+        return;
+      }
     }
     engine.setLastPersistedStatus(runId, workflowStatus);
   };
@@ -401,6 +471,11 @@ async function executeEntryBody(
   const prevOutput = engine.getStepOutput(stepResults, prevStep);
   let execResults: any;
   let entryRequestContext: Record<string, any> | undefined;
+  // Set by a resumed parallel/conditional block once it has completed successfully. The block's
+  // `running` completion write may then land even though the last persisted status is still
+  // `suspended` — e.g. a payload-free resume of a nested run re-enters the parent block while
+  // leaving the parent snapshot `suspended` on purpose (issue #31873).
+  let resumedEntryCompleted = false;
 
   if (isSingleStepEntry(entry)) {
     // The engine dispatches by step type: a plain `step` runs as-is, while the
@@ -473,6 +548,7 @@ async function executeEntryBody(
       executionContext: {
         workflowId,
         runId,
+        parentWorkflow: executionContext.parentWorkflow,
         executionPath: [...executionContext.executionPath, idx!],
         stepExecutionPath: executionContext.stepExecutionPath ? [...executionContext.stepExecutionPath] : undefined,
         suspendedPaths: executionContext.suspendedPaths,
@@ -497,12 +573,11 @@ async function executeEntryBody(
 
     execResults = buildResumedBlockResult(entry.steps, stepResults, executionContext);
 
-    return {
-      result: execResults,
-      stepResults,
-      mutableContext: engine.buildMutableContext(executionContext),
-      requestContext: resumedStepResult.requestContext,
-    };
+    // Keep the resumed step's context for the shared entry tail below. Returning the
+    // block's result here used to skip that tail, so the resumed block never persisted
+    // its own completion and a restart replayed it (issue #31873).
+    entryRequestContext = resumedStepResult.requestContext;
+    resumedEntryCompleted = execResults.status === 'success';
   } else if (entry.type === 'parallel') {
     execResults = await engine.executeParallel({
       workflowId,
@@ -533,8 +608,9 @@ async function executeEntryBody(
 
     let branchResult: EntryExecutionResult;
 
-    if (branchStep.type !== 'step') {
-      // Recurse through executeEntry for nested block types (parallel, conditional, etc.)
+    if (branchStep.type !== 'step' || engine.getRunJournal(runId)) {
+      // Through executeEntry for nested block types (parallel, conditional, etc.). Storage v2 takes a
+      // plain step this way too, like a resumed parallel branch, so its result is written when it ends.
       branchResult = await executeEntry(engine, {
         workflowId,
         runId,
@@ -547,6 +623,7 @@ async function executeEntryBody(
         executionContext: {
           workflowId,
           runId,
+          parentWorkflow: executionContext.parentWorkflow,
           executionPath: [...executionContext.executionPath, idx!],
           stepExecutionPath: executionContext.stepExecutionPath ? [...executionContext.stepExecutionPath] : undefined,
           suspendedPaths: executionContext.suspendedPaths,
@@ -586,6 +663,7 @@ async function executeEntryBody(
         executionContext: {
           workflowId,
           runId,
+          parentWorkflow: executionContext.parentWorkflow,
           executionPath: [...executionContext.executionPath, idx!],
           stepExecutionPath: executionContext.stepExecutionPath ? [...executionContext.stepExecutionPath] : undefined,
           suspendedPaths: executionContext.suspendedPaths,
@@ -613,12 +691,10 @@ async function executeEntryBody(
     // Branches whose conditions were false during initial execution should be ignored.
     execResults = buildResumedBlockResult(entry.steps, stepResults, executionContext, { onlyExecutedSteps: true });
 
-    return {
-      result: execResults,
-      stepResults,
-      mutableContext: engine.buildMutableContext(executionContext),
-      requestContext: branchResult.requestContext,
-    };
+    // Same as the parallel resume branch above: fall through to the shared entry tail
+    // so the resumed block persists its own completion (issue #31873).
+    entryRequestContext = branchResult.requestContext;
+    resumedEntryCompleted = execResults.status === 'success';
   } else if (entry.type === 'conditional') {
     execResults = await engine.executeConditional({
       workflowId,
@@ -941,6 +1017,7 @@ async function executeEntryBody(
     workflowStatus: execResults.status === 'success' ? 'running' : execResults.status,
     requestContext,
     phase: 'entry-end',
+    recordResumedEntryCompletion: resumedEntryCompleted && execResults.status === 'success',
   });
 
   if (execResults.status === 'canceled') {

@@ -6,7 +6,7 @@ import { ChatShell } from './index';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof ChatShell> = {
-  title: 'Layout/ChatShell',
+  title: 'Design System/Layout/ChatShell',
   component: ChatShell,
   parameters: { layout: 'fullscreen' },
 };

@@ -399,9 +399,10 @@ describe('Resume API', () => {
         logger: false,
       });
 
-      await expect(durableAgent.resume('missing-cold-run', { approved: true })).rejects.toThrow(
-        'No registry entry found for run missing-cold-run. Cannot resume.',
-      );
+      await expect(durableAgent.resume('missing-cold-run', { approved: true })).rejects.toMatchObject({
+        id: 'AGENT_RESUME_NO_SNAPSHOT_FOUND',
+        message: 'No registry entry found for run missing-cold-run. Cannot resume.',
+      });
     });
 
     it('does not rehydrate a persisted run owned by another agent', async () => {
@@ -992,6 +993,19 @@ describe('Resume with CachingPubSub Event Replay', () => {
       }
       return originalPersist(args);
     });
+    // Storage v2 stores a status in the run's header.
+    for (const method of [
+      'appendWorkflowRunEntries',
+      'writeWorkflowRunCheckpoint',
+      'updateWorkflowRunHeader',
+    ] as const) {
+      const write = (workflows[method] as (args: any) => Promise<unknown>).bind(workflows);
+      (workflows[method] as (args: any) => Promise<unknown>) = async args => {
+        const status = method === 'updateWorkflowRunHeader' ? args.opts?.status : args.header?.status;
+        if (status === 'suspended') await new Promise(resolve => setTimeout(resolve, 300));
+        return write(args);
+      };
+    }
 
     const tool = createTool({
       id: 'approvalTool',
@@ -1311,7 +1325,7 @@ describe('Observe API', () => {
         outputProcessors: [{ id: 'private-processor', processOutputStream }],
         returnScorerData: true,
       });
-      const entry = globalRunRegistry.get(runId)!;
+      const entry = globalRunRegistry.get(runId, mastra)!;
       entry.messageList!.add({ role: 'assistant', content: 'Private producer answer' }, 'response');
       const resolveProcessors = vi.spyOn(baseAgent, 'listOutputProcessors');
       const subscribe = vi.spyOn(producer.pubsub, 'subscribeWithReplay');
@@ -1328,7 +1342,7 @@ describe('Observe API', () => {
         expect(processOutputStream).not.toHaveBeenCalled();
         expect(subscribe).not.toHaveBeenCalled();
         expect(observer.runRegistry.has(runId)).toBe(false);
-        expect(globalRunRegistry.get(runId)).toBe(entry);
+        expect(globalRunRegistry.get(runId, mastra)).toBe(entry);
         expect(entry.requestContext).toBe(requestContext);
 
         const ownerResult = await producer.observe(runId);
@@ -1352,7 +1366,7 @@ describe('Observe API', () => {
       } finally {
         unexpectedResult?.detach();
         producer.runRegistry.cleanup(runId);
-        globalRunRegistry.delete(runId);
+        globalRunRegistry.delete(runId, mastra);
         resolveProcessors.mockRestore();
         subscribe.mockRestore();
       }
@@ -1383,7 +1397,7 @@ describe('Observe API', () => {
           outputProcessors: [processor],
           returnScorerData: true,
         });
-        const entry = globalRunRegistry.get(runId)!;
+        const entry = globalRunRegistry.get(runId, mastra)!;
         expect(entry.agentId).toBe(producer.id);
         expect(producer.runRegistry.get(runId)?.agentId).toBe(producer.id);
         if (identity === 'legacy') delete entry.agentId;
@@ -1418,7 +1432,7 @@ describe('Observe API', () => {
         } finally {
           result.detach();
           producer.runRegistry.cleanup(runId);
-          globalRunRegistry.delete(runId);
+          globalRunRegistry.delete(runId, mastra);
           resolveProcessors.mockRestore();
         }
       },

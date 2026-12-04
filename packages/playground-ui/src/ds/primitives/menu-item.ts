@@ -11,10 +11,11 @@ import { cn } from '@/lib/utils';
 // inline-level items would be measured side by side on one line, stretching the popup
 // to the full available width instead of the widest item.
 const MENU_ITEM_OVERRIDES = cn(
-  'flex w-full justify-start gap-2 rounded-lg px-2 text-left text-menu text-muted-foreground select-none',
-  // Leading icons and trailing chevrons share a tone that follows pointer,
-  // keyboard, and held-open submenu states together with the label.
-  '[--menu-icon-color:var(--placeholder)] [&>svg]:text-(color:--menu-icon-color)',
+  'flex w-full justify-start gap-2 rounded-lg px-2 text-left text-menu text-foreground select-none',
+  // Leading icons and trailing chevrons take the shared control icon rule (ghost Button's
+  // `controlIconState`), and also follow the keyboard
+  // highlight and a held-open submenu, which a menu row has and a Button does not.
+  '[--control-icon-rest:var(--icon)]',
   // An item may carry a second line (a name over its description). The Button
   // height becomes the floor so single-line rows keep the control rhythm and a
   // taller item grows instead of overflowing into its neighbour.
@@ -30,9 +31,8 @@ const MENU_ITEM_OVERRIDES = cn(
   'not-disabled:hover:bg-transparent not-disabled:active:bg-transparent',
   // `not-disabled:` matches the override's specificity, so the highlight wins over it.
   'not-disabled:data-highlighted:bg-fill not-disabled:data-[popup-open]:bg-fill',
-  'not-disabled:hover:text-foreground/80 data-highlighted:text-foreground/80 data-selected:text-foreground/80 data-[popup-open]:text-foreground/80',
-  'not-disabled:hover:[--menu-icon-color:var(--muted-foreground)] data-highlighted:[--menu-icon-color:var(--muted-foreground)]',
-  'data-selected:[--menu-icon-color:var(--muted-foreground)] data-[popup-open]:[--menu-icon-color:var(--muted-foreground)]',
+  'not-disabled:hover:text-foreground data-highlighted:text-foreground data-selected:text-foreground data-[popup-open]:text-foreground',
+  'data-highlighted:[--control-icon:var(--control-icon-hover)] data-selected:[--control-icon:var(--control-icon-hover)] data-[popup-open]:[--control-icon:var(--control-icon-hover)]',
   'data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50',
   '[&>span]:truncate',
   // Button pulls iconed labels toward its pill edge. A menu uses the same inset
@@ -57,7 +57,7 @@ export const menuItemButtonClass = cn(menuItemClass, 'not-disabled:hover:bg-fill
 // Trailing indicator (check / submenu chevron) — applied to a wrapper element, not the
 // svg itself, so the Button recipe's `[&>svg]` adornment padding never treats it as a leading icon.
 export const menuItemTrailingIconClass = cn(
-  'ml-auto flex size-icon-sm shrink-0 items-center justify-center text-(color:--menu-icon-color) [&>svg]:size-full',
+  'ml-auto flex size-icon-sm shrink-0 items-center justify-center text-(color:--control-icon) [&>svg]:size-full',
 );
 
 export const menuItemCheckClass = cn(menuItemTrailingIconClass, 'text-muted-foreground');
@@ -90,7 +90,7 @@ export const menuLabelClass =
 
 export const menuLabelInsetClass = menuItemInsetClass;
 
-export const menuSeparatorClass = '-mx-1 my-1 h-px bg-border';
+export const menuSeparatorClass = 'mx-2 my-1 h-px bg-separator';
 
 export const menuShortcutClass = 'ml-auto pl-4 text-caption tracking-normal text-muted-foreground tabular-nums';
 
@@ -108,5 +108,5 @@ export const menuSearchClasses = {
     'flex items-center gap-2 border-b border-border px-[calc(var(--spacing)*3+1px)] py-1 text-menu focus-within:bg-fill-subtle',
   icon: 'size-icon-md shrink-0 text-muted-foreground',
   input:
-    'h-control-md w-full bg-transparent text-menu text-muted-foreground outline-hidden placeholder:text-muted-foreground',
+    'h-control-md w-full bg-transparent text-menu text-muted-foreground outline-hidden zoom-safe-text placeholder:text-muted-foreground',
 };

@@ -1,6 +1,6 @@
-import type { KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgePageWrite, KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
 import { knowledgePositionBetween, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from '@mastra/core/storage';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const host = { author: 'host' };
 const alex = { author: 'agent:alex', sourceThreadId: 't1' };
@@ -157,6 +157,51 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(ids(second.pages)).toEqual([roots[2]!.id]);
         expect(second.nextCursor).toBeUndefined();
       });
+
+      it('lists and counts only the child scopes a reader can see, filtered before the limit', async () => {
+        const acme = await scope('org:acme', ORG);
+        const hidden = await scope('team:acme:hidden', TEAM, acme.id);
+        const eng = await scope('team:acme:eng', TEAM, acme.id);
+        const ops = await scope('team:acme:ops', TEAM, acme.id);
+        const reader = read(['org:acme', 'team:acme:eng', 'team:acme:ops']);
+
+        // The unreadable scope comes first by position, so filtering after the limit would drop eng.
+        const first = await store.listChildScopes({ parentId: acme.id, read: reader, limit: 1 });
+        expect(ids(first.pages)).toEqual([eng.id]);
+        const second = await store.listChildScopes({ parentId: acme.id, read: reader, cursor: first.nextCursor });
+        expect(ids(second.pages)).toEqual([ops.id]);
+        expect(second.nextCursor).toBeUndefined();
+        // Prefix and child-of-parent grants read scopes the same way pages do.
+        expect(
+          ids(
+            (
+              await store.listChildScopes({
+                parentId: acme.id,
+                read: read([], [{ declaration: TEAM, prefix: 'team:acme:h' }]),
+              })
+            ).pages,
+          ),
+        ).toEqual([hidden.id]);
+        expect(
+          ids(
+            (
+              await store.listChildScopes({
+                parentId: acme.id,
+                read: read([], [], [{ declaration: TEAM, parentId: acme.id }]),
+              })
+            ).pages,
+          ),
+        ).toEqual([hidden.id, eng.id, ops.id]);
+        // Without `read` the host still sees every child scope.
+        expect(ids((await store.listChildScopes({ parentId: acme.id })).pages)).toEqual([hidden.id, eng.id, ops.id]);
+
+        expect(
+          await store.countChildScopes({ parentIds: [acme.id, acme.id, eng.id, 'missing'], read: reader }),
+        ).toEqual({ [acme.id]: 2, [eng.id]: 0, missing: 0 });
+        expect(await store.countChildScopes({ parentIds: [acme.id], read: 'all' })).toEqual({ [acme.id]: 3 });
+        expect(await store.countChildScopes({ parentIds: [acme.id], read: read([]) })).toEqual({ [acme.id]: 0 });
+        expect(await store.countChildScopes({ parentIds: [], read: reader })).toEqual({});
+      });
     });
 
     describe('scope declaration keys', () => {
@@ -295,6 +340,17 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         });
       });
 
+      it('lets one of several concurrent creates of a key win and refuses the rest as a key conflict', async () => {
+        const acme = await scope('org:acme', ORG);
+        const results = await Promise.allSettled(
+          Array.from({ length: 4 }, (_, i) => page(acme.id, `Install ${i}`, { key: 'install' })),
+        );
+        expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+        for (const result of results) {
+          if (result.status === 'rejected') expect(result.reason?.name).toBe('KnowledgePageKeyConflictError');
+        }
+      });
+
       it('refuses keys that are empty or contain "/", "#" or "%"', async () => {
         const acme = await scope('org:acme', ORG);
         for (const key of ['', 'a/b', 'a#b', 'a%2Fb']) {
@@ -329,6 +385,185 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await store.movePage({ id: policies.id, expectedVersion: 1, parentId: archive.id, provenance: host });
         expect(await at(acme.id, ['policies', 'refund'])).toBeNull();
         expect(await at(acme.id, ['archive', 'policies', 'refund'])).toBe(refund.id);
+      });
+
+      describe('re-key on move (stores reporting supportsPageRekey)', () => {
+        const rekey = () => store.getCapabilities().supportsPageRekey === true;
+        const at = (scopeId: string, path: string[]) =>
+          store.getPageByPath({ scopeId, path, read: 'all' }).then(found => found?.id ?? null);
+
+        it('renames a page in place and its subtree follows, as delete and create at the new key would place it', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const docs = await page(acme.id, 'Docs', { key: 'docs' });
+          const guide = await page(docs.id, 'Guide', { key: 'guide' });
+          const step = await page(guide.id, 'Step', { key: 'step' });
+          const gone = await page(guide.id, 'Gone', { key: 'gone' });
+          await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+
+          const moved = await store.movePage({
+            id: guide.id,
+            expectedVersion: 1,
+            parentId: docs.id,
+            key: 'tutorial',
+            position: guide.position,
+            provenance: host,
+          });
+          expect(moved).toMatchObject({ id: guide.id, key: 'tutorial', parentId: docs.id, version: 2 });
+          expect(moved.position).toBe(guide.position);
+          expect(await at(acme.id, ['docs', 'guide'])).toBeNull();
+          expect(await at(acme.id, ['docs', 'tutorial'])).toBe(guide.id);
+          expect(await at(acme.id, ['docs', 'tutorial', 'step'])).toBe(step.id);
+          expect(await at(acme.id, ['docs', 'guide', 'step'])).toBeNull();
+          expect(await store.getPage({ id: step.id, read: 'all' })).toMatchObject({ key: 'step', version: 1 });
+          expect(await store.getPageParents({ parentId: step.id, read: 'all' })).toMatchObject([
+            { id: step.id },
+            { id: guide.id, key: 'tutorial' },
+            { id: docs.id },
+            { id: acme.id },
+          ]);
+          // The freed key is free again.
+          await expect(page(docs.id, 'New guide', { key: 'guide' })).resolves.toMatchObject({ key: 'guide' });
+        });
+
+        it('moves a page to a new parent and key in one write, and gives a keyless page a key', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const globex = await scope('org:globex', ORG);
+          const a = await page(acme.id, 'A', { key: 'a' });
+          const child = await page(a.id, 'Child', { key: 'c' });
+          const bare = await page(acme.id, 'Bare');
+          const moved = await store.movePage({
+            id: a.id,
+            expectedVersion: 1,
+            parentId: globex.id,
+            key: 'b',
+            provenance: host,
+          });
+          expect(moved).toMatchObject({ key: 'b', parentId: globex.id, scopeId: globex.id });
+          expect(await at(globex.id, ['b', 'c'])).toBe(child.id);
+          expect(await at(acme.id, ['a'])).toBeNull();
+          expect(await store.getPage({ id: child.id, read: 'all' })).toMatchObject({ scopeId: globex.id });
+
+          await store.movePage({ id: bare.id, expectedVersion: 1, parentId: acme.id, key: 'bare', provenance: host });
+          expect(await at(acme.id, ['bare'])).toBe(bare.id);
+        });
+
+        it('refuses a new key that a live sibling holds, or that is not a valid key, changing nothing', async ctx => {
+          if (!rekey()) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const x = await page(acme.id, 'X', { key: 'x' });
+          const y = await page(acme.id, 'Y', { key: 'y' });
+          await rejectsNamed(
+            store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key: 'y', provenance: host }),
+            'KnowledgePageKeyConflictError',
+          );
+          for (const key of ['', 'a/b', 'a#b', 'a%2F']) {
+            await expect(
+              store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key, provenance: host }),
+            ).rejects.toThrow(/Knowledge page key/);
+          }
+          await rejectsNamed(
+            store.movePage({ id: x.id, expectedVersion: 7, parentId: acme.id, key: 'z', provenance: host }),
+            'KnowledgeConflictError',
+          );
+          expect(await store.getPage({ id: x.id, read: 'all' })).toMatchObject({ key: 'x', version: 1 });
+          expect(await at(acme.id, ['y'])).toBe(y.id);
+          expect(await at(acme.id, ['z'])).toBeNull();
+          // Its own key is no clash: re-keying to the key it has is a plain move.
+          await expect(
+            store.movePage({ id: x.id, expectedVersion: 1, parentId: acme.id, key: 'x', provenance: host }),
+          ).resolves.toMatchObject({ key: 'x', version: 2 });
+        });
+
+        it('applies a re-keying move in a batch as movePage would, one by one', async ctx => {
+          if (!rekey() || !store.applyPageWrites) ctx.skip();
+          const acme = await scope('org:acme', ORG);
+          const docs = await page(acme.id, 'Docs', { key: 'docs' });
+          const guide = await page(docs.id, 'Guide', { key: 'guide' });
+          const step = await page(guide.id, 'Step', { key: 'step' });
+          const other = await page(docs.id, 'Other', { key: 'other' });
+          await store.applyPageWrites!({
+            writes: [
+              {
+                op: 'move',
+                id: guide.id,
+                fromScopeId: acme.id,
+                expectedVersion: 1,
+                parentId: docs.id,
+                scopeId: acme.id,
+                depth: 2,
+                position: guide.position,
+                key: 'tutorial',
+                provenance: host,
+              },
+              // A later move may take the key the first one freed, as it could one by one.
+              {
+                op: 'move',
+                id: other.id,
+                fromScopeId: acme.id,
+                expectedVersion: 1,
+                parentId: docs.id,
+                scopeId: acme.id,
+                depth: 2,
+                position: other.position,
+                key: 'guide',
+                provenance: host,
+              },
+            ],
+          });
+          expect(await store.getPage({ id: guide.id, read: 'all' })).toMatchObject({ key: 'tutorial', version: 2 });
+          expect(await at(acme.id, ['docs', 'tutorial', 'step'])).toBe(step.id);
+          expect(await at(acme.id, ['docs', 'guide'])).toBe(other.id);
+
+          // A re-key onto a key still held is refused, and nothing in the batch applies.
+          await expect(
+            store.applyPageWrites!({
+              writes: [
+                {
+                  op: 'update',
+                  id: step.id,
+                  scopeId: acme.id,
+                  expectedVersion: 1,
+                  name: 'Renamed',
+                  provenance: host,
+                },
+                {
+                  op: 'move',
+                  id: guide.id,
+                  fromScopeId: acme.id,
+                  expectedVersion: 2,
+                  parentId: docs.id,
+                  scopeId: acme.id,
+                  depth: 2,
+                  position: guide.position,
+                  key: 'guide',
+                  provenance: host,
+                },
+              ],
+            }),
+          ).rejects.toThrow();
+          expect(await store.getPage({ id: guide.id, read: 'all' })).toMatchObject({ key: 'tutorial', version: 2 });
+          expect(await store.getPage({ id: step.id, read: 'all' })).toMatchObject({ name: 'Step', version: 1 });
+          await expect(
+            store.applyPageWrites!({
+              writes: [
+                {
+                  op: 'move',
+                  id: guide.id,
+                  fromScopeId: acme.id,
+                  expectedVersion: 2,
+                  parentId: docs.id,
+                  scopeId: acme.id,
+                  depth: 2,
+                  position: guide.position,
+                  key: 'a/b',
+                  provenance: host,
+                },
+              ],
+            }),
+          ).rejects.toThrow(/Knowledge page key/);
+        });
       });
 
       it('stops a path at a deleted page', async () => {
@@ -402,6 +637,768 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           (await store.getPageByPath({ scopeId: acme.id, path: ['policies', 'returns'], read: 'all' }))!.id,
         ]);
         expect((await store.listPages({ read: 'all' })).pages).toHaveLength(5);
+      });
+    });
+
+    describe('page parents', () => {
+      // What getPageParents must return: getPage's answer for each row, nearest first, up to and
+      // including the first scope page, stopping at a row getPage returns null for.
+      const walk = async (parentId: string, r: KnowledgeReadScope) => {
+        const rows = [];
+        for (let id: string | null = parentId; id && rows.length <= MAX_KNOWLEDGE_PAGE_DEPTH;) {
+          const row = await store.getPage({ id, read: r });
+          if (!row) break;
+          rows.push(row);
+          id = row.isScope ? null : row.parentId;
+        }
+        return rows;
+      };
+
+      it('returns the parent and its ancestors, nearest first, ending at the scope page', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const c = await page(b.id, 'C', { key: 'c' });
+        const parents = await store.getPageParents({ parentId: c.id, read: 'all' });
+        expect(ids(parents)).toEqual([c.id, b.id, a.id, acme.id]);
+        expect(parents).toEqual(await walk(c.id, 'all'));
+        expect(ids(await store.getPageParents({ parentId: acme.id, read: 'all' }))).toEqual([acme.id]);
+      });
+
+      it('stops after the first scope page, even when that scope has a parent scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        const eng = await scope('team:acme:eng', TEAM, acme.id);
+        const a = await page(eng.id, 'A', { key: 'a' });
+        expect(ids(await store.getPageParents({ parentId: a.id, read: 'all' }))).toEqual([a.id, eng.id]);
+      });
+
+      it('returns every row of the deepest chain the store allows: the deepest page, its parents and the scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        let parentId = acme.id;
+        const chain = [];
+        for (let level = 1; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+          const created = await page(parentId, `Level ${level}`, { key: `l${level}` });
+          chain.unshift(created.id);
+          parentId = created.id;
+        }
+        const parents = await store.getPageParents({ parentId, read: 'all' });
+        expect(ids(parents)).toEqual([...chain, acme.id]);
+        expect(parents).toHaveLength(MAX_KNOWLEDGE_PAGE_DEPTH + 1);
+        expect(parents).toEqual(await walk(parentId, 'all'));
+      });
+
+      it('returns nothing for a missing parent', async () => {
+        expect(await store.getPageParents({ parentId: 'missing', read: 'all' })).toEqual([]);
+      });
+
+      it('returns a deleted row exactly as getPage does', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        await store.deletePage({ id: b.id, expectedVersion: 1, deletedBy: 'alex' });
+        const parents = await store.getPageParents({ parentId: b.id, read: 'all' });
+        expect(ids(parents)).toEqual([b.id, a.id, acme.id]);
+        expect(parents[0]!.deletedAt).toBeTruthy();
+        expect(parents).toEqual(await walk(b.id, 'all'));
+        const r = read(['org:acme']);
+        expect(await store.getPageParents({ parentId: b.id, read: r })).toEqual(await walk(b.id, r));
+      });
+
+      it('filters each row like getPage: nothing from an unreadable scope', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const r = read(['org:acme']);
+        expect(ids(await store.getPageParents({ parentId: b.id, read: r }))).toEqual([b.id, a.id, acme.id]);
+        expect(await store.getPageParents({ parentId: b.id, read: r })).toEqual(await walk(b.id, r));
+        const other = read(['org:globex']);
+        expect(await store.getPageParents({ parentId: b.id, read: other })).toEqual([]);
+        expect(await walk(b.id, other)).toEqual([]);
+      });
+    });
+
+    describe('batch reads', () => {
+      // Each batch read must answer exactly as the single-row read it names, row for row.
+      const fixture = async () => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const a = await page(acme.id, 'A', { key: 'a' });
+        const b = await page(a.id, 'B', { key: 'b' });
+        const c = await page(b.id, 'C', { key: 'c' });
+        const gone = await page(a.id, 'Gone', { key: 'gone' });
+        const under = await page(gone.id, 'Under gone', { key: 'under' });
+        await store.deletePage({ id: under.id, expectedVersion: 1, deletedBy: 'alex' });
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const g = await page(globex.id, 'G', { key: 'g' });
+        return { acme, globex, a, b, c, gone, under, g };
+      };
+      const reads: Array<[string, KnowledgeReadScope]> = [
+        ['all', 'all'],
+        ['org:acme only', read(['org:acme'])],
+      ];
+
+      it('getPageChains answers as getPageParents for each id', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const f = await fixture();
+        // A team scope under the org: a chain stops at the first scope, not at the root.
+        const eng = await scope('team:acme:eng', TEAM, f.acme.id);
+        const e = await page(eng.id, 'E', { key: 'e' });
+        const asked = [f.c.id, f.under.id, f.gone.id, f.acme.id, f.g.id, 'missing', f.c.id, f.b.id, e.id, eng.id];
+        for (const [, r] of reads) {
+          const chains = await store.getPageChains!({ ids: asked, read: r });
+          expect(Object.keys(chains).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) {
+            expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: r }));
+          }
+        }
+        expect(ids((await store.getPageChains!({ ids: [f.c.id], read: 'all' }))[f.c.id]!)).toEqual([
+          f.c.id,
+          f.b.id,
+          f.a.id,
+          f.acme.id,
+        ]);
+        expect(ids((await store.getPageChains!({ ids: [e.id], read: 'all' }))[e.id]!)).toEqual([e.id, eng.id]);
+        expect(await store.getPageChains!({ ids: [], read: 'all' })).toEqual({});
+      });
+
+      it('getPageChains returns the deepest chain the store allows for every seed', async ctx => {
+        if (!store.getPageChains) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        let parentId = acme.id;
+        const chain: string[] = [];
+        for (let level = 1; level <= MAX_KNOWLEDGE_PAGE_DEPTH; level++) {
+          parentId = (await page(parentId, `Level ${level}`, { key: `l${level}` })).id;
+          chain.push(parentId);
+        }
+        const seeds = [chain.at(-1)!, chain[3]!, chain[0]!];
+        const chains = await store.getPageChains!({ ids: seeds, read: 'all' });
+        for (const id of seeds) expect(chains[id]).toEqual(await store.getPageParents({ parentId: id, read: 'all' }));
+        expect(chains[chain.at(-1)!]).toHaveLength(MAX_KNOWLEDGE_PAGE_DEPTH + 1);
+      });
+
+      it('getPagesByPaths answers as getPageByPath for each path, in input order', async ctx => {
+        if (!store.getPagesByPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [
+          ['a', 'b', 'c'],
+          ['a'],
+          ['a', 'missing'],
+          ['a', 'gone'],
+          ['a', 'gone', 'under'],
+          ['missing', 'b'],
+          [],
+          ['a', 'b', 'c'],
+          ['a', 'b'],
+        ];
+        for (const scopeId of [f.acme.id, f.globex.id]) {
+          for (const [, r] of reads) {
+            const found = await store.getPagesByPaths!({ scopeId, paths, read: r });
+            expect(found).toHaveLength(paths.length);
+            for (const [i, path] of paths.entries()) {
+              expect(found[i]).toEqual(await store.getPageByPath({ scopeId, path, read: r }));
+            }
+          }
+        }
+        const found = await store.getPagesByPaths!({ scopeId: f.acme.id, paths, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found[3]?.id).not.toBe(f.gone.id);
+        expect(found[4]).toBeNull();
+        expect(await store.getPagesByPaths!({ scopeId: f.acme.id, paths: [], read: 'all' })).toEqual([]);
+      });
+
+      it('getPagesAtPaths answers as getPageByPath for each scope and path, across scopes, in input order', async ctx => {
+        if (!store.getPagesAtPaths) ctx.skip();
+        const f = await fixture();
+        await page(f.a.id, 'Gone', { key: 'gone' });
+        const paths = [['a', 'b', 'c'], ['a'], ['a', 'missing'], ['a', 'gone'], ['missing', 'b'], [], ['a', 'b']];
+        const lookups = [f.acme.id, f.globex.id, 'missing-scope'].flatMap(scopeId =>
+          paths.map(path => ({ scopeId, path })),
+        );
+        lookups.push(lookups[0]!, { scopeId: f.globex.id, path: ['g'] });
+        for (const [, r] of reads) {
+          const found = await store.getPagesAtPaths!({ lookups, read: r });
+          expect(found).toHaveLength(lookups.length);
+          for (const [i, lookup] of lookups.entries()) {
+            expect(found[i]).toEqual(await store.getPageByPath({ ...lookup, read: r }));
+          }
+        }
+        const found = await store.getPagesAtPaths!({ lookups, read: 'all' });
+        expect(found[0]?.id).toBe(f.c.id);
+        expect(found.at(-1)?.id).toBe(f.g.id);
+        expect(await store.getPagesAtPaths!({ lookups: [], read: 'all' })).toEqual([]);
+      });
+
+      it('findPagesByNames answers as findPagesByName for each name', async ctx => {
+        if (!store.findPagesByNames) ctx.skip();
+        const f = await fixture();
+        // Same canonical name three ways, newest first; one deleted; one in another org.
+        await page(f.acme.id, 'Shared', { key: 's1' });
+        await page(f.b.id, ' shared ', { key: 's2' });
+        await page(f.c.id, 'SHARED', { key: 's3' });
+        const dead = await page(f.a.id, 'Shared', { key: 's4' });
+        await store.deletePage({ id: dead.id, expectedVersion: 1, deletedBy: 'alex' });
+        await page(f.globex.id, 'Shared', { key: 's5' });
+        await page(f.globex.id, 'Only globex', { key: 'og' });
+        const names = ['Shared', 'shared', 'C', 'Only globex', 'Nobody', 'Gone', 'Shared'];
+        for (const [, r] of reads) {
+          for (const scopeId of [undefined, f.acme.id, f.globex.id]) {
+            for (const limit of [undefined, 1, 2]) {
+              const found = await store.findPagesByNames!({ names, read: r, scopeId, limit });
+              expect(Object.keys(found).sort()).toEqual([...new Set(names)].sort());
+              for (const name of names) {
+                expect(found[name]).toEqual(await store.findPagesByName({ name, read: r, scopeId, limit }));
+              }
+            }
+          }
+        }
+        expect((await store.findPagesByNames!({ names: ['Shared'], read: 'all' })).Shared).toHaveLength(4);
+        expect(await store.findPagesByNames!({ names: [], read: 'all' })).toEqual({});
+      });
+
+      it('getLastChildPositions gives the position createPage places a new child after', async ctx => {
+        if (!store.getLastChildPositions) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const parent = await page(acme.id, 'Parent', { key: 'parent' });
+        const empty = await page(acme.id, 'Empty', { key: 'empty' });
+        await page(parent.id, 'One', { key: 'one' });
+        const last = await page(parent.id, 'Two', { key: 'two' });
+        const leaf = await page(parent.id, 'Three', { key: 'three' });
+        await store.deletePage({ id: leaf.id, expectedVersion: 1, deletedBy: 'alex' });
+        const positions = await store.getLastChildPositions!({
+          parentIds: [parent.id, empty.id, 'missing', parent.id],
+        });
+        expect(positions).toEqual({ [parent.id]: last.position, [empty.id]: null, missing: null });
+        const next = await page(parent.id, 'Four', { key: 'four' });
+        expect(next.position).toBe(knowledgePositionBetween(positions[parent.id] ?? undefined));
+        const first = await page(empty.id, 'First', { key: 'first' });
+        expect(first.position).toBe(knowledgePositionBetween(undefined));
+        expect(await store.getLastChildPositions!({ parentIds: [] })).toEqual({});
+      });
+
+      it('getPageSubtrees finds the pages lockSubtree would lock, and null past the limit', async ctx => {
+        if (!store.getPageSubtrees) ctx.skip();
+        const f = await fixture();
+        const d = await page(f.b.id, 'D', { key: 'd' });
+        const roots = [f.a.id, f.b.id, f.c.id, f.gone.id, 'missing', f.a.id];
+        const found = await store.getPageSubtrees!({ rootIds: roots, limit: 10 });
+        expect(Object.keys(found).sort()).toEqual([...new Set(roots)].sort());
+        for (const id of new Set(roots)) {
+          const locked = id === 'missing' ? [] : await store.transaction(tx => tx.lockSubtree(id));
+          expect(ids(found[id]!).sort()).toEqual([...locked].sort());
+        }
+        expect(ids(found[f.a.id]!).sort()).toEqual([f.b.id, f.c.id, d.id].sort());
+        expect(found[f.a.id]!.find(each => each.id === f.c.id)).toEqual(
+          await store.getPage({ id: f.c.id, read: 'all' }),
+        );
+        // Exactly at the limit is a full answer; one over is null, for that root only.
+        expect(await store.getPageSubtrees!({ rootIds: [f.a.id, f.b.id], limit: 2 })).toMatchObject({
+          [f.a.id]: null,
+          [f.b.id]: expect.any(Array),
+        });
+        expect((await store.getPageSubtrees!({ rootIds: [f.a.id], limit: 3 }))[f.a.id]).toHaveLength(3);
+        expect(await store.getPageSubtrees!({ rootIds: [], limit: 10 })).toEqual({});
+      });
+
+      it('batch reads key their answers by own properties, whatever the id or name', async ctx => {
+        if (!store.getPageChains || !store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        // Ids and names that are also Object.prototype members.
+        const ctor = await store.createPage({
+          id: 'constructor',
+          parentId: acme.id,
+          key: 'ctor',
+          name: '__proto__',
+          provenance: alex,
+        });
+        await store.addNote({ pageId: ctor.id, text: 'n', stampScopeIds: [acme.id], mentions: [], provenance: alex });
+        const keys = ['__proto__', 'toString'];
+        const own = (value: object) => Object.keys(value).sort();
+        expect(own(await store.getPageChains!({ ids: keys, read: 'all' }))).toEqual([...keys].sort());
+        expect(own(await store.listNotesByPages!({ pageIds: ['other'], read: 'all' }))).toEqual(['other']);
+        expect(own(await store.listNotesByPages!({ pageIds: keys, read: 'all' }))).toEqual([...keys].sort());
+        if (store.findPagesByNames) {
+          const found = await store.findPagesByNames({ names: ['__proto__', 'toString'], read: 'all' });
+          expect(own(found)).toEqual([...keys].sort());
+          expect(found['__proto__']!.map(row => row.id)).toEqual(['constructor']);
+        }
+        if (store.getPageSubtrees) {
+          expect(own(await store.getPageSubtrees({ rootIds: keys, limit: 5 }))).toEqual([...keys].sort());
+        }
+        if (store.getLastChildPositions) {
+          expect(own(await store.getLastChildPositions({ parentIds: keys }))).toEqual([...keys].sort());
+        }
+      });
+
+      it('listNotesByPages answers as every page of listNotes for each page', async ctx => {
+        if (!store.listNotesByPages) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const one = await page(acme.id, 'One', { key: 'one' });
+        const two = await page(acme.id, 'Two', { key: 'two' });
+        const none = await page(acme.id, 'None', { key: 'none' });
+        const hidden = await page(globex.id, 'Hidden', { key: 'hidden' });
+        const add = (pageId: string, text: string, stampScopeIds: string[]) =>
+          store.addNote({ pageId, text, stampScopeIds, mentions: [], provenance: alex });
+        for (let i = 0; i < 3; i++) await add(one.id, `one ${i}`, [acme.id]);
+        const removed = await add(one.id, 'removed', [acme.id]);
+        await store.removeNote({ id: removed.id, deletedBy: 'agent:alex', provenance: alex });
+        await add(two.id, 'two', [acme.id]);
+        await add(two.id, 'globex-stamped', [globex.id]);
+        await add(hidden.id, 'hidden', [globex.id]);
+        const everyNote = async (pageId: string, r: KnowledgeReadScope) => {
+          const notes = [];
+          let cursor: string | undefined;
+          do {
+            const out = await store.listNotes({ pageId, read: r, limit: 2, ...(cursor ? { cursor } : {}) });
+            notes.push(...out.notes);
+            cursor = out.nextCursor;
+          } while (cursor);
+          return notes;
+        };
+        const asked = [one.id, two.id, none.id, hidden.id, 'missing', one.id];
+        for (const [, r] of reads) {
+          const notes = await store.listNotesByPages!({ pageIds: asked, read: r });
+          expect(Object.keys(notes).sort()).toEqual([...new Set(asked)].sort());
+          for (const id of asked) expect(notes[id]).toEqual(await everyNote(id, r));
+        }
+        expect((await store.listNotesByPages!({ pageIds: [one.id], read: 'all' }))[one.id]).toHaveLength(3);
+        expect(await store.listNotesByPages!({ pageIds: [], read: 'all' })).toEqual({});
+      });
+    });
+
+    describe('batch writes', () => {
+      // applyPageWrites must leave what the single writes would, one by one in input order.
+      const fixture = async () => {
+        const acme = await scope('org:acme', ORG);
+        const globex = await scope('org:globex', ORG);
+        const p = await page(acme.id, 'P', { key: 'p', body: 'p' });
+        const r = await page(p.id, 'R', { key: 'r' });
+        const q = await page(acme.id, 'Q', { key: 'q', body: 'q' });
+        const d = await page(acme.id, 'D', { key: 'd' });
+        const s = await page(acme.id, 'S', { key: 's' });
+        const t = await page(s.id, 'T', { key: 't' });
+        const u = await page(t.id, 'U', { key: 'u' });
+        await store.deletePage({ id: u.id, expectedVersion: 1, deletedBy: 'alex' });
+        const n1 = await store.addNote({
+          pageId: q.id,
+          text: 'old',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        await store.replacePageBodyLinks({ pageId: d.id, links: [{ ref: 'q', toPageId: q.id, count: 1 }] });
+        return { acme, globex, p, r, q, d, s, t, u, n1 };
+      };
+      type Fixture = Awaited<ReturnType<typeof fixture>>;
+      const mover = { author: 'mover' };
+      const editor = { author: 'editor' };
+      const between = (before?: string) => knowledgePositionBetween(before);
+      const writes = (f: Fixture): KnowledgePageWrite[] => {
+        const xPos = between(f.s.position);
+        return [
+          { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, deletedBy: 'alex' },
+          { op: 'replace-links', pageId: f.d.id, links: [] },
+          {
+            op: 'create',
+            id: 'bw-x',
+            scopeId: f.acme.id,
+            parentId: f.acme.id,
+            key: 'x',
+            name: 'X',
+            body: '[[q]]',
+            position: xPos,
+            depth: 1,
+            provenance: alex,
+          },
+          {
+            op: 'create',
+            id: 'bw-y',
+            scopeId: f.acme.id,
+            parentId: 'bw-x',
+            key: 'y',
+            name: 'Y',
+            position: between(),
+            depth: 2,
+            provenance: alex,
+          },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'new', provenance: alex },
+          // R moves with P and keeps its depth relative to it; Z, created after the move, does not move again.
+          {
+            op: 'move',
+            id: f.p.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 1,
+            parentId: f.q.id,
+            scopeId: f.acme.id,
+            depth: 2,
+            position: between(),
+            provenance: mover,
+          },
+          {
+            op: 'create',
+            id: 'bw-z',
+            scopeId: f.acme.id,
+            parentId: f.p.id,
+            key: 'z',
+            name: 'Z',
+            position: between(f.r.position),
+            depth: 3,
+            provenance: alex,
+          },
+          {
+            op: 'update',
+            id: f.q.id,
+            scopeId: f.acme.id,
+            expectedVersion: 2,
+            name: 'Q2',
+            description: 'd',
+            provenance: alex,
+          },
+          // P is moved then edited, S edited then moved: each ends with its input-last writer.
+          { op: 'update', id: f.p.id, scopeId: f.acme.id, expectedVersion: 2, body: 'p2', provenance: editor },
+          { op: 'update', id: f.s.id, scopeId: f.acme.id, expectedVersion: 1, body: 's2', provenance: editor },
+          // S's subtree, its deleted row U included, moves to globex.
+          {
+            op: 'move',
+            id: f.s.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 2,
+            parentId: f.globex.id,
+            scopeId: f.globex.id,
+            depth: 1,
+            position: between(),
+            provenance: mover,
+          },
+          { op: 'update', id: f.t.id, scopeId: f.globex.id, expectedVersion: 1, body: 't', provenance: alex },
+          {
+            op: 'add-note',
+            id: 'bw-n2',
+            pageId: 'bw-x',
+            scopeId: f.acme.id,
+            text: 'new note',
+            stampScopeIds: [f.acme.id],
+            mentions: [f.q.id],
+            provenance: alex,
+          },
+          { op: 'remove-note', id: f.n1.id, pageId: f.q.id, scopeId: f.acme.id, deletedBy: 'alex', provenance: alex },
+          {
+            op: 'replace-links',
+            pageId: 'bw-x',
+            links: [
+              { ref: 'q', toPageId: f.q.id, count: 1 },
+              { ref: 'nowhere', toPageId: null, count: 2 },
+            ],
+          },
+          { op: 'replace-links', pageId: 'bw-y', links: [{ ref: 'x', toPageId: 'bw-x', count: 1 }] },
+        ];
+      };
+      const single = async (tx: KnowledgeStorage, write: KnowledgePageWrite) => {
+        switch (write.op) {
+          case 'create':
+            return tx.createPage({
+              id: write.id,
+              parentId: write.parentId,
+              key: write.key,
+              name: write.name,
+              body: write.body,
+              position: write.position,
+              provenance: write.provenance,
+            });
+          case 'update': {
+            const { op: _op, scopeId: _scope, ...rest } = write;
+            return tx.updatePage(rest);
+          }
+          case 'move':
+            return tx.movePage({
+              id: write.id,
+              expectedVersion: write.expectedVersion,
+              parentId: write.parentId,
+              position: write.position,
+              provenance: write.provenance,
+            });
+          case 'delete':
+            return tx.deletePage({ id: write.id, expectedVersion: write.expectedVersion, deletedBy: write.deletedBy });
+          case 'add-note':
+            return tx.addNote({
+              id: write.id,
+              pageId: write.pageId,
+              text: write.text,
+              stampScopeIds: write.stampScopeIds,
+              mentions: write.mentions,
+              provenance: write.provenance,
+            });
+          case 'remove-note':
+            return tx.removeNote({ id: write.id, deletedBy: write.deletedBy, provenance: write.provenance });
+          case 'replace-links':
+            return tx.replacePageBodyLinks({ pageId: write.pageId, links: write.links });
+        }
+      };
+      // Everything the writes can change, without clocks and generated ids.
+      const state = async (db: KnowledgeStorage, f: Fixture, since: number) => {
+        const pageIds = [f.p.id, f.r.id, f.q.id, f.d.id, f.s.id, f.t.id, f.u.id, 'bw-x', 'bw-y', 'bw-z'];
+        // Single reads, so a batch-read defect can't hide a batch-write one.
+        const pages = await Promise.all(
+          pageIds.map(async id => {
+            const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = (await db.getPage({ id, read: 'all' }))!;
+            const parents = row.parentId ? await db.getPageParents({ parentId: row.parentId, read: 'all' }) : [];
+            return { ...row, deleted: Boolean(deletedAt), parents: parents.map(parent => parent.id) };
+          }),
+        );
+        const notes = await Promise.all(
+          [f.n1.id, 'bw-n2'].map(async id => {
+            const note = await db.getNote({ id, read: 'all', includeDeleted: true });
+            if (!note) return null;
+            const { createdAt: _c, updatedAt: _u, deletedAt, ...row } = note;
+            return { ...row, deleted: Boolean(deletedAt) };
+          }),
+        );
+        const activity = (await db.listPageActivity({ read: 'all', order: 'asc', limit: 100 })).events
+          .slice(since)
+          .map(({ action, scopeId, pageId, noteId, provenance }) => ({ action, scopeId, pageId, noteId, provenance }));
+        const links = await db.listPageLinks({ pageIds, read: 'all', direction: 'out' });
+        const sources = {
+          q: (await db.listPageBodyLinkSources({ toPageIds: [f.q.id] })).sort(),
+          nowhere: await db.listPageBodyLinkSources({ refs: ['nowhere'] }),
+        };
+        return { pages, notes, activity, links, sources };
+      };
+      const activityCount = async () =>
+        (await store.listPageActivity({ read: 'all', order: 'asc', limit: 100 })).events.length;
+      // The fixture's ids by role, so two runs on fresh fixtures compare equal.
+      const named = (f: Fixture, value: unknown) => {
+        let text = JSON.stringify(value);
+        for (const [role, row] of Object.entries(f)) text = text.split(row.id).join(`<${role}>`);
+        return JSON.parse(text) as unknown;
+      };
+
+      it('applyPageWrites leaves what the single writes leave, activity in input order', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        // The activity feed shows only committed rows, so each path commits on its own fresh fixture.
+        const run = async (apply: (f: Fixture) => Promise<void>) => {
+          await store.dangerouslyClearAll();
+          const f = await fixture();
+          const since = await activityCount();
+          await apply(f);
+          return { f, raw: await state(store, f, since) };
+        };
+        const one = await run(async f => {
+          await store.transaction(async tx => {
+            for (const write of writes(f)) await single(tx, write);
+          });
+        });
+        const batch = await run(f => store.applyPageWrites!({ writes: writes(f) }));
+        expect(named(batch.f, batch.raw)).toEqual(named(one.f, one.raw));
+        const { f, raw: actual } = batch;
+        // Spot checks, so a shared mistake in both paths can't pass.
+        const byId = Object.fromEntries(actual.pages.map(row => [row.id, row]));
+        expect(byId[f.r.id]).toMatchObject({ parentId: f.p.id, parents: [f.p.id, f.q.id, f.acme.id] });
+        expect(byId['bw-z']).toMatchObject({ parentId: f.p.id, parents: [f.p.id, f.q.id, f.acme.id] });
+        expect(byId[f.u.id]).toMatchObject({ scopeId: f.globex.id, deleted: true });
+        expect(byId[f.q.id]).toMatchObject({ name: 'Q2', body: 'new', description: 'd', version: 3 });
+        expect(byId[f.p.id]).toMatchObject({ updatedBy: editor, version: 3 });
+        expect(byId[f.s.id]).toMatchObject({ updatedBy: mover, version: 3 });
+        expect(actual.activity.map(event => event.action)).toEqual([
+          'page-deleted',
+          'page-created',
+          'page-created',
+          'page-updated',
+          'page-moved',
+          'page-created',
+          'page-updated',
+          'page-updated',
+          'page-updated',
+          'page-moved',
+          'page-updated',
+          'note-added',
+          'note-removed',
+        ]);
+      });
+
+      it('applyPageWrites applies nothing when a write finds another version', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const since = await activityCount();
+        const update: Extract<KnowledgePageWrite, { op: 'update' }> = {
+          op: 'update',
+          id: f.q.id,
+          scopeId: f.acme.id,
+          expectedVersion: 1,
+          body: 'one',
+          provenance: alex,
+        };
+        const stale: KnowledgePageWrite[] = [
+          {
+            op: 'create',
+            id: 'bw-x',
+            scopeId: f.acme.id,
+            parentId: f.acme.id,
+            key: 'x',
+            name: 'X',
+            position: between(f.s.position),
+            depth: 1,
+            provenance: alex,
+          },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'one', provenance: alex },
+          { op: 'update', id: f.q.id, scopeId: f.acme.id, expectedVersion: 1, body: 'two', provenance: alex },
+        ];
+        await expect(store.applyPageWrites!({ writes: stale })).rejects.toThrow();
+        await expect(store.applyPageWrites!({ writes: [{ ...update, id: f.u.id }] })).rejects.toThrow();
+        await expect(store.applyPageWrites!({ writes: [{ ...update, id: 'missing' }] })).rejects.toThrow();
+        // A note removed under a page it isn't on.
+        await expect(
+          store.applyPageWrites!({
+            writes: [
+              stale[0]!,
+              {
+                op: 'remove-note',
+                id: f.n1.id,
+                pageId: f.p.id,
+                scopeId: f.acme.id,
+                deletedBy: 'alex',
+                provenance: alex,
+              },
+            ],
+          }),
+        ).rejects.toThrow();
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
+        // Consistent within the batch, but not what is stored: only the store's own check can refuse these.
+        for (const write of [
+          { ...update, expectedVersion: 7 },
+          { op: 'delete', id: f.q.id, scopeId: f.acme.id, expectedVersion: 7, deletedBy: 'alex' },
+          {
+            op: 'move',
+            id: f.q.id,
+            fromScopeId: f.acme.id,
+            expectedVersion: 7,
+            parentId: f.acme.id,
+            scopeId: f.acme.id,
+            depth: 1,
+            position: between(f.s.position),
+            provenance: alex,
+          },
+        ] satisfies KnowledgePageWrite[]) {
+          await rejectsNamed(store.applyPageWrites!({ writes: [stale[0]!, write] }), 'KnowledgeConflictError');
+        }
+        expect(await store.getPage({ id: 'bw-x', read: 'all' })).toBeNull();
+        expect((await store.getPage({ id: f.q.id, read: 'all' }))?.body).toBe('q');
+        expect(await activityCount()).toBe(since);
+      });
+
+      it('applyPageWrites refuses two creates, two moves or a delete plus another write of one page before writing', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const since = await activityCount();
+        const move = (expectedVersion: number): KnowledgePageWrite => ({
+          op: 'move',
+          id: f.d.id,
+          fromScopeId: f.acme.id,
+          expectedVersion,
+          parentId: f.q.id,
+          scopeId: f.acme.id,
+          depth: 2,
+          position: between(),
+          provenance: alex,
+        });
+        const create: KnowledgePageWrite = {
+          op: 'create',
+          id: 'bw-x',
+          scopeId: f.acme.id,
+          parentId: f.acme.id,
+          key: 'x',
+          name: 'X',
+          position: between(f.s.position),
+          depth: 1,
+          provenance: alex,
+        };
+        for (const bad of [
+          [create, { ...create, key: 'x2' }],
+          [create, move(1), move(2)],
+          [
+            create,
+            { op: 'update', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, body: 'b', provenance: alex },
+            { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 2, deletedBy: 'alex' },
+          ],
+        ] as KnowledgePageWrite[][]) {
+          await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
+        }
+        // Two writes of one note: the stores apply removals before additions, so either order differs
+        // from one by one.
+        const removeN1: KnowledgePageWrite = {
+          op: 'remove-note',
+          id: f.n1.id,
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          deletedBy: 'alex',
+          provenance: alex,
+        };
+        const addX: KnowledgePageWrite = {
+          op: 'add-note',
+          id: 'bw-nx',
+          pageId: f.q.id,
+          scopeId: f.acme.id,
+          text: 'fresh',
+          stampScopeIds: [f.acme.id],
+          mentions: [],
+          provenance: alex,
+        };
+        for (const bad of [
+          [create, removeN1, removeN1],
+          [create, { ...removeN1, id: '' }, { ...removeN1, id: '' }],
+          [create, addX, { ...removeN1, id: 'bw-nx' }],
+        ] as KnowledgePageWrite[][]) {
+          await expect(store.applyPageWrites!({ writes: bad })).rejects.toThrow(/in one batch/);
+        }
+        expect(await store.getNote({ id: f.n1.id, read: 'all' })).toMatchObject({ pageId: f.q.id });
+        expect(await store.getNote({ id: 'bw-nx', read: 'all', includeDeleted: true })).toBeNull();
+        expect(await store.getPage({ id: 'bw-x', read: 'all' })).toBeNull();
+        expect(await activityCount()).toBe(since);
+        // A delete may still clear the page's links.
+        await store.applyPageWrites!({
+          writes: [
+            { op: 'delete', id: f.d.id, scopeId: f.acme.id, expectedVersion: 1, deletedBy: 'alex' },
+            { op: 'replace-links', pageId: f.d.id, links: [] },
+          ],
+        });
+        expect(await store.listPageBodyLinkSources({ toPageIds: [f.q.id] })).toEqual([]);
+      });
+
+      it("applyPageWrites keeps a created page's empty description as createPage does", async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        const f = await fixture();
+        const single = await store.createPage({
+          parentId: f.acme.id,
+          key: 'bw-single',
+          name: 'Single',
+          description: '',
+          provenance: alex,
+        });
+        await store.applyPageWrites!({
+          writes: [
+            {
+              op: 'create',
+              id: 'bw-batched',
+              scopeId: f.acme.id,
+              parentId: f.acme.id,
+              key: 'bw-batched',
+              name: 'Batched',
+              description: '',
+              position: between(single.position),
+              depth: 1,
+              provenance: alex,
+            },
+          ],
+        });
+        const batched = await store.getPage({ id: 'bw-batched', read: 'all' });
+        expect(batched?.description).toEqual((await store.getPage({ id: single.id, read: 'all' }))?.description);
+      });
+
+      it('applyPageWrites with no writes changes nothing', async ctx => {
+        if (!store.applyPageWrites) ctx.skip();
+        await fixture();
+        const since = await activityCount();
+        await store.applyPageWrites!({ writes: [] });
+        expect(await activityCount()).toBe(since);
       });
     });
 
@@ -582,6 +1579,17 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
     });
 
     describe('pages', () => {
+      it('rejects a list cursor it cannot decode with KnowledgeInvalidCursorError', async () => {
+        const acme = await scope('org:acme', ORG);
+        const invalid = { name: 'KnowledgeInvalidCursorError' };
+        // `0x10` is a number to `Number()` and 400 nines is `Infinity`; no store issues either.
+        for (const cursor of ['not-a-cursor', '0x10', '9'.repeat(400)]) {
+          await expect(store.listChildPages({ parentId: acme.id, read: 'all', cursor })).rejects.toMatchObject(invalid);
+          await expect(store.listPages({ read: 'all', cursor })).rejects.toMatchObject(invalid);
+          await expect(store.listPageActivity({ read: 'all', cursor })).rejects.toMatchObject(invalid);
+        }
+      });
+
       it('creates pages in their home scope, ordered by position, with name order for listPages', async () => {
         const acme = await scope('org:acme', ORG);
         const b = await page(acme.id, 'beta');
@@ -957,6 +1965,11 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(ids((await store.listNotes({ pageId: p.id, read: 'all', includeDeleted: true })).notes)).toEqual([
           note.id,
         ]);
+        // Removing it again is refused, as if it weren't there, and changes nothing.
+        await expect(
+          store.removeNote({ id: note.id, deletedBy: 'agent:alex', provenance: alex }),
+        ).rejects.toMatchObject({ name: 'KnowledgeNotFoundError' });
+        expect((await store.getNote({ id: note.id, read: 'all', includeDeleted: true }))?.version).toBe(2);
 
         const restored = await store.restoreNote({ id: note.id, provenance: host });
         expect(restored.version).toBe(3);
@@ -1004,6 +2017,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const user = await scope('resource:u1', RESOURCE);
         const p = await page(acme.id, 'Billing', { body: 'invoices go out monthly' });
         const q = await page(acme.id, 'Support');
+        // The note must be strictly newer than the page: on an equal timestamp the page would rank first.
+        await new Promise(resolve => setTimeout(resolve, 15));
         const note = await store.addNote({
           pageId: q.id,
           text: 'Invoices are emailed',
@@ -1019,16 +2034,120 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           provenance: alex,
         });
         const hits = await store.searchPages({ query: 'INVOICE', read: read(['org:acme']) });
+        // Pages and notes share one ranking (r506): both match the one word in body-like text, so the newer note leads.
         expect(hits.map(hit => (hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`))).toEqual([
-          `page:${p.id}`,
           `note:${note.id}`,
+          `page:${p.id}`,
         ]);
         expect(await store.searchPages({ query: 'invoice', read: read(['org:acme']), scopeIds: [user.id] })).toEqual(
           [],
         );
       });
 
-      it('matches every query word anywhere in a page, ranking phrase-in-name, then words-in-name, then other pages, then notes', async () => {
+      it('ranks a page matching a rare query word above pages matching only common ones (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        // Distractors carry the common words of the query ("issues", "related", "to") but not the rare one.
+        for (let i = 0; i < 30; i++) {
+          await page(acme.id, `Issue ${i}: retries related to timeouts`, {
+            description: 'Several issues related to the retry loop',
+            body: `Steps to reproduce issue ${i}, related to the scheduler.`,
+          });
+        }
+        const inName = await page(acme.id, 'LibSQLStore drops rows');
+        const inDescription = await page(acme.id, 'Vector index', { description: 'Fails on libsql' });
+        const inBody = await page(acme.id, 'Upserts hang', { body: 'Seen with the LibSQL adapter.' });
+        const host = await page(acme.id, 'Migrations');
+        const inNote = await store.addNote({
+          pageId: host.id,
+          text: 'Only reproduces on libsql.',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const top = (await store.searchPages({ query: 'issues related to LibSQL', read: r, limit: 10 })).slice(0, 4);
+        expect(new Set(top.map(hit => (hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`)))).toEqual(
+          new Set([`page:${inName.id}`, `page:${inDescription.id}`, `page:${inBody.id}`, `note:${inNote.id}`]),
+        );
+      });
+
+      it('ranks notes together with pages, so a note matching a rare word takes a slot ahead of weaker pages (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        for (let i = 0; i < 8; i++) await page(acme.id, `Deploy guide ${i}`, { body: 'How we deploy to staging.' });
+        const runbook = await page(acme.id, 'Runbook');
+        const note = await store.addNote({
+          pageId: runbook.id,
+          text: 'The hotfix deploy needs kubectl access.',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const hits = await store.searchPages({ query: 'deploy kubectl', read: r, limit: 3 });
+        expect(hits).toHaveLength(3);
+        const first = hits[0]!;
+        expect(first.type).toBe('note');
+        if (first.type !== 'note') return;
+        expect(first.note.id).toBe(note.id);
+        // The note hit carries its parent page.
+        expect(first.page.id).toBe(runbook.id);
+        expect(hits.slice(1).every(hit => hit.type === 'page')).toBe(true);
+      });
+
+      it('ignores notes on deleted pages when weighing query words (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        // Among live pages and notes, "alpha" is rarer than "beta", so Ay outranks Bee.
+        const ay = await page(acme.id, 'Ay', { body: 'alpha' });
+        const bee = await page(acme.id, 'Bee', { body: 'beta' });
+        await page(acme.id, 'Filler one', { body: 'beta' });
+        await page(acme.id, 'Filler two', { body: 'beta' });
+        const gone = await page(acme.id, 'Gone');
+        for (let i = 0; i < 5; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: `alpha ${i}`,
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha beta', read: r, limit: 10 });
+        expect(hits.every(hit => hit.type === 'page')).toBe(true);
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : ''))[0]).toBe(ay.id);
+        expect(hits.some(hit => hit.type === 'page' && hit.page.id === bee.id)).toBe(true);
+      });
+
+      it('does not let notes on deleted pages take the slots of live notes (r506)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const r = read(['org:acme']);
+        const host = await page(acme.id, 'Host');
+        const kept = await store.addNote({
+          pageId: host.id,
+          text: 'alpha',
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        const gone = await page(acme.id, 'Gone');
+        // Newer than the live note, so they would sort ahead of it on a tie.
+        await new Promise(resolve => setTimeout(resolve, 15));
+        for (let i = 0; i < 3; i++) {
+          await store.addNote({
+            pageId: gone.id,
+            text: 'alpha',
+            stampScopeIds: [acme.id],
+            mentions: [],
+            provenance: alex,
+          });
+        }
+        await store.deletePage({ id: gone.id, expectedVersion: 1, deletedBy: 'alex' });
+        const hits = await store.searchPages({ query: 'alpha', read: r, limit: 1 });
+        expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([kept.id]);
+      });
+
+      it('matches any query word, ranking phrase-in-name, then pages and notes together by rarity, words matched and field weight', async () => {
         const acme = await scope('org:acme', ORG);
         await scope('org:refund', ORG);
         const pause = () => new Promise(resolve => setTimeout(resolve, 15));
@@ -1061,34 +2180,111 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const label = (hit: Awaited<ReturnType<typeof store.searchPages>>[number]) =>
           hit.type === 'page' ? `page:${hit.page.name}` : `note:${hit.note.text}`;
 
-        // 'Refund window' has "refund" in its name and "approval" only in a note: not a page hit,
-        // but the note containing both words is. Scope pages (org:refund) never hit.
+        // Any word matches. The phrase in the name first; then pages and notes in one list (r506), by the
+        // rarity-weighted score of the words matched, then most words, then points (a matched word earns 3 in
+        // the name, else 2 in the description, else 1 in the body or a note), newest first on ties. So both
+        // words in a body or note beat one word in a name. 'Refund window' matches on "refund" alone; scope
+        // pages (org:refund) never hit.
         expect((await store.searchPages({ query: '  refund   APPROVAL ', read: r })).map(label)).toEqual([
           `page:${phrase.name}`,
           `page:${scattered.name}`,
-          `page:${inBody.name}`,
           `page:${acrossFields.name}`,
           `note:${noteBoth.text}`,
+          `page:${inBody.name}`,
+          `page:${nameOnly.name}`,
+          'note:Approval is logged.',
         ]);
         expect((await store.searchPages({ query: 'refund approval', read: r, limit: 2 })).map(label)).toEqual([
           `page:${phrase.name}`,
           `page:${scattered.name}`,
         ]);
-        // One word: substring, case-insensitive ("refund" matches "Refunds"), newest first per tier.
+        // One word: substring, case-insensitive ("refund" matches "Refunds"), newest first per tier. The note and
+        // the body page tie on points, and the note is newer.
         expect((await store.searchPages({ query: 'REFUND', read: r })).map(label)).toEqual([
           `page:${nameOnly.name}`,
           `page:${acrossFields.name}`,
           `page:${scattered.name}`,
           `page:${phrase.name}`,
-          `page:${inBody.name}`,
           `note:${noteBoth.text}`,
+          `page:${inBody.name}`,
         ]);
         expect(await store.searchPages({ query: '   ', read: r })).toEqual([]);
         // Repeated words count once for matching.
-        expect((await store.searchPages({ query: 'refund approval refund', read: r })).map(label)).toHaveLength(5);
+        expect((await store.searchPages({ query: 'refund approval refund', read: r })).map(label)).toHaveLength(7);
         expect((await store.searchPages({ query: 'approval  RULES', read: r })).map(label).slice(0, 1)).toEqual([
           `page:${phrase.name}`,
         ]);
+      });
+
+      it('ranks by rarity of the words matched, then words matched, field weight and recency, and never returns pages that match no word', async () => {
+        const acme = await scope('org:acme', ORG);
+        const pause = () => new Promise(resolve => setTimeout(resolve, 15));
+        const inName = await page(acme.id, 'Zebra care');
+        await pause();
+        const inDescription = await page(acme.id, 'Stripes', { description: 'About a zebra' });
+        await pause();
+        const bothInBody = await page(acme.id, 'Safari', { body: 'A zebra and a giraffe walk by.' });
+        await pause();
+        const oneInBody = await page(acme.id, 'Savanna', { body: 'A giraffe grazes.' });
+        await pause();
+        await page(acme.id, 'Penguins', { body: 'Cold weather birds.' });
+        const label = (hit: Awaited<ReturnType<typeof store.searchPages>>[number]) =>
+          hit.type === 'page' ? hit.page.name : hit.note.text;
+        const r = read(['org:acme']);
+        // Compatibility (r397): a body-only hit carries the page body, which knowledge_search snippets are cut from.
+        const giraffeHit = (await store.searchPages({ query: 'grazes', read: r })).find(hit => hit.type === 'page');
+        expect(giraffeHit?.page.body).toBe('A giraffe grazes.');
+        // Rarer words count more (r506), then words matched, then points, then newest. Safari matches both
+        // zebra and giraffe. Giraffe is on 2 of 5 pages and zebra on 3, so Savanna (giraffe in the body) beats
+        // Zebra care (zebra in the name); then Zebra care's 3 points beat Stripes' 2.
+        expect((await store.searchPages({ query: 'zebra giraffe lion', read: r })).map(label)).toEqual([
+          bothInBody.name,
+          oneInBody.name,
+          inName.name,
+          inDescription.name,
+        ]);
+        // Same word count: name beats description beats body, though the body page is newer.
+        expect((await store.searchPages({ query: 'zebra', read: r })).map(label)).toEqual([
+          inName.name,
+          inDescription.name,
+          bothInBody.name,
+        ]);
+        // Equal points: newest first, and the limit applies after ranking.
+        expect((await store.searchPages({ query: 'giraffe', read: r, limit: 1 })).map(label)).toEqual([oneInBody.name]);
+      });
+
+      it('ranks the page that has every query word above newer pages that match one word in their name', async () => {
+        const acme = await scope('org:acme', ORG);
+        const pause = () => new Promise(resolve => setTimeout(resolve, 15));
+        // The podcast page names none of the words but contains all three in its body.
+        const podcast = await page(acme.id, 'Opus 5.5 launches: is Anthropic back?', {
+          body: 'Peter Steinberger, creator of OpenClaw, joins the show.',
+        });
+        await pause();
+        const peter = await page(acme.id, 'Peter profile', { body: 'Bio.' });
+        await pause();
+        const steinberger = await page(acme.id, 'Steinberger interview', { body: 'Notes.' });
+        await pause();
+        const openclaw = await page(acme.id, 'OpenClaw roadmap', { body: 'Plans.' });
+        const names = async (query: string) =>
+          (await store.searchPages({ query, read: read(['org:acme']) })).map(hit =>
+            hit.type === 'page' ? hit.page.name : hit.note.text,
+          );
+        expect(await names('Peter Steinberger OpenClaw')).toEqual([
+          podcast.name,
+          openclaw.name,
+          steinberger.name,
+          peter.name,
+        ]);
+      });
+
+      it('uses only the first 16 distinct words of a long query', async () => {
+        const acme = await scope('org:acme', ORG);
+        const early = await page(acme.id, 'Alpha guide', { body: 'Body.' });
+        await page(acme.id, 'Zulu guide', { body: 'Body.' });
+        const filler = Array.from({ length: 15 }, (_, i) => `filler${i}`).join(' ');
+        const hits = await store.searchPages({ query: `alpha ${filler} zulu`, read: read(['org:acme']) });
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.name : hit.note.text))).toEqual([early.name]);
       });
 
       it('never counts a hidden note toward search results or the limit', async () => {
@@ -1111,8 +2307,21 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           mentions: [],
           provenance: alex,
         });
-        const hits = await store.searchPages({ query: 'checklist launch', read: read(['org:acme']), limit: 1 });
+        const hits = await store.searchPages({ query: 'checklist private', read: read(['org:acme']), limit: 1 });
         expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([visible.id]);
+      });
+
+      it('refuses a search word longer than 128 characters instead of dropping or cutting it', async () => {
+        const acme = await scope('org:acme', ORG);
+        const longest = 'a'.repeat(128);
+        const p = await page(acme.id, 'Long words', { body: `see ${longest}` });
+        const r = read(['org:acme']);
+        const hits = await store.searchPages({ query: longest, read: r });
+        expect(hits.map(hit => hit.page.id)).toEqual([p.id]);
+        for (const word of ['a'.repeat(129), 'é'.repeat(129), 'x'.repeat(8_000)]) {
+          await rejectsNamed(store.searchPages({ query: `long ${word}`, read: r }), 'KnowledgeInvalidSearchError');
+          await rejectsNamed(store.searchPages({ query: word, read: r }), /at most 128 characters/);
+        }
       });
 
       it('treats % and _ in the query as literal characters', async () => {
@@ -1126,7 +2335,280 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
         expect(await ids('50%')).toEqual([percent.id]);
         expect(await ids('a_b')).toEqual([underscore.id]);
-        expect(await ids('off 50%')).toEqual([percent.id]);
+        // "off" also matches 'Discount 500 off', but 50% (literal) and off both match only the first.
+        expect((await ids('off 50%'))[0]).toBe(percent.id);
+        expect(await ids('off 50%')).toHaveLength(2);
+      });
+
+      describe('activity date range (stores reporting supportsActivityDateRange)', () => {
+        const dated = () => store.getCapabilities().supportsActivityDateRange === true;
+        /** Writes each event at a chosen wall-clock time; ULIDs stay monotonic, so a step back puts id order against createdAt order. */
+        async function at<T>(ms: number, write: () => Promise<T>): Promise<T> {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(ms);
+          try {
+            return await write();
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        // Every test runs at its own, later base time: the reference store's clock never steps back, and
+        // scopes are created just before the base so only the test's own events fall in range.
+        let base = Date.UTC(2030, 0, 1);
+        let T0 = base;
+        beforeEach(() => {
+          base += 10_000_000;
+          T0 = base;
+        });
+        const scopeAt = (address: string) =>
+          at(T0 - 60_000, () => scope(address, address.startsWith('resource:') ? RESOURCE : ORG));
+        const keyed = (events: Array<{ createdAt: Date; id: string }>) =>
+          events.map(event => `${event.createdAt.toISOString()}|${event.id}`);
+        const datedOrder = <E extends { createdAt: Date; id: string }>(events: E[]) =>
+          [...events].sort(
+            (a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+          );
+
+        it('is inclusive at since and exclusive at until, either bound alone', async () => {
+          if (!dated()) return;
+          const acme = await scopeAt('org:acme');
+          const r = read(['org:acme']);
+          // The reference store may stamp the activity row a millisecond after the page, so keep a gap.
+          const before = await at(T0 - 1000, () => page(acme.id, 'before'));
+          const atSince = await at(T0, () => page(acme.id, 'at since'));
+          const inside = await at(T0 + 1000, () => page(acme.id, 'inside'));
+          const atUntil = await at(T0 + 2000, () => page(acme.id, 'at until'));
+          const pages = async (input: { since?: Date; until?: Date }) =>
+            (await store.listPageActivity({ read: r, ...input })).events.map(event => event.pageId);
+          expect(await pages({ since: new Date(T0), until: new Date(T0 + 2000) })).toEqual([inside.id, atSince.id]);
+          expect(await pages({ since: new Date(T0) })).toEqual([atUntil.id, inside.id, atSince.id]);
+          // The scope itself was created before the base.
+          expect(await pages({ until: new Date(T0) })).toEqual([before.id, acme.id]);
+        });
+
+        it('orders dated reads by createdAt then id, and keyset pages through ties and out-of-order ids', async () => {
+          if (!dated()) return;
+          const acme = await scopeAt('org:acme');
+          const r = read(['org:acme']);
+          await at(T0 + 5000, () => page(acme.id, 'late'));
+          // Same millisecond: tied createdAt, increasing ids.
+          await at(T0 + 3000, async () => {
+            await page(acme.id, 'tie a');
+            await page(acme.id, 'tie b');
+            await page(acme.id, 'tie c');
+          });
+          // A clock stepped back: the next id sorts after every earlier id but createdAt is older.
+          await at(T0 + 1000, () => page(acme.id, 'stepped back'));
+          await at(T0 + 4000, () => page(acme.id, 'middle'));
+          const since = new Date(T0);
+          const whole = (await store.listPageActivity({ read: r, since, limit: 100 })).events;
+          expect(whole).toHaveLength(6);
+          const stepped = whole.find(event => event.createdAt.getTime() === T0 + 1000);
+          if (stepped) {
+            // The store kept the stepped-back time: its id sorts after every tied id but its createdAt is
+            // older, so id order and dated order really disagree here.
+            const ties = whole.filter(event => event.createdAt.getTime() === T0 + 3000);
+            expect(ties).toHaveLength(3);
+            expect(ties.every(tie => tie.id < stepped.id)).toBe(true);
+          }
+          expect(keyed(whole)).toEqual(keyed(datedOrder(whole)));
+
+          for (const limit of [1, 2, 4]) {
+            const walked: typeof whole = [];
+            let position: { createdAt: Date; id: string } | undefined;
+            for (let guard = 0; guard < 20; guard++) {
+              const { events } = await store.listPageActivity({ read: r, since, limit, before: position });
+              walked.push(...events);
+              if (events.length < limit) break;
+              const last = events[events.length - 1]!;
+              position = { createdAt: last.createdAt, id: last.id };
+            }
+            expect(keyed(walked)).toEqual(keyed(whole));
+          }
+
+          // The store's own cursor works in dated mode too.
+          const firstPage = await store.listPageActivity({ read: r, since, limit: 4 });
+          const secondPage = await store.listPageActivity({ read: r, since, limit: 4, cursor: firstPage.nextCursor });
+          expect(keyed([...firstPage.events, ...secondPage.events])).toEqual(keyed(whole));
+        });
+
+        it('never spends the limit on hidden or out-of-range events', async () => {
+          if (!dated()) return;
+          const acme = await scopeAt('org:acme');
+          const secret = await scopeAt('org:secret');
+          const user = await scopeAt('resource:u1');
+          const visible = await at(T0 + 1000, () => page(acme.id, 'visible'));
+          await at(T0 + 2000, () => page(secret.id, 'hidden page'));
+          await at(T0 + 3000, () =>
+            store.addNote({
+              pageId: visible.id,
+              text: 'private',
+              stampScopeIds: [user.id],
+              mentions: [],
+              provenance: alex,
+            }),
+          );
+          await at(T0 + 4000, () => page(acme.id, 'after until'));
+          const { events } = await store.listPageActivity({
+            read: read(['org:acme']),
+            since: new Date(T0),
+            until: new Date(T0 + 4000),
+            limit: 1,
+          });
+          expect(events.map(event => [event.action, event.pageId])).toEqual([['page-created', visible.id]]);
+        });
+
+        it('refuses a keyset position together with a cursor', async () => {
+          if (!dated()) return;
+          await expect(
+            store.listPageActivity({
+              read: 'all',
+              since: new Date(T0),
+              cursor: 'x',
+              before: { createdAt: new Date(T0), id: 'x' },
+            }),
+          ).rejects.toThrow();
+        });
+
+        describe('oldest first (stores reporting supportsActivityAscending)', () => {
+          const ascending = () => store.getCapabilities().supportsActivityAscending === true;
+          const names = async (events: Array<{ pageId: string }>) =>
+            Promise.all(events.map(async event => (await store.getPage({ id: event.pageId, read: 'all' }))?.name));
+
+          it('refuses order asc and after on a store that does not report it, instead of answering newest first', async () => {
+            if (ascending()) return;
+            await expect(store.listPageActivity({ read: 'all', order: 'asc' })).rejects.toThrow(RangeError);
+            await expect(store.listPageActivity({ read: 'all', order: 'asc', after: '1' })).rejects.toThrow(RangeError);
+          });
+
+          it('lists one-after-another writes in the order they were made, not createdAt order, and pages with after positions without skipping or repeating', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const r = read(['org:acme']);
+            // Written one after another, so every store's feed order is this order, whatever the clocks said.
+            await at(T0 + 5000, () => page(acme.id, 'late clock'));
+            await at(T0 + 3000, async () => {
+              await page(acme.id, 'tie a');
+              await page(acme.id, 'tie b');
+              await page(acme.id, 'tie c');
+            });
+            await at(T0 + 1000, () => page(acme.id, 'stepped back'));
+            await at(T0 + 4000, () => page(acme.id, 'middle'));
+            const since = new Date(T0);
+            const whole = (await store.listPageActivity({ read: r, since, order: 'asc', limit: 100 })).events;
+            expect(await names(whole)).toEqual(['late clock', 'tie a', 'tie b', 'tie c', 'stepped back', 'middle']);
+            expect(whole.every(event => typeof event.position === 'string' && event.position.length > 0)).toBe(true);
+            expect(new Set(whole.map(event => event.position)).size).toBe(whole.length);
+
+            for (const limit of [1, 2, 4]) {
+              const walked: typeof whole = [];
+              let after: string | undefined;
+              for (let guard = 0; guard < 20; guard++) {
+                const { events } = await store.listPageActivity({ read: r, since, order: 'asc', limit, after });
+                walked.push(...events);
+                if (events.length < limit) break;
+                after = events[events.length - 1]!.position;
+              }
+              expect(walked.map(event => event.id)).toEqual(whole.map(event => event.id));
+            }
+
+            // after is exclusive: continuing from the last event returns nothing new.
+            const tail = await store.listPageActivity({ read: r, since, order: 'asc', after: whole[5]!.position });
+            expect(tail.events).toEqual([]);
+
+            // The store's own cursor pages oldest first too.
+            const first = await store.listPageActivity({ read: r, since, order: 'asc', limit: 4 });
+            const second = await store.listPageActivity({
+              read: r,
+              since,
+              order: 'asc',
+              limit: 4,
+              cursor: first.nextCursor,
+            });
+            expect([...first.events, ...second.events].map(event => event.id)).toEqual(whole.map(event => event.id));
+          });
+
+          it('picks up an event written after the reader stopped, from where it stopped', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const r = read(['org:acme']);
+            await at(T0 + 1000, () => page(acme.id, 'one'));
+            await at(T0 + 2000, () => page(acme.id, 'two'));
+            const seen = (await store.listPageActivity({ read: r, since: new Date(T0), order: 'asc' })).events;
+            // A clock behind the events already read: still after them in the feed.
+            const later = await at(T0 + 500, () => page(acme.id, 'three'));
+            const next = await store.listPageActivity({
+              read: r,
+              order: 'asc',
+              after: seen[seen.length - 1]!.position,
+            });
+            expect(next.events.map(event => event.pageId)).toEqual([later.id]);
+          });
+
+          it("reads only the page's current scope with a scope filter, and keeps hiding unreadable and moved-out pages", async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const globex = await scopeAt('org:globex');
+            const secret = await scopeAt('org:secret');
+            const r = read(['org:acme', 'org:globex']);
+            const stays = await at(T0 + 1000, () => page(acme.id, 'stays'));
+            await at(T0 + 2000, () => page(globex.id, 'other scope'));
+            await at(T0 + 3000, () => page(secret.id, 'hidden'));
+            const leaves = await at(T0 + 4000, () => page(acme.id, 'leaves'));
+            await at(T0 + 5000, () =>
+              store.movePage({ id: leaves.id, expectedVersion: 1, parentId: secret.id, provenance: host }),
+            );
+            const scoped = await store.listPageActivity({
+              read: r,
+              scopeId: acme.id,
+              since: new Date(T0),
+              order: 'asc',
+            });
+            expect(scoped.events.map(event => [event.action, event.pageId])).toEqual([['page-created', stays.id]]);
+            const all = await store.listPageActivity({ read: r, since: new Date(T0), order: 'asc', limit: 1 });
+            expect(all.events.map(event => event.pageId)).toEqual([stays.id]);
+          });
+
+          it('refuses after without order asc, after with a cursor, before with order asc, and a position it did not issue', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            await at(T0 + 1000, () => page(acme.id, 'one'));
+            const [event] = (await store.listPageActivity({ read: 'all', since: new Date(T0), order: 'asc' })).events;
+            const position = event!.position!;
+            await expect(store.listPageActivity({ read: 'all', after: position })).rejects.toThrow(RangeError);
+            await expect(
+              store.listPageActivity({ read: 'all', order: 'asc', after: position, cursor: position }),
+            ).rejects.toThrow(RangeError);
+            await expect(
+              store.listPageActivity({ read: 'all', order: 'asc', before: { createdAt: new Date(T0), id: 'x' } }),
+            ).rejects.toThrow(RangeError);
+            for (const bad of ['', 'not a position', '-1', '1.5', '99999999999999999999999999']) {
+              await expect(store.listPageActivity({ read: 'all', order: 'asc', after: bad })).rejects.toThrow(
+                RangeError,
+              );
+            }
+            // Well-formed but past anything this feed has handed out: every number in it a billion higher.
+            const ahead = position
+              .split(':')
+              .map(part => (/^\d+$/.test(part) ? String(Number(part) + 1_000_000_000) : part))
+              .join(':');
+            await expect(store.listPageActivity({ read: 'all', order: 'asc', after: ahead })).rejects.toThrow(
+              /ahead of this feed/,
+            );
+          });
+
+          it('leaves the default order newest first', async () => {
+            if (!ascending()) return;
+            const acme = await scopeAt('org:acme');
+            const r = read(['org:acme']);
+            await at(T0 + 1000, () => page(acme.id, 'older'));
+            await at(T0 + 2000, () => page(acme.id, 'newer'));
+            const desc = (await store.listPageActivity({ read: r, since: new Date(T0) })).events;
+            const asc = (await store.listPageActivity({ read: r, since: new Date(T0), order: 'asc' })).events;
+            expect(keyed(desc)).toEqual(keyed(datedOrder(desc)));
+            expect(asc.map(event => event.id)).toEqual([...desc].reverse().map(event => event.id));
+          });
+        });
       });
 
       it('moves merged source history to the target scope, without retaining source-scope visibility', async () => {
@@ -1217,6 +2699,70 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await listed('all')).toEqual([]);
       });
 
+      it('keeps a page pin and a list pin per page apart, with the list depth, through listing, merge and delete', async () => {
+        const acme = await scope('org:acme', ORG);
+        const p = await page(acme.id, 'P', { body: '' });
+        const target = await page(acme.id, 'Target', { body: 'Target.' });
+        const pagePin = await store.addPinAudience({ pageId: p.id, audience: ['org:acme'], createdBy: 'agent:alex' });
+        expect(pagePin).toMatchObject({ kind: 'page', pageId: p.id });
+        expect(pagePin.depth).toBeUndefined();
+        const listPin = await store.addPinAudience({
+          pageId: p.id,
+          kind: 'list',
+          audience: ['team:acme:eng'],
+          createdBy: 'agent:alex',
+        });
+        expect(listPin).toMatchObject({ kind: 'list', depth: 1, audience: ['team:acme:eng'] });
+        expect(listPin.id).not.toBe(pagePin.id);
+        // Pinning again adds audience and sets the new depth; the page pin is untouched.
+        const deeper = await store.addPinAudience({
+          pageId: p.id,
+          kind: 'list',
+          depth: 3,
+          audience: ['org:acme'],
+          createdBy: 'agent:bo',
+        });
+        expect(deeper.id).toBe(listPin.id);
+        expect(deeper.depth).toBe(3);
+        expect([...deeper.audience].sort()).toEqual(['org:acme', 'team:acme:eng']);
+
+        const acmeRead = read(['org:acme']);
+        const kinds = async (input: Partial<Parameters<typeof store.listPins>[0]> = {}) =>
+          (await store.listPins({ audience: ['org:acme'], read: acmeRead, ...input })).pins
+            .map(pin => `${pin.kind}:${pin.pageId}:${pin.depth ?? '-'}`)
+            .sort();
+        expect(await kinds()).toEqual([`list:${p.id}:3`, `page:${p.id}:-`]);
+        expect(await kinds({ kind: 'list' })).toEqual([`list:${p.id}:3`]);
+        expect(await kinds({ kind: 'page' })).toEqual([`page:${p.id}:-`]);
+        // withBody and excludePageIds leave list pins alone.
+        expect(await kinds({ withBody: true })).toEqual([`list:${p.id}:3`]);
+        expect(await kinds({ excludePageIds: [p.id] })).toEqual([`list:${p.id}:3`]);
+        expect((await store.listPins({ audience: ['org:acme'], read: acmeRead, count: true })).total).toBe(2);
+
+        // Removing from one kind leaves the other.
+        expect(
+          await store.removePinAudience({ pageId: p.id, audience: ['org:acme'], removedBy: 'agent:alex' }),
+        ).toBeNull();
+        expect(await kinds()).toEqual([`list:${p.id}:3`]);
+
+        // A merge moves each kind onto the target's pin of that kind.
+        await store.addPinAudience({ pageId: target.id, kind: 'list', audience: ['resource:u1'], createdBy: 'a' });
+        await store.addPinAudience({ pageId: p.id, audience: ['org:acme'], createdBy: 'a' });
+        await store.mergePages({ sourceId: p.id, sourceVersion: p.version, targetId: target.id, provenance: host });
+        const merged = (await store.listPins({ audience: 'all', read: 'all' })).pins
+          .map(pin => [pin.kind, pin.pageId, [...pin.audience].sort()])
+          .sort();
+        expect(merged).toEqual([
+          ['list', target.id, ['org:acme', 'resource:u1', 'team:acme:eng']],
+          ['page', target.id, ['org:acme']],
+        ]);
+
+        // Deleting the page drops both.
+        const live = (await store.getPage({ id: target.id, read: 'all' }))!;
+        await store.deletePage({ id: target.id, expectedVersion: live.version, deletedBy: 'host' });
+        expect((await store.listPins({ audience: 'all', read: 'all' })).pins).toEqual([]);
+      });
+
       it('lists pins with page names, newest first, filtered by body and excluded pages, with a total', async () => {
         const acme = await scope('org:acme', ORG);
         const secret = await scope('org:secret', ORG);
@@ -1291,6 +2837,68 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(plain.total).toBeUndefined();
       });
 
+      it('listPinsByTier ranks pins as listPins tier by tier, newest first in a tier, each pin once', async ctx => {
+        if (!store.listPinsByTier) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const secret = await scope('org:secret', ORG);
+        const acmeRead = read(['org:acme']);
+        const pinned: Array<{ id: string }> = [];
+        const pin = async (name: string, body: string, audience: string[], kind?: 'list') => {
+          const p = await page(acme.id, name, { body });
+          await store.addPinAudience({ pageId: p.id, audience, createdBy: 'agent:alex', ...(kind ? { kind } : {}) });
+          pinned.push(p);
+          await new Promise(resolve => setTimeout(resolve, 15));
+          return p;
+        };
+        await pin('Low old', 'low', ['team:low']);
+        await pin('High old', 'high', ['agent:sam']);
+        const both = await pin('Both', 'both', ['team:low', 'agent:sam']);
+        await pin('Low empty', ' ', ['team:low']);
+        const excluded = await pin('Low excluded', 'excluded', ['team:low']);
+        await pin('Low listing', '', ['team:low'], 'list');
+        await pin('Untiered', 'none', ['team:other']);
+        await pin('High new', 'high', ['agent:sam', 'agent:kim']);
+        await pin('Low new', 'low', ['team:low']);
+        const hidden = await page(secret.id, 'Hidden', { body: 'Secret.' });
+        await store.addPinAudience({ pageId: hidden.id, audience: ['agent:sam'], createdBy: 'agent:alex' });
+        void both;
+
+        const tiers = [['agent:sam', 'agent:kim'], ['team:low']];
+        const base = { read: acmeRead, withBody: true, excludePageIds: [excluded.id] };
+        // The reference: the tier loop pinned delivery ran before this method.
+        const reference = async (want: number) => {
+          const out: string[] = [];
+          for (const audience of tiers) {
+            for (const listed of (await store.listPins({ ...base, audience, limit: 100 })).pins) {
+              if (!out.includes(listed.id) && out.length < want) out.push(listed.id);
+            }
+          }
+          return out;
+        };
+        const total = (await store.listPins({ ...base, audience: tiers.flat(), count: true })).total;
+        for (const want of [1, 2, 3, 4, 5, 6, 10]) {
+          const ranked = await store.listPinsByTier!({ ...base, tiers, limit: want, count: true });
+          expect(ranked.pins.map(listed => listed.id)).toEqual(await reference(want));
+          expect(ranked.total).toBe(total);
+        }
+        const ranked = await store.listPinsByTier!({ ...base, tiers, limit: 10 });
+        expect(ranked.pins.map(listed => listed.pageName)).toEqual([
+          'High new',
+          'Both',
+          'High old',
+          'Low new',
+          'Low listing',
+          'Low old',
+        ]);
+        expect(ranked.pins.find(listed => listed.pageName === 'Low listing')?.kind).toBe('list');
+        expect(ranked.total).toBeUndefined();
+        expect(await store.listPinsByTier!({ ...base, tiers: [], limit: 10, count: true })).toEqual({
+          pins: [],
+          total: 0,
+        });
+        expect((await store.listPinsByTier!({ ...base, tiers: [['team:nobody']], count: true })).total).toBe(0);
+      });
+
       it('gets readable live pages by id in one call', async () => {
         const acme = await scope('org:acme', ORG);
         const secret = await scope('org:secret', ORG);
@@ -1333,6 +2941,352 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         });
         expect(await store.countNotes({ pageIds: [], read: read(['org:acme']) })).toEqual({});
       });
+
+      it('counts the child pages a reader can see under each parent in one call', async () => {
+        const acme = await scope('org:acme', ORG);
+        const team = await scope('team:acme:support', ORG, acme.id);
+        const guides = await page(acme.id, 'guides');
+        await page(guides.id, 'install');
+        await page(guides.id, 'login');
+        const gone = await page(guides.id, 'gone');
+        await store.deletePage({ id: gone.id, expectedVersion: gone.version, deletedBy: 'agent:alex' });
+        const leaf = await page(acme.id, 'leaf');
+        await page(team.id, 'roster');
+
+        // Child scopes are not child pages; deleted pages don't count.
+        expect(
+          await store.countChildPages({
+            parentIds: [acme.id, guides.id, guides.id, leaf.id, 'missing'],
+            read: read(['org:acme', 'team:acme:support']),
+          }),
+        ).toEqual({ [acme.id]: 2, [guides.id]: 2, [leaf.id]: 0, missing: 0 });
+        // A reader who can't read the child scope sees none of its pages.
+        expect(await store.countChildPages({ parentIds: [team.id], read: read(['org:acme']) })).toEqual({
+          [team.id]: 0,
+        });
+        expect(await store.countChildPages({ parentIds: [], read: read(['org:acme']) })).toEqual({});
+      });
+    });
+
+    describe('links', () => {
+      const ACME = read(['org:acme']);
+      const BOTH = read(['org:acme', 'org:secret']);
+      const body = (toPageId: string | null, ref: string, count = 1) => ({ ref, toPageId, count });
+      const sorted = (values: string[]) => [...values].sort();
+
+      it('replaces a page body links and lists them out and in, one edge per page pair', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'a');
+        const b = await page(acme.id, 'b');
+        const c = await page(acme.id, 'c');
+        await store.replacePageBodyLinks({
+          pageId: a.id,
+          links: [body(b.id, 'b', 2), body(c.id, 'org:acme#c'), body(null, 'nowhere')],
+        });
+        await store.replacePageBodyLinks({ pageId: b.id, links: [body(c.id, 'c')] });
+
+        expect(await store.listPageLinks({ pageIds: [a.id], read: ACME, direction: 'out' })).toEqual(
+          [
+            { fromPageId: a.id, toPageId: b.id, kind: 'body', count: 2 },
+            { fromPageId: a.id, toPageId: c.id, kind: 'body', count: 1 },
+          ].sort((x, y) => (x.toPageId < y.toPageId ? -1 : 1)),
+        );
+        expect(await store.listPageLinks({ pageIds: [c.id], read: ACME, direction: 'in' })).toEqual(
+          [
+            { fromPageId: a.id, toPageId: c.id, kind: 'body', count: 1 },
+            { fromPageId: b.id, toPageId: c.id, kind: 'body', count: 1 },
+          ].sort((x, y) => (x.fromPageId < y.fromPageId ? -1 : 1)),
+        );
+        expect(await store.countPageLinks({ pageIds: [a.id, b.id, c.id, a.id, 'missing'], read: ACME })).toEqual({
+          [a.id]: { in: 0, out: 2 },
+          [b.id]: { in: 1, out: 1 },
+          [c.id]: { in: 2, out: 0 },
+          missing: { in: 0, out: 0 },
+        });
+
+        // Replacing drops what the new list leaves out; an empty list clears the page.
+        await store.replacePageBodyLinks({ pageId: a.id, links: [body(c.id, 'c')] });
+        expect(await store.countPageLinks({ pageIds: [a.id, b.id], read: ACME })).toEqual({
+          [a.id]: { in: 0, out: 1 },
+          [b.id]: { in: 0, out: 1 },
+        });
+        await store.replacePageBodyLinks({ pageId: a.id, links: [] });
+        expect(await store.listPageLinks({ pageIds: [a.id], read: ACME })).toEqual([]);
+        expect(await store.countPageLinks({ pageIds: [], read: ACME })).toEqual({});
+        expect(await store.listPageLinks({ pageIds: [], read: ACME })).toEqual([]);
+      });
+
+      it('never counts or lists a link whose other end the reader cannot see', async () => {
+        const acme = await scope('org:acme', ORG);
+        const secret = await scope('org:secret', ORG);
+        const open = await page(acme.id, 'open');
+        const hidden = await page(secret.id, 'hidden');
+        await store.replacePageBodyLinks({ pageId: open.id, links: [body(hidden.id, 'hidden')] });
+        await store.replacePageBodyLinks({ pageId: hidden.id, links: [body(open.id, 'open')] });
+
+        expect(await store.countPageLinks({ pageIds: [open.id, hidden.id], read: ACME })).toEqual({
+          [open.id]: { in: 0, out: 0 },
+          // Unreadable ids look exactly like missing ones.
+          [hidden.id]: { in: 0, out: 0 },
+        });
+        expect(await store.listPageLinks({ pageIds: [open.id, hidden.id], read: ACME })).toEqual([]);
+        expect(await store.countPageLinks({ pageIds: [open.id], read: BOTH })).toEqual({
+          [open.id]: { in: 1, out: 1 },
+        });
+        expect(await store.listPageLinks({ pageIds: [open.id], read: BOTH })).toHaveLength(2);
+        // Prefix entries gate the same way as addresses.
+        expect(
+          await store.countPageLinks({ pageIds: [open.id], read: read([], [{ declaration: ORG, prefix: '' }]) }),
+        ).toEqual({ [open.id]: { in: 1, out: 1 } });
+      });
+
+      it('hides links to and from deleted pages, and self-links', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'a');
+        const b = await page(acme.id, 'b');
+        const gone = await page(acme.id, 'gone');
+        await store.replacePageBodyLinks({ pageId: a.id, links: [body(gone.id, 'gone'), body(a.id, 'a')] });
+        await store.replacePageBodyLinks({ pageId: gone.id, links: [body(b.id, 'b')] });
+        await store.deletePage({ id: gone.id, expectedVersion: gone.version, deletedBy: 'agent:alex' });
+
+        expect(await store.countPageLinks({ pageIds: [a.id, b.id], read: ACME })).toEqual({
+          [a.id]: { in: 0, out: 0 },
+          [b.id]: { in: 0, out: 0 },
+        });
+        expect(await store.listPageLinks({ pageIds: [a.id, b.id, gone.id], read: ACME })).toEqual([]);
+        // The rows stay until core clears them: the sources are still findable.
+        expect(await store.listPageBodyLinkSources({ toPageIds: [gone.id] })).toEqual([a.id]);
+      });
+
+      it('counts note mentions as note links, only through notes the reader can see', async () => {
+        const acme = await scope('org:acme', ORG);
+        const secret = await scope('org:secret', ORG);
+        const a = await page(acme.id, 'a');
+        const b = await page(acme.id, 'b');
+        const note = (pageId: string, stampScopeIds: string[], mentions: string[]) =>
+          store.addNote({ pageId, text: 'fact', stampScopeIds, mentions, provenance: alex });
+        await note(a.id, [acme.id], [b.id]);
+        await note(a.id, [acme.id], [b.id]);
+        // Stamped where the reader can't see it.
+        await note(a.id, [secret.id], [b.id]);
+        // Mentions a page the reader can't see, which hides the whole note.
+        await note(a.id, [acme.id], [b.id, (await page(secret.id, 'hidden')).id]);
+        const removed = await note(b.id, [acme.id], [a.id]);
+        await store.removeNote({ id: removed.id, deletedBy: 'agent:alex', provenance: alex });
+        await store.replacePageBodyLinks({ pageId: a.id, links: [body(b.id, 'b')] });
+
+        expect(await store.listPageLinks({ pageIds: [a.id], read: ACME, direction: 'out' })).toEqual([
+          { fromPageId: a.id, toPageId: b.id, kind: 'body', count: 1 },
+          { fromPageId: a.id, toPageId: b.id, kind: 'note', count: 2 },
+        ]);
+        // Distinct pages: a body link and a note link to b count once.
+        expect(await store.countPageLinks({ pageIds: [a.id, b.id], read: ACME })).toEqual({
+          [a.id]: { in: 0, out: 1 },
+          [b.id]: { in: 1, out: 0 },
+        });
+        expect(await store.countPageLinks({ pageIds: [a.id], read: ACME, kinds: ['note'] })).toEqual({
+          [a.id]: { in: 0, out: 1 },
+        });
+        expect(await store.listPageLinks({ pageIds: [a.id], read: ACME, kinds: ['body'] })).toEqual([
+          { fromPageId: a.id, toPageId: b.id, kind: 'body', count: 1 },
+        ]);
+        expect(
+          (await store.listPageLinks({ pageIds: [b.id], read: BOTH, kinds: ['note'], direction: 'in' }))[0],
+        ).toEqual({ fromPageId: a.id, toPageId: b.id, kind: 'note', count: 4 });
+      });
+
+      it('finds the source pages of unresolved refs and of links to given pages', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'a');
+        const b = await page(acme.id, 'b');
+        const c = await page(acme.id, 'c');
+        await store.replacePageBodyLinks({ pageId: a.id, links: [body(null, 'later'), body(c.id, 'c')] });
+        await store.replacePageBodyLinks({ pageId: b.id, links: [body(null, 'later'), body(null, 'org:acme#x')] });
+        // A resolved row never matches by ref.
+        await store.replacePageBodyLinks({ pageId: c.id, links: [body(a.id, 'later')] });
+
+        expect(sorted(await store.listPageBodyLinkSources({ refs: ['later'] }))).toEqual(sorted([a.id, b.id]));
+        expect(await store.listPageBodyLinkSources({ refs: ['org:acme#x', 'nothing'] })).toEqual([b.id]);
+        expect(await store.listPageBodyLinkSources({ toPageIds: [c.id] })).toEqual([a.id]);
+        expect(sorted(await store.listPageBodyLinkSources({ refs: ['org:acme#x'], toPageIds: [a.id] }))).toEqual(
+          sorted([b.id, c.id]),
+        );
+        expect(await store.listPageBodyLinkSources({})).toEqual([]);
+        expect(await store.listPageBodyLinkSources({ refs: [], toPageIds: [] })).toEqual([]);
+      });
+
+      it('finds the source pages of links by a ref that resolved to given pages', async ctx => {
+        if (!store.listPageBodyLinkSourcesByRef) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const home = await page(acme.id, 'home');
+        const other = await page(acme.id, 'other');
+        const byName = await page(acme.id, 'by name');
+        const byPath = await page(acme.id, 'by path');
+        const unresolved = await page(acme.id, 'unresolved');
+        const elsewhere = await page(acme.id, 'elsewhere');
+        await store.replacePageBodyLinks({ pageId: byName.id, links: [body(home.id, 'home')] });
+        await store.replacePageBodyLinks({ pageId: byPath.id, links: [body(home.id, 'org:acme#home')] });
+        await store.replacePageBodyLinks({ pageId: unresolved.id, links: [body(null, 'home')] });
+        await store.replacePageBodyLinks({ pageId: elsewhere.id, links: [body(other.id, 'home')] });
+
+        const byRef = store.listPageBodyLinkSourcesByRef!.bind(store);
+        expect(await byRef({ refs: ['home'], toPageIds: [home.id] })).toEqual([byName.id]);
+        expect(sorted(await byRef({ refs: ['home', 'org:acme#home'], toPageIds: [home.id, other.id] }))).toEqual(
+          sorted([byName.id, byPath.id, elsewhere.id]),
+        );
+        expect(await byRef({ refs: ['home'], toPageIds: [] })).toEqual([]);
+        expect(await byRef({ refs: [], toPageIds: [home.id] })).toEqual([]);
+      });
+
+      it('caps listed edges at limit, in from, to, kind order', async () => {
+        const acme = await scope('org:acme', ORG);
+        const hub = await page(acme.id, 'hub');
+        const spokes = [];
+        for (let i = 0; i < 5; i++) spokes.push(await page(acme.id, `spoke ${i}`));
+        await store.replacePageBodyLinks({ pageId: hub.id, links: spokes.map(s => body(s.id, s.name)) });
+
+        const all = await store.listPageLinks({ pageIds: [hub.id], read: ACME });
+        expect(all.map(edge => edge.toPageId)).toEqual(sorted(spokes.map(s => s.id)));
+        expect(await store.listPageLinks({ pageIds: [hub.id], read: ACME, limit: 2 })).toEqual(all.slice(0, 2));
+      });
+
+      it('dangerouslyClearAll clears links', async () => {
+        const acme = await scope('org:acme', ORG);
+        const a = await page(acme.id, 'a');
+        await store.replacePageBodyLinks({ pageId: a.id, links: [body(null, 'later')] });
+        await store.dangerouslyClearAll();
+        expect(await store.listPageBodyLinkSources({ refs: ['later'] })).toEqual([]);
+      });
+    });
+  });
+}
+
+/**
+ * Keyword search folds stored capitals the way JavaScript lowercases them, non-ASCII ones included
+ * (#31774). Opt-in until every adapter passes: LibSQL and the in-memory reference run it today;
+ * PostgreSQL still misses capitals in page names and the Kelvin sign.
+ */
+export function createKnowledgeUnicodeCaseSearchTests(
+  createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage,
+): void {
+  describe('knowledge search with non-ASCII capitals', () => {
+    let store: KnowledgeStorage;
+
+    beforeEach(async () => {
+      store = await createStore();
+      await store.init();
+      await store.dangerouslyClearAll();
+    });
+
+    const scope = async (address: string, declaration: string) =>
+      (await store.materializeScope({ address, declaration, name: address, provenance: host })).scope;
+    const page = (parentId: string, name: string, extra: Partial<{ description: string; body: string }> = {}) =>
+      store.createPage({ parentId, name, provenance: alex, ...extra });
+
+    it('matches stored words with non-ASCII capitals whatever case the query uses, in every field', async () => {
+      const acme = await scope('org:acme', ORG);
+      const area = await page(acme.id, 'Área financeira');
+      const refund = await page(acme.id, 'Возврат средств');
+      const greek = await page(acme.id, 'Επιστροφή χρημάτων');
+      const about = await page(acme.id, 'Erstattungen', { description: 'Über Erstattungen' });
+      const organs = await page(acme.id, 'Entidades', { body: 'ÓRGÃOS E ENTIDADES' });
+      const city = await page(acme.id, 'Reisen', { body: 'Flug nach İSTANBUL' });
+      const kelvin = await page(acme.id, 'Physik', { body: 'Gemessen in \u212Aelvin' });
+      const mixed = await page(acme.id, 'Relatório', { body: 'Relatório da ÁrEa' });
+      const lowercase = await page(acme.id, 'Gestão de riscos');
+      const notePage = await page(acme.id, 'Ohne Treffer');
+      const note = await store.addNote({
+        pageId: notePage.id,
+        text: 'Órgãos públicos',
+        stampScopeIds: [acme.id],
+        mentions: [],
+        provenance: alex,
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit =>
+          hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`,
+        );
+
+      // Lowercase non-ASCII letters already matched; this is the control.
+      expect(await ids('gestão')).toEqual([`page:${lowercase.id}`]);
+      // The query is lowercased in JS, so the stored capital decides the miss.
+      expect(await ids('área')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('ÁREA')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('возврат')).toEqual([`page:${refund.id}`]);
+      expect(await ids('ΕΠΙΣΤΡΟΦΉ')).toEqual([`page:${greek.id}`]);
+      expect(await ids('über')).toEqual([`page:${about.id}`]);
+      expect((await ids('órgãos')).sort()).toEqual([`page:${organs.id}`, `note:${note.id}`].sort());
+      // Capitals whose lowercase is ASCII, or more than one character, fold the way JS folds them.
+      expect(await ids('İstanbul')).toEqual([`page:${city.id}`]);
+      expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
+    });
+
+    it.each(['', 'x'])('finds every dotted-I combination beyond eight alternatives (separator %j)', async separator => {
+      const acme = await scope('org:acme', ORG);
+      const expected: string[] = [];
+      for (let mask = 0; mask < 16; mask++) {
+        const text = Array.from({ length: 4 }, (_, i) => (mask & (1 << i) ? 'İ' : 'i\u0307') + separator).join('');
+        const target = await page(acme.id, `Combination ${mask}`, { body: text });
+        const note = await store.addNote({
+          pageId: target.id,
+          text,
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        expected.push(target.id, note.id);
+      }
+      const r = read(['org:acme']);
+      const pair = 'i\u0307' + separator;
+      for (const query of [
+        ('İ' + separator).repeat(4),
+        pair.repeat(4),
+        '\u0307' + separator + pair.repeat(3),
+        pair.repeat(3) + 'i',
+      ]) {
+        const hits = await store.searchPages({ query, read: r, limit: 100 });
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id)).sort(), query).toEqual(
+          [...expected].sort(),
+        );
+      }
+      expect(await store.searchPages({ query: 'i\u0307y'.repeat(4), read: r })).toEqual([]);
+    });
+
+    // Search words are capped at 128 characters (KNOWLEDGE_SEARCH_MAX_WORD_LENGTH), so the longest
+    // word a store ever turns into a pattern is 128 cased non-Latin letters; anything longer is refused.
+    it('finds a page using the longest allowed query word in a cased non-Latin script', async () => {
+      const acme = await scope('org:acme', ORG);
+      const word = 'ж'.repeat(128);
+      const target = await page(acme.id, 'Long identifier', { body: word.toUpperCase() });
+      const r = read(['org:acme']);
+      const hits = await store.searchPages({ query: word, read: r });
+      expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id))).toEqual([target.id]);
+      expect(await store.searchPages({ query: 'б'.repeat(128), read: r })).toEqual([]);
+      await rejectsNamed(store.searchPages({ query: 'ж'.repeat(9_000), read: r }), 'KnowledgeInvalidSearchError');
+    });
+
+    it('answers long queries in cased non-Latin scripts', async () => {
+      const acme = await scope('org:acme', ORG);
+      const russian = await page(acme.id, 'Политика возврата', {
+        body: 'ПОЛИТИКА ВОЗВРАТА СРЕДСТВ ДЛЯ КЛИЕНТОВ ЮРИДИЧЕСКИХ ЛИЦ В РУБЛЯХ И ЕВРО ПО ДОГОВОРУ ОФЕРТЫ',
+      });
+      const greek = await page(acme.id, 'Πολιτική επιστροφής', {
+        description: 'ΠΟΛΙΤΙΚΉ ΕΠΙΣΤΡΟΦΉΣ ΧΡΗΜΆΤΩΝ ΓΙΑ ΠΕΛΆΤΕΣ ΚΑΙ ΣΥΝΕΡΓΆΤΕΣ ΜΕ ΤΙΜΟΛΌΓΙΟ ΣΕ ΕΥΡΏ',
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+      // 16 words, the most a search uses, with many distinct capitals across them.
+      expect(
+        await ids(
+          'Политика возврата средств для клиентов юридических лиц в рублях и евро по договору оферты Москва Жуковский',
+        ),
+      ).toContain(russian.id);
+      expect(await ids('Πολιτική επιστροφής χρημάτων για πελάτες και συνεργάτες με τιμολόγιο σε ευρώ')).toContain(
+        greek.id,
+      );
     });
   });
 }

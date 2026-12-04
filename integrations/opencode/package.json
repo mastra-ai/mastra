@@ -1,12 +1,13 @@
 {
   "name": "@mastra/opencode",
-  "version": "0.1.41-alpha.0",
+  "version": "0.1.47-alpha.2",
   "description": "OpenCode plugin for Mastra Observational Memory",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "exports": {
     ".": {

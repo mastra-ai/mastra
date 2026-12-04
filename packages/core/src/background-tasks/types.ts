@@ -137,6 +137,7 @@ export interface TaskPayload {
   agentId: string;
   threadId?: string;
   resourceId?: string;
+  /** Task timeout in ms. Defaults to the manager's `defaultTimeoutMs`. `0` means no timeout. */
   timeoutMs?: number;
   maxRetries?: number;
   /** See `BackgroundTask.expiresAt`. */
@@ -192,6 +193,12 @@ export interface ResumeOptions {
    * `resume()` again.
    */
   onNoSlot?: 'throw' | 'queue';
+  /**
+   * The `suspendedAt` the caller read. When set, resume throws a
+   * `suspension has changed` error unless the task is still in that same
+   * suspension, so an answer to an earlier question can't resume a later one.
+   */
+  suspendedAt?: Date | number;
 }
 
 /**
@@ -294,7 +301,7 @@ export interface BackgroundTaskManagerConfig {
    * - 'fallback-sync': returns a signal to run the tool synchronously in the agentic loop
    */
   backpressure?: 'queue' | 'reject' | 'fallback-sync';
-  /** Default timeout for tasks in ms. Default: 300_000 (5 minutes) */
+  /** Default timeout for tasks in ms. `0` means no timeout. Default: 300_000 (5 minutes) */
   defaultTimeoutMs?: number;
   /** Default retry configuration */
   defaultRetries?: RetryConfig;
@@ -338,6 +345,24 @@ export interface BackgroundTaskManagerConfig {
    * `untilIdle: { maxIdleMs }` always takes precedence. Default: 300_000 (5 minutes).
    */
   untilIdleMaxIdleMs?: number;
+  /**
+   * Whether a deferred task that finishes with no `untilIdle` stream open for
+   * its thread sends the agent a `background-task` signal, so the agent reports
+   * the outcome (waking an idle thread). Set to `false` when the app delivers
+   * its own completion signal, for example from `onTaskComplete`. Default: `true`.
+   */
+  notifyAgentOnFinish?: boolean;
+  /**
+   * Whether a run that a signal starts on an idle thread ends after its own turn
+   * instead of staying open until the background tasks it dispatched finish. Its
+   * deferred tasks then report through the `background-task` signal (see
+   * `notifyAgentOnFinish`). A signal's own `ifIdle.streamOptions.untilIdle`
+   * takes precedence. Default: `false`.
+   *
+   * Temporary: in the next major, ending after the turn becomes the only behavior and this
+   * option is removed. Pass `untilIdle: true` in `ifIdle.streamOptions` to keep a run open.
+   */
+  wokenRunsEndAfterTurn?: boolean;
   /** Optional callback invoked when a task completes (in addition to stream + message list injection) */
   onTaskComplete?: (task: BackgroundTask) => void | Promise<void>;
   /** Optional callback invoked when a task fails (in addition to stream + message list injection) */
@@ -382,7 +407,21 @@ export interface ToolBackgroundConfig {
    *   opts in via `_background` — eligibility only grants the *option*.
    */
   defaultDisposition?: 'foreground' | 'deferred';
-  /** Override the manager's default timeout for this tool */
+  /**
+   * Whether the model can override background execution per call with the
+   * `_background` field. Default: true.
+   *
+   * When `false`, the tool stays background-eligible but its input schema and
+   * the background system prompt omit `_background`, and any `_background`
+   * the model sends is ignored. Each overridable tool adds five optional
+   * parameters to the request schema, which counts against provider limits
+   * such as Anthropic's cap on optional parameters across strict tools.
+   *
+   * Combined with `defaultDisposition: 'foreground'`, the tool never runs in
+   * the background.
+   */
+  modelOverrides?: boolean;
+  /** Override the manager's default timeout for this tool, in ms. `0` means no timeout. */
   timeoutMs?: number;
   /** Override retry config for this tool */
   maxRetries?: number;
@@ -396,7 +435,13 @@ export interface ToolBackgroundConfig {
 
 export type AgentBackgroundToolConfig =
   | boolean
-  | { enabled: boolean; timeoutMs?: number; defaultDisposition?: 'foreground' | 'deferred' };
+  | {
+      enabled: boolean;
+      timeoutMs?: number;
+      defaultDisposition?: 'foreground' | 'deferred';
+      /** Overrides the tool's `background.modelOverrides` for this agent. */
+      modelOverrides?: boolean;
+    };
 
 export interface AgentBackgroundConfig {
   /**
@@ -413,10 +458,40 @@ export interface AgentBackgroundConfig {
    * tool run inline unless the call opts in via `_background`.
    * - `true`: allow the tool's own background config
    * - `false`: always foreground, even if the tool is eligible
-   * - `{ enabled, timeoutMs, defaultDisposition }`: override specific settings
+   * - `{ enabled, timeoutMs, defaultDisposition, modelOverrides }`: override specific settings
    * - `'all'`: make all tools eligible for background execution
+   *
+   * The agent-wide `defaultDisposition` and `modelOverrides` below act as
+   * defaults for these entries: they apply to `'all'` and to every named entry
+   * that does not set the field itself. A named entry always wins. Neither
+   * makes an otherwise-ineligible tool eligible.
    */
   tools?: Record<string, AgentBackgroundToolConfig> | 'all';
+  /**
+   * Agent-wide default for how eligible tools run when a call carries no
+   * `_background` override. Applies to `tools: 'all'` and to named entries that
+   * do not set their own `defaultDisposition`; a named entry overrides it.
+   * - `'deferred'` (default): eligible calls run in the background.
+   * - `'foreground'`: eligible calls run inline unless the call opts in via
+   *   `_background` — eligibility only grants the *option*.
+   *
+   * Never changes eligibility, so it cannot make a foreground tool run in the
+   * background.
+   */
+  defaultDisposition?: 'foreground' | 'deferred';
+  /**
+   * Agent-wide default for whether the model may override background execution
+   * per call with `_background`. Applies to `tools: 'all'` and to named entries
+   * that do not set their own `modelOverrides`; a named entry overrides it.
+   * Default: true.
+   *
+   * When `false`, affected tools keep their eligibility but their request schema
+   * and the background system prompt omit `_background`, and any `_background`
+   * the model sends is ignored (see issue #28638). Combined with
+   * `defaultDisposition: 'foreground'`, eligible calls never run in the
+   * background.
+   */
+  modelOverrides?: boolean;
   /** Per-agent concurrency override */
   concurrency?: number;
   /** Override how long the loop waits for background tasks from this agent (in ms) */
@@ -510,6 +585,8 @@ export interface ToolExecutor {
       resumeData?: unknown;
       /** Framework-resolved delegated run ID recovered from persisted suspension state. */
       suspendedToolRunId?: string;
+      /** On resume, the payload the task suspended with. Undefined on the initial execution. */
+      suspendPayload?: unknown;
     },
   ): Promise<unknown>;
 }
@@ -545,6 +622,8 @@ export type ToolExecutionInjector = (params: {
   resourceId?: string;
   startedAt: Date;
   suspendedAt?: Date;
+  /** The payload the task suspended with; set together with `suspendedAt`. */
+  suspendPayload?: unknown;
 }) => void | Promise<void>;
 
 // --- Per-task context ---
@@ -613,7 +692,14 @@ export interface BackgroundTaskHandle {
   dispatch(): Promise<EnqueueResult>;
   /** Check if the task is suspended */
   checkIfSuspended(args: CheckIfSuspendedPayload): Promise<boolean>;
-  /** Adopt one persisted task matching this invocation, regardless of status. */
+  /**
+   * Adopt one persisted task matching this invocation, regardless of status.
+   * Registers this handle's context for `pending`, `running`, and `suspended`
+   * tasks so later `restart()`/`resume()` calls run with it. Reads storage
+   * only: it doesn't claim the task's execution lease, and a returned
+   * `running` task may still be owned by a live manager. Throws when more than
+   * one task matches.
+   */
   checkIfExisting(args: CheckIfExistingPayload): Promise<BackgroundTask | undefined>;
   /** Check if the task is running */
   checkIfRunning(args: CheckIfRunningPayload): Promise<boolean>;

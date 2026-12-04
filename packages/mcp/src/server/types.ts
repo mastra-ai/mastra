@@ -5,6 +5,7 @@ import type { MCPServerContext } from '@mastra/core/tools';
 import type { McpUiResourceMeta } from '@modelcontextprotocol/ext-apps';
 import type {
   CacheHint,
+  CallToolResult,
   InputRequiredResult,
   Prompt,
   PromptMessage,
@@ -26,6 +27,45 @@ export type MCPServerCacheableMethod =
 
 /** Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation. */
 export type MCPServerCacheHints = Partial<Record<MCPServerCacheableMethod, CacheHint>>;
+
+/** What `MCPServerToolResultOptions.transform` receives for a tool call that completed. */
+export interface MCPServerToolResultContext {
+  /** The name the tool is served under, e.g. `readFile` or `ask_researcher`. */
+  toolName: string;
+  /** The value the tool returned. */
+  output: unknown;
+  /** The result the server would send, after `modelOutput` mapping when it is on. */
+  result: CallToolResult;
+  /** The request context the tool ran with. */
+  requestContext: RequestContext;
+  /**
+   * Whether the caller is served MCP Apps, so a host renders the tool's linked app with this result.
+   * Hosts give the model `content` and the app `structuredContent` and `_meta`, so an app-linked tool
+   * can send the model a summary and the app the full output. Always `false` for the result of a tool
+   * task, since a client polling a task may not render the app; the app link stays for callers that do.
+   */
+  apps: boolean;
+}
+
+/** Controls how a tool's return value becomes the `CallToolResult` an MCP client receives. */
+export interface MCPServerToolResultOptions {
+  /**
+   * Build the result content from each tool's `toModelOutput`, the same output a Mastra agent
+   * sends to its model. Text becomes text blocks, image and audio media become `image` and `audio`
+   * blocks, and other media become embedded resources. Tools with an `outputSchema` keep their
+   * `structuredContent` and JSON text block; the mapped blocks follow it.
+   *
+   * Defaults to `false`: the output is sent as JSON text. The default becomes `true` in the next
+   * major version; set `false` explicitly to keep today's output.
+   */
+  modelOutput?: boolean;
+  /**
+   * Rewrites the result of every tool call that completed, including agent and workflow tools,
+   * before it is sent. Return `undefined` to keep `result`. Not called for thrown errors or for
+   * workflow tasks. If it throws, the client receives the tool error result.
+   */
+  transform?: (context: MCPServerToolResultContext) => CallToolResult | undefined | Promise<CallToolResult | undefined>;
+}
 
 /**
  * Protocol context handed to resource and prompt callbacks: the same object tools
@@ -51,6 +91,41 @@ export interface MCPServerRequest<TSuspend = unknown, TResume = unknown> {
   suspendPayload?: TSuspend;
 }
 
+/** The argument being completed and the values of arguments the client has already resolved. */
+export interface MCPServerCompletionRequest {
+  /** The argument (prompt argument or URI template variable) being completed. */
+  argument: { name: string; value: string };
+  /** Earlier arguments of the same prompt or template, by name. */
+  context?: { arguments?: Record<string, string> };
+  extra: MCPRequestHandlerExtra;
+  requestContext: RequestContext;
+}
+
+/**
+ * Suggestions for an argument, ranked by relevance. At most 100 values are sent; extra
+ * values are dropped and `hasMore` is set.
+ */
+export interface MCPServerCompletion {
+  values: string[];
+  /** Total number of matches, which may exceed the values returned. */
+  total?: number;
+  /** Whether more matches exist beyond the values returned. Implied when `total` exceeds the values sent. */
+  hasMore?: boolean;
+}
+
+/** Completes an argument of a listed prompt (`ref/prompt`). */
+export type MCPServerPromptCompleteCallback = (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>;
+
+/**
+ * Completes a variable of a listed resource template (`ref/resource`). `uri` is the template's `uriTemplate`,
+ * even when the client referenced the template by a concrete URI that matches it.
+ */
+export type MCPServerResourceCompleteCallback = (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>;
+
 /** Content for an MCP resource, either text or binary (base64-encoded). */
 export type MCPServerResourceContent = { text?: string } | { blob?: string };
 
@@ -67,6 +142,12 @@ export type MCPServerResources = {
     requestContext: RequestContext;
   }) => Promise<ResourceTemplateType[]>;
   /**
+   * Suggests values for a variable of one of the caller's `resourceTemplates`
+   * (`completion/complete` with a `ref/resource`). Setting it, or `prompts.complete`,
+   * declares the `completions` capability.
+   */
+  complete?: MCPServerResourceCompleteCallback;
+  /**
    * Shape of the answer a suspended `getResourceContent` expects. Required for
    * `suspend` to be usable; it must describe a flat object of primitives because it
    * becomes the form the client fills in.
@@ -82,6 +163,12 @@ export type MCPServerPromptMessagesCallback = (
 export type MCPServerPrompts = {
   listPrompts: (params: { extra: MCPRequestHandlerExtra; requestContext: RequestContext }) => Promise<Prompt[]>;
   getPromptMessages?: MCPServerPromptMessagesCallback;
+  /**
+   * Suggests values for an argument of one of the caller's listed prompts
+   * (`completion/complete` with a `ref/prompt`). Setting it, or `resources.complete`,
+   * declares the `completions` capability.
+   */
+  complete?: MCPServerPromptCompleteCallback;
   /** Shape of the answer a suspended `getPromptMessages` expects; see `MCPServerResources.resumeSchema`. */
   resumeSchema?: StandardSchemaWithJSON;
 };

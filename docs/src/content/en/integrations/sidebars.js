@@ -40,6 +40,12 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'channels/ring',
+          label: 'Ring',
+          customProps: { icon: 'https://cdn.simpleicons.org/ring?viewbox=auto&size=28' },
+        },
+        {
+          type: 'doc',
           id: 'channels/slack',
           label: 'Slack',
           customProps: { icon: 'https://svgl.app/library/slack.svg' },
@@ -55,6 +61,117 @@ const sidebars = {
           id: 'channels/whatsapp',
           label: 'WhatsApp',
           customProps: { icon: 'https://cdn.simpleicons.org/whatsapp?viewbox=auto&size=28' },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Email / Calendar',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'email-calendar/google-mail',
+          label: 'Gmail',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/gmail?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'email-calendar/google-calendar',
+          label: 'Google Calendar',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/googlecalendar?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'email-calendar/outlook',
+          label: 'Microsoft Outlook',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/outlook.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'email-calendar/sendgrid',
+          label: 'SendGrid',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/sendgrid.svg',
+          },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Documents',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'documents/google-docs',
+          label: 'Google Docs',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/googledocs?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/google-sheet',
+          label: 'Google Sheets',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/googlesheets?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/microsoft-excel',
+          label: 'Microsoft Excel',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/microsoft-excel.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/microsoft-powerpoint',
+          label: 'Microsoft PowerPoint',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/microsoft-powerpoint.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/microsoft-word',
+          label: 'Microsoft Word',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/microsoft-word.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/notion',
+          label: 'Notion',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/notion/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/notion/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/one-drive',
+          label: 'OneDrive',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/one-drive.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'documents/sharepoint-online',
+          label: 'SharePoint Online',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/sharepoint-online.svg',
+          },
         },
       ],
     },
@@ -270,6 +387,12 @@ const sidebars = {
             iconDark: 'https://cdn.simpleicons.org/vercel/white?viewbox=auto&size=28',
           },
         },
+        {
+          type: 'doc',
+          id: 'sandboxes/wbx',
+          label: 'WBX Sandbox',
+          customProps: { icon: '/img/integrations/wbx.svg', customCSS: 'dark:invert' },
+        },
       ],
     },
     {
@@ -334,7 +457,7 @@ const sidebars = {
         {
           type: 'link',
           label: 'Mastra',
-          href: '/docs/mastra-platform/observability',
+          href: '/docs/mastra-platform/observability/overview',
           customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
         },
         {
@@ -580,7 +703,7 @@ const sidebars = {
         {
           type: 'link',
           label: 'Mastra',
-          href: '/docs/mastra-platform/deploy',
+          href: '/docs/mastra-platform/deploy/overview',
           customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
         },
         {
@@ -631,15 +754,44 @@ const sidebars = {
       items: [
         {
           type: 'doc',
+          id: 'tools/anthropic',
+          label: 'Anthropic',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/anthropic/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/anthropic/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
           id: 'tools/brightdata',
           label: 'Bright Data',
           customProps: { icon: '/img/integrations/bright-data.svg' },
         },
         {
           type: 'doc',
+          id: 'tools/exa',
+          label: 'Exa',
+          customProps: { icon: 'https://app.nango.dev/images/template-logos/exa.svg' },
+        },
+        {
+          type: 'doc',
           id: 'tools/firecrawl',
           label: 'Firecrawl',
           customProps: { icon: '/img/integrations/firecrawl.svg' },
+        },
+        {
+          type: 'doc',
+          id: 'browsers/mastra-platform',
+          label: 'Mastra Platform',
+          customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
+        },
+        {
+          type: 'doc',
+          id: 'tools/gitlab',
+          label: 'GitLab',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/gitlab?viewbox=auto&size=28',
+          },
         },
         {
           type: 'doc',
@@ -652,6 +804,15 @@ const sidebars = {
           id: 'tools/perplexity',
           label: 'Perplexity',
           customProps: { icon: 'https://cdn.simpleicons.org/perplexity?viewbox=auto&size=28' },
+        },
+        {
+          type: 'doc',
+          id: 'tools/sanity-context',
+          label: 'Sanity Context',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/sanity/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/sanity/white?viewbox=auto&size=28',
+          },
         },
         {
           type: 'doc',
@@ -803,6 +964,12 @@ const sidebars = {
           id: 'auth/google',
           label: 'Google',
           customProps: { icon: 'https://svgl.app/library/google.svg' },
+        },
+        {
+          type: 'doc',
+          id: 'auth/neon',
+          label: 'Neon',
+          customProps: { icon: 'https://cdn.simpleicons.org/neon?viewbox=auto&size=28' },
         },
         {
           type: 'doc',
@@ -1091,6 +1258,157 @@ const sidebars = {
           label: 'Weaviate',
           customProps: {
             icon: 'https://api.iconify.design/logos/weaviate-icon.svg?height=28',
+          },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Project management',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'project-management/jira',
+          label: 'Jira',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/jira?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'project-management/linear',
+          label: 'Linear',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/linear?viewbox=auto&size=28',
+          },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'CRM',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'crm/attio',
+          label: 'Attio',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/attio.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'crm/clay',
+          label: 'Clay',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/clay-mcp.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'crm/hubspot',
+          label: 'HubSpot',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/hubspot?viewbox=auto&size=28',
+          },
+        },
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Other providers',
+      collapsed: true,
+      items: [
+        {
+          type: 'doc',
+          id: 'other/canva',
+          label: 'Canva',
+          customProps: {
+            icon: 'https://svgl.app/library/canva.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/cloudflare-workers',
+          label: 'Cloudflare Workers',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/cloudflare?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/digits',
+          label: 'Digits',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/digits.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/figma',
+          label: 'Figma',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/figma?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/fireflies',
+          label: 'Fireflies.ai',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/fireflies.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/google-analytics',
+          label: 'Google Analytics',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/googleanalytics?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/incident-io',
+          label: 'incident.io',
+          customProps: {
+            icon: 'https://app.nango.dev/images/template-logos/incident-io.svg',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/resend',
+          label: 'Resend',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/resend/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/resend/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/robinhood',
+          label: 'Robinhood',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/robinhood?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/sanity',
+          label: 'Sanity',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/sanity/black?viewbox=auto&size=28',
+            iconDark: 'https://cdn.simpleicons.org/sanity/white?viewbox=auto&size=28',
+          },
+        },
+        {
+          type: 'doc',
+          id: 'other/snowflake',
+          label: 'Snowflake',
+          customProps: {
+            icon: 'https://cdn.simpleicons.org/snowflake?viewbox=auto&size=28',
           },
         },
       ],

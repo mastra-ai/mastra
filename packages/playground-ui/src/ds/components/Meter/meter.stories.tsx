@@ -8,7 +8,7 @@ import { Txt } from '@/ds/components/Txt';
 import { formatFullNumber } from '@/utils/cost';
 
 const meta = {
-  title: 'DataDisplay/Meter',
+  title: 'Design System/DataDisplay/Meter',
   component: Meter,
   parameters: {
     layout: 'padded',

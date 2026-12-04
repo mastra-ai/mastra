@@ -30,7 +30,7 @@ Use channels when an agent needs to:
 
 ## Configure channels faster with Mastra Connect
 
-If you don't want to configure a bot or app for each channel and maintain the credentials yourself, you can use [Mastra Connect](/docs/mastra-platform/connect/channels). It manages credentials for you, simplifying channel setup and maintenance.
+If you don't want to configure a bot or app for each channel and maintain the credentials yourself, you can use [Mastra Connect](/docs/mastra-platform/connect#add-channels). It manages credentials for you, simplifying channel setup and maintenance.
 
 ## Configure an agent
 
@@ -59,7 +59,7 @@ Channel adapters require provider-specific environment variables for credentials
 
 :::
 
-We recommend configuring [storage](/docs/storage) for channels. Storage preserves channel and memory state across restarts, including thread subscriptions and tool approvals:
+Configure [storage](/docs/storage) for channels. Storage preserves channel and memory state across restarts, including thread subscriptions and tool approvals:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
@@ -170,7 +170,7 @@ Set `toolDisplay: 'text'` on an adapter to render tool calls as plain text inste
 
 ### Custom action handling
 
-Use `handlers.onAction` to handle button clicks and select changes from cards you post yourself. The handler is called with the Chat SDK action event and the default handler, plus the same `ctx` the other channel handlers receive. Values you set on `ctx.requestContext` before delegating carry through to the resumed tool call. The default handler processes the built-in Approve and Deny buttons and ignores every other action ID, so call it for events you don't handle to keep tool approval working:
+Use `handlers.onAction` to handle button clicks and select changes from cards you post yourself. The handler is called with the Chat SDK action event and the default handler, plus the same `ctx` the other channel handlers receive. Values you set on `ctx.requestContext` before delegating carry through to the resumed tool call. The default handler processes the built-in Approve and Deny buttons and the Continue button (`CONTINUE_RUN_ACTION_ID`), and ignores every other action ID, so call it for events you don't handle to keep tool approval and run continuation working:
 
 ```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
 channels: {
@@ -229,6 +229,51 @@ Tool display, approval prompts, error messages, and typing status are unaffected
 
 The channel instructions Mastra adds to the agent's prompt follow this setting: with text hidden, the agent is told that only what it posts with tools reaches the conversation, and that it can skip a message by not posting anything.
 
+### Reply mode
+
+Set `replyMode: 'tool'` to have the agent post only through a `reply_in_thread` tool. Mastra installs the tool and everything around it:
+
+- Reply text and tool calls stay out of the thread. `textDisplay` and `toolDisplay` default to `'hidden'`.
+- The typing status names the agent's current step, for example "is listing repo root", using each tool call's `description` argument.
+- With `streaming: true` on the adapter, `reply_in_thread` streams into the thread while the model writes it. Without it, each reply posts once it's complete.
+- The agent's prompt tells it to post a one-line opener on long work, then the outcome, and to write for people rather than agents.
+- If the agent goes five minutes without posting, it's reminded to post a status.
+
+Add [`threadLink`](/reference/channels/thread-link) to end the first reply of each new thread with a link to your web UI. A full example:
+
+```typescript title="src/mastra/agents/your-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createSlackAdapter } from '@chat-adapter/slack'
+
+export const yourAgent = new Agent({
+  id: 'your-agent',
+  name: 'Your Agent',
+  instructions: 'You help the team with their work.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  channels: {
+    adapters: {
+      slack: {
+        adapter: createSlackAdapter(),
+        streaming: true,
+        replyMode: {
+          instructions: ['Link tickets as [ABC-123](<ticket url>).'],
+          reminderAfterMs: 10 * 60_000,
+        },
+        threadLink: ({ threadId }) => `https://app.example.com/threads/${threadId}`,
+      },
+    },
+  },
+})
+```
+
+`instructions` adds your own lines to the reply prompt. Pass a function, `({ canReply }) => string[]`, to vary them by whether the run can post. If you set `textDisplay: 'show'`, the agent's text posts directly and gets the same prompt, but no `reply_in_thread` tool. Settings you set on the adapter yourself, such as `toolDisplay`, win over the reply mode defaults.
+
+Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
+
+:::note
+Reply mode has only been tested with Slack. The typing status is cut to 50 characters to fit Slack's inline status.
+:::
+
 ## Runs that don't start from a message
 
 A thread that started in a channel can also run from elsewhere, such as a schedule, a Studio prompt, or a signal waking the agent. Those runs get the same channel instructions as a run started by a message. The agent knows its identity in the channel and whether its text replies are posted there. Because the system prompt is identical for both kinds of run, it stays cached.
@@ -236,6 +281,22 @@ A thread that started in a channel can also run from elsewhere, such as a schedu
 Messages that come in over a channel carry a `platform` attribute (for example `platform="slack"`), so the agent can tell them apart from a prompt sent from somewhere else.
 
 Replies on those runs go through the same adapter path as replies to a message. Mastra remembers the last person who wrote in the thread, so adapters that need a recipient, like Slack's native streaming, work the same way.
+
+### Subscribe to threads the bot started
+
+A thread the bot opened itself, such as a scheduled digest, has no Mastra thread until someone mentions the bot in it. Call `subscribeThread()` after posting to create that mapping and subscribe to the thread, so replies reach the agent without a mention. An existing mapping is reused and keeps its original owner.
+
+```typescript
+const channels = agent.getChannels()!
+const sent = await channels.sdk!.channel('slack:C123ABC').post('Daily digest is ready.')
+
+await channels.subscribeThread({
+  thread: channels.sdk!.thread(sent.threadId),
+  resourceId: 'digest-bot',
+})
+```
+
+`resourceId` owns the Mastra thread if a new one is created. Pass `threadId` to choose its ID, otherwise Mastra generates one.
 
 ## Multi-user awareness
 
@@ -246,7 +307,7 @@ In group conversations, Mastra prefixes each message with the sender's name and 
 [Bob (@U456DEF)]: I have a question too.
 ```
 
-## Per-message Signal metadata
+## Per-message signal metadata
 
 Use `signalMetadata` in a custom Channel handler to attach structured context to one inbound message. The metadata follows the message when it starts an idle run or joins an active run.
 
@@ -303,11 +364,73 @@ channels: {
 },
 ```
 
+To let people continue a stopped run from the chat, return a card with a `CONTINUE_RUN_ACTION_ID` button from `formatError`. Pressing the button sends `Continue.` to the agent from the person who pressed it, through `onSubscribedMessage`, the same way a reply in the thread would:
+
+```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
+import { CONTINUE_RUN_ACTION_ID } from '@mastra/core/channels'
+import { Actions, Button, Card, CardText } from 'chat'
+
+channels: {
+  adapters: {
+    slack: {
+      adapter: createSlackAdapter(),
+      formatError: error =>
+        Card({
+          title: 'Run stopped',
+          children: [
+            CardText(error.message),
+            Actions([Button({ id: CONTINUE_RUN_ACTION_ID, label: 'Continue' })]),
+          ],
+        }),
+    },
+  },
+},
+```
+
+The button does nothing when `onSubscribedMessage` or `onAction` is set to `false`.
+
 Platform retries sometimes deliver an event more than once. Adapters use channel state for deduplication, which [storage](/docs/storage) can preserve across restarts. Because this protection is best effort, custom-handler side effects should be idempotent so duplicate delivery can't repeat work such as ticket creation.
 
 ### Batched messages
 
 When a `chatOptions.concurrency` strategy (`burst`, `debounce`, or `queue`) batches several messages into one dispatch, Mastra splits the batch into one turn per sender: consecutive messages from the same sender form one turn, oldest first. Your handler runs once per turn with its own `ctx.requestContext`, `ctx.signalMetadata`, and `ctx.skipped` (that turn's earlier messages), so authorization and context apply to every sender. Await `defaultHandler` inside your handler, otherwise senders' turns can overlap. A handler that throws for one turn is logged, the remaining turns still run, and the first error is re-thrown afterwards. In a batch routed to `onMention` because one message mentions the bot, other senders' non-mention messages also reach `onMention` with `message.isMention` set to `false`.
+
+## Logging
+
+Chat SDK logs use the [logger](/docs/observability/logging) on your Mastra instance by default, so they follow its format, level, and `redact` setting. Each record has a `component` field set to `chat-sdk`. With `PinoLogger`, Mastra's own channel logs have `component` set to `CHANNEL`, so you can filter the two apart. To send them elsewhere, set `chatOptions.logger`, which overrides this default.
+
+Adapters have their own logger, and it defaults to the console. Your app creates each adapter before the Mastra instance exists, so Mastra can't set that logger for you. Pass [`toChatLogger()`](/reference/agents/channels#tochatlogger) when you create the adapter:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { toChatLogger } from '@mastra/core/channels'
+import { createDiscordAdapter } from '@chat-adapter/discord'
+import { logger } from '../logger'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'You are a helpful support assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  channels: {
+    adapters: {
+      discord: createDiscordAdapter({
+        logger: toChatLogger(logger, { component: 'discord', minLevel: 'warn' }),
+      }),
+    },
+  },
+})
+```
+
+The `logger` here is the same one you pass to `new Mastra({ logger })`. Export it from its own file, such as `src/mastra/logger.ts`, so the agent file and `src/mastra/index.ts` can both import it. State adapters such as `createRedisState()` also default to the console and take the same `logger` option.
+
+The Discord adapter's Gateway path logs the first 100 characters of each message at `info`, and `minLevel: 'warn'` keeps that text out of your logs. The Chat SDK itself logs message text at `debug`. If your Mastra logger runs at `debug`, set `chatOptions.logger` with a higher `minLevel` to keep that text out.
+
+:::warning
+
+A logger's `redact` setting doesn't apply to logs exported to [observability](/docs/observability/logging), and `warn` and `error` records export by default. When an `onSlashCommand` handler throws, the Chat SDK's `error` record includes the command's text, so catch errors in that handler to keep the text out of your logs and the export. If you set the observability `logging.level` to `info` or lower, use `minLevel` to keep other message text out of the export.
+
+:::
 
 ## Multimodal content
 
@@ -384,11 +507,13 @@ The default in-memory pub/sub can't cross instance boundaries, so on serverless 
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
 
-Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances:
+Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 import { yourAgent } from './agents/your-agent'
 
 export const mastra = new Mastra({
@@ -397,10 +522,14 @@ export const mastra = new Mastra({
     url: process.env.REDIS_URL,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new RedisServerCache(
+    { client: new Redis(process.env.REDIS_URL!) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
-Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
+Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache. Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
 
 ## Other adapters
 

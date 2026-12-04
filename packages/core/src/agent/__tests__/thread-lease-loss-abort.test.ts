@@ -26,8 +26,9 @@ vi.hoisted(() => {
 });
 
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import { PubSub } from '../../events/pubsub';
 import { describeForAllEngines } from '../../loop/test-utils/aimock/aimock-scenario';
-import { isDurableEngineVariant } from '../../loop/test-utils/aimock/types';
+import { isDurableEngineVariant, nativeExecutionEngine } from '../../loop/test-utils/aimock/types';
 import type { EngineVariant } from '../../loop/test-utils/aimock/types';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -37,6 +38,13 @@ import { createDurableAgent, createEventedAgent } from '../durable';
 import { assembleAgentFromFsEntry } from '../fs-routing';
 import { verifyRunLease } from '../run-lease-fence';
 import { isRetakeLeaseOwner } from '../thread-stream-runtime';
+import { agentThreadStreamTopic } from '../thread-stream-topic';
+
+// 'sends no retry when the lease is lost while a failed request waits to be retried'
+// takes the lease during the retry backoff, so it needs the real backoff rather
+// than the instant one from @internal/test-utils/setup.
+vi.unmock('../../utils/retry-after');
+vi.mock('../../../node_modules/p-retry', importOriginal => importOriginal());
 
 const THREAD = 'lease-loss-thread';
 const RESOURCE = 'lease-loss-user';
@@ -123,6 +131,14 @@ class ReplicaPubSub extends EventEmitterPubSub {
 }
 
 /** A pubsub that can't lease, like google-cloud-pubsub or a custom backend. */
+class SharedReplicaPubSub extends ReplicaPubSub {
+  readonly #raw = Object.create(PubSub.prototype) as PubSub;
+
+  override __rawBus(): PubSub {
+    return this.#raw;
+  }
+}
+
 class NoLeasePubSub extends EventEmitterPubSub {
   constructor() {
     super();
@@ -132,7 +148,7 @@ class NoLeasePubSub extends EventEmitterPubSub {
   }
 }
 
-describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
+function threadLeaseLoss(engine: EngineVariant) {
   let llm: LLMock;
 
   beforeAll(async () => {
@@ -167,14 +183,20 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
         : engine === 'evented'
           ? createEventedAgent({ agent: base, pubsub })
           : base;
-    const mastra = new Mastra({ agents: engine === 'fs' ? {} : { agent: agent as any }, pubsub, logger: false });
+    const executionEngine = nativeExecutionEngine(engine);
+    const mastra = new Mastra({
+      ...(executionEngine && { durable: { executionEngine } }),
+      agents: engine === 'fs' ? {} : { agent: agent as any },
+      pubsub,
+      logger: false,
+    });
     if (engine === 'fs') mastra.__registerFsAgents({ agent: agent as any });
     return mastra.getAgent('agent') as any;
   }
 
   async function startStream(agent: any, prompt: string, options: Record<string, any>) {
     const result = await agent.stream(prompt, options);
-    if (!isDurableEngineVariant(engine)) return { output: result, drain: () => result.consumeStream() };
+    if (!('output' in result)) return { output: result, drain: () => result.consumeStream() };
     return {
       output: result.output,
       drain: async () => {
@@ -188,61 +210,68 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
   const oldRunRequests = () =>
     llm.getRequests().filter(request => JSON.stringify(request.body?.messages ?? []).includes('old run')).length;
 
-  it('stops the run that lost its lease while the successor takes the thread', async () => {
-    for (let i = 0; i < 40; i++) {
-      llm.on(
-        { userMessage: 'old run', sequenceIndex: i },
-        { toolCalls: [{ id: `call_tick_${i}`, name: 'tick', arguments: {} }] },
-      );
-    }
-    llm.on({ userMessage: 'successor' }, { content: 'successor done' });
+  // Shared evented workers report takeover through the execution fence, covered in evented-execution.test.ts.
+  const takeoverBuses = engine === 'durable' || engine === 'native-default' ? ['local', 'shared'] : ['local'];
+  it.each(takeoverBuses)(
+    'stops the run that lost its lease while the successor takes the thread (%s bus)',
+    async bus => {
+      for (let i = 0; i < 40; i++) {
+        llm.on(
+          { userMessage: 'old run', sequenceIndex: i },
+          { toolCalls: [{ id: `call_tick_${i}`, name: 'tick', arguments: {} }] },
+        );
+      }
+      llm.on({ userMessage: 'successor' }, { content: 'successor done' });
 
-    const shared = new SharedLeases();
-    const memory = new MockMemory();
-    let ticks = 0;
-    const tick = createTool({
-      id: 'tick',
-      description: 'Tick once',
-      inputSchema: z.object({}),
-      execute: async () => {
-        ticks++;
-        await new Promise(resolve => setTimeout(resolve, 40));
-        return 'ticked';
-      },
-    });
-    const oldReplica = replica(shared, memory, { tick });
-    const newReplica = replica(shared, memory);
+      const shared = new SharedLeases();
+      const memory = new MockMemory();
+      let ticks = 0;
+      const tick = createTool({
+        id: 'tick',
+        description: 'Tick once',
+        inputSchema: z.object({}),
+        execute: async () => {
+          ticks++;
+          await new Promise(resolve => setTimeout(resolve, 40));
+          return 'ticked';
+        },
+      });
+      const Bus = bus === 'shared' ? SharedReplicaPubSub : ReplicaPubSub;
+      const oldReplica = replica(shared, memory, { tick }, new Bus(shared));
+      const newReplica = replica(shared, memory, {}, new Bus(shared));
 
-    const { output: oldRun, drain } = await startStream(oldReplica, 'old run', {
-      maxSteps: 40,
-      memory: { thread: THREAD, resource: RESOURCE },
-    });
-    const oldDone = drain().catch(() => undefined);
+      const { output: oldRun, drain } = await startStream(oldReplica, 'old run', {
+        maxSteps: 40,
+        memory: { thread: THREAD, resource: RESOURCE },
+      });
+      const oldDone = drain().catch(() => undefined);
 
-    await vi.waitFor(() => expect(ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
-    const oldOwner = shared.owner(LEASE_KEY);
-    expect(oldOwner).toBeDefined();
+      await vi.waitFor(() => expect(ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      const oldOwner = shared.owner(LEASE_KEY);
+      expect(oldOwner).toBeDefined();
 
-    shared.drop(LEASE_KEY);
+      shared.drop(LEASE_KEY);
 
-    const { output: successor, drain: drainSuccessor } = await startStream(newReplica, 'successor', {
-      memory: { thread: THREAD, resource: RESOURCE },
-    });
-    await drainSuccessor();
-    expect(await successor.text).toBe('successor done');
+      const { output: successor, drain: drainSuccessor } = await startStream(newReplica, 'successor', {
+        memory: { thread: THREAD, resource: RESOURCE },
+      });
+      await drainSuccessor();
+      expect(await successor.text).toBe('successor done');
 
-    // Give the old replica's renewal timer (TTL/3 = 100ms) time to notice.
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const requestsAfterLoss = oldRunRequests();
-    const ticksAfterLoss = ticks;
-    await new Promise(resolve => setTimeout(resolve, 600));
+      // Give the old replica's renewal timer (TTL/3 = 100ms) time to notice.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const requestsAfterLoss = oldRunRequests();
+      const ticksAfterLoss = ticks;
+      await new Promise(resolve => setTimeout(resolve, 600));
 
-    expect(oldRunRequests()).toBe(requestsAfterLoss);
-    expect(ticks).toBe(ticksAfterLoss);
-    expect(ticks).toBeLessThan(20);
-    await oldDone;
-    expect(await oldRun.finishReason).toBe('aborted');
-  }, 20_000);
+      expect(oldRunRequests()).toBe(requestsAfterLoss);
+      expect(ticks).toBe(ticksAfterLoss);
+      expect(ticks).toBeLessThan(20);
+      await oldDone;
+      expect(await oldRun.finishReason).toBe('aborted');
+    },
+    20_000,
+  );
 
   it('lets a command already running finish, keeps its result, then stops the run that lost its lease', async () => {
     const thread = 'lease-lost-running-command-thread';
@@ -361,6 +390,52 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
     ).toHaveLength(1);
   }, 20_000);
 
+  it('lets a response already streaming finish when a total timeout also derives the run signal', async () => {
+    const thread = 'lease-lost-total-timeout-thread';
+    const key = [RESOURCE, thread].join('\u0000');
+    const prompt = 'total timeout run';
+    const answer = Array.from({ length: 40 }, (_, index) => `word${index}`).join(' ');
+    llm.on({ userMessage: prompt, sequenceIndex: 0 }, { content: answer }, { streamingProfile: { tps: 30 } });
+    llm.on({ userMessage: prompt, sequenceIndex: 1 }, { content: 'must not be asked for' });
+
+    const shared = new SharedLeases();
+    const agent = replica(shared, new MockMemory());
+    const subscription = await agent.subscribeToThread({ resourceId: RESOURCE, threadId: thread });
+    let streamed = '';
+    const aborts: unknown[] = [];
+    const watching = (async () => {
+      for await (const chunk of subscription.stream as AsyncIterable<any>) {
+        if (chunk?.type === 'text-delta') streamed += chunk.payload?.text ?? '';
+        if (chunk?.type === 'abort') {
+          aborts.push(chunk.payload);
+          break;
+        }
+      }
+    })();
+
+    const { output, drain } = await startStream(agent, prompt, {
+      maxSteps: 4,
+      memory: { thread, resource: RESOURCE },
+      // A total timeout replaces the run's abort signal with one derived from it, below the publisher's. Steps have
+      // to keep reporting under the run's own object, or a lease loss reads the run as idle and kills the response.
+      modelSettings: { timeout: { totalMs: 60_000 } },
+    });
+    const done = drain().catch(() => undefined);
+    await vi.waitFor(() => expect(streamed.length).toBeGreaterThan(0), { timeout: 5_000 });
+
+    shared.leases.set(key, { owner: 'successor-run', expiresAt: Date.now() + 60_000 });
+    await done;
+    await watching;
+    subscription.unsubscribe();
+
+    expect(streamed).toBe(answer);
+    expect(await output.finishReason).toBe('aborted');
+    expect(aborts).toEqual([expect.objectContaining({ reason: 'thread-lease-lost' })]);
+    expect(
+      llm.getRequests().filter(request => JSON.stringify(request.body?.messages ?? []).includes(prompt)),
+    ).toHaveLength(1);
+  }, 20_000);
+
   it('lets a request already sent fail after the lease is lost, without retrying it or trying a fallback model', async () => {
     const thread = 'lease-lost-failed-request-thread';
     const key = [RESOURCE, thread].join('\u0000');
@@ -408,7 +483,13 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
         : engine === 'evented'
           ? createEventedAgent({ agent: base, pubsub })
           : base;
-    const mastra = new Mastra({ agents: engine === 'fs' ? {} : { agent: built as any }, pubsub, logger: false });
+    const executionEngine = nativeExecutionEngine(engine);
+    const mastra = new Mastra({
+      ...(executionEngine && { durable: { executionEngine } }),
+      agents: engine === 'fs' ? {} : { agent: built as any },
+      pubsub,
+      logger: false,
+    });
     if (engine === 'fs') mastra.__registerFsAgents({ agent: built as any });
 
     try {
@@ -479,7 +560,13 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
         : engine === 'evented'
           ? createEventedAgent({ agent: base, pubsub })
           : base;
-    const mastra = new Mastra({ agents: engine === 'fs' ? {} : { agent: built as any }, pubsub, logger: false });
+    const executionEngine = nativeExecutionEngine(engine);
+    const mastra = new Mastra({
+      ...(executionEngine && { durable: { executionEngine } }),
+      agents: engine === 'fs' ? {} : { agent: built as any },
+      pubsub,
+      logger: false,
+    });
     if (engine === 'fs') mastra.__registerFsAgents({ agent: built as any });
 
     try {
@@ -997,6 +1084,354 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
     expect(await oldRun.finishReason).toBe('aborted');
   }, 20_000);
 
+  // A server answering a bare abort request has never subscribed to the thread, so it
+  // knows no run on it; only the shared lease names the run (#28310). Non-durable runs
+  // can only be stopped cross-process by a replica that subscribed to the thread.
+  function coldReplicaSetup(
+    thread: string,
+    prompt: string,
+    ownerPubSubFor: (shared: SharedLeases, events: EventEmitter) => ReplicaPubSub = (shared, events) =>
+      new ReplicaPubSub(shared, events),
+  ) {
+    for (let i = 0; i < 200; i++) {
+      llm.on(
+        { userMessage: prompt, sequenceIndex: i },
+        { toolCalls: [{ id: `call_${thread}_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    events.setMaxListeners(0);
+    const memory = new MockMemory();
+    const counter = { ticks: 0 };
+    const tick = createTool({
+      id: 'tick',
+      description: 'Tick once',
+      inputSchema: z.object({}),
+      execute: async () => {
+        counter.ticks++;
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return 'ticked';
+      },
+    });
+    const ownerReplica = replica(shared, memory, { tick }, ownerPubSubFor(shared, events));
+    const coldPubsub = new ReplicaPubSub(shared, events);
+    const coldReplica = replica(shared, memory, {}, coldPubsub);
+    return { ownerReplica, coldReplica, coldPubsub, counter };
+  }
+
+  it.skipIf(!isDurableEngineVariant(engine)).each([
+    ['abortThreadStream', false],
+    ['__abortThreadStreamAcrossProcesses', true],
+  ] as const)(
+    'stops a run on %s from a replica that never saw the run',
+    async (method, reported) => {
+      const thread = `cold-abort-${method}`;
+      const { ownerReplica, coldReplica, counter } = coldReplicaSetup(thread, `cold abort ${method}`);
+      const { output: run, drain } = await startStream(ownerReplica, `cold abort ${method}`, {
+        maxSteps: 200,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+
+      // The synchronous call can't wait for the lease lookup, so it reports only what it stopped locally.
+      expect(await coldReplica[method]({ resourceId: RESOURCE, threadId: thread })).toBe(reported);
+      const ticksAtAbort = counter.ticks;
+      await done;
+
+      expect(counter.ticks - ticksAtAbort).toBeLessThanOrEqual(1);
+      expect(await run.finishReason).toBe('aborted');
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine))(
+    'releases a run parked on a tool approval when a cold replica aborts its thread',
+    async () => {
+      const thread = 'cold-abort-parked';
+      const prompt = 'cold abort parked';
+      const key = [RESOURCE, thread].join('\u0000');
+      llm.on({ userMessage: prompt }, { toolCalls: [{ id: 'call_parked', name: 'approve', arguments: {} }] });
+      const shared = new SharedLeases();
+      const events = new EventEmitter();
+      events.setMaxListeners(0);
+      const memory = new MockMemory();
+      const approve = createTool({
+        id: 'approve',
+        description: 'Needs approval',
+        inputSchema: z.object({}),
+        requireApproval: true,
+        execute: async () => 'approved',
+      });
+      const ownerReplica = replica(shared, memory, { approve }, new ReplicaPubSub(shared, events));
+      const coldReplica = replica(shared, memory, {}, new ReplicaPubSub(shared, events));
+      const result = await ownerReplica.stream(prompt, { maxSteps: 5, memory: { thread, resource: RESOURCE } });
+      let awaitingApproval = false;
+      // The stream stays open while the run is parked.
+      void (async () => {
+        for await (const chunk of result.fullStream) if (chunk.type === 'tool-call-approval') awaitingApproval = true;
+      })().catch(() => undefined);
+      await vi.waitFor(() => expect(awaitingApproval).toBe(true), { timeout: 5_000 });
+      const parkedRunId = shared.owner(key);
+      expect(parkedRunId).toBeTruthy();
+      // Still parked well after the stream ended.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(shared.owner(key)).toBe(parkedRunId);
+
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: thread }),
+      ).resolves.toBe(true);
+      await vi.waitFor(() => expect(shared.owner(key)).toBeUndefined(), { timeout: 3_000 });
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine))(
+    'clears input queued on the owner when a cold replica aborts with clearPendingSignals',
+    async () => {
+      const thread = 'cold-abort-clear';
+      const { ownerReplica, coldReplica, counter } = coldReplicaSetup(thread, 'cold abort clear');
+      llm.on({ userMessage: 'queued before cold abort' }, { content: 'should never run' });
+      const { output: run, drain } = await startStream(ownerReplica, 'cold abort clear', {
+        maxSteps: 200,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+      const queued = ownerReplica.queueMessage('queued before cold abort', { resourceId: RESOURCE, threadId: thread });
+      await queued.accepted;
+
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({
+          resourceId: RESOURCE,
+          threadId: thread,
+          clearPendingSignals: true,
+        }),
+      ).resolves.toBe(true);
+      await done;
+      expect(await run.finishReason).toBe('aborted');
+
+      // Give a follow-up run that drains the queued input time to reach the model.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const queuedRequests = llm
+        .getRequests()
+        .filter(request => JSON.stringify(request.body?.messages ?? []).includes('queued before cold abort'));
+      expect(queuedRequests).toHaveLength(0);
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine))(
+    'clears input queued on the owner when a cold replica aborts while the owner is retaking its lease',
+    async () => {
+      const thread = 'cold-abort-clear-retake';
+      const key = [RESOURCE, thread].join('\u0000');
+      const prompt = 'cold abort clear retake';
+      const queuedText = 'queued during retake';
+      llm.on(
+        { userMessage: prompt, sequenceIndex: 0 },
+        { toolCalls: [{ id: 'call_cold_clear_retake', name: 'tick', arguments: {} }] },
+      );
+      llm.on({ userMessage: prompt, sequenceIndex: 1 }, { content: 'owner finished' });
+      llm.on({ userMessage: queuedText }, { content: 'should never run' });
+      const shared = new SharedLeases();
+      const events = new EventEmitter();
+      events.setMaxListeners(0);
+      let releaseTransfer!: () => void;
+      const transferGate = new Promise<void>(resolve => (releaseTransfer = resolve));
+      let releaseTool!: () => void;
+      const toolGate = new Promise<void>(resolve => (releaseTool = resolve));
+      class RetakingPubSub extends ReplicaPubSub {
+        cut = false;
+        tokenHeld = false;
+        override async renewLease(key: string, owner: string, ttlMs: number) {
+          if (this.cut && key.startsWith(`${RESOURCE}\u0000`)) await new Promise(() => {});
+          return super.renewLease(key, owner, ttlMs);
+        }
+        override async transferLease(key: string, from: string, to: string) {
+          if (isRetakeLeaseOwner(from)) {
+            this.tokenHeld = true;
+            await transferGate;
+          }
+          return super.transferLease(key, from, to);
+        }
+      }
+      const ownerPubSub = new RetakingPubSub(shared, events);
+      let ticking = false;
+      const tick = createTool({
+        id: 'tick',
+        description: 'Wait while the lease is retaken',
+        inputSchema: z.object({}),
+        execute: async () => {
+          ticking = true;
+          await toolGate;
+          return 'ticked';
+        },
+      });
+      const memory = new MockMemory();
+      const ownerReplica = replica(shared, memory, { tick }, ownerPubSub);
+      const coldReplica = replica(shared, memory, {}, new ReplicaPubSub(shared, events));
+      const { output: run, drain } = await startStream(ownerReplica, prompt, {
+        maxSteps: 3,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(ticking).toBe(true));
+        await ownerReplica.queueMessage(queuedText, { resourceId: RESOURCE, threadId: thread }).accepted;
+        ownerPubSub.cut = true;
+        shared.drop(key);
+        await vi.waitFor(() => expect(ownerPubSub.tokenHeld).toBe(true));
+        expect(isRetakeLeaseOwner(shared.owner(key))).toBe(true);
+        const aborted = coldReplica.__abortThreadStreamAcrossProcesses({
+          resourceId: RESOURCE,
+          threadId: thread,
+          clearPendingSignals: true,
+        });
+        setTimeout(releaseTransfer, 20);
+        await expect(aborted).resolves.toBe(true);
+      } finally {
+        ownerPubSub.cut = false;
+        releaseTransfer();
+        releaseTool();
+        await done;
+      }
+      expect(await run.finishReason).toBe('aborted');
+
+      // Give a follow-up run that drains the queued input time to reach the model.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const queuedRequests = llm
+        .getRequests()
+        .filter(request => JSON.stringify(request.body?.messages ?? []).includes(queuedText));
+      expect(queuedRequests).toHaveLength(0);
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine))(
+    'clears input queued on the owner when its lease retake finished just before the abort check',
+    async () => {
+      const thread = 'cold-abort-clear-retake-settled';
+      const queuedText = 'queued before settled retake';
+      // The owner's first lease read for the abort still sees its retake token, but the
+      // retake has already handed the lease back to the run id by the time it looks.
+      class SettledRetakePubSub extends ReplicaPubSub {
+        staleRetakeRead = false;
+        #wrapped = new Map<unknown, unknown>();
+        override async getLeaseOwner(key: string) {
+          const owner = await super.getLeaseOwner(key);
+          if (!this.staleRetakeRead || !owner) return owner;
+          this.staleRetakeRead = false;
+          return `${owner}\u0000retake\u0000settled`;
+        }
+        override async subscribe(...[topic, cb, options]: Parameters<ReplicaPubSub['subscribe']>) {
+          const wrapped: typeof cb = (event, ...rest) => {
+            if (event.type === 'run-abort-requested') this.staleRetakeRead = true;
+            return cb(event, ...rest);
+          };
+          this.#wrapped.set(cb, wrapped);
+          return super.subscribe(topic, wrapped, options);
+        }
+        override async unsubscribe(...[topic, cb]: Parameters<ReplicaPubSub['unsubscribe']>) {
+          return super.unsubscribe(topic, (this.#wrapped.get(cb) as typeof cb | undefined) ?? cb);
+        }
+      }
+      const { ownerReplica, coldReplica, counter } = coldReplicaSetup(
+        thread,
+        'cold abort settled retake',
+        (shared, events) => new SettledRetakePubSub(shared, events),
+      );
+      llm.on({ userMessage: queuedText }, { content: 'should never run' });
+      const { output: run, drain } = await startStream(ownerReplica, 'cold abort settled retake', {
+        maxSteps: 200,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+      await ownerReplica.queueMessage(queuedText, { resourceId: RESOURCE, threadId: thread }).accepted;
+
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({
+          resourceId: RESOURCE,
+          threadId: thread,
+          clearPendingSignals: true,
+        }),
+      ).resolves.toBe(true);
+      await done;
+      expect(await run.finishReason).toBe('aborted');
+
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const queuedRequests = llm
+        .getRequests()
+        .filter(request => JSON.stringify(request.body?.messages ?? []).includes(queuedText));
+      expect(queuedRequests).toHaveLength(0);
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine)).each([
+    ['reject', 'lease backend unreachable'],
+    ['hang', 'Thread lease backend did not answer'],
+  ] as const)(
+    "fails a cold replica's thread abort when its lease backend can't name the run (%s)",
+    async (partition, error) => {
+      const thread = `cold-abort-unreachable-${partition}`;
+      const { ownerReplica, coldReplica, coldPubsub, counter } = coldReplicaSetup(thread, 'cold abort unreachable');
+      const { output: run, drain } = await startStream(ownerReplica, 'cold abort unreachable', {
+        maxSteps: 200,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+
+      // An unreachable backend says nothing about the thread, so it must not read as an idle one.
+      coldPubsub.partition = partition;
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: thread }),
+      ).rejects.toThrow(error);
+
+      coldPubsub.partition = undefined;
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: thread }),
+      ).resolves.toBe(true);
+      await done;
+      expect(await run.finishReason).toBe('aborted');
+    },
+    20_000,
+  );
+
+  it.skipIf(!isDurableEngineVariant(engine))(
+    'leaves the run alone when a cold replica aborts a run id that no longer holds the thread',
+    async () => {
+      const thread = 'cold-abort-expected-run';
+      const { ownerReplica, coldReplica, counter } = coldReplicaSetup(thread, 'cold abort expected');
+      const { output: run, drain } = await startStream(ownerReplica, 'cold abort expected', {
+        maxSteps: 200,
+        memory: { thread, resource: RESOURCE },
+      });
+      const done = drain().catch(() => undefined);
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({
+          resourceId: RESOURCE,
+          threadId: thread,
+          expectedRunId: 'an-earlier-run',
+        }),
+      ).resolves.toBe(false);
+      const ticksAfterStaleAbort = counter.ticks;
+      await vi.waitFor(() => expect(counter.ticks).toBeGreaterThan(ticksAfterStaleAbort + 2), { timeout: 5_000 });
+
+      await expect(
+        coldReplica.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: thread }),
+      ).resolves.toBe(true);
+      await done;
+      expect(await run.finishReason).toBe('aborted');
+    },
+    20_000,
+  );
+
   it('runs no tool once a successor holds the lease, even before the next renewal', async () => {
     const thread = 'lease-takeover-thread';
     const key = [RESOURCE, thread].join('\u0000');
@@ -1284,17 +1719,8 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
     expect(afterStall).toEqual([]);
 
     stall = false;
-    if (isDurableEngineVariant(engine)) {
-      // A durable run also holds its own execution claim, which the 400ms stalls let lapse. That claim, not the
-      // thread lease, stops it, and it says so.
-      await done;
-      expect(afterStall).toEqual([]);
-      expect(String((await output.error)?.message ?? '')).toContain(
-        'could not verify that this execution still owns the run',
-      );
-      return;
-    }
-    // The backend answers again and nobody else took the thread: the run takes its lease back and goes on.
+    // The backend answers again and nobody else took the thread: the run takes its lease back and goes on. A durable
+    // run's own execution claim survives the stalls too, since its store kept confirming it (#30669).
     const ticksBack = ticks;
     await vi.waitFor(() => expect(ticks).toBeGreaterThan(ticksBack), { timeout: 5_000 });
     await done;
@@ -2258,8 +2684,11 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
           }
           return super.transferLease(leaseKey, from, to);
         }
+        /** The owner the drain asked the lease for. */
+        drainOwner: string | undefined;
         override async acquireLease(leaseKey: string, owner: string, ttlMs: number) {
           if (leaseKey === key && this.draining) {
+            this.drainOwner ??= owner;
             await acquireGate;
             if (!stuck) shared.leases.set(key, { owner: successor, expiresAt: Date.now() + 60_000 });
           }
@@ -2329,14 +2758,29 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
         if (stuck) {
           await new Promise(resolve => setTimeout(resolve, 200));
           expect(forwarded()).toEqual([]);
-          expect(agent.cancelQueuedMessages({ ...target, signalIds: [sent!.signal.id] })).toEqual({
+          expect(await agent.cancelQueuedMessages({ ...target, signalIds: [sent!.signal.id] })).toEqual({
             cancelledSignalIds: [sent!.signal.id],
           });
+          // A follow-up signal was taken for the run that just finished; an idle message for the wake that drained it.
+          await expect(sent!.accepted).resolves.toEqual({
+            action: 'deliver',
+            runId: queue === 'follow-up' ? runId : pubsub.drainOwner,
+          });
         } else {
-          await vi.waitFor(() => expect(forwarded()).toHaveLength(2));
-          for (const signalId of signalIds) {
+          // A run that keeps its signals in storage forwards no follow-up input it lost the thread with: the row
+          // stays pending for the thread's next run that reads the store.
+          const leftPending = (engine === 'evented' || engine === 'native-evented') && queue === 'follow-up';
+          const forwardedIds = leftPending ? [concurrent.signal.id] : signalIds;
+          await vi.waitFor(() => expect(forwarded()).toHaveLength(forwardedIds.length));
+          for (const signalId of forwardedIds) {
             expect(forwarded().filter(event => event.signal?.id === signalId)).toEqual([
               expect.objectContaining({ runId: successor }),
+            ]);
+          }
+          if (leftPending) {
+            const store = await (await agent.getMemory())!.storage.getStore('memory');
+            expect((await store!.listPendingSignals({ threadId: thread })).map(row => row.id)).toEqual([
+              sent!.signal.id,
             ]);
           }
         }
@@ -2774,4 +3218,167 @@ describeForAllEngines('thread lease loss', (engine: EngineVariant) => {
     expect(modelCalls()).toBe(callsAtAbort);
     expect(shared.owner(key)).toBe('successor-run');
   }, 20_000);
-});
+
+  /** A replica whose acquire of `key` waits for the test, and says when it was asked. */
+  class HeldAcquirePubSub extends ReplicaPubSub {
+    readonly requested = gate();
+    readonly release = gate();
+
+    constructor(
+      shared: SharedLeases,
+      events: EventEmitter,
+      private key: string,
+    ) {
+      super(shared, events);
+    }
+
+    override async acquireLease(leaseKey: string, owner: string, ttlMs: number) {
+      if (leaseKey === this.key) {
+        this.requested.release();
+        await this.release.promise;
+      }
+      return super.acquireLease(leaseKey, owner, ttlMs);
+    }
+  }
+
+  /** Resolves once the run holding `thread` took each of `signalIds` into its queue. */
+  async function admittedBy(pubsub: EventEmitterPubSub, thread: string, signalIds: () => string[]) {
+    const admitted = new Set<string>();
+    const all = gate();
+    await pubsub.subscribe(agentThreadStreamTopic(RESOURCE, thread), event => {
+      const data = event.data as { type?: string; signalId?: string } | undefined;
+      if (data?.type !== 'user-message-admitted' || !data.signalId) return;
+      admitted.add(data.signalId);
+      const ids = signalIds();
+      if (ids.length && ids.every(id => admitted.has(id))) all.release();
+    });
+    return all.promise;
+  }
+
+  /** Model requests of the run started with `prompt`, which every request of its thread repeats. */
+  const requestsOf = (prompt: string) =>
+    llm
+      .getRequests()
+      .map(request => JSON.stringify(request.body))
+      .filter(request => request.includes(prompt));
+
+  it('delivers input sent to a reservation that lost the lease to a known run once, through that run', async () => {
+    const thread = `lost-reservation-thread-${engine}`;
+    const key = [RESOURCE, thread].join('\u0000');
+    const runId = `lease-holding-run-${engine}`;
+    const prompt = `lost reservation owner ${engine}`;
+    const wake = `wake-to-lost-reservation-${engine}`;
+    const joined = `joined-to-lost-reservation-${engine}`;
+    llm.on(
+      { userMessage: prompt, sequenceIndex: 0 },
+      { toolCalls: [{ id: `call_lost_reservation_${engine}`, name: 'tick', arguments: {} }] },
+    );
+    llm.on({ userMessage: wake }, { content: 'owner took the wake' });
+    llm.on({ userMessage: joined }, { content: 'owner took the joined input' });
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    const ownerPubSub = new ReplicaPubSub(shared, events);
+    const ticking = gate();
+    const toolGate = gate();
+    const tick = createTool({
+      id: 'tick',
+      description: 'Hold the run while another replica sends',
+      inputSchema: z.object({}),
+      execute: async () => {
+        ticking.release();
+        await toolGate.promise;
+        return 'ticked';
+      },
+    });
+    const { drain } = await startStream(replica(shared, new MockMemory(), { tick }, ownerPubSub), prompt, {
+      runId,
+      maxSteps: 3,
+      memory: { thread, resource: RESOURCE },
+    });
+    const done = drain();
+    const target = { resourceId: RESOURCE, threadId: thread };
+    try {
+      await ticking.promise;
+      // The other replica never saw the run start, so it reserves the thread for a run of its own.
+      const senderPubSub = new HeldAcquirePubSub(shared, events, key);
+      const sender = replica(shared, new MockMemory(), {}, senderPubSub);
+      let ids: string[] = [];
+      const admitted = admittedBy(ownerPubSub, thread, () => ids);
+      const first = sender.sendSignal(
+        { type: 'user-message', contents: wake },
+        { ...target, ifIdle: { behavior: 'wake' } },
+      );
+      await senderPubSub.requested.promise;
+      const second = sender.sendSignal({ type: 'user-message', contents: joined }, target);
+      ids = [first.signal.id, second.signal.id];
+      senderPubSub.release.release();
+      await expect(first.accepted).resolves.toEqual({ action: 'deliver', runId });
+      await expect(second.accepted).resolves.toEqual({ action: 'deliver', runId });
+      await admitted;
+    } finally {
+      toolGate.release();
+      await done;
+    }
+
+    const requests = requestsOf(prompt);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toContain(wake);
+    expect(requests[1].split(wake)).toHaveLength(2);
+    expect(requests[1].split(joined)).toHaveLength(2);
+    // No model request outside the owner's run, such as a turn the sender started for its reservation, carries either.
+    const elsewhere = llm
+      .getRequests()
+      .map(request => JSON.stringify(request.body))
+      .filter(request => !request.includes(prompt));
+    expect(elsewhere.filter(request => request.includes(wake) || request.includes(joined))).toEqual([]);
+  }, 20_000);
+
+  it('tells a sender to a reservation that lost the lease to a retake what it is told without stored signals, and no later run gets its input', async () => {
+    const thread = `retake-reservation-thread-${engine}`;
+    const key = [RESOURCE, thread].join('\u0000');
+    const tokenRun = `retaking-run-${engine}`;
+    const token = `mastra:thread-lease:${JSON.stringify([tokenRun, 'retake', 'attempt'])}`;
+    const wake = `wake-to-retaken-thread-${engine}`;
+    const joined = `joined-to-retaken-thread-${engine}`;
+    const later = `later run on retaken thread ${engine}`;
+    llm.on({ userMessage: later }, { content: 'later run done' });
+    const shared = new SharedLeases();
+    const events = new EventEmitter();
+    // A run elsewhere is taking the thread back, so the lease names no run that could take the input.
+    shared.leases.set(key, { owner: token, expiresAt: Date.now() + 60_000 });
+    const senderPubSub = new HeldAcquirePubSub(shared, events, key);
+    const sender = replica(shared, new MockMemory(), {}, senderPubSub);
+    const target = { resourceId: RESOURCE, threadId: thread };
+    const first = sender.sendSignal(
+      { type: 'user-message', contents: wake },
+      { ...target, ifIdle: { behavior: 'wake' } },
+    );
+    await senderPubSub.requested.promise;
+    const second = sender.sendSignal({ type: 'user-message', contents: joined }, target);
+    senderPubSub.release.release();
+    await expect(first.accepted).resolves.toEqual({ action: 'blocked', reason: 'thread-blocked', runId: tokenRun });
+    await expect(second.accepted).resolves.toEqual({ action: 'blocked', reason: 'thread-blocked', runId: tokenRun });
+
+    // The retake ended without a run; the thread's next run starts with none of that input.
+    shared.drop(key);
+    const { output, drain } = await startStream(sender, later, { memory: { thread, resource: RESOURCE } });
+    await drain();
+    expect(await output.text).toBe('later run done');
+    const requests = requestsOf(later);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toContain(wake);
+    expect(requests[0]).not.toContain(joined);
+    const signals = await (await sender.getMemory())?.storage.getStore('memory');
+    if (signals?.supportsPendingSignals) expect(await signals.listPendingSignals({ threadId: thread })).toEqual([]);
+  }, 20_000);
+}
+
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => (release = resolve));
+  return { promise, release };
+}
+
+// 'fs' only changes how the agent is assembled and then runs on the normal engine (see EngineVariant),
+// so here it would repeat every 'normal' lease run; the other scenario files cover fs assembly.
+describeForAllEngines('thread lease loss', threadLeaseLoss, { skip: ['fs'] });

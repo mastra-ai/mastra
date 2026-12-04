@@ -7,8 +7,8 @@ import { ToolStream } from '../../tools/stream';
 import { PUBSUB_SYMBOL, STREAM_FORMAT_SYMBOL, WORKFLOW_CANCELLED_SYMBOL } from '../constants';
 import type { DefaultExecutionEngine } from '../default';
 import { workflowChildTermination as workflowTermination } from '../execution-outcome';
+import { buildStepResultAccessors } from '../run-journal';
 import type { ExecuteFunction, InnerOutput } from '../step';
-import { getStepResult } from '../step';
 import type {
   DefaultEngineType,
   ExecutionContext,
@@ -17,7 +17,7 @@ import type {
   StepFlowEntry,
   StepResult,
 } from '../types';
-import { defineLazyWriter } from '../utils';
+import { applyStateDelta, defineLazyWriter, defineStateAccessors } from '../utils';
 import { getControlFlowIdentityAttributes } from './control-flow';
 
 /** The timer resolves both when it expires and when its executor is stopped. */
@@ -94,34 +94,43 @@ export async function executeSleep(engine: DefaultExecutionEngine, params: Execu
   try {
     if (fn) {
       const stepCallId = globalThis.crypto.randomUUID();
+      const storageV2 = !!engine.getRunJournal(runId);
       duration = await engine.wrapDurableOperation(`workflow.${workflowId}.sleep.${entry.id}`, async () => {
         return fn(
           defineLazyWriter(
-            {
-              runId,
-              workflowId,
-              mastra: engine.mastra!,
-              requestContext,
-              inputData: prevOutput,
-              state: executionContext.state,
-              setState: async (state: any) => {
-                executionContext.state = state;
+            defineStateAccessors(
+              {
+                runId,
+                workflowId,
+                mastra: engine.mastra!,
+                requestContext,
+                inputData: prevOutput,
+                state: executionContext.state,
+                setState: async (state: any) => {
+                  if (storageV2) applyStateDelta(executionContext.state, state ?? {});
+                  else executionContext.state = state;
+                },
+                updateState: async (changes: any) => {
+                  applyStateDelta(executionContext.state, changes ?? {});
+                },
+                retryCount: -1,
+                ...createObservabilityContext({ currentSpan: sleepSpan }),
+                getInitData: () => stepResults?.input as any,
+                ...buildStepResultAccessors(engine, runId, stepResults),
+                // TODO: this function shouldn't have suspend probably?
+                suspend: async (_suspendPayload: any): Promise<any> => {},
+                bail: (() => {}) as () => InnerOutput,
+                abort: () => {
+                  abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+                },
+                [PUBSUB_SYMBOL]: pubsub,
+                [STREAM_FORMAT_SYMBOL]: executionContext.format,
+                engine: engine.getEngineContext(),
+                abortSignal: abortController?.signal,
               },
-              retryCount: -1,
-              ...createObservabilityContext({ currentSpan: sleepSpan }),
-              getInitData: () => stepResults?.input as any,
-              getStepResult: getStepResult.bind(null, stepResults),
-              // TODO: this function shouldn't have suspend probably?
-              suspend: async (_suspendPayload: any): Promise<any> => {},
-              bail: (() => {}) as () => InnerOutput,
-              abort: () => {
-                abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
-              },
-              [PUBSUB_SYMBOL]: pubsub,
-              [STREAM_FORMAT_SYMBOL]: executionContext.format,
-              engine: engine.getEngineContext(),
-              abortSignal: abortController?.signal,
-            },
+              () => executionContext.state,
+              storageV2,
+            ),
             () =>
               new ToolStream(
                 {
@@ -240,36 +249,45 @@ export async function executeSleepUntil(
   try {
     if (fn) {
       const stepCallId = globalThis.crypto.randomUUID();
+      const storageV2 = !!engine.getRunJournal(runId);
       const dateResult = await engine.wrapDurableOperation(
         `workflow.${workflowId}.sleepUntil.${entry.id}`,
         async () => {
           return fn(
             defineLazyWriter(
-              {
-                runId,
-                workflowId,
-                mastra: engine.mastra!,
-                requestContext,
-                inputData: prevOutput,
-                state: executionContext.state,
-                setState: async (state: any) => {
-                  executionContext.state = state;
+              defineStateAccessors(
+                {
+                  runId,
+                  workflowId,
+                  mastra: engine.mastra!,
+                  requestContext,
+                  inputData: prevOutput,
+                  state: executionContext.state,
+                  setState: async (state: any) => {
+                    if (storageV2) applyStateDelta(executionContext.state, state ?? {});
+                    else executionContext.state = state;
+                  },
+                  updateState: async (changes: any) => {
+                    applyStateDelta(executionContext.state, changes ?? {});
+                  },
+                  retryCount: -1,
+                  ...createObservabilityContext({ currentSpan: sleepUntilSpan }),
+                  getInitData: () => stepResults?.input as any,
+                  ...buildStepResultAccessors(engine, runId, stepResults),
+                  // TODO: this function shouldn't have suspend probably?
+                  suspend: async (_suspendPayload: any): Promise<any> => {},
+                  bail: (() => {}) as () => InnerOutput,
+                  abort: () => {
+                    abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
+                  },
+                  [PUBSUB_SYMBOL]: pubsub,
+                  [STREAM_FORMAT_SYMBOL]: executionContext.format,
+                  engine: engine.getEngineContext(),
+                  abortSignal: abortController?.signal,
                 },
-                retryCount: -1,
-                ...createObservabilityContext({ currentSpan: sleepUntilSpan }),
-                getInitData: () => stepResults?.input as any,
-                getStepResult: getStepResult.bind(null, stepResults),
-                // TODO: this function shouldn't have suspend probably?
-                suspend: async (_suspendPayload: any): Promise<any> => {},
-                bail: (() => {}) as () => InnerOutput,
-                abort: () => {
-                  abortController?.abort(WORKFLOW_CANCELLED_SYMBOL);
-                },
-                [PUBSUB_SYMBOL]: pubsub,
-                [STREAM_FORMAT_SYMBOL]: executionContext.format,
-                engine: engine.getEngineContext(),
-                abortSignal: abortController?.signal,
-              },
+                () => executionContext.state,
+                storageV2,
+              ),
               () =>
                 new ToolStream(
                   {

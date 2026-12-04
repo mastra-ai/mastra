@@ -1,6 +1,6 @@
 {
   "name": "@internal/types-builder",
-  "version": "0.0.122",
+  "version": "0.0.128",
   "description": "",
   "type": "module",
   "main": "src/index.js",
@@ -21,13 +21,22 @@
         "types": "./src/compile-zod.d.ts",
         "default": "./src/compile-zod.js"
       }
+    },
+    "./check-ascii-output": {
+      "import": {
+        "types": "./src/check-ascii-output.d.ts",
+        "default": "./src/check-ascii-output.js"
+      }
     }
   },
-  "scripts": {},
+  "scripts": {
+    "test": "vitest run"
+  },
   "keywords": [],
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
+    "@babel/core": "^8.1.4",
     "@microsoft/api-extractor": "catalog:",
     "local-pkg": "^1.2.1",
     "resolve.exports": "^2.0.4",
@@ -39,6 +48,7 @@
   "devDependencies": {
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
+    "vitest": "catalog:",
     "zod": "catalog:"
   }
 }

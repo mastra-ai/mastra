@@ -478,8 +478,18 @@ describe('AgentController signal messages', () => {
       signal: createSignal({ type: 'user-message', contents: 'follow-up after abort' }),
     });
 
-    const signal = session.sendSignal({ content: 'follow-up after abort' });
-    await expect(signal.accepted).resolves.toEqual({ accepted: true, runId: undefined });
+    // The mocked subscription never reports idle, so the session waits out its
+    // post-abort teardown timeout (30s) before falling back to a new run. Fake only
+    // the timer so the test advances through that wait instead of sleeping it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const signal = session.sendSignal({ content: 'follow-up after abort' });
+      const accepted = expect(signal.accepted).resolves.toEqual({ accepted: true, runId: undefined });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await accepted;
+    } finally {
+      vi.useRealTimers();
+    }
 
     // buildToolsets is only called in the new-run (idle) branch, proving
     // the signal did NOT dispatch onto the dying run.
@@ -649,7 +659,7 @@ describe('AgentController signal messages', () => {
       accepted: Promise.resolve({ action: 'deliver', runId: 'queued-run-id' }),
       signal: createSignal({ type: 'user', contents: 'queued follow-up' }),
     } as any);
-    const cancelQueuedMessages = vi.spyOn(agent, 'cancelQueuedMessages').mockReturnValue({ cancelledSignalIds: [] });
+    const cancelQueuedMessages = vi.spyOn(agent, 'cancelQueuedMessages').mockResolvedValue({ cancelledSignalIds: [] });
     await session.thread.create({ id: 'old-thread' });
     session.run.ensureAbortController();
     await session.followUp({ content: 'queued follow-up' });
@@ -674,7 +684,7 @@ describe('AgentController signal messages', () => {
       accepted: Promise.resolve({ action: 'deliver', runId: 'queued-run-id' }),
       signal: createSignal({ type: 'user', contents: 'queued follow-up' }),
     } as any);
-    vi.spyOn(agent, 'cancelQueuedMessages').mockReturnValue({ cancelledSignalIds: [] });
+    vi.spyOn(agent, 'cancelQueuedMessages').mockResolvedValue({ cancelledSignalIds: [] });
     await session.thread.create({ id: 'first-thread' });
     session.run.ensureAbortController();
     await session.followUp({ content: 'first queued follow-up' });
@@ -787,7 +797,8 @@ describe('AgentController signal messages', () => {
             memory: expect.objectContaining({ thread: thread.id, resource: thread.resourceId }),
             maxSteps: 1000,
             savePerStep: false,
-            requireToolApproval: true,
+            requireToolApproval: expect.any(Function),
+            toolCallConcurrency: { strategy: 'called' },
           }),
         }),
       }),

@@ -3,8 +3,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CompareMetricsMenu } from '../compare-metrics-menu';
-import { ExperimentsComparison } from '../experiments-comparison';
+import { StudioCompareMetricsMenu } from '../studio-compare-metrics-menu';
+import { StudioExperimentsComparison } from '../studio-experiments-comparison';
 import {
   BASELINE_ID,
   CHALLENGER_ID,
@@ -105,7 +105,7 @@ const useMetricsUsage = (release?: Promise<void>) => {
 const renderComparison = (contenderIds: string[] = [CONTENDER_ID]) =>
   renderWithProviders(
     <TestLinkProvider>
-      <ExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={contenderIds} />
+      <StudioExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={contenderIds} />
     </TestLinkProvider>,
     { router: true },
   );
@@ -131,8 +131,13 @@ const findItemRow = (itemId: string) => screen.findByRole('row', { name: itemId 
 const sideOf = (itemId: string, side: SideName) => within(itemRow(itemId)).getByRole('cell', { name: side });
 const summaryOf = (side: SideName) =>
   within(screen.getByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
-const findSummaryOf = async (side: SideName) =>
-  within(await screen.findByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
+/** The summary of a side once the results it is computed from have loaded. */
+const findSummaryOf = (side: SideName) =>
+  waitFor(() => {
+    const cell = summaryOf(side);
+    expect(within(cell).queryByRole('status', { name: 'Loading summary' })).toBeNull();
+    return cell;
+  });
 
 const findOutputOf = (itemId: string, side: SideName) =>
   waitFor(() => within(sideOf(itemId, side)).getByRole('region', { name: 'Output' }));
@@ -191,14 +196,6 @@ describe('experiments comparison table', () => {
   });
 
   describe('when an item row is clicked', () => {
-    it('opens the dataset item in a side panel named after it', async () => {
-      renderComparison();
-
-      fireEvent.click(await findItemRow('item-a'));
-
-      expect(await screen.findByRole('dialog', { name: 'Dataset item item-a' })).toBeTruthy();
-    });
-
     it('shows the dataset item input and ground truth in the side panel', async () => {
       renderComparison();
 
@@ -265,6 +262,8 @@ describe('experiments comparison table', () => {
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/light`, () =>
           HttpResponse.json(contenderTraceSpans),
         ),
+        // The trace drawer reads the whole trace: its tree, messages and tool results.
+        http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId`, () => HttpResponse.json(contenderTraceSpans)),
         http.get(`${TEST_BASE_URL}/api/observability/traces/:traceId/:spanId/scores`, () =>
           HttpResponse.json(scoresResponse([])),
         ),
@@ -363,6 +362,33 @@ describe('experiments comparison table', () => {
 
       const panel = await screen.findByRole('dialog', { name: 'Dataset item item-a' });
       expect(await within(panel).findByText('Dataset item "item-a" not found.')).toBeTruthy();
+    });
+  });
+
+  describe('when the clicked item fails to load', () => {
+    it('says so in the side panel, not that it is missing, and loads it again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items/item-a`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(datasetItemsById['item-a']),
+        ),
+      );
+      renderComparison();
+
+      fireEvent.click(await findItemRow('item-a'));
+
+      const panel = await screen.findByRole('dialog', { name: 'Dataset item item-a' });
+      const alert = await within(panel).findByRole('alert');
+      expect(within(alert).getByText('Could not load the item.')).toBeTruthy();
+      expect(within(panel).queryByText('Dataset item "item-a" not found.')).toBeNull();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      const input = await within(panel).findByRole('region', { name: 'Input' });
+      expect(within(input).getByText(/What is the capital of France/)).toBeTruthy();
     });
   });
 
@@ -468,7 +494,20 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       expect(await findItemRow('item-a')).toBeTruthy();
-      expect(within(sideOf('item-a', 'Baseline')).getByRole('status')).toBeTruthy();
+      expect(within(sideOf('item-a', 'Baseline')).getByRole('status', { name: 'Loading result' })).toBeTruthy();
+    });
+
+    it('marks the summary as loading instead of showing figures without results', async () => {
+      server.use(
+        http.get(`${experimentsBase}/${BASELINE_ID}/results`, () => new Promise(() => {})),
+        http.get(`${experimentsBase}/${CONTENDER_ID}/results`, () => new Promise(() => {})),
+      );
+
+      renderComparison();
+
+      await findItemRow('item-a');
+      expect(within(summaryOf('Contender 1')).getByRole('status', { name: 'Loading summary' })).toBeTruthy();
+      expect(within(summaryOf('Contender 1')).queryByText('Errors')).toBeNull();
     });
   });
 
@@ -507,25 +546,17 @@ describe('experiments comparison table', () => {
   });
 
   describe('when observability storage supports metrics and usage is pending', () => {
-    it('keeps the page spinner up instead of the table', async () => {
+    it('shows the table and only holds back the costs', async () => {
       const requestedExperimentIds = useMetricsUsage(new Promise(() => {}));
       renderComparison();
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
-      expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
-      expect(screen.queryByRole('columnheader', { name: 'Items' })).toBeNull();
+      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
+      expect(screen.queryByText('Total cost')).toBeNull();
     });
   });
 
   describe('when observability storage supports metrics and usage resolves', () => {
-    it('renders the comparison table', async () => {
-      useMetricsUsage();
-      renderComparison();
-
-      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
-      expect(await findItemRow('item-a')).toBeTruthy();
-    });
-
     it('shows each experiment total cost, with the contender difference against the baseline', async () => {
       useMetricsUsage();
       renderComparison();
@@ -659,8 +690,8 @@ describe('experiments comparison table', () => {
     const renderWithPicker = () =>
       renderWithProviders(
         <TestLinkProvider>
-          <CompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
-          <ExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioCompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioExperimentsComparison datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
         </TestLinkProvider>,
         { router: true },
       );
@@ -727,7 +758,7 @@ describe('experiments comparison table', () => {
     it('offers no cost or tokens entry in the metrics picker', async () => {
       renderWithProviders(
         <TestLinkProvider>
-          <CompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
+          <StudioCompareMetricsMenu datasetId={DATASET_ID} baselineId={BASELINE_ID} contenderIds={[CONTENDER_ID]} />
         </TestLinkProvider>,
         { router: true },
       );

@@ -15,7 +15,7 @@ import { formatOmError, isOmModelExecutionFailure, OmModelExecutionError } from 
 import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailures } from './extracted-values';
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
-import { resolveExtractors } from './extractor';
+import { resolveExtractors, withoutRequiredSections } from './extractor';
 import { withOmInternalThreadId } from './internal-request-context';
 import type { ModelByInputTokens } from './model-by-input-tokens';
 import type { ObserverAttachmentFilter } from './observer-agent';
@@ -248,10 +248,37 @@ export class ObserverRunner {
     const raw = this.observationConfig.observeAttachments;
     if (raw !== 'auto') return raw;
 
-    const routerId = this.extractModelRouterId(model, requestContext);
-    if (!routerId) return true; // can't determine — default to forwarding
-    const supports = modelSupportsAttachments(routerId);
-    return supports ?? true;
+    // A fallback list can hand the observation to any of its models, so all of them must take attachments.
+    // A model that can't be identified counts as taking them.
+    return this.candidateRouterIds(model, requestContext).every(
+      routerId => !routerId || (modelSupportsAttachments(routerId) ?? true),
+    );
+  }
+
+  /** The router ID of each model an observation can run on: one, or one per entry of a fallback list. */
+  private candidateRouterIds(
+    model: ConcreteObservationModel,
+    requestContext?: RequestContext,
+  ): Array<string | undefined> {
+    if (Array.isArray(model)) {
+      // A disabled entry never runs, so it has no say.
+      return model
+        .filter(entry => entry.enabled !== false)
+        .flatMap(entry => this.candidateRouterIds(entry.model, requestContext));
+    }
+    if (typeof model !== 'function') return [this.extractModelRouterId(model)];
+    if (!requestContext) return [undefined];
+    try {
+      const resolved = model({ requestContext });
+      if (resolved instanceof Promise) {
+        // Can't await in a sync check. Only its id is wanted here, so a rejection must not go unhandled.
+        resolved.catch(() => undefined);
+        return [undefined];
+      }
+      return this.candidateRouterIds(resolved, requestContext);
+    } catch {
+      return [undefined];
+    }
   }
 
   private async withAbortCheck<T>(fn: () => Promise<T>, abortSignal?: AbortSignal): Promise<T> {
@@ -458,6 +485,16 @@ export class ObserverRunner {
     });
     const extractedValues = mergeExtractedValues(parsed.extractedValues, structuredExtraction.values);
     const extractionFailures = mergeExtractionFailures(parsed.extractionFailures, structuredExtraction.failures);
+    const failedSlugs = activeExtractors
+      .filter(extractor => extractor.mode === 'inline' && extractor.required)
+      .map(extractor => extractor.slug)
+      .filter(slug => parsed.extractionFailures?.some(failure => failure.slug === slug));
+    if (failedSlugs.length > 0) {
+      this.mastra?.getLogger?.().warn('OM observer could not extract required sections', {
+        failedSlugs,
+        threadId: messagesToObserve[0]?.threadId,
+      });
+    }
     const builtIns = getBuiltInExtractedValues(extractedValues);
 
     const systemPrompt = buildObserverSystemPrompt(
@@ -678,7 +715,8 @@ export class ObserverRunner {
       return { results, usage: totalUsage };
     }
 
-    const agent = this.createAgent(resolvedModel.model, true, undefined, activeExtractors);
+    const batchExtractors = withoutRequiredSections(activeExtractors);
+    const agent = this.createAgent(resolvedModel.model, true, undefined, batchExtractors);
     const internalRequestContext = withOmInternalThreadId(requestContext, agent.id);
 
     const multiThreadAttachmentFilter = this.resolveAttachmentFilter(resolvedModel.model, requestContext);
@@ -691,7 +729,7 @@ export class ObserverRunner {
         priorMetadataByThread,
         wasTruncated,
         this.observationConfig.threadTitle,
-        activeExtractors,
+        batchExtractors,
         { attachmentFilter: multiThreadAttachmentFilter, timeZone },
       ),
     ];
@@ -774,7 +812,7 @@ export class ObserverRunner {
     };
 
     let result = await doGenerate();
-    let parsed = parseMultiThreadObserverOutput(result.text, activeExtractors);
+    let parsed = parseMultiThreadObserverOutput(result.text, batchExtractors);
     let retriedDueToDegenerate = false;
 
     if (parsed.degenerate) {
@@ -782,7 +820,7 @@ export class ObserverRunner {
         `[OM:callMultiThreadObserver] degenerate repetition detected, retrying once. ${describeDegenerateOutput(result.text, 2000)}`,
       );
       result = await doGenerate();
-      parsed = parseMultiThreadObserverOutput(result.text, activeExtractors);
+      parsed = parseMultiThreadObserverOutput(result.text, batchExtractors);
       retriedDueToDegenerate = true;
       if (parsed.degenerate) {
         omDebug(
@@ -811,7 +849,7 @@ export class ObserverRunner {
       true,
       this.observationConfig.instruction,
       this.observationConfig.threadTitle,
-      activeExtractors,
+      batchExtractors,
     );
     this.lastExchange = {
       systemPrompt,
@@ -855,7 +893,7 @@ export class ObserverRunner {
         threadTitle: builtIns.threadTitle ?? threadResult.threadTitle,
         extractedValues,
         extractionFailures,
-        extractors: activeExtractors,
+        extractors: batchExtractors,
       });
     }
 
@@ -912,6 +950,11 @@ function assertRecognizedObserverOutput<T extends { text: string }>(
 function hasSingleThreadObserverContent(text: string, extractors: readonly Extractor<any>[]): boolean {
   if (/^[ \t]*<observations>/im.test(text)) return true;
   const parsed = parseObserverOutput(text, extractors);
+  // Every reply without a required section records a failure for it, so a refusal would
+  // otherwise count as content and skip the retry.
+  const requiredSlugs = new Set(
+    extractors.filter(extractor => extractor.mode === 'inline' && extractor.required).map(extractor => extractor.slug),
+  );
   return Boolean(
     parsed.degenerate ||
     parsed.observations ||
@@ -919,7 +962,7 @@ function hasSingleThreadObserverContent(text: string, extractors: readonly Extra
     parsed.suggestedContinuation ||
     parsed.threadTitle ||
     Object.keys(parsed.extractedValues ?? {}).length ||
-    parsed.extractionFailures?.length,
+    parsed.extractionFailures?.some(failure => !requiredSlugs.has(failure.slug)),
   );
 }
 

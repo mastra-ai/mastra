@@ -903,9 +903,21 @@ name: Tyler
       await transformOm.observe({ threadId, resourceId: 'res-1', messages });
 
       expect(beforeObservation).toHaveBeenCalledOnce();
+      // The hook gets the messages, without OM's stored token counts.
       expect(beforeObservation).toHaveBeenCalledWith(
-        expect.objectContaining({ threadId, resourceId: 'res-1', trigger: 'manual', messages }),
+        expect.objectContaining({
+          threadId,
+          resourceId: 'res-1',
+          trigger: 'manual',
+          messages: messages.map(m =>
+            expect.objectContaining({ id: m.id, content: expect.objectContaining({ format: m.content.format }) }),
+          ),
+        }),
       );
+      const received = beforeObservation.mock.calls[0]![0].messages;
+      const withoutMetadata = (list: MastraDBMessage[]) =>
+        list.map(m => m.content.parts.map(({ providerMetadata: _, ...part }: any) => part));
+      expect(withoutMetadata(received)).toEqual(withoutMetadata(messages));
       expect(prompts()).toContain('Message 0');
       expect(prompts()).not.toContain('SECRET-TOKEN');
       // Filtered messages are still marked as observed.
@@ -2793,6 +2805,109 @@ describe('buildContextSystemMessage()', () => {
       // value keeps flowing until reflection disables it too.
       expect(result).toContain('<suggested-response>\nAsk about the deadline\n</suggested-response>');
       expect(result).toContain('<current-task>\nShip the report\n</current-task>');
+    });
+  });
+
+  describe('observations block boundaries', () => {
+    const resourceId = 'ctx-resource';
+    const twoChunks =
+      '- 🔴 Fact one' + ObservationalMemory.createMessageBoundary(new Date('2025-01-01T10:00:00Z')) + '- 🔴 Fact two';
+
+    const seed = async (target: ObservationalMemory, observations: string) => {
+      await storage.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'Context thread',
+          metadata: setThreadOMMetadata({}, { currentTask: 'Ship the report', suggestedResponse: 'Ask about it' }),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const record = await target.getOrCreateRecord(threadId, resourceId);
+      await storage.updateActiveObservations({
+        id: record.id,
+        observations,
+        tokenCount: 10,
+        lastObservedAt: new Date('2025-01-02T00:00:00Z'),
+      });
+    };
+
+    // Each chunk is its own closed block, so the log ends on its newest chunk: a prompt-cache breakpoint on that
+    // message survives the next append, which only adds messages after it.
+    const expectChunkBlocks = (messages: string[], facts: string[]) => {
+      const blocks = messages.filter(m => m.startsWith('<observations>'));
+      expect(blocks).toHaveLength(facts.length);
+      blocks.forEach((block, i) => {
+        expect(block).toMatch(/^<observations>\n[\s\S]*\n<\/observations>$/);
+        expect(block).toContain(facts[i]!);
+      });
+      expect(messages).not.toContain('<observations>');
+      expect(messages).not.toContain('</observations>');
+
+      const lastBlock = messages.lastIndexOf(blocks.at(-1)!);
+      const task = messages.findIndex(m => m.startsWith('<current-task>'));
+      const suggested = messages.findIndex(m => m.startsWith('<suggested-response>'));
+      expect(task).toBe(lastBlock + 1);
+      expect(suggested).toBeGreaterThan(lastBlock);
+    };
+
+    it('wraps a single chunk before the continuation hints (thread scope)', async () => {
+      await seed(om, '- 🔴 Fact one');
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one']);
+    });
+
+    it('wraps each chunk in its own block (thread scope)', async () => {
+      await seed(om, twoChunks);
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one', 'Fact two']);
+    });
+
+    it('wraps each chunk in its own block (resource scope)', async () => {
+      om = createOM(storage, { scope: 'resource' });
+      await seed(om, twoChunks);
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one', 'Fact two']);
+    });
+
+    it('keeps every earlier message unchanged when a chunk is appended', async () => {
+      await seed(om, twoChunks);
+      const before = (await om.buildContextSystemMessages({ threadId, resourceId }))!;
+
+      const record = await om.getOrCreateRecord(threadId, resourceId);
+      await storage.updateActiveObservations({
+        id: record.id,
+        observations:
+          twoChunks + ObservationalMemory.createMessageBoundary(new Date('2025-01-01T11:00:00Z')) + '- 🔴 Fact three',
+        tokenCount: 15,
+        lastObservedAt: new Date('2025-01-02T00:00:00Z'),
+      });
+      const after = (await om.buildContextSystemMessages({ threadId, resourceId }))!;
+
+      // Everything up to the end of the log (the message before the continuation hints) must still be in place.
+      const logEnd = before.findIndex(m => m.startsWith('<current-task>')) - 1;
+      expect(after.slice(0, logEnd + 1)).toEqual(before.slice(0, logEnd + 1));
+      expect(after[logEnd + 1]).toContain('Fact three');
+    });
+
+    it('closes every block in the joined single-string form', async () => {
+      await seed(om, twoChunks);
+
+      const result = (await om.buildContextSystemMessage({ threadId, resourceId }))!;
+
+      expect(result.split('<observations>')).toHaveLength(3);
+      expect(result.split('</observations>')).toHaveLength(3);
+      const lastClose = result.lastIndexOf('</observations>');
+      expect(lastClose).toBeGreaterThan(result.indexOf('Fact two'));
+      expect(lastClose).toBeLessThan(result.indexOf('<current-task>'));
+      expect(lastClose).toBeLessThan(result.indexOf('<suggested-response>'));
     });
   });
 });

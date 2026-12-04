@@ -1,5 +1,6 @@
 import type {
   AgentExecutionOptions,
+  AgentExecutionOptionsBase,
   MultiPrimitiveExecutionOptions,
   AgentGenerateOptions,
   AgentStreamOptions,
@@ -101,6 +102,8 @@ type WithoutIndexSignatures<T> = {
   [K in keyof T as string extends K ? never : number extends K ? never : symbol extends K ? never : K]: T[K];
 };
 
+export type GetScoreResponse = GeneratedResponse<'GET /observability/scores/:scoreId'>;
+export type GetFeedbackResponse = GeneratedResponse<'GET /observability/feedback/:feedbackId'>;
 export type ListFeedbackResponse = GeneratedResponse<'GET /observability/feedback'>;
 export type FeedbackItem = ListFeedbackResponse['feedback'][number];
 export type GetMetricTimeSeriesResponse = GeneratedResponse<'POST /observability/metrics/timeseries'>;
@@ -110,7 +113,12 @@ export interface ClientOptions {
   baseUrl: string;
   /** API route prefix. Defaults to '/api'. Set this to match your server's apiPrefix configuration. */
   apiPrefix?: string;
-  /** Number of retry attempts for failed requests */
+  /**
+   * Number of retry attempts for failed requests. Defaults to 3 for read requests
+   * (GET, HEAD, OPTIONS). Write requests (POST, PUT, PATCH, DELETE) are not retried
+   * unless this or a per-request `retries` count is set, so a failed attempt cannot
+   * repeat a state-changing request.
+   */
   retries?: number;
   /** Initial backoff time in milliseconds between retries */
   backoffMs?: number;
@@ -153,6 +161,15 @@ export interface SubscribeAgentThreadParams {
 }
 
 export type AbortAgentThreadParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/abort'>>;
+export type AgentThreadObjective = NonNullable<
+  GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>['goal']
+>;
+export type AgentThreadObjectiveParams = { threadId: string; resourceId?: string };
+export type SetAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PUT /agents/:agentId/threads/:threadId/objective'>>;
+export type UpdateAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PATCH /agents/:agentId/threads/:threadId/objective'>>;
+export type AgentThreadObjectiveResponse = GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>;
 
 /** Cancels pending signals on the server process handling the request. */
 export type CancelQueuedAgentMessagesParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/signals/cancel'>>;
@@ -187,6 +204,13 @@ export interface ProcessAgentThreadStreamOptions<WITH_RUN_STATUS extends boolean
         /** Delay between reconnect attempts in milliseconds. Defaults to 1000. */
         delayMs?: number;
       };
+  /**
+   * Takes the stream for dead when it sends nothing, heartbeats included, for this many milliseconds: processing
+   * rejects, or reconnects with `reconnect`. A Mastra server writes a heartbeat every 25 seconds on a quiet thread
+   * stream, so about 60 seconds tells a dead connection (a phone left on a lost network) from a quiet thread. By
+   * default, processing waits on the stream however long it stays silent.
+   */
+  idleTimeoutMs?: number;
 }
 
 export interface RequestOptions {
@@ -194,7 +218,11 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   body?: any;
   stream?: boolean;
-  /** Overrides the client's configured retry count for this request. */
+  /**
+   * Overrides the client's configured retry count for this request. Also opts a write
+   * request (POST, PUT, PATCH, DELETE) back into retrying, since writes are not retried
+   * by default.
+   */
   retries?: number;
   /** Per-request abort signal. Merged with the client-wide `abortSignal` from `ClientOptions`. */
   signal?: AbortSignal;
@@ -415,10 +443,13 @@ export type StructuredOutputOptions<OUTPUT = undefined> = Omit<
 > & {
   schema: PublicSchema<OUTPUT>;
 };
+// Built on `AgentExecutionOptionsBase`, not `AgentExecutionOptions`: omitting from the full type,
+// which adds `structuredOutput` through a conditional, made inferring OUTPUT from a zod v3 schema
+// fail with TS2590. See https://github.com/mastra-ai/mastra/issues/29574
 export type StreamParamsBase<OUTPUT = undefined> = {
   model?: string;
   tracingOptions?: TracingOptions;
-  requestContext?: RequestContext;
+  requestContext?: RequestContext | Record<string, any>;
   clientTools?: ToolsInput;
   clientToolsResolver?: ClientToolsResolver;
   /**
@@ -427,10 +458,7 @@ export type StreamParamsBase<OUTPUT = undefined> = {
    */
   abortSignal?: AbortSignal;
 } & WithoutMethods<
-  Omit<
-    AgentExecutionOptions<OUTPUT>,
-    'model' | 'requestContext' | 'clientTools' | 'options' | 'structuredOutput' | 'scopes'
-  >
+  Omit<AgentExecutionOptionsBase<OUTPUT>, 'model' | 'requestContext' | 'clientTools' | 'options' | 'scopes'>
 >;
 export type StreamParamsBaseWithoutMessages<OUTPUT = undefined> = StreamParamsBase<OUTPUT>;
 export type StreamParams<OUTPUT = undefined> = StreamParamsBase<OUTPUT> & {
@@ -661,6 +689,9 @@ export interface LoopVNextNetworkResponse {
 }
 
 export type McpServerListResponse = GeneratedResponse<'GET /mcp/v0/servers'>;
+
+/** The built-in Mastra MCP server (`server.mcp`) as described by `GET /mcp/builtin`. */
+export type GetBuiltinMcpServerResponse = GeneratedResponse<'GET /mcp/builtin'>;
 
 /** MCP server registry entry plus the transports served under `/mcp/:serverId`. */
 export type McpServerInfo = McpServerListResponse['servers'][number];
@@ -1477,7 +1508,14 @@ export interface MastraPackage {
 
 export type GetSystemPackagesResponse = GeneratedResponse<'GET /system/packages'>;
 
-export type GetObservabilityCapabilitiesResponse = GeneratedResponse<'GET /observability/capabilities'>;
+type BaseObservabilityCapabilitiesResponse = GeneratedResponse<'GET /observability/capabilities'>;
+export type GetObservabilityCapabilitiesResponse = Omit<BaseObservabilityCapabilitiesResponse, 'capabilities'> & {
+  capabilities: BaseObservabilityCapabilitiesResponse['capabilities'] & {
+    /** Optional capabilities advertised by Platform's trace page endpoint. */
+    tracePage?: boolean;
+    tracePageSearch?: boolean;
+  };
+};
 
 // ============================================================================
 // Workspace Types
@@ -2592,3 +2630,10 @@ export type {
   SavedViewSort,
   SavedViewState,
 } from '@mastra/core/storage';
+
+export type {
+  GetTracePageArgs,
+  TracePageRequest,
+  TracePageResponse,
+  TracePageNode,
+} from './resources/observability-route-types';

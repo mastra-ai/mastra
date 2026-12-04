@@ -1,60 +1,17 @@
-import { runLayout } from './layout';
-import type { LayoutEdgeInput } from './layout';
-
-type Point = { x: number; y: number };
-
-export interface PageLayout {
-  /** Node ids, sizes and edges the positions were solved for. */
-  key: string;
-  positions: Map<string, Point>;
-}
-
-/** Below this share of already-placed nodes the graph is laid out from scratch. */
-const WARM_SHARE = 0.5;
-
-function layoutKey(nodes: { id: string; size: number }[], edges: LayoutEdgeInput[]): string {
-  const nodePart = nodes.map(node => `${node.id}:${node.size}`).sort();
-  const edgePart = edges.map(edge => `${edge.source}>${edge.target}`).sort();
-  return `${nodePart.join(',')}|${edgePart.join(',')}`;
-}
-
-/**
- * Lays out the page graph, reusing the previous layout. The same nodes and
- * edges return the previous positions as they are, so a refetch or live update
- * that changes nothing in the graph never moves a node or re-runs the solve.
- * When most nodes were already placed, they start where they sat, new pages
- * start beside a placed neighbour, and a short run only pushes apart pages that
- * overlap, so the rest stay put.
- * Otherwise the layout is solved from the deterministic cold start.
- */
-export function layoutPageGraph(
-  previous: PageLayout | undefined,
-  nodes: { id: string; size: number }[],
-  edges: LayoutEdgeInput[],
-): PageLayout {
-  const key = layoutKey(nodes, edges);
-  if (previous?.key === key) return previous;
-
-  const last = previous?.positions;
-  const known = last ? nodes.filter(node => last.has(node.id)).length : 0;
-  if (!last || nodes.length === 0 || known / nodes.length < WARM_SHARE) {
-    return { key, positions: runLayout(nodes, edges) };
-  }
-
-  const besideNeighbour = (id: string): Point | undefined => {
-    for (const edge of edges) {
-      const other = edge.source === id ? edge.target : edge.target === id ? edge.source : undefined;
-      const at = other ? last.get(other) : undefined;
-      if (at) return { x: at.x + 40, y: at.y + 40 };
-    }
-    return undefined;
-  };
-  // No force ticks: any force run drifts a settled layout. Only the overlap
-  // pass runs, pushing apart the pages a new page landed on.
-  const positions = runLayout(
-    nodes.map(node => ({ ...node, initial: last.get(node.id) ?? besideNeighbour(node.id) })),
-    edges,
-    { ticks: 0 },
-  );
-  return { key, positions };
-}
+export const KNOWLEDGE_PAGE_ARTICLE = '@container flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain';
+export const KNOWLEDGE_PAGE_HEADER = {
+  compact: 'flex flex-col gap-3 border-b border-surface-rim px-4 pt-3 pb-4',
+  full: 'flex flex-col gap-3 border-b border-border bg-fill-subtle px-6 pt-5 pb-4',
+};
+export const KNOWLEDGE_PAGE_BADGES = 'flex flex-wrap items-center gap-x-2 gap-y-1';
+export const KNOWLEDGE_PEEK_BODY = 'flex min-h-0 flex-1 flex-col gap-6 p-4';
+export const KNOWLEDGE_PEEK_COUNTS = 'grid grid-cols-3 divide-x divide-border rounded-lg border border-border';
+export const KNOWLEDGE_PEEK_PREVIEW = 'min-h-48 flex-1';
+export const KNOWLEDGE_PAGE_BODY = 'flex flex-col gap-8 p-6 @3xl:flex-row';
+export const KNOWLEDGE_PAGE_MAIN = 'flex min-w-0 flex-col gap-8 @3xl:flex-1';
+export const KNOWLEDGE_PAGE_ASIDE =
+  'flex min-w-0 flex-col divide-y divide-border border-t border-border *:py-6 *:last:pb-0 @3xl:w-72 @3xl:shrink-0 @3xl:border-t-0 @3xl:border-l @3xl:pl-8 @3xl:*:first:pt-0';
+export const KNOWLEDGE_NOTE = {
+  compact: 'flex gap-3 rounded-lg border border-border bg-card p-2',
+  full: 'flex gap-3 rounded-lg border border-border bg-card p-3',
+};

@@ -7,7 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import { stubSessionsFactory, testChatSession } from './fixtures/sessionsSection';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
@@ -47,8 +47,9 @@ function reviewCard(session: FactoryUserSession, pullRequestNumber: number, merg
       externalId: `pr-${pullRequestNumber}`,
     },
     parentWorkItemId: null,
+    board: 'work',
     title: `Review #${pullRequestNumber}`,
-    stages: ['review'],
+    stages: ['pr-review'],
     stageHistory: [],
     sessions: {
       review: {
@@ -108,7 +109,7 @@ function renderSection(openSessionId?: string) {
 
 async function reviewRowLabels(client: QueryClient): Promise<(string | null)[]> {
   await waitForMutationsIdle(client);
-  const group = await screen.findByRole('region', { name: 'Review sessions' });
+  const group = await screen.findByRole('region', { name: 'Work sessions' });
   const rows = await within(group).findAllByRole('link', { name: /^factory\/pr-\d+$/ });
   return rows.map(row => row.getAttribute('aria-label'));
 }

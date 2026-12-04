@@ -1,16 +1,26 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { TRACE_TIME_RANGE_FIELD, TRACE_TIME_RANGE_ITEM } from '../../../traces/components/trace-time-range-chip';
 import { MetricsProvider } from '../../hooks/use-metrics';
+import { traceRetentionMinDate } from '../../lib/aggregate-gates';
 import { METRICS_FILTER_BAR_OPERATORS } from '../../metrics-filters';
 import { MetricsTimeRangeChip } from '../metrics-time-range-chip';
 import { olderServerCapabilities, traceAggregateCapabilities } from './fixtures/trace-aggregate';
 import { serveCapabilities } from './metrics-msw';
 import { FilterBar } from '@/ds/components/FilterBar';
+import {
+  FILTER_BAR_TIME_RANGE_FIELD,
+  FILTER_BAR_TIME_RANGE_ITEM,
+} from '@/ds/components/FilterBar/filter-bar-time-range';
 import { renderWithProviders } from '@/test/render';
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** The chip as its host renders it: limited to the trace store's retention, once the capabilities load. */
+function HostedChip() {
+  return <MetricsTimeRangeChip minDate={traceRetentionMinDate(useObservabilityCapabilities().data)} />;
+}
 
 function renderChip(onCustomRangeChange = vi.fn()) {
   const from = new Date(Date.now() - 30 * DAY);
@@ -24,13 +34,13 @@ function renderChip(onCustomRangeChange = vi.fn()) {
       onCustomRangeChange={onCustomRangeChange}
     >
       <FilterBar
-        fields={[TRACE_TIME_RANGE_FIELD]}
+        fields={[FILTER_BAR_TIME_RANGE_FIELD]}
         operators={METRICS_FILTER_BAR_OPERATORS}
-        value={[TRACE_TIME_RANGE_ITEM]}
+        value={[FILTER_BAR_TIME_RANGE_ITEM]}
         onValueChange={() => {}}
         aria-label="Metrics filters"
       >
-        <FilterBar.Chips renderChip={() => <MetricsTimeRangeChip />} />
+        <FilterBar.Chips renderChip={() => <HostedChip />} />
       </FilterBar>
     </MetricsProvider>,
   );
@@ -47,12 +57,10 @@ describe('MetricsTimeRangeChip', () => {
       const onCustomRangeChange = renderChip();
 
       fireEvent.click(screen.getByRole('button', { name: /last|custom|time|\d/i }));
-      // The chip only knows the limit once capabilities load; then the 30-days-ago start day is disabled.
-      const startDay = String(new Date(Date.now() - 30 * DAY).getDate());
+      // The chip only knows the limit once capabilities load; then the calendar can't page back
+      // past the oldest kept month.
       await vi.waitFor(() =>
-        expect(screen.getAllByRole('gridcell', { name: startDay }).some(day => day.hasAttribute('disabled'))).toBe(
-          true,
-        ),
+        expect(screen.getByRole('button', { name: /previous month/i }).getAttribute('aria-disabled')).toBe('true'),
       );
       fireEvent.click(screen.getByRole('button', { name: /apply/i }));
 

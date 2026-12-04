@@ -47,13 +47,16 @@ import type { CommandResult, ExecuteCommandOptions, SandboxInfo } from './types'
  * Providers that support public port exposure (Vercel Sandbox, E2B, Daytona,
  * Modal, Blaxel, etc.) implement this to surface public URLs through the
  * abstraction. Enables preview URLs and sandbox deploys.
+ *
+ * Some providers keep ports private by default, so the URL may ask for
+ * sign-in before it serves anything, depending on the provider.
  */
 export interface SandboxNetworking {
   /**
    * Get the public URL for an exposed port.
    *
    * @param port - The port number inside the sandbox
-   * @returns The public URL for the port, or null if the port is not exposed
+   * @returns The URL for the port, or null if the port is not exposed
    *   or the sandbox is not running
    */
   getPortUrl(port: number): Promise<string | null>;
@@ -340,6 +343,9 @@ export interface WorkspaceSandbox extends SandboxLifecycle<SandboxInfo> {
 
   /** Provider type identifier */
   readonly provider: string;
+
+  /** Native pipefail support guaranteed by the shell used for string commands; unset if unknown. */
+  readonly nativePipefail?: boolean;
 
   /**
    * The provider's physical, reattachable sandbox id, resolved after the VM is

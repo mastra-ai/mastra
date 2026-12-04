@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useEntityNames, useEnvironments } from '@mastra/react/hooks/traces';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,7 +11,9 @@ import {
   statusAndRunTokens,
   threadQueryCapabilities,
 } from '../../__tests__/fixtures/threads';
+import { useThreadsFilterBarFields } from '../../hooks/use-threads-filter-bar-fields';
 import { ThreadsFilterBar } from '../threads-filter-bar';
+import type { ThreadsFilterBarProps } from '../threads-filter-bar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
@@ -26,14 +30,26 @@ const setDiscoveryHandlers = () =>
     ),
   );
 
-const getFilterChips = () => [...document.querySelectorAll<HTMLElement>('[data-slot="filter-bar-chip"]')];
+// The bar's items in order: the time range, then the chips.
+const getBarItems = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-slot="filter-bar-time-range"], [data-slot="filter-bar-chip"]'),
+];
 const getFilterInput = () => screen.getByRole('combobox', { name: 'Add filter' }) as HTMLInputElement;
+
+/** The bar as a host renders it: the host loads the capabilities and suggestions behind the fields it offers. */
+function HostedBar(props: Omit<ThreadsFilterBarProps, 'fields'>) {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  const fields = useThreadsFilterBarFields({ capabilities, entityNames, environments });
+  return <ThreadsFilterBar {...props} fields={fields} />;
+}
 
 const renderBar = async (tokens: TraceFilterToken[]) => {
   setDiscoveryHandlers();
   const onFiltersChange = vi.fn<OnFiltersChange>();
   const { queryClient } = renderWithProviders(
-    <ThreadsFilterBar
+    <HostedBar
       datePreset="last-24h"
       tokens={tokens}
       groups={[]}
@@ -49,10 +65,10 @@ const renderBar = async (tokens: TraceFilterToken[]) => {
 
 describe('ThreadsFilterBar', () => {
   describe('when there are thread filters', () => {
-    it('renders the time range chip before the filter chips', async () => {
+    it('renders the time range before the filter chips', async () => {
       await renderBar(statusAndRunTokens);
 
-      expect(getFilterChips().map(chip => chip.textContent)).toEqual([
+      expect(getBarItems().map(chip => chip.textContent)).toEqual([
         expect.stringContaining('Last 24 hours'),
         expect.stringContaining('Status'),
         expect.stringContaining('run-a'),
@@ -81,7 +97,7 @@ describe('ThreadsFilterBar', () => {
     it('labels the input for threads', async () => {
       await renderBar([]);
 
-      expect(getFilterInput().getAttribute('placeholder')).toBe('Filter threads…');
+      expect(getFilterInput().getAttribute('placeholder')).toBe('Filter threads');
     });
   });
 });
