@@ -7,7 +7,7 @@ description: "Browse Concentrate model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/concentrate.svg" alt="Concentrate logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Concentrate
 
-Access 159 Concentrate models through Mastra's model router. Authentication is handled automatically using the `CONCENTRATE_API_KEY` environment variable.
+Access 160 Concentrate models through Mastra's model router. Authentication is handled automatically using the `CONCENTRATE_API_KEY` environment variable.
 
 Learn more in the [Concentrate documentation](https://concentrate.ai/docs).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -1253,7 +1253,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.3,
     "outputCost": 1.2
   },
@@ -1265,9 +1265,21 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
+  },
+  {
+    "model": "concentrate/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 0.8,
+    "outputCost": 3.1
   },
   {
     "model": "concentrate/ministral-3-3b",
@@ -1968,6 +1980,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.concentrate.ai/v1",
     id: "concentrate/beam-1.0-501b-a23b",
@@ -1987,8 +2000,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "concentrate/ultramarine-1-flash"
       : "concentrate/beam-1.0-501b-a23b";

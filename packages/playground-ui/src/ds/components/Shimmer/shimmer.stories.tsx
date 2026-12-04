@@ -5,7 +5,7 @@ import { Button } from '../Button';
 import { Shimmer } from './shimmer';
 
 const meta: Meta<typeof Shimmer> = {
-  title: 'Motion/Shimmer',
+  title: 'Design System/Motion/Shimmer',
   component: Shimmer,
   parameters: { layout: 'centered' },
   args: {

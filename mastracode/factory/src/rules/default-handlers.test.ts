@@ -920,14 +920,23 @@ describe('built-in board and integration handlers', () => {
       });
     });
 
-    it('ignores re-requests that do not target Factory or come from untrusted senders', async () => {
+    // Who may request a review is the routes' call (`actor.trusted` on the default route), not the handler's.
+    it("hands an untrusted sender's review request to the routes", async () => {
+      const context = reReviewContext({
+        actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false },
+      });
+      expect(await defaultGithubRules.pullRequestReviewRequested?.(context)).toMatchObject({
+        type: 'transition',
+        event: { type: 'pull_request.review_requested' },
+      });
+    });
+
+    it('ignores re-requests that do not target Factory', async () => {
       const rule = defaultGithubRules.pullRequestReviewRequested;
       for (const context of [
         // Review requested from a human reviewer, not Factory's bot.
         reReviewContext({ reviewRequest: { reviewer: 'ada', factoryReviewer: false } }),
         reReviewContext({ reviewRequest: undefined }),
-        // Untrusted sender.
-        reReviewContext({ actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } }),
         // Factory-authored ingress must not restart its own review.
         reReviewContext({ actor: { type: 'github', login: 'factory-app[bot]', trusted: true, factoryAuthored: true } }),
         // Card already in Reviewing: a pass is pending or running.
@@ -989,11 +998,18 @@ describe('built-in board and integration handlers', () => {
       });
     });
 
-    it('does nothing when the PR is still in Intake, is unlinked, or its card is not reviewing it', async () => {
+    // Whether a push to a card still in Intake re-reviews is the routes' call (`card.phase` on the default route).
+    it('hands a push to a pull request card in Intake to the routes', async () => {
+      const context = pushContext({ item: ruleItem({ ...prItem, stages: ['intake'] }) });
+      expect(await defaultGithubRules.pullRequestUpdated?.(context)).toMatchObject({
+        type: 'transition',
+        event: { type: 'pull_request.synchronized' },
+      });
+    });
+
+    it('does nothing when the PR is unlinked, or its card is not reviewing it', async () => {
       const rule = defaultGithubRules.pullRequestUpdated;
       for (const context of [
-        // Card is still in intake — a review pass has not started yet.
-        pushContext({ item: ruleItem({ ...prItem, stages: ['intake'] }) }),
         // No linked Review card to move.
         pushContext({ item: undefined, board: undefined, itemRevision: undefined }),
         // Card exists but is bound to the Work board (not a PR review card).
@@ -1241,13 +1257,19 @@ describe('built-in board and integration handlers', () => {
     expect(decision).toMatchObject({ type: 'sendMessage', role: 'work', message: expect.stringContaining('#18') });
   });
 
-  it('does not move a Work item out for review for an untrusted pull request', async () => {
+  // The handler no longer decides trust: an untrusted opening reaches the routes as an event, and
+  // the default route only moves the card for `actor.trusted` (covered in dispatcher-intake-routes).
+  it("hands an untrusted pull request's opening to the routes rather than moving the Work item itself", async () => {
     const context = githubContext('pullRequestOpened');
     context.item = ruleItem({ ...item, stages: ['execute'] });
     context.board = 'work';
     context.actor = { type: 'github', login: 'forker', trusted: false, factoryAuthored: false };
     context.pullRequest = { ...context.pullRequest!, state: 'open', factoryAuthored: false };
-    expect(await defaultGithubRules.pullRequestOpened?.(context)).toBeUndefined();
+    expect(await defaultGithubRules.pullRequestOpened?.(context)).toMatchObject({
+      type: 'transition',
+      stage: 'pr-review',
+      event: { type: 'pull_request.opened' },
+    });
   });
 
   it("cancels a pull request's own card when the PR is closed without merging", async () => {

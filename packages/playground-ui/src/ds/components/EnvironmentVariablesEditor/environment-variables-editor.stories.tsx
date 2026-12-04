@@ -24,7 +24,7 @@ import { collectEnvironmentVariables, rowsFromEnvironmentVariables } from '@/lib
 import type { EnvironmentVariableEntry } from '@/lib/env-file';
 
 const meta: Meta<typeof EnvironmentVariablesEditor> = {
-  title: 'Composite/EnvironmentVariablesEditor',
+  title: 'Design System/Composite/EnvironmentVariablesEditor',
   component: EnvironmentVariablesEditor,
   tags: ['autodocs'],
   parameters: {

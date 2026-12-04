@@ -34,6 +34,8 @@ type RootSpanSummary = {
   startedAt: Date | string;
   endedAt?: Date | string | null;
   error?: unknown;
+  /** How the run ended, when its runtime recorded it. */
+  outcome?: string | null;
 };
 
 export interface TraceEntityMetaProps {
@@ -68,15 +70,15 @@ export function TraceEntityMeta({ rootSpan, onOpenEntity }: TraceEntityMetaProps
 }
 
 export interface TraceStatusMetaProps {
-  rootSpan: Pick<RootSpanSummary, 'endedAt' | 'error'>;
+  rootSpan: Pick<RootSpanSummary, 'endedAt' | 'error' | 'outcome'>;
 }
 
-/** The trace's status badge as a `DataPanel.Meta` item. */
+/** The trace's status badge as a `DataPanel.Meta` item: the run's recorded outcome, else its error-based status. */
 export function TraceStatusMeta({ rootSpan }: TraceStatusMetaProps) {
   return (
     // `px-0`: the badge is already a pill, so it sits flush with the panel's content edge.
     <DataPanel.Meta tooltip="Trace status" className="px-0">
-      <TraceStatusValue status={computeTraceStatus(rootSpan)} />
+      <TraceStatusValue status={computeTraceStatus(rootSpan)} outcome={rootSpan.outcome} />
     </DataPanel.Meta>
   );
 }

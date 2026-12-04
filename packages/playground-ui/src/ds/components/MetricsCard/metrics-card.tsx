@@ -12,11 +12,9 @@ import { MetricsCardTitleMenu } from './metrics-card-title-menu';
 import { MetricsCardToolbar } from './metrics-card-toolbar';
 import { MetricsCardTopBar } from './metrics-card-top-bar';
 import { MetricsCardTotal } from './metrics-card-total';
-import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
 
 export const MetricsCard = Object.assign(MetricsCardRoot, {
   Root: MetricsCardRoot,
-  Kpi: MetricsKpiCard,
   TopBar: MetricsCardTopBar,
   Toolbar: MetricsCardToolbar,
   Actions: MetricsCardActions,

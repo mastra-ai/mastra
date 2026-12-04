@@ -5,7 +5,7 @@ import { useContext } from 'react';
 import type { ComponentType } from 'react';
 import { ChatSessionContext } from '../context/ChatSessionContext';
 import { ChatThreadMessagesContext } from '../context/ChatThreadMessagesContext';
-import { AddGatewayCreditsAction } from './AddGatewayCreditsAction';
+import { HostGatewayCreditsAction } from './AddGatewayCreditsAction';
 import { ChangeMemoryModelAction } from './ChangeMemoryModelAction';
 import { ContinueRunAction } from './ContinueRunAction';
 import { NewSessionAction } from './NewSessionAction';
@@ -23,7 +23,7 @@ import { formatModelName } from '@/utils/model';
 const RECOVERY_ACTIONS: Record<RunErrorRecovery, ComponentType<{ entryId: string }>> = {
   continue: ContinueRunAction,
   credentials: ProviderReconnectAction,
-  credits: AddGatewayCreditsAction,
+  credits: HostGatewayCreditsAction,
   model: ChangeModelAction,
   memory_model: ChangeMemoryModelAction,
   new_session: NewSessionAction,

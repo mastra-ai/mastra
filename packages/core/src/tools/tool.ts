@@ -542,6 +542,7 @@ export class Tool<
             const {
               agentId,
               toolCallId,
+              runId,
               messages,
               suspend,
               resumeData,
@@ -559,6 +560,7 @@ export class Tool<
               agent: {
                 agentId: agentId || '',
                 toolCallId,
+                ...(runId ? { runId } : {}),
                 messages,
                 suspend,
                 resumeData,

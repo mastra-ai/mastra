@@ -1,6 +1,7 @@
-import type { ModelSelectionRequest, PlanResume } from '@mastra/client-js';
+import type { ModelSelectionRequest } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { createContext } from 'react';
+import type { SuspensionResumeData } from '../services/transcript';
 
 export interface OutgoingMessage {
   text: string;
@@ -27,7 +28,7 @@ export interface ChatSessionActionsApi {
   approveTool: (toolCallId: string, approved: boolean) => Promise<unknown>;
   respondToSuspension: (
     toolCallId: string,
-    resumeData: string | string[] | PlanResume,
+    resumeData: SuspensionResumeData,
     options?: { quietWhenEnded?: boolean },
   ) => Promise<unknown>;
   replying: boolean;

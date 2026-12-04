@@ -165,6 +165,23 @@ describe('uploadDeploy', () => {
     expect(mockFetch.mock.calls[0]![1].method).toBe('PUT');
   });
 
+  it("leaves out x-project-name when the name can't be a header", async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true }));
+    mockPOST
+      .mockResolvedValueOnce({
+        data: { deploy: { id: 'dep-1', status: 'starting', uploadUrl: 'https://storage.example.com/signed-url' } },
+        response: { status: 202 },
+      })
+      .mockResolvedValueOnce({ data: { status: 'ok' }, response: { status: 200 } });
+
+    const { uploadDeploy } = await import('./platform-api.js');
+    await uploadDeploy('tok', 'org-1', 'proj-1', Buffer.from('zip-data'), { projectName: '应用' });
+
+    const header = mockPOST.mock.calls[0]![1].params.header as Record<string, string | undefined>;
+    expect(header['x-project-name']).toBeUndefined();
+    expect(header['x-project-id']).toBe('proj-1');
+  });
+
   it('omits disablePlatformObservability from deploy body when not provided', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true }));
     mockPOST
