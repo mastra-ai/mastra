@@ -1,5 +1,21 @@
 # @mastra/factory
 
+## 0.33.0-alpha.2
+
+### Patch Changes
+
+- Update Factory onboarding recommendations and tenant fallbacks for connected providers to GPT-6.1 Sol, Claude Fable 5.2, Grok 4.7, Gemini 4 Neon, and DeepSeek V4 Pro. Saved choices are unchanged. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Factory no longer replays a whole run when the model provider rate-limits the request or the account is out of quota. The run now stops after the first attempt with a "Provider rate limit or quota reached" failure you can retry by hand once the limit resets, instead of repeating the same request until the attempts run out. Recovery guidance for a rate-limited run also suggests reducing the context or starting a new session when the provider says the request itself exceeds the allowance, alongside continuing, switching credential or switching model. ([#32181](https://github.com/mastra-ai/mastra/pull/32181))
+
+  Model-layer retries, fallback and routing are unchanged.
+
+  Fixes #28696.
+
+- Updated dependencies [[`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/code-sdk@1.23.0-alpha.2
+  - @mastra/core@1.88.0-alpha.2
+
 ## 0.33.0-alpha.1
 
 ### Patch Changes

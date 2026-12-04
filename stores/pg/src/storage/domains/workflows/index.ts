@@ -56,11 +56,19 @@ import type {
   PruneOptions,
   PruneResult,
   RetentionTablesDescriptor,
+  StorageColumn,
   TableRetentionPolicy,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState, WorkflowRunStatus } from '@mastra/core/workflows';
 import { schemaNamePrefix } from '../../../shared/schema-name';
-import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
+import {
+  PgDB,
+  resolvePgConfig,
+  generateTableSQL,
+  generateIndexSQL,
+  getSchemaName as dbGetSchemaName,
+  getTableName as dbGetTableName,
+} from '../../db';
 import type { PgDomainConfig } from '../../db';
 import { buildConstraintName, normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import {
@@ -306,10 +314,70 @@ type DraftPayload = { state: Record<string, any> } | { on: StateVersion; ops: St
 const entryRows = (param: string) => `jsonb_array_elements(${param}::jsonb) WITH ORDINALITY AS e(elem, ord)`;
 const ENTRY_VALUES = `e.elem ->> 'kind', e.elem ->> 'step_id', e.elem -> 'payload'`;
 
+/**
+ * The storage v2 runs table as this adapter creates it: core's columns plus `step_graph`, which keeps
+ * the header's `serializedStepGraph` out of the `header` value. Every write changes the header, and
+ * Postgres stores a changed jsonb value again in full, so a graph inside it was rewritten (and its
+ * TOAST chunks with it) on every step (#32427). Core's shared schema doesn't declare the column, so
+ * `init()` adds it to new and existing tables alike.
+ */
+const RUNS_COLUMNS: Record<string, StorageColumn> = {
+  ...WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS[TABLE_WORKFLOW_RUNS].columns,
+  step_graph: { type: 'jsonb', nullable: true },
+};
+
+/** The columns this adapter creates a storage v2 run table with: {@link RUNS_COLUMNS} for the runs table. */
+function journalTableColumns(tableName: string, columns: Record<string, StorageColumn>): Record<string, StorageColumn> {
+  return tableName === TABLE_WORKFLOW_RUNS ? RUNS_COLUMNS : columns;
+}
+
+/**
+ * The graph the `step_graph` column of the run row `alias` puts back into its header, or NULL to keep
+ * the header's own. The header's own wins when it's a non-empty array (a row written before the
+ * column existed, or by an older `@mastra/pg` during a rolling deploy) and when the column is null.
+ */
+function storedStepGraphSql(alias: string): string {
+  const own = `${alias}.header -> 'serializedStepGraph'`;
+  return `CASE WHEN jsonb_typeof(${own}) = 'array' AND ${own} <> '[]'::jsonb THEN NULL ELSE ${alias}.step_graph END`;
+}
+
+/**
+ * The header of the run row `alias` with its step graph put back (see {@link storedStepGraphSql}).
+ * Every read of a header goes through this or through `storedStepGraphSql`, so callers get the
+ * `WorkflowRunHeader` they wrote.
+ */
+function storedHeaderSql(alias: string): string {
+  // `jsonb_set` returns NULL for a NULL value, which keeps the header as stored.
+  return `COALESCE(jsonb_set(${alias}.header, '{serializedStepGraph}', ${storedStepGraphSql(alias)}), ${alias}.header)`;
+}
+
+/**
+ * `header`, read raw from the row, with the graph {@link storedStepGraphSql} returned for that row
+ * put back. For statements that return a header the caller patched in JS rather than read.
+ */
+function withStoredStepGraph(header: WorkflowRunHeader, stepGraph: unknown): WorkflowRunHeader {
+  if (stepGraph === null) return header;
+  return { ...header, serializedStepGraph: stepGraph as WorkflowRunHeader['serializedStepGraph'] };
+}
+
+/**
+ * A header as a write stores it: `serializedStepGraph` replaced by `[]`, and the graph as the JSON
+ * for the `step_graph` column (null when the header has none, which keeps the stored column). The
+ * placeholder is there for an older `@mastra/pg` reading the row during a rolling deploy: core
+ * iterates the graph, and a missing one throws where an empty one doesn't.
+ */
+function storedHeader(header: WorkflowRunHeader): { header: string; stepGraph: string | null } {
+  if (header.serializedStepGraph === undefined) return { header: toPgJson(header), stepGraph: null };
+  return {
+    header: toPgJson({ ...header, serializedStepGraph: [] }),
+    stepGraph: toPgJson(header.serializedStepGraph),
+  };
+}
+
 /** The state columns of a storage v2 run row (`StoredStateColumns`). */
 const STATE_COLUMNS = `"stateSeq", "statePatchCount", "statePatchBytes", "stateBytes"`;
-/** The columns of a `StoredWorkflowRunHeader`. */
-const HEADER_COLUMNS = `header, "lastSeq", "startStateSeq", "runToken", ${STATE_COLUMNS}`;
+/** The columns of a `StoredWorkflowRunHeader`, from the run row `r`. */
+const HEADER_COLUMNS = `${storedHeaderSql('r')} AS header, "lastSeq", "startStateSeq", "runToken", ${STATE_COLUMNS}`;
 
 /**
  * The parameters `stateColumnsSet` and `stateColumnsValues` take for a write's `StateColumnsWrite`:
@@ -540,13 +608,17 @@ export class WorkflowsPG extends WorkflowsStorage {
       statements.push(
         generateTableSQL({
           tableName: tableName as TABLE_NAMES,
-          schema: config.columns,
+          schema: journalTableColumns(tableName, config.columns),
           schemaName,
           compositePrimaryKey: config.compositePrimaryKey,
           includeAllConstraints: true,
         }),
       );
     }
+    // `CREATE TABLE IF NOT EXISTS` skips a runs table created before `step_graph` existed, and with
+    // `disableInit` nothing else adds the column.
+    const runsTable = dbGetTableName({ indexName: TABLE_WORKFLOW_RUNS, schemaName: dbGetSchemaName(schemaName) });
+    statements.push(`ALTER TABLE ${runsTable} ADD COLUMN IF NOT EXISTS "step_graph" JSONB;`);
 
     for (const idx of WorkflowsPG.getDefaultIndexDefs(schemaPrefix)) {
       statements.push(generateIndexSQL(idx, schemaName));
@@ -648,15 +720,15 @@ export class WorkflowsPG extends WorkflowsStorage {
     for (const [tableName, config] of Object.entries(WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS)) {
       await this.#db.createTable({
         tableName: tableName as TABLE_NAMES,
-        schema: config.columns,
+        schema: journalTableColumns(tableName, config.columns),
         compositePrimaryKey: config.compositePrimaryKey,
       });
     }
-    // Runs tables created by @mastra/pg 1.36.0-alpha.0 lack the state columns.
+    // Runs tables created by @mastra/pg 1.36.0-alpha.0 lack the state columns, and earlier ones lack `step_graph`.
     await this.#db.alterTable({
       tableName: TABLE_WORKFLOW_RUNS as TABLE_NAMES,
-      schema: WORKFLOW_RUN_JOURNAL_TABLE_CONFIGS[TABLE_WORKFLOW_RUNS].columns,
-      ifNotExists: ['stateSeq', 'statePatchCount', 'statePatchBytes', 'stateBytes'],
+      schema: RUNS_COLUMNS,
+      ifNotExists: ['stateSeq', 'statePatchCount', 'statePatchBytes', 'stateBytes', 'step_graph'],
     });
     await this.#db.alterTable({
       tableName: TABLE_WORKFLOW_RUN_ENTRIES as TABLE_NAMES,
@@ -942,11 +1014,11 @@ export class WorkflowsPG extends WorkflowsStorage {
     if (v2Where !== null) {
       const columns = summary
         ? `${summarySnapshotSql('header')} AS snapshot, NULL::jsonb AS header`
-        : `NULL AS snapshot, header`;
+        : `NULL AS snapshot, ${storedHeaderSql('runs')} AS header`;
       branches.push(
         `SELECT workflow_name, run_id, "resourceId", ${columns},
            "createdAt", "createdAtZ", "updatedAt", "updatedAtZ", 2 AS version
-         FROM ${this.#runsTable()} ${v2Where}`,
+         FROM ${this.#runsTable()} runs ${v2Where}`,
       );
     }
     const entries = summary ? '' : `, CASE WHEN p.version = 2 THEN ${this.#entriesSql('p')} END AS entries`;
@@ -1054,7 +1126,7 @@ export class WorkflowsPG extends WorkflowsStorage {
   }): Promise<StoredWorkflowRunHeader | null> {
     try {
       const row = await this.#db.client.oneOrNone<StoredWorkflowRunHeader & { resourceId: string | null }>(
-        `SELECT ${HEADER_COLUMNS}, "resourceId" FROM ${this.#runsTable()} WHERE workflow_name = $1 AND run_id = $2`,
+        `SELECT ${HEADER_COLUMNS}, "resourceId" FROM ${this.#runsTable()} r WHERE workflow_name = $1 AND run_id = $2`,
         [workflowName, runId],
       );
       if (!row) return null;
@@ -1199,7 +1271,7 @@ export class WorkflowsPG extends WorkflowsStorage {
         const header = { ...run.header, ...patch };
         const now = new Date();
         return await t.one<StoredWorkflowRunHeader>(
-          `UPDATE ${this.#runsTable()}
+          `UPDATE ${this.#runsTable()} r
            SET header = $3::jsonb, status = $4, "updatedAt" = $5, "updatedAtZ" = $6
            WHERE workflow_name = $1 AND run_id = $2
            RETURNING ${HEADER_COLUMNS}`,
@@ -1213,29 +1285,35 @@ export class WorkflowsPG extends WorkflowsStorage {
   }
 
   /**
-   * Upserts a storage v2 run's header from `$1`–`$16` ({@link #headerParams}), adds `$7` (the
+   * Upserts a storage v2 run's header from `$1`–`$17` ({@link #headerParams}), adds `$7` (the
    * number of entries the write adds) to `lastSeq`, applies the write to the state columns, and
    * returns the new `lastSeq`, `stateShared` and `runToken`. `$16` is the run token of a run the
-   * write creates; a stored run keeps its own. A checkpoint's state entries come last, so its
-   * `startStateSeq` is the new `lastSeq`; an append keeps the stored one unless given `$17`. The
-   * header's row lock is held until commit, so the writes to one run commit in `seq` order. With
-   * `expectedParam` (a text array of statuses), a stored run whose status isn't in it is left as
-   * is and nothing is returned. With `fenced`, nothing is written unless the statement's `claim`
-   * CTE ({@link runFenceCte}) has a row.
+   * write creates; a stored run keeps its own. `$17` is the step graph (see {@link storedHeader}).
+   * A checkpoint's state entries come last, so its `startStateSeq` is the new `lastSeq`; an append
+   * keeps the stored one unless given `$18`. The header's row lock is held until commit, so the
+   * writes to one run commit in `seq` order. With `expectedParam` (a text array of statuses), a
+   * stored run whose status isn't in it is left as is and nothing is returned. With `fenced`,
+   * nothing is written unless the statement's `claim` CTE ({@link runFenceCte}) has a row.
    */
   #upsertHeaderSql(checkpoint: boolean, expectedParam?: string, fenced?: boolean): string {
     const startStateSeq = checkpoint
       ? { insert: '$7::int', update: 'r."lastSeq" + EXCLUDED."lastSeq"' }
-      : { insert: 'COALESCE($17::int, 0)', update: 'COALESCE($17::int, r."startStateSeq")' };
-    const row = `$1, $2, $3, $4, $5, $6::jsonb, $7::int, ${startStateSeq.insert}, false,
+      : { insert: 'COALESCE($18::int, 0)', update: 'COALESCE($18::int, r."startStateSeq")' };
+    const row = `$1, $2, $3, $4, $5, $6::jsonb, $17::jsonb, $7::int, ${startStateSeq.insert}, false,
           ${stateColumnsValues('$7::int', UPSERT_STATE_PARAMS)}, $16, $8, $9, $10, $11`;
+    // An unchanged graph keeps the stored value: returning `r.step_graph` hands Postgres the same
+    // TOAST pointer, so the value isn't stored again, where assigning the equal parameter would
+    // rewrite it on every write. A header without a graph keeps the stored one.
     return `INSERT INTO ${this.#runsTable()} AS r
-         (workflow_name, run_id, "resourceId", "threadId", status, header, "lastSeq", "startStateSeq", "stateShared",
-          ${STATE_COLUMNS}, "runToken", "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
+         (workflow_name, run_id, "resourceId", "threadId", status, header, step_graph, "lastSeq", "startStateSeq",
+          "stateShared", ${STATE_COLUMNS}, "runToken", "createdAt", "updatedAt", "createdAtZ", "updatedAtZ")
        ${fenced ? `SELECT ${row} WHERE EXISTS (SELECT 1 FROM claim)` : `VALUES (${row})`}
        ON CONFLICT (workflow_name, run_id) DO UPDATE
        SET "resourceId" = COALESCE(EXCLUDED."resourceId", r."resourceId"), "threadId" = EXCLUDED."threadId",
-           status = EXCLUDED.status, header = EXCLUDED.header, "lastSeq" = r."lastSeq" + EXCLUDED."lastSeq",
+           status = EXCLUDED.status, header = EXCLUDED.header,
+           step_graph = CASE WHEN EXCLUDED.step_graph IS NULL OR r.step_graph IS NOT DISTINCT FROM EXCLUDED.step_graph
+             THEN r.step_graph ELSE EXCLUDED.step_graph END,
+           "lastSeq" = r."lastSeq" + EXCLUDED."lastSeq",
            "startStateSeq" = ${startStateSeq.update},
            ${stateColumnsSet('r."lastSeq" + EXCLUDED."lastSeq"', UPSERT_STATE_PARAMS)},
            "updatedAt" = EXCLUDED."updatedAt", "updatedAtZ" = EXCLUDED."updatedAtZ"
@@ -1245,13 +1323,14 @@ export class WorkflowsPG extends WorkflowsStorage {
 
   #headerParams(run: RunWrite, entryCount: number, write: StateColumnsWrite | undefined): unknown[] {
     const now = new Date();
+    const { header, stepGraph } = storedHeader(run.header);
     return [
       run.workflowName,
       run.runId,
       run.resourceId,
       run.threadId ?? null,
       run.header.status,
-      toPgJson(run.header),
+      header,
       entryCount,
       now,
       now,
@@ -1259,6 +1338,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       now,
       ...stateColumnsParams(write),
       crypto.randomUUID(),
+      stepGraph,
     ];
   }
 
@@ -1299,7 +1379,7 @@ export class WorkflowsPG extends WorkflowsStorage {
           baseLastSeq = row?.lastSeq;
         }
         const header = await t.oneOrNone<{ lastSeq: number; stateShared: boolean; runToken: string }>(
-          this.#upsertHeaderSql(true, expected.length ? '$17' : undefined),
+          this.#upsertHeaderSql(true, expected.length ? '$18' : undefined),
           [
             ...this.#headerParams(run, entries.length, stateColumnsWrite({ state, stateBase, statePatch }, true)),
             ...expected,
@@ -1403,8 +1483,8 @@ export class WorkflowsPG extends WorkflowsStorage {
           ],
         );
         // When `expectedStatus` or the fence rejects the write, `h` has no row, so neither has the insert.
-        const ctes = `h AS (${this.#upsertHeaderSql(false, expected ? '$19' : undefined, !!fence)}),
-             ${appendEntriesSql(this.#entriesTable(), '$7', '$18')}`;
+        const ctes = `h AS (${this.#upsertHeaderSql(false, expected ? '$20' : undefined, !!fence)}),
+             ${appendEntriesSql(this.#entriesTable(), '$7', '$19')}`;
         if (!fence) {
           return await this.#db.client.oneOrNone<{ lastSeq: number; runToken: string }>(
             `WITH ${ctes}
@@ -1597,12 +1677,13 @@ export class WorkflowsPG extends WorkflowsStorage {
     } catch (error) {
       if (!run || !isWorkflowStepConflictError(error) || error.reason !== 'completed') throw error;
       // Recovering from a completed delivery takes the whole run as stored.
-      const { entries } = await t.one<{ entries: EntryRow[] }>(
-        `SELECT ${this.#entriesSql('r')} AS entries FROM ${this.#runsTable()} r
-         WHERE r.workflow_name = $1 AND r.run_id = $2`,
+      // The graph is read here rather than in the lock read, which every guarded append takes.
+      const { entries, stepGraph } = await t.one<{ entries: EntryRow[]; stepGraph: unknown }>(
+        `SELECT ${this.#entriesSql('r')} AS entries, ${storedStepGraphSql('r')} AS "stepGraph"
+         FROM ${this.#runsTable()} r WHERE r.workflow_name = $1 AND r.run_id = $2`,
         [workflowName, runId],
       );
-      const stored = await this.#materializeRun(t, run.header, entries);
+      const stored = await this.#materializeRun(t, withStoredStepGraph(run.header, stepGraph), entries);
       throw new WorkflowStepConflictError('completed', error.storedResult, stored.requestContext, stored);
     }
     if (!snapshot) return null;
@@ -1694,7 +1775,7 @@ export class WorkflowsPG extends WorkflowsStorage {
              ${stateColumnsSet('r."lastSeq" + $3::int', ['$6', '$7', '$8', '$9'])},
              "updatedAt" = $10, "updatedAtZ" = $11
          WHERE r.workflow_name = $1 AND r.run_id = $2 AND ($13::text[] IS NULL OR r.status = ANY($13::text[]))${fence ? ' AND EXISTS (SELECT 1 FROM claim)' : ''}
-         RETURNING "lastSeq", "runToken", ${STATE_COLUMNS}${returnHeader ? ', header' : ''}
+         RETURNING "lastSeq", "runToken", ${STATE_COLUMNS}${returnHeader ? `, ${storedHeaderSql('r')} AS header` : ''}
        ),
        ${appendEntriesSql(this.#entriesTable(), '$3', '$12')}`;
     if (!fence) return q.oneOrNone<AppendedRow>(`WITH ${ctes} SELECT * FROM h`, values);
@@ -2213,14 +2294,14 @@ export class WorkflowsPG extends WorkflowsStorage {
             const header = { ...run.header, ...patch };
             const now = new Date();
             // The header lock is held, so this statement sees every append committed before it.
-            const { entries } = await t.one<{ entries: EntryRow[] }>(
+            const { entries, stepGraph } = await t.one<{ entries: EntryRow[]; stepGraph: unknown }>(
               `UPDATE ${this.#runsTable()} r
                SET header = $3::jsonb, status = $4, "updatedAt" = $5, "updatedAtZ" = $6
                WHERE r.workflow_name = $1 AND r.run_id = $2
-               RETURNING ${this.#entriesSql('r')} AS entries`,
+               RETURNING ${this.#entriesSql('r')} AS entries, ${storedStepGraphSql('r')} AS "stepGraph"`,
               [workflowName, runId, toPgJson(header), header.status, now, now],
             );
-            return this.#materializeRun(t, header, entries);
+            return this.#materializeRun(t, withStoredStepGraph(header, stepGraph), entries);
           }
           if (storageVersion === 2) return undefined;
         }
@@ -2404,7 +2485,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     try {
       if (storageVersion !== 1) {
         const run = await this.#db.client.oneOrNone<{ header: WorkflowRunHeader; entries: EntryRow[] }>(
-          `SELECT r.header, ${this.#entriesSql('r')} AS entries
+          `SELECT ${storedHeaderSql('r')} AS header, ${this.#entriesSql('r')} AS entries
            FROM ${this.#runsTable()} r WHERE r.workflow_name = $1 AND r.run_id = $2`,
           [workflowName, runId],
         );

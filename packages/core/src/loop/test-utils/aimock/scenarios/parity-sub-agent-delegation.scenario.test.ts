@@ -25,8 +25,7 @@ describeParity('sub-agent-delegation parity', target => {
     const results = await expectParity(target, {
       differences: {
         [target]: {
-          reason:
-            'COR-1390: each delegation generates a fresh subAgentThreadId; compare all other result fields exactly.',
+          reason: 'each delegation generates a fresh subAgentThreadId; compare all other result fields exactly.',
           expect: plain => {
             const expected = structuredClone(plain);
             const replaceId = (result: unknown) => ({
