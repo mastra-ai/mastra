@@ -32,6 +32,7 @@ import {
   stopDurableExecutionParticipants,
 } from './evented-execution';
 import { EventedAgentExecutionEngine } from './execution-engine';
+import { PRODUCED_THREAD_WRITE_TIMEOUT_MS } from './execution-stream-publisher';
 import {
   __resetExecutionFencesForTests,
   assertExecutionNotSuperseded,
@@ -2770,28 +2771,49 @@ describe('publishProducedRunEnd', () => {
    * The thread events `publishProducedRunEnd` publishes for `event`, through a Mastra whose bus is the thread's.
    * @param refuseParts - The bus refuses every `stream-part`, as a broker that rejects a publish does
    */
-  async function threadEventsOfEnd(event: Event, options: { writeFailure?: boolean } = {}, refuseParts = false) {
+  async function threadEventsOfEnd(
+    event: Event,
+    options: Parameters<typeof publishProducedRunEnd>[2] = {},
+    setup: { parts?: 'refused' | 'stalled'; storedStatus?: string } = {},
+  ) {
     const pubsub = new EventEmitterPubSub();
     const events: any[] = [];
     await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (published: Event) =>
       events.push(published.data),
     );
+    let refused = 0;
     const publish = pubsub.publish.bind(pubsub);
     pubsub.publish = async (topic, published, publishOptions) => {
-      if (refuseParts && (published.data as { type?: string } | undefined)?.type === 'stream-part') {
+      if (setup.parts && (published.data as { type?: string } | undefined)?.type === 'stream-part') {
+        refused++;
+        if (setup.parts === 'stalled') return new Promise<never>(() => {});
         throw new Error('the broker refused the part');
       }
       return publish(topic, published, publishOptions);
+    };
+    const statusReads: string[] = [];
+    const workflows = {
+      loadWorkflowRunStatus: async ({ runId: read }: { runId: string }) => {
+        statusReads.push(read);
+        return setup.storedStatus ?? null;
+      },
     };
     const mastra = {
       pubsub,
       getAgentById: () => ({ getPubSub: () => undefined }),
       getLogger: () => undefined,
-      getStorage: () => undefined,
+      getStorage: () => ({ getStore: async () => workflows }),
     };
-    await publishProducedRunEnd(mastra as never, event, options);
+    const ending = publishProducedRunEnd(mastra as never, event, options);
+    // A stalled part waits out its bound; the fake clock gets there without the test waiting for it.
+    if (setup.parts === 'stalled') await vi.advanceTimersByTimeAsync(PRODUCED_THREAD_WRITE_TIMEOUT_MS);
+    await ending;
     await pubsub.flush();
-    return events;
+    // Not enumerable, so assertions on the events compare the events alone.
+    return Object.defineProperties(events, {
+      refused: { value: refused },
+      statusReads: { value: statusReads },
+    }) as typeof events & { refused: number; statusReads: string[] };
   }
 
   it('ends the stream of a produced run that ended', async () => {
@@ -2813,11 +2835,61 @@ describe('publishProducedRunEnd', () => {
   // Without run fencing the worker writes the failure part itself; a refused part leaves the stream its end.
   it('still ends the stream when the failure part it writes is refused', async () => {
     const failed = { status: 'failed', error: { message: 'boom' } };
-    const events = await threadEventsOfEnd(terminal('workflow.fail', produced, failed), { writeFailure: true }, true);
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'refused' },
+    );
+    // The part was tried, and the broker refused it.
+    expect(events.refused).toBe(1);
     expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
     expect(events.filter(event => event.type === 'run-completed')).toEqual([
       expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
     ]);
+  });
+
+  // The failure part has its own bound, so one that never settles still leaves the stream its end.
+  it('still ends the stream when the failure part it writes never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true },
+      { parts: 'stalled' },
+    );
+    expect(events.refused).toBe(1);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // The dispatch drops a failure for a run already canceled; the cancellation is the stream's end.
+  it('ends nothing for a dropped failure of a canceled run, and reads the status only for a produced run', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const canceled = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(canceled).toEqual([]);
+    expect(canceled.statusReads).toEqual([runId]);
+
+    const running = await threadEventsOfEnd(
+      terminal('workflow.fail', produced, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'running' },
+    );
+    expect(running.filter(event => event.type === 'run-completed')).toHaveLength(1);
+
+    const relayed = await threadEventsOfEnd(
+      terminal('workflow.fail', { ...produced, threadStream: { streamId: 'stream-1' } }, failed),
+      { writeFailure: true, unlessCanceled: true },
+      { storedStatus: 'canceled' },
+    );
+    expect(relayed.statusReads).toEqual([]);
   });
 
   it.each([
