@@ -29,20 +29,33 @@ const ANSWER = 'All three tasks are done. Here is the write-up.';
 const NOTE = 'Working on it.';
 const CLOSING = 'Done — I posted the write-up in the thread.';
 
+/** A long answer, and a closing remark that repeats most of it, as models write after posting one. */
+const LONG_ANSWER =
+  'All three tasks are done. Pack a blanket, sandwiches and lemonade the night before, and pick a shady spot near the lake.';
+const RESTATED =
+  'Done! All three tasks are complete: pack a blanket, sandwiches and lemonade the night before, then pick a shady spot near the lake and enjoy.';
+
 /**
  * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`rejected` adds
- * a key the tool's schema refuses, as models do), or the final text.
+ * a key the tool's schema refuses, as models do; `alongside` adds a plain tool call to the same
+ * step, like `task_complete`), or the final text.
  */
-type Step = { note: true } | { reply: string; rejected?: true } | { text: string };
+type Step = { note: true } | { reply: string; rejected?: true; alongside?: true } | { text: string };
 
 function model(steps: Step[]) {
   let call = 0;
   return new MockLanguageModelV2({
     doStream: async () => {
       const step = steps[call++]!;
+      const note = (id: string): LanguageModelV2StreamPart => ({
+        type: 'tool-call',
+        toolCallId: id,
+        toolName: 'note',
+        input: JSON.stringify({ text: 'plan' }),
+      });
       const parts: LanguageModelV2StreamPart[] =
         'note' in step
-          ? [{ type: 'tool-call', toolCallId: `c${call}`, toolName: 'note', input: JSON.stringify({ text: 'plan' }) }]
+          ? [note(`c${call}`)]
           : 'reply' in step
             ? [
                 {
@@ -51,6 +64,7 @@ function model(steps: Step[]) {
                   toolName: REPLY_TOOL_NAME,
                   input: JSON.stringify(step.rejected ? { text: step.reply, threadId: 't' } : { text: step.reply }),
                 },
+                ...(step.alongside ? [note(`c${call}b`)] : []),
               ]
             : [
                 { type: 'text-start', id: 't' },
@@ -216,6 +230,37 @@ describe('a channel run that answers in plain text', () => {
       expect(await run(engine, workers, reads, [{ reply: NOTE }, { note: true }, { text: ANSWER }])).toEqual([
         NOTE,
         ANSWER,
+      ]);
+    },
+  );
+
+  // Technical: a run that replies alongside other work (like `task_complete`) and then writes text may
+  // be adding its answer after a progress note, or signing off after posting the answer. The ending is
+  // posted unless it is shorter than the reply or repeats most of its words.
+  it.each(replyTopologies)(
+    'posts the answer written after a progress note posted alongside other work, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: NOTE, alongside: true }, { text: ANSWER }])).toEqual([
+        NOTE,
+        ANSWER,
+      ]);
+    },
+  );
+
+  it.each(replyTopologies)(
+    'posts no sign-off after an answer posted alongside other work, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: ANSWER, alongside: true }, { text: CLOSING }])).toEqual([
+        ANSWER,
+      ]);
+    },
+  );
+
+  it.each(replyTopologies)(
+    'posts no closing remark that repeats an answer posted alongside other work, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: LONG_ANSWER, alongside: true }, { text: RESTATED }])).toEqual([
+        LONG_ANSWER,
       ]);
     },
   );

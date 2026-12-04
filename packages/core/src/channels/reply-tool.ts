@@ -2,7 +2,7 @@ import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
 import { parseMemoryRequestContext } from '../memory/types';
-import type { Processor, ProcessOutputStreamArgs } from '../processors';
+import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
@@ -207,7 +207,6 @@ export class ChannelReplyStreamProcessor implements Processor {
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
     if (!requestContext) return part;
-    await this.#postUnsentAnswer(part, state, requestContext);
     const args = (state.args ??= {}) as Record<string, string>;
     const called = (state.called ??= {}) as Record<string, true>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
@@ -254,44 +253,98 @@ export class ChannelReplyStreamProcessor implements Processor {
   }
 
   /**
-   * Models sometimes end a turn with a plain-text answer and never call
-   * `reply_in_thread`, so the thread never hears back. When a run finishes
-   * without having replied, post the text written after its last tool call.
-   * A reply counts once it posts; a failed call's streamed preview is deleted, so it doesn't.
+   * Models sometimes end a turn with a plain-text answer instead of posting it
+   * with `reply_in_thread`, so the thread never hears back. Once a run has
+   * finished, post that text unless the thread already has it.
+   *
+   * Decided once per run from the run's steps, on the process that finishes it.
+   * The chunks are no basis: on the evented engine the answer's text and the
+   * run's finish reach different processes (COR-1694).
    */
-  async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
-    const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: new Set<string>() }) as {
-      replied: boolean;
-      held: boolean;
-      tail: string;
-      calls: Set<string>;
-    };
-    if (part.type === 'text-delta') {
-      answer.tail += part.payload.text;
-    } else if (part.type === 'tool-call' || part.type === 'tool-call-input-streaming-start') {
-      answer.tail = '';
-      if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.add(part.payload.toolCallId);
-    } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
-      answer.replied = true;
-    } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
-      answer.held = true;
-    } else if (RUN_END.has(part.type)) {
-      state.answer = undefined;
-      const text = answer.tail.trim();
-      if (part.type !== 'finish' || answer.replied || answer.held || !text || text === EMPTY_MESSAGE) return;
-      if (!this.#postsUnsentAnswer(requestContext)) return;
-      const render = await this.#resolveRender(requestContext);
-      if (render?.textDisplay !== 'hidden') return;
-      try {
-        await render.chatThread.post({ markdown: text });
-      } catch (error) {
-        render.logger?.warn('[channels] could not post the unsent answer', { error });
-      }
+  async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
+    if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
+    const text = unsentAnswer(result.steps);
+    if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
+    const render = await this.#resolveRender(requestContext);
+    if (render?.textDisplay !== 'hidden') return messageList;
+    try {
+      await render.chatThread.post({ markdown: text });
+    } catch (error) {
+      render.logger?.warn('[channels] could not post the unsent answer', { error });
     }
+    return messageList;
   }
 }
 
 const EMPTY_MESSAGE = '<empty_message>';
+
+/** Ways a run ends without an answer to post. A suspended run posts when it finishes. */
+const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
+
+/**
+ * The text a run ended its turn with, unless the thread already has it:
+ * - a run that posted no reply gets its ending posted;
+ * - a run whose last action was a posted reply doesn't: text after a reply is a sign-off;
+ * - a run that did more work alongside or after its last reply gets its ending posted,
+ *   unless the ending restates what it posted.
+ * Only a call whose result says it posted counts as a reply. A call the tool refused
+ * records an error result, and one whose post failed records a tool error.
+ */
+function unsentAnswer(steps: OutputResult['steps']): string | undefined {
+  const posted: string[] = [];
+  let workedSinceReply = false;
+  let ending = '';
+  for (const step of steps) {
+    ending = '';
+    const replyTexts = new Map<string, string>();
+    let replied = false;
+    let worked = false;
+    for (const part of step.content ?? []) {
+      if (part.type === 'text') {
+        ending += part.text;
+      } else if (part.type === 'tool-call') {
+        ending = '';
+        if (part.toolName !== REPLY_TOOL_NAME) worked = true;
+        else replyTexts.set(part.toolCallId, String((part.input as { text?: unknown } | undefined)?.text ?? ''));
+      } else if (part.type === 'tool-result' && part.toolName === REPLY_TOOL_NAME && postedReply(part.output)) {
+        replied = true;
+        posted.push(replyTexts.get(part.toolCallId) ?? '');
+      }
+    }
+    if (replied) workedSinceReply = worked;
+    else if (worked) workedSinceReply = true;
+  }
+  const text = ending.trim();
+  if (!text || text === EMPTY_MESSAGE) return undefined;
+  if (!posted.length) return text;
+  if (!workedSinceReply || restates(text, posted)) return undefined;
+  return text;
+}
+
+/** A tool result as the model saw it: `{ type: 'json', value }`, from every engine. */
+function postedReply(output: unknown): boolean {
+  const { type, value } = (output ?? {}) as { type?: unknown; value?: { posted?: unknown } };
+  return type === 'json' && value?.posted === true;
+}
+
+/**
+ * Whether a run's ending repeats its posted replies rather than adding to them: it is
+ * shorter than the last one, like "Done — I posted the write-up", or most of its words
+ * are already in them. Live, endings that repeated a posted answer shared 79–86% of
+ * their words with it; new answers after a progress note shared under 10%.
+ */
+function restates(text: string, posted: string[]): boolean {
+  if (text.length <= posted.at(-1)!.trim().length) return true;
+  const words = distinctWords(text);
+  const postedWords = distinctWords(posted.join('\n'));
+  let shared = 0;
+  for (const word of words) if (postedWords.has(word)) shared++;
+  return shared >= words.size / 2;
+}
+
+function distinctWords(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+}
 
 /** Chunks after which no `reply_in_thread` call of this run will still execute. */
 const RUN_END = new Set<string>(['finish', 'abort', 'error', 'tripwire']);
