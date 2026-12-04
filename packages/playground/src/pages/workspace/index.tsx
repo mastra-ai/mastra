@@ -1,12 +1,11 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { WorkspaceTreeView } from '@mastra/playground-ui/domains/workspace';
+import { WorkspaceTreeView, WorkspaceTreeViewSkeleton } from '@mastra/playground-ui/domains/workspace';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -221,12 +220,27 @@ export default function Workspace() {
     ? ['.']
     : (mounts ?? []).filter(m => m.readOnly).map(m => m.path.replace(/^\/+|\/+$/g, '') || '.');
 
-  // Show loading while fetching workspace list
-  if (isLoadingWorkspaces) {
+  // The page's own frame while the workspace list and the selected workspace load: the workspace picker and the
+  // file view, with the tree as skeleton rows. The view keeps that skeleton until its files arrive.
+  if (isLoadingWorkspaces || isLoadingInfo) {
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout
+        variant="page"
+        body="fixed"
+        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
+        headerActions={
+          <Combobox
+            aria-label="Workspace"
+            variant="ghost"
+            className="w-auto"
+            options={[]}
+            isLoading
+            placeholder="Select workspace"
+          />
+        }
+      >
         <h1 className="sr-only">Workspaces</h1>
-        <BrandLoader fill />
+        <WorkspaceTreeViewSkeleton />
       </PageLayout>
     );
   }

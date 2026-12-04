@@ -6,7 +6,6 @@ import {
   EntityName,
 } from '@mastra/playground-ui/components/Entity';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Switch } from '@mastra/playground-ui/components/Switch';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
@@ -59,13 +58,7 @@ export function MCPClientToolPreview({
 
   return (
     <div className="p-5">
-      {tryConnect.isPending && (
-        <div className="flex items-center gap-2">
-          <Spinner className="h-3 w-3" />
-          <Txt tone="muted">Connecting...</Txt>
-        </div>
-      )}
-
+      {/* While connecting, the "Try to connect" button shows the attempt running. */}
       {tryConnect.isError && (
         <div role="alert">
           <Notice variant="destructive">

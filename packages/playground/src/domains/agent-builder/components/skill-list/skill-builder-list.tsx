@@ -156,6 +156,9 @@ export function SkillBuilderListSkeleton({ rows = 4 }: { rows?: number }) {
             <SkeletonText line="text-body" className="w-48 max-w-full" />
             <SkeletonText line="text-caption mt-0.5" className="h-3 w-72 max-w-full" />
           </div>
+          <div className="hidden shrink-0 md:block">
+            <SkeletonText className="h-control-sm w-14" />
+          </div>
         </div>
       ))}
     </div>

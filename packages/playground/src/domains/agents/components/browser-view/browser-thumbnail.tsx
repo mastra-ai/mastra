@@ -1,6 +1,7 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { DisclosureChevron } from '@mastra/playground-ui/components/DisclosureChevron';
+import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useBrowserToolCalls } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
@@ -117,7 +118,7 @@ export function BrowserThumbnail({ agentName = 'Agent' }: BrowserThumbnailProps)
             </div>
           )}
           {/* Live indicator dot */}
-          {isLive && <div className="absolute top-1 right-1 h-2 w-2 animate-pulse rounded-full bg-success-indicator" />}
+          {isLive && <span aria-hidden className={statusDotClass({ tone: 'success' }, 'absolute top-1 right-1')} />}
         </div>
 
         {/* Info section */}

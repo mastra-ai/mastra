@@ -15,7 +15,7 @@ import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRende
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
@@ -201,9 +201,12 @@ export function BuilderAddSkillDialog({
               </Txt>
               <ScrollArea className="flex-1 rounded-lg border border-border">
                 {isLoadingPopular || isSearching ? (
-                  <div className="flex items-center justify-center py-5">
-                    <Spinner className="text-muted-foreground" />
-                  </div>
+                  <SkeletonRows label="Loading skills" rows={8} className="gap-1 p-2">
+                    <div aria-hidden className="flex flex-col px-3 py-2">
+                      <SkeletonText className="w-40" />
+                      <SkeletonText line="text-caption" className="h-3 w-24" />
+                    </div>
+                  </SkeletonRows>
                 ) : displaySkills.length === 0 ? (
                   <EmptyState
                     iconSlot={<IconPackage />}
@@ -305,9 +308,13 @@ export function BuilderAddSkillDialog({
                   </div>
 
                   {isLoadingPreview ? (
-                    <div className="flex flex-1 items-center justify-center">
-                      <Spinner className="text-muted-foreground" />
-                    </div>
+                    <SkeletonRows
+                      label="Loading preview"
+                      rows={6}
+                      className="p-4"
+                      widths={['w-3/4', 'w-full', 'w-5/6', 'w-2/3']}
+                      rowClassName="h-3.5"
+                    />
                   ) : previewContent ? (
                     <ScrollArea className="flex-1">
                       <div className="p-4">

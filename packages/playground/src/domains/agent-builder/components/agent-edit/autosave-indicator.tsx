@@ -1,4 +1,4 @@
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
@@ -22,8 +22,7 @@ export const AutosaveIndicator = ({ status, lastError, onRetry }: AutosaveIndica
         className="flex items-center gap-1.5"
         data-testid="agent-builder-autosave-saving"
       >
-        <Spinner size="sm" />
-        Saving…
+        <Shimmer>Saving…</Shimmer>
       </Txt>
     );
   }

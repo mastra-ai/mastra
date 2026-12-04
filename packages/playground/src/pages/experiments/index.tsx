@@ -10,6 +10,7 @@ import {
   getExperimentDatasetOptions,
   newestFirst,
   NoExperimentsInfo,
+  ExperimentsListSkeleton,
 } from '@mastra/playground-ui/domains/experiments';
 import type { ExperimentsFilters, ExperimentsSortKey } from '@mastra/playground-ui/domains/experiments';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
@@ -186,7 +187,7 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
   if (experiments.isPending || datasets.isPending) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs} headerActions={runButton} toolbar={toolbar}>
-        <ExperimentsList.Skeleton showUsage={supportsMetrics} />
+        <ExperimentsListSkeleton showUsage={supportsMetrics} selectable sort={sort} onSortChange={onSortChange} />
       </ExperimentsPageLayout>
     );
   }

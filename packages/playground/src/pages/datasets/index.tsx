@@ -10,6 +10,7 @@ import {
   filterDatasets,
   getDatasetTagOptions,
   NoDatasetsInfo,
+  DatasetsListSkeleton,
 } from '@mastra/playground-ui/domains/datasets';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
@@ -66,7 +67,7 @@ function DatasetsPageContent({ onCreateClick }: { onCreateClick: () => void }) {
   if (datasets.isPending || pagingExperiments) {
     return (
       <DatasetsPageLayout breadcrumbs={breadcrumbs} headerActions={createButton} toolbar={toolbar}>
-        <DatasetsList.Skeleton />
+        <DatasetsListSkeleton sort={sort} onSortChange={onSortChange} />
       </DatasetsPageLayout>
     );
   }

@@ -1,7 +1,7 @@
 import type { StoredAgentResponse } from '@mastra/client-js';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -152,6 +152,7 @@ export function AgentBuilderList({ agents, search, rowTestId, showFavorites = tr
   );
 }
 
+/** One agent row while the list loads: avatar, name and description, then the author and favorites on wide screens. */
 export function AgentBuilderListSkeleton({ rows = 4, rowTestId }: AgentBuilderListSkeletonProps) {
   return (
     <div
@@ -161,10 +162,17 @@ export function AgentBuilderListSkeleton({ rows = 4, rowTestId }: AgentBuilderLi
     >
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} aria-hidden className="flex items-center gap-4 px-4 py-3" data-testid={rowTestId}>
-          <Skeleton className="size-avatar-lg shrink-0 rounded-full" />
+          <SkeletonText line="text-body" className="size-avatar-lg shrink-0 rounded-full" />
           <div className="min-w-0 flex-1">
             <SkeletonText line="text-body" className="w-48 max-w-full" />
             <SkeletonText line="text-caption mt-0.5" className="h-3 w-72 max-w-full" />
+          </div>
+          <div className="hidden shrink-0 items-center gap-1.5 md:flex">
+            <SkeletonText className="size-avatar-sm rounded-full" />
+            <SkeletonText line="text-meta" className="h-3 w-20" />
+          </div>
+          <div className="hidden shrink-0 md:block">
+            <SkeletonText className="h-control-sm w-14" />
           </div>
         </div>
       ))}

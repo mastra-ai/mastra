@@ -3,12 +3,12 @@ import { DatasetItemsError } from './dataset-items-error';
 import { DatasetItemsList, DatasetItemsListSkeleton } from './dataset-items-list';
 import { DatasetItemsLoadMoreError } from './dataset-items-load-more-error';
 import { DatasetItemsLoadingMore } from './dataset-items-loading-more';
-import { DatasetItemsNewItemMenu } from './dataset-items-new-item-menu';
+import { DatasetItemsNewItemMenu, DatasetItemsNewItemMenuSkeleton } from './dataset-items-new-item-menu';
 import { DatasetItemsNextPage } from './dataset-items-next-page';
 import { DatasetItemsNoMatch } from './dataset-items-no-match';
 import { DatasetItemsOldVersionNotice } from './dataset-items-old-version-notice';
 import { DatasetItemsRoot } from './dataset-items-root';
-import { DatasetItemsSearch } from './dataset-items-search';
+import { DatasetItemsSearch, DatasetItemsSearchSkeleton } from './dataset-items-search';
 import { DatasetItemsSelectionMenu } from './dataset-items-selection-menu';
 import { DatasetItemsToolbar } from './dataset-items-toolbar';
 
@@ -20,7 +20,7 @@ import { DatasetItemsToolbar } from './dataset-items-toolbar';
  * @example
  * // A failed next page keeps the rows: render `DatasetItems.LoadMoreError` under them instead.
  * if (items.error && !items.isFetchNextPageError) return <DatasetItemsLayout list={<DatasetItems.Error error={items.error} />} />;
- * if (items.isLoading) return <DatasetItemsLayout toolbar={toolbar} list={<DatasetItems.ListSkeleton />} />;
+ * if (items.isLoading) return <DatasetItemsLayout toolbar={toolbar} list={<DatasetItems.ListSkeleton sort={sort} />} />;
  * if (items.data.length === 0 && !search) return <DatasetItemsLayout list={<DatasetItems.Empty {...addActions} />} />;
  *
  * <DatasetItems items={items.data} selection={selection} datasetName={dataset.name}>
@@ -37,8 +37,10 @@ export const DatasetItems = Object.assign(DatasetItemsRoot, {
   Empty: DatasetItemsEmpty,
   Toolbar: DatasetItemsToolbar,
   Search: DatasetItemsSearch,
+  SearchSkeleton: DatasetItemsSearchSkeleton,
   OldVersionNotice: DatasetItemsOldVersionNotice,
   NewItemMenu: DatasetItemsNewItemMenu,
+  NewItemMenuSkeleton: DatasetItemsNewItemMenuSkeleton,
   SelectionMenu: DatasetItemsSelectionMenu,
   NoMatch: DatasetItemsNoMatch,
   NextPage: DatasetItemsNextPage,

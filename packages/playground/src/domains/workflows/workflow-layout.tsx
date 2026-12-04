@@ -1,6 +1,5 @@
 import { ErrorBoundary } from '@mastra/playground-ui/components/ErrorBoundary';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/components/workflow-information';
@@ -51,7 +50,9 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
   // Match the child segment rather than searching the pathname, so a workflow whose id is
   // itself "traces" or "schedules" doesn't get the wrong tab highlighted.
   const tabMatch = useMatch('/workflows/:workflowId/:tab/*');
-  const { isLoading: isWorkflowLoading } = useWorkflow({
+  // Started here so the definition loads alongside the page's other requests; the graph and the information panel
+  // each show their own skeleton until it arrives.
+  useWorkflow({
     workflowId: workflowId,
     requestContext: useEntityRequestContext('workflow', workflowId!)[0],
     queryOptions: { enabled: Boolean(workflowId) },
@@ -75,15 +76,6 @@ function WorkflowRoute({ children }: { children: React.ReactNode }) {
             No workflow ID provided
           </Txt>
         </div>
-      </PageLayout>
-    );
-  }
-
-  if (isWorkflowLoading && activeTab === 'graph') {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">{workflowId}</h1>
-        <Skeleton className="h-full" />
       </PageLayout>
     );
   }

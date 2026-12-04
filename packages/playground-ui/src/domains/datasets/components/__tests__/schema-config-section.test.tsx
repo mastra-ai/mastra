@@ -163,7 +163,7 @@ describe('SchemaConfigSection', () => {
 
       expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining(billingSchema));
       expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining(workflowSchema));
-      expect(screen.queryByText('Loading schema...')).toBeNull();
+      expect(screen.queryByRole('status', { name: 'Loading schema' })).toBeNull();
     });
 
     it('keeps loading the last pick when the first one settles', async () => {
@@ -177,7 +177,7 @@ describe('SchemaConfigSection', () => {
       await pick('Workflow', 'Billing');
       await loads.resolve('weather', workflowSchema);
 
-      expect(screen.getByText('Loading schema...')).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading schema' })).toBeTruthy();
     });
   });
 

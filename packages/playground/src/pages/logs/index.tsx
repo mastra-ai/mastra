@@ -5,7 +5,7 @@ import { PropertyFilterCreator } from '@mastra/playground-ui/components/Property
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
-import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
+import { LogsListView, LogsListViewSkeleton } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
 import type { LogsListViewProps } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
 import { LogsToolbar } from '@mastra/playground-ui/domains/logs/components/logs-toolbar';
 import { NoLogsInfo } from '@mastra/playground-ui/domains/logs/components/no-logs-info';
@@ -226,7 +226,7 @@ export default function LogsPage() {
 
 /** The list, or its skeleton while the first page loads. */
 function LogsList({ isLoading, ...list }: LogsListViewProps & { isLoading: boolean }) {
-  if (isLoading) return <LogsListView.Skeleton />;
+  if (isLoading) return <LogsListViewSkeleton timestampSort={list.timestampSort} onSortChange={list.onSortChange} />;
   return <LogsListView {...list} />;
 }
 

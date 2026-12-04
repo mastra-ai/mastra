@@ -69,12 +69,10 @@ describe('ExperimentCrumbStatusIcon', () => {
     liveStatus = 'running';
     await advancePoll();
     expect(await statusLabel('Run in progress')).toBeTruthy();
-    expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
 
     liveStatus = 'completed';
     await advancePoll();
     expect(await statusLabel('Run completed')).toBeTruthy();
-    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull();
 
     // The header reads the polled dataset-scoped query, not repeated unscoped lookups.
     expect(unscopedCalls).toBe(1);

@@ -713,7 +713,7 @@ describe('TracesList — pagination footer', () => {
   });
 
   describe('when the host is loading the next page', () => {
-    it('says so under the rows', () => {
+    it('shows loading rows under the rows', () => {
       render(
         <ComposedTracesList
           traces={[makeTrace({ traceId: 'a' })]}
@@ -722,7 +722,8 @@ describe('TracesList — pagination footer', () => {
         />,
       );
 
-      expect(screen.getByRole('status', { name: 'Loading more traces' }).textContent).toBe('Loading more data...');
+      const loading = screen.getByRole('status', { name: 'Loading more traces' });
+      expect(loading.getAttribute('data-slot')).toBe('data-list-loading-rows');
     });
   });
 });

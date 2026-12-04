@@ -1,6 +1,6 @@
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { BrowserFrameSkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBrowserFrame, useBrowserSession } from '../../context/browser-session-context';
@@ -165,15 +165,15 @@ export function BrowserViewFrame({ className, onStatusChange, onUrlChange, onFir
       {isAgentBusy && <AgentBusyOverlay toolName={activeToolName} />}
 
       {/* Loading skeleton - shown until first frame arrives */}
-      {isLoading && <Skeleton className="absolute inset-0" />}
+      {isLoading && <BrowserFrameSkeleton />}
 
       {/* Reconnecting overlay - shown over last frame */}
       {isReconnecting && (
         <div className="absolute inset-0 flex items-center justify-center bg-sidebar/80">
-          <div className="flex flex-col items-center gap-2">
-            <Spinner size="sm" />
+          <div role="status" className="flex items-center gap-2">
+            <span aria-hidden className={statusDotClass({ tone: 'progress' })} />
             <Txt as="span" tone="muted">
-              Reconnecting...
+              Reconnecting…
             </Txt>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import { Button } from '@mastra/playground-ui/components/Button';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { IconPlugin1 } from '@mastra/playground-ui/icons/central/IconPlugin1';
 import { IconSettingsGear5 } from '@mastra/playground-ui/icons/central/IconSettingsGear5';
 import { useAuthorize, useExistingConnections, useToolkits } from '@mastra/react/hooks/tool-providers';
@@ -219,7 +219,11 @@ export const ToolkitConnectionControl = ({
   // Until the connections query settles, show a skeleton so the Connect button
   // doesn't flash before a possible cog/manage control.
   if (connectionsQuery.isPending) {
-    return <Skeleton className="h-control-sm w-20" data-testid={`toolkit-connection-loading-${testIdSuffix}`} />;
+    return (
+      <span data-testid={`toolkit-connection-loading-${testIdSuffix}`}>
+        <SkeletonText className="h-control-sm w-20" />
+      </span>
+    );
   }
 
   if (activeConnections.length === 0) {

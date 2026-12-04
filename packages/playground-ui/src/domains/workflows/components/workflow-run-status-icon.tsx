@@ -1,6 +1,6 @@
 import type { WorkflowRunStatus } from '@mastra/core/workflows';
 import { workflowStatusTone, workflowStatusToneText } from '../workflow-status-tone';
-import { Spinner } from '@/ds/components/Spinner';
+import { statusDotClass } from '@/ds/components/StatusIndicators';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
@@ -17,7 +17,7 @@ function StatusIcon({ status }: WorkflowRunStatusIconProps) {
   const toneText = workflowStatusToneText[workflowStatusTone(status)];
   switch (status) {
     case 'running':
-      return <Spinner />;
+      return <span className={statusDotClass({ tone: 'progress' })} />;
     case 'failed':
       return <IconCrossMedium className={toneText} />;
     case 'canceled':

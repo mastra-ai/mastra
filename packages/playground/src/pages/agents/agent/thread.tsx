@@ -189,7 +189,7 @@ function StudioThreadPage({
           <MemorySidebar
             agentId={agentId}
             threadId={state.actualThreadId}
-            threadsSlot={state.hasMemory ? threadList : undefined}
+            threadsSlot={state.hasMemory || state.isMemoryLoading ? threadList : undefined}
             isThreadsLoading={state.isThreadsLoading}
           />
         )}

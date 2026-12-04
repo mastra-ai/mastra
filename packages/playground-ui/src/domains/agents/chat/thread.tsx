@@ -1,6 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { MessageFactoryPart } from '@mastra/react/ui';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AttachFileMenu } from './attachments/attach-file-menu';
 import { ComposerAttachments as ChatComposerAttachments } from './attachments/attachment';
@@ -8,9 +8,11 @@ import { ComposerAttachmentsProvider, useComposerAttachments } from './attachmen
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
 import { FallbackThreadInputProvider, useAgentChatFeatures, useResolvedThreadInput } from './features';
-import type { AgentChatFeatures, AgentChatSlots } from './features';
+import type { AgentChatSlots } from './features';
 import { SuggestedPromptList } from './suggested-prompt-list';
 import { TaskPanel } from './task-panel';
+import { ThreadWelcome } from './thread-landing';
+import { dockedColumnClassName, landingColumnClassName, landingDockClasses } from './thread-landing-styles';
 import { useComposerAutofocus } from './use-composer-autofocus';
 import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
@@ -26,7 +28,6 @@ import {
 
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { ArrivalScope } from '@/ds/components/Arrival';
-import { Avatar } from '@/ds/components/Avatar';
 import { Button } from '@/ds/components/Button';
 import { ChatShell } from '@/ds/components/ChatShell';
 import {
@@ -109,14 +110,6 @@ export interface ThreadProps {
   isHistoryLoading?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
-}
-
-function landingDockClasses(landing: AgentChatFeatures['landing']) {
-  // Eases with the side panels' slide, so opening one carries the landing down instead of snapping it there.
-  const base =
-    'static flex flex-1 flex-col justify-end pt-12 before:hidden transition-[padding] duration-slow ease-in-out-custom motion-reduce:transition-none';
-  if (landing === 'bottom') return `${base} pb-(--chat-gutter)`;
-  return `${base} pb-[max(--spacing(12),30dvh)]`;
 }
 
 const ThreadContent = ({
@@ -276,7 +269,7 @@ const ThreadContent = ({
               className={landingShown ? landingDockClasses(features.landing) : undefined}
             >
               {landingShown ? null : <ChatShell.ScrollButton busy={isRunning} />}
-              <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>
+              <ChatShell.Column className={landingShown ? landingColumnClassName : dockedColumnClassName}>
                 {landingShown ? (
                   <>
                     <ThreadWelcome
@@ -319,33 +312,6 @@ export const Thread = (props: ThreadProps) => (
     </FallbackThreadInputProvider>
   </ChatAnnotationsProvider>
 );
-
-const ThreadWelcome = ({
-  agentName,
-  avatarUrl,
-  nameSlot,
-}: {
-  agentName?: string;
-  avatarUrl?: string;
-  nameSlot?: ReactNode;
-}) => {
-  return (
-    <div data-testid="thread-welcome" className="flex w-full flex-col items-center gap-4">
-      <div className="starter-heading">
-        <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />
-      </div>
-      <Txt
-        as="h1"
-        variant="display"
-        tone="muted"
-        className="starter-heading mx-auto max-w-2xl text-center font-normal text-balance"
-      >
-        What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
-        you today?
-      </Txt>
-    </div>
-  );
-};
 
 interface AgentComposerProps {
   agentId?: string;

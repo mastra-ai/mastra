@@ -8,7 +8,7 @@ import { flattenWorkflowTree } from '@/domains/workflows/utils/nested-workflows'
 import type { WorkflowTreeRow } from '@/domains/workflows/utils/nested-workflows';
 import { Badge } from '@/ds/components/Badge';
 import type { DataListSort } from '@/ds/components/DataList';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -278,10 +278,6 @@ export function WorkflowsList({
     });
   };
 
-  if (isLoading) {
-    return <DataListSkeleton columns={GRID_COLUMNS} fit="container" />;
-  }
-
   return (
     <DataList columns={GRID_COLUMNS} fit="container" scrollRef={containerRef}>
       <DataList.Top>
@@ -303,58 +299,64 @@ export function WorkflowsList({
         </SortHeader>
       </DataList.Top>
 
-      {rows.length === 0 && search ? <DataList.NoMatch message="No Workflows match your search" /> : null}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading workflows" />
+      ) : (
+        <>
+          {rows.length === 0 && search ? <DataList.NoMatch message="No Workflows match your search" /> : null}
 
-      {rows.map(row => {
-        const isExpanded = expandedPaths.has(row.pathKey);
-        const toggle = () => toggleExpanded(row.pathKey);
+          {rows.map(row => {
+            const isExpanded = expandedPaths.has(row.pathKey);
+            const toggle = () => toggleExpanded(row.pathKey);
 
-        if (row.kind === 'unregistered') {
-          // Mirrors WorkflowRow's RowWrapper + RowLink layout, minus hover and press states.
-          return (
-            <DataList.RowStatic key={`workflow-${row.pathKey}`} className="gap-0 px-0">
-              <TreeToggleCell row={row} isExpanded={isExpanded} onToggle={toggle} />
-              <div className="col-span-5 col-start-2 grid grid-cols-subgrid gap-4 px-3">
-                <DataList.NameCell>
-                  <span className="flex items-center gap-1.5">
-                    <TreeConnector guides={row.guides} isLastChild={row.isLastChild} />
-                    <span className="truncate">{truncateString(row.stepId, 50)}</span>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={<Txt as="span" variant="body-sm" tone="muted" />}
-                        role="note"
-                        tabIndex={0}
-                        className={cn('shrink-0 rounded-sm', focusRing)}
-                      >
-                        not registered
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-72">
-                        Runs as a step of its parent workflow. Add it to the workflows of your Mastra instance to open,
-                        run, and inspect it on its own page.
-                      </TooltipContent>
-                    </Tooltip>
-                  </span>
-                </DataList.NameCell>
-                <DataList.DescriptionCell>{truncateString(row.description ?? '', 200)}</DataList.DescriptionCell>
-                <DataList.TextCell className="text-center">{''}</DataList.TextCell>
-                <DataList.TextCell className="text-center">{''}</DataList.TextCell>
-                <DataList.TextCell className="text-center">{''}</DataList.TextCell>
-              </div>
-            </DataList.RowStatic>
-          );
-        }
+            if (row.kind === 'unregistered') {
+              // Mirrors WorkflowRow's RowWrapper + RowLink layout, minus hover and press states.
+              return (
+                <DataList.RowStatic key={`workflow-${row.pathKey}`} className="gap-0 px-0">
+                  <TreeToggleCell row={row} isExpanded={isExpanded} onToggle={toggle} />
+                  <div className="col-span-5 col-start-2 grid grid-cols-subgrid gap-4 px-3">
+                    <DataList.NameCell>
+                      <span className="flex items-center gap-1.5">
+                        <TreeConnector guides={row.guides} isLastChild={row.isLastChild} />
+                        <span className="truncate">{truncateString(row.stepId, 50)}</span>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={<Txt as="span" variant="body-sm" tone="muted" />}
+                            role="note"
+                            tabIndex={0}
+                            className={cn('shrink-0 rounded-sm', focusRing)}
+                          >
+                            not registered
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-72">
+                            Runs as a step of its parent workflow. Add it to the workflows of your Mastra instance to
+                            open, run, and inspect it on its own page.
+                          </TooltipContent>
+                        </Tooltip>
+                      </span>
+                    </DataList.NameCell>
+                    <DataList.DescriptionCell>{truncateString(row.description ?? '', 200)}</DataList.DescriptionCell>
+                    <DataList.TextCell className="text-center">{''}</DataList.TextCell>
+                    <DataList.TextCell className="text-center">{''}</DataList.TextCell>
+                    <DataList.TextCell className="text-center">{''}</DataList.TextCell>
+                  </div>
+                </DataList.RowStatic>
+              );
+            }
 
-        return (
-          <WorkflowRow
-            key={`workflow-${row.pathKey}`}
-            row={row}
-            isExpanded={isExpanded}
-            onToggle={toggle}
-            runCount={runCounts[row.workflow.id]}
-            rowProps={getRowProps(interactiveIndexByPathKey.get(row.pathKey) ?? -1)}
-          />
-        );
-      })}
+            return (
+              <WorkflowRow
+                key={`workflow-${row.pathKey}`}
+                row={row}
+                isExpanded={isExpanded}
+                onToggle={toggle}
+                runCount={runCounts[row.workflow.id]}
+                rowProps={getRowProps(interactiveIndexByPathKey.get(row.pathKey) ?? -1)}
+              />
+            );
+          })}
+        </>
+      )}
     </DataList>
   );
 }

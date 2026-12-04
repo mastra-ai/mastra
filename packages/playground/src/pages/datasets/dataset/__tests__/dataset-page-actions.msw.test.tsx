@@ -81,6 +81,14 @@ const versionHistory = [
   { id: 'v1', datasetId: DATASET_ID, version: 1, createdAt: V1_CREATED_AT },
 ];
 
+/** "New experiment" once the dataset and its items loaded: the skeleton shows it in place, disabled. */
+const findRunButton = () =>
+  waitFor(() => {
+    const button = screen.getByRole('button', { name: /new experiment/i });
+    expect(button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true').toBe(false);
+    return button;
+  });
+
 describe('DatasetPage', () => {
   describe('when the datasets to copy the checked items into fail to load', () => {
     it('says so in the copy dialog and loads them again from "Try again"', async () => {
@@ -161,7 +169,7 @@ describe('DatasetPage', () => {
       mockDataset(dataset, items);
       renderPage();
 
-      const runButton = await screen.findByRole('button', { name: /new experiment/i });
+      const runButton = await findRunButton();
       const header = getPageHeader();
       const link = within(header).getByRole('link', { name: 'Experiments' });
 
@@ -173,7 +181,7 @@ describe('DatasetPage', () => {
     it('shows the dataset name in the breadcrumb as a single switcher, not a link', async () => {
       mockDataset(dataset, items);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       const breadcrumb = getBreadcrumb();
       expect(within(breadcrumb).getByText(dataset.name, { ignore: '.sr-only' })).toBeDefined();
@@ -185,7 +193,7 @@ describe('DatasetPage', () => {
     it('lands on the latest version, shown in the breadcrumb', async () => {
       mockDataset(dataset, items);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       expect(getVersionCrumb('Latest (v1)').closest('[aria-current="page"]')).not.toBeNull();
       expect(within(getBreadcrumb()).getByRole('combobox', { name: 'Switch dataset version' })).toBeDefined();
@@ -196,7 +204,7 @@ describe('DatasetPage', () => {
       mockDataset(dataset, items);
       renderPage();
 
-      const runButton = await screen.findByRole('button', { name: /new experiment/i });
+      const runButton = await findRunButton();
       const link = within(getPageHeader()).getByRole('link', { name: 'Experiments' });
 
       expect(runButton.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -205,7 +213,7 @@ describe('DatasetPage', () => {
     it('places the Schema action right after "Experiments"', async () => {
       mockDataset(dataset, items);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       const header = getPageHeader();
       const link = within(header).getByRole('link', { name: 'Experiments' });
@@ -219,7 +227,7 @@ describe('DatasetPage', () => {
     it('opens the dataset schema dialog from the Schema action', async () => {
       mockDataset(dataset, items);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       fireEvent.click(within(getPageHeader()).getByRole('button', { name: 'Schema' }));
 
@@ -229,7 +237,7 @@ describe('DatasetPage', () => {
     it('shows the tag editor', async () => {
       mockDataset(dataset, items);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       expect(screen.getByTestId('dataset-tags-editor')).toBeDefined();
     });
@@ -302,7 +310,7 @@ describe('DatasetPage', () => {
     it('shows that version in the breadcrumb', async () => {
       mockDataset({ ...dataset, version: 2 }, items);
       renderPage('?version=1');
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       expect(getVersionCrumb('v1')).toBeDefined();
     });
@@ -312,7 +320,7 @@ describe('DatasetPage', () => {
     it('shows when each version was created', async () => {
       mockDataset({ ...dataset, version: 2 }, items, versionHistory);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       openVersionSwitcher();
 
@@ -327,7 +335,7 @@ describe('DatasetPage', () => {
     it('switches the breadcrumb to that version', async () => {
       mockDataset({ ...dataset, version: 2 }, items, versionHistory);
       renderPage();
-      await screen.findByRole('button', { name: /new experiment/i });
+      await findRunButton();
 
       openVersionSwitcher();
       fireEvent.click(await screen.findByRole('option', { name: /^v1/ }));

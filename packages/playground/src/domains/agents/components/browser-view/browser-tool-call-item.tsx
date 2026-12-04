@@ -1,11 +1,11 @@
 import { Code } from '@mastra/playground-ui/components/Code';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { DisclosureChevron } from '@mastra/playground-ui/components/DisclosureChevron';
+import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { BrowserToolCallEntry } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
-import { IconLoadingCircle } from '@mastra/playground-ui/icons/central/IconLoadingCircle';
 import { useState } from 'react';
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
@@ -147,7 +147,7 @@ export function BrowserToolCallItem({ entry }: BrowserToolCallItemProps) {
 function StatusDot({ status }: { status: BrowserToolCallEntry['status'] }) {
   switch (status) {
     case 'pending':
-      return <IconLoadingCircle className="size-icon-xs shrink-0 animate-spin text-muted-foreground" />;
+      return <span aria-hidden className={statusDotClass({ tone: 'progress' })} />;
     case 'complete':
       return <IconCheckmark2Medium className="size-icon-xs shrink-0 text-success-indicator" />;
     case 'error':

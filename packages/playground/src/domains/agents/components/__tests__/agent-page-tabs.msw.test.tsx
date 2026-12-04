@@ -147,7 +147,8 @@ describe('AgentLayout tool tabs', () => {
           .getAllByRole('link')
           .map(tab => tab.textContent),
       ).toEqual(['Chat', 'Editor']);
-      expect(screen.getByRole('button', { name: 'Traces' }).getAttribute('aria-disabled')).toBe('true');
+      // Traces shows a placeholder until the installed packages are known, then the disabled button.
+      expect((await screen.findByRole('button', { name: 'Traces' })).getAttribute('aria-disabled')).toBe('true');
     });
 
     it('links to the observability documentation from the Traces tooltip', async () => {
@@ -246,6 +247,7 @@ describe('AgentLayout tool tabs', () => {
 
     const chatTab = await screen.findByRole('link', { name: 'Chat' });
     expect(chatTab.getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('button', { name: 'Traces' }).getAttribute('aria-disabled')).toBe('true');
+    // Traces shows a placeholder until the installed packages are known, then the disabled button.
+    expect((await screen.findByRole('button', { name: 'Traces' })).getAttribute('aria-disabled')).toBe('true');
   });
 });

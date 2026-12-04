@@ -1,6 +1,7 @@
 import type { EntityType } from '@mastra/core/observability';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+import { tracesListIdForScope } from '@mastra/playground-ui/domains/traces/components/traces-explorer/traces-explorer-support';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
@@ -79,7 +80,7 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     return (
       <TracesPageFrame isScoped={isScoped}>
         <h1 className="sr-only">Traces</h1>
-        <TracesPageSkeleton columnPreferences={columns.preferences} />
+        <TracesPageSkeleton columnPreferences={columns.preferences} listId={tracesListIdForScope(scope)} />
       </TracesPageFrame>
     );
   }
@@ -124,28 +125,20 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
       features={STUDIO_TRACES_FEATURES}
     >
       <TracesPageFrame isScoped={isScoped}>
-        {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
-        {discovery.isLoading ? (
-          <TracesExplorer.Skeleton />
-        ) : (
-          <TracesExplorer.Body
-            toolbar={<TracesToolbar filters={route.filters} capabilities={capabilities.data} />}
-            chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
-            fallback={
-              list.error &&
-              !list.isFetchNextPageError && (
-                <TracesExplorer.ListError
-                  sessionExpired={<SessionExpired />}
-                  error={list.error}
-                  onRetry={list.refetch}
-                />
-              )
-            }
-          >
-            {listSlot}
-            <TracesPanel />
-          </TracesExplorer.Body>
-        )}
+        {/* The toolbar shows from the start; the metadata fields join its filter bar once discovery lands. */}
+        <TracesExplorer.Body
+          toolbar={<TracesToolbar filters={route.filters} capabilities={capabilities.data} />}
+          chart={<TracesChart filters={route.filters} capabilities={capabilities.data} />}
+          fallback={
+            list.error &&
+            !list.isFetchNextPageError && (
+              <TracesExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} onRetry={list.refetch} />
+            )
+          }
+        >
+          {listSlot}
+          <TracesPanel />
+        </TracesExplorer.Body>
       </TracesPageFrame>
     </TracesExplorer>
   );

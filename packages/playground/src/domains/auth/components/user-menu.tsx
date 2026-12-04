@@ -3,7 +3,6 @@ import { Popover, PopoverContent, PopoverTrigger } from '@mastra/playground-ui/c
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowBoxLeft } from '@mastra/playground-ui/icons/central/IconArrowBoxLeft';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
-import { IconLoadingCircle } from '@mastra/playground-ui/icons/central/IconLoadingCircle';
 import { IconSettingsGear5 } from '@mastra/playground-ui/icons/central/IconSettingsGear5';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import type { AuthenticatedUser, CurrentUser } from '@mastra/react/hooks/auth';
@@ -100,7 +99,6 @@ export function UserMenu({ user }: UserMenuProps) {
                     isActive ? 'bg-fill-hover' : 'hover:bg-fill-subtle'
                   } ${isSwitching ? 'cursor-not-allowed opacity-50' : ''}`}
                 >
-                  {isSwitching && <IconLoadingCircle className="size-icon-sm animate-spin" />}
                   <Txt as="span" variant="body" className="flex-1 capitalize">
                     {role.name}
                   </Txt>

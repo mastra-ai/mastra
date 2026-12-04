@@ -86,13 +86,13 @@ describe('ComposerModelSwitcher', () => {
       mockProviderRequests(providersGate.promise);
       renderSwitcher();
 
-      expect(await screen.findByTestId('composer-model-switcher-skeleton')).not.toBeNull();
+      expect(await screen.findByTestId('model-picker-skeleton')).not.toBeNull();
       expect(screen.queryByText('Select model')).toBeNull();
 
       providersGate.release();
 
       await waitFor(() => expect(screen.getByText('Select model')).not.toBeNull());
-      expect(screen.queryByTestId('composer-model-switcher-skeleton')).toBeNull();
+      expect(screen.queryByTestId('model-picker-skeleton')).toBeNull();
     });
   });
 

@@ -1,4 +1,4 @@
-import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { ThreadTraceSkeleton } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import type { ReactNode } from 'react';
@@ -24,6 +24,6 @@ export interface ThreadViewByTraceProps {
 export function ThreadViewByTrace(props: ThreadViewByTraceProps) {
   // The store's capabilities pick the endpoint: the trace query, or `listTracesLight` on older stores.
   const queryTrace = useTraceQueryAvailable();
-  if (queryTrace.isLoading) return <ThreadTrace.Skeleton withFeedback={!!props.turnFeedback} />;
+  if (queryTrace.isLoading) return <ThreadTraceSkeleton withFeedback={!!props.turnFeedback} />;
   return <ThreadTurnsByTrace {...props} withQueryTrace={queryTrace.enabled} />;
 }

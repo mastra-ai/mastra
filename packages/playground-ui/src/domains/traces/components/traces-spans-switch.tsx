@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { Skeleton } from '@/ds/components/Skeleton';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
@@ -24,32 +23,58 @@ export interface TracesSpansSwitchProps {
   onViewChange: (view: ObservabilityView) => void;
 }
 
+function ViewTabs({
+  current,
+  views,
+  onViewChange,
+}: {
+  current: ObservabilityView;
+  views: ObservabilityView[];
+  onViewChange?: (view: ObservabilityView) => void;
+}) {
+  return (
+    <Tabs value={current} defaultTab={current} onValueChange={onViewChange}>
+      <TabList variant="pill-ghost">
+        {views.map(view => (
+          <Tab key={view} value={view}>
+            <Icon size="xs">{VIEW_TABS[view].icon}</Icon>
+            <Txt variant="caption" className="text-inherit">
+              {VIEW_TABS[view].label}
+            </Txt>
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
+  );
+}
+
 /** Page tabs between the observability lists. The host decides what switching a view does. */
 export function TracesSpansSwitch({ current, views = DEFAULT_VIEWS, onViewChange }: TracesSpansSwitchProps) {
   return (
     <nav aria-label="Observability views">
-      <Tabs value={current} defaultTab={current} onValueChange={onViewChange}>
-        <TabList variant="pill-ghost">
-          {views.map(view => (
-            <Tab key={view} value={view}>
-              <Icon size="xs">{VIEW_TABS[view].icon}</Icon>
-              <Txt variant="caption" className="text-inherit">
-                {VIEW_TABS[view].label}
-              </Txt>
-            </Tab>
-          ))}
-        </TabList>
-      </Tabs>
+      <ViewTabs current={current} views={views} onViewChange={onViewChange} />
     </nav>
   );
 }
 
-/** Holds the tabs' place while the store capabilities that decide whether they show are loading. */
-export function TracesSpansSwitchSkeleton() {
+export interface TracesSpansSwitchSkeletonProps {
+  /** The open view, selected as it will be once the switch shows. */
+  current?: ObservabilityView;
+  /** The views the host expects to offer (e.g. from its features), so the tabs show at their final size. */
+  views?: ObservabilityView[];
+}
+
+/**
+ * Holds the tabs' place while the store capabilities that decide whether they show are loading: the tabs the
+ * host expects, inert until they resolve.
+ */
+export function TracesSpansSwitchSkeleton({
+  current = 'traces',
+  views = DEFAULT_VIEWS,
+}: TracesSpansSwitchSkeletonProps) {
   return (
-    <div role="status" aria-label="Loading views" className="flex min-h-control-md items-center gap-0.5">
-      <Skeleton className="h-control-md w-20 rounded-full" />
-      <Skeleton className="h-control-md w-20 rounded-full" />
+    <div role="status" aria-label="Loading views" inert>
+      <ViewTabs current={current} views={views} />
     </div>
   );
 }

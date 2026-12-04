@@ -1,4 +1,7 @@
-import { TraceScoresListView } from '@mastra/playground-ui/domains/scores/components/trace-scores-list-view';
+import {
+  TraceScoresListView,
+  TraceScoresListViewSkeleton,
+} from '@mastra/playground-ui/domains/scores/components/trace-scores-list-view';
 import { useTraceSpanScores } from '@mastra/react/hooks/scores';
 import { useState } from 'react';
 
@@ -16,7 +19,7 @@ export function RootSpanScores({ traceId, spanId, onScoreSelect }: RootSpanScore
   const [page, setPage] = useState(0);
   const scores = useTraceSpanScores({ traceId, spanId, page, queryOptions: { enabled: !!traceId && !!spanId } });
 
-  if (scores.isLoading) return <TraceScoresListView.Skeleton />;
+  if (scores.isLoading) return <TraceScoresListViewSkeleton />;
   // A failed request shows the empty list, as it always has.
   if (!scores.data) return <TraceScoresListView.Empty />;
   return <TraceScoresListView scores={scores.data} onScoreSelect={onScoreSelect} onPageChange={setPage} />;

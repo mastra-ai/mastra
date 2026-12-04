@@ -131,8 +131,12 @@ export const Booting: Story = {
     <TooltipProvider>
       <div className="h-dvh w-dvw bg-sidebar font-body">
         <AppShellSkeleton
-          brand={<Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Workspace" />}
-          collapsedLogo={<LogoWithoutText className="size-6" />}
+          header={
+            <Sidebar.Header collapsedLogo={<LogoWithoutText className="size-6" />}>
+              <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Workspace" />
+              <Sidebar.Trigger />
+            </Sidebar.Header>
+          }
         />
       </div>
     </TooltipProvider>

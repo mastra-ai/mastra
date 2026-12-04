@@ -1,5 +1,5 @@
 import type { ScheduleResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -45,10 +45,6 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filtered.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   const header = (key: SchedulesSortKey, label: string) =>
     onSortChange ? (
       <DataList.SortableTopCell
@@ -73,51 +69,57 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
         {header('lastFireAt', 'Last run')}
       </DataList.Top>
 
-      {filtered.length === 0 && search ? <DataList.NoMatch message="No schedules match your search" /> : null}
-      {filtered.length === 0 && !search ? <DataList.NoMatch message="No schedules configured" /> : null}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading schedules" />
+      ) : (
+        <>
+          {filtered.length === 0 && search ? <DataList.NoMatch message="No schedules match your search" /> : null}
+          {filtered.length === 0 && !search ? <DataList.NoMatch message="No schedules configured" /> : null}
 
-      {filtered.map((s, index) => (
-        <DataList.RowLink key={s.id} to={paths.scheduleLink(s.id)} LinkComponent={Link} {...getRowProps(index)}>
-          <DataList.NameCell>{s.workflowId ?? s.agentId}</DataList.NameCell>
-          <DataList.Cell className="min-w-0">
-            <Txt as="span" variant="body-sm" tone="muted" font="mono" className="block truncate" title={s.id}>
-              {s.id}
-            </Txt>
-          </DataList.Cell>
-          <DataList.Cell>
-            <span className="inline-flex items-center gap-2 whitespace-nowrap">
-              <Txt as="span" variant="caption" font="mono">
-                {s.cron ?? (s.runAt ? `once @ ${new Date(s.runAt).toLocaleString()}` : '—')}
-              </Txt>
-              {s.timezone ? (
-                <Txt as="span" variant="meta" tone="muted">
-                  {s.timezone}
+          {filtered.map((s, index) => (
+            <DataList.RowLink key={s.id} to={paths.scheduleLink(s.id)} LinkComponent={Link} {...getRowProps(index)}>
+              <DataList.NameCell>{s.workflowId ?? s.agentId}</DataList.NameCell>
+              <DataList.Cell className="min-w-0">
+                <Txt as="span" variant="body-sm" tone="muted" font="mono" className="block truncate" title={s.id}>
+                  {s.id}
                 </Txt>
-              ) : null}
-            </span>
-          </DataList.Cell>
-          <DataList.Cell>
-            <ScheduleStatusText status={s.status} />
-          </DataList.Cell>
-          <DataList.Cell>{s.nextFireAt ? <RelativeTimestamp value={s.nextFireAt} /> : '—'}</DataList.Cell>
-          <DataList.Cell>
-            {s.lastRun ? (
-              <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                <WorkflowRunStatusInline status={s.lastRun.status} />
-                {s.lastFireAt ? (
-                  <Txt as="span" variant="caption" tone="muted">
-                    <RelativeTimestamp value={s.lastFireAt} />
+              </DataList.Cell>
+              <DataList.Cell>
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  <Txt as="span" variant="caption" font="mono">
+                    {s.cron ?? (s.runAt ? `once @ ${new Date(s.runAt).toLocaleString()}` : '—')}
                   </Txt>
-                ) : null}
-              </span>
-            ) : s.lastFireAt ? (
-              <RelativeTimestamp value={s.lastFireAt} />
-            ) : (
-              <span className="text-muted-foreground">Never</span>
-            )}
-          </DataList.Cell>
-        </DataList.RowLink>
-      ))}
+                  {s.timezone ? (
+                    <Txt as="span" variant="meta" tone="muted">
+                      {s.timezone}
+                    </Txt>
+                  ) : null}
+                </span>
+              </DataList.Cell>
+              <DataList.Cell>
+                <ScheduleStatusText status={s.status} />
+              </DataList.Cell>
+              <DataList.Cell>{s.nextFireAt ? <RelativeTimestamp value={s.nextFireAt} /> : '—'}</DataList.Cell>
+              <DataList.Cell>
+                {s.lastRun ? (
+                  <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                    <WorkflowRunStatusInline status={s.lastRun.status} />
+                    {s.lastFireAt ? (
+                      <Txt as="span" variant="caption" tone="muted">
+                        <RelativeTimestamp value={s.lastFireAt} />
+                      </Txt>
+                    ) : null}
+                  </span>
+                ) : s.lastFireAt ? (
+                  <RelativeTimestamp value={s.lastFireAt} />
+                ) : (
+                  <span className="text-muted-foreground">Never</span>
+                )}
+              </DataList.Cell>
+            </DataList.RowLink>
+          ))}
+        </>
+      )}
     </DataList>
   );
 }

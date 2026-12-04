@@ -3,6 +3,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   DatasetHeaderActions,
+  DatasetHeaderActionsSkeleton,
   DatasetItemPanelProvider,
   DatasetItems,
   DatasetItemsLayout,
@@ -10,11 +11,13 @@ import {
   DatasetPageLayout,
   DatasetSchemaDialog,
   DeleteDatasetDialog,
+  DatasetTagsEditorSkeleton,
   DuplicateDatasetDialog,
   useDatasetItemsUrlState,
 } from '@mastra/playground-ui/domains/datasets';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { ExperimentsIcon } from '@mastra/playground-ui/icons/ExperimentsIcon';
+import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { useDataset, useDatasetItems, useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { useState } from 'react';
 import { Link, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -28,6 +31,7 @@ import { useDatasetItemsCopy } from '@/domains/datasets/hooks/use-dataset-items-
 import { datasetCrumb, datasetVersionCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/datasets'), datasetCrumb, datasetVersionCrumb];
+const DATASET_ITEMS_SORT_KEYS = ['createdAt'] as const;
 
 type OpenDialog = 'add-item' | 'duplicate' | 'schema' | 'delete' | 'experiment';
 
@@ -50,9 +54,14 @@ function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
   const hasItems = (items.data?.length ?? 0) > 0;
   // A dataset that has been edited keeps versions (and possibly experiments) even once emptied.
   const showDataActions = hasItems || dataset.version > 0;
-  const showTags = hasItems || (dataset.tags?.length ?? 0) > 0;
+  // While the items load, the tags editor keeps its place: most datasets have items.
+  const showTags = items.isPending || hasItems || (dataset.tags?.length ?? 0) > 0;
 
-  const headerActions = (
+  const headerActions = items.isPending ? (
+    <DatasetHeaderActionsSkeleton>
+      <ExperimentActionsSkeleton />
+    </DatasetHeaderActionsSkeleton>
+  ) : (
     <DatasetHeaderActions
       onOpenSchema={() => setOpenDialog('schema')}
       onEdit={() => void navigate(`/datasets/${dataset.id}/edit`)}
@@ -125,15 +134,53 @@ function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
   );
 }
 
+/** The experiment actions while the items load: in place, disabled. Most datasets have items, so both show. */
+function ExperimentActionsSkeleton() {
+  return (
+    <>
+      <Button variant="ghost" size="sm" disabled icon={<IconPlusMedium />}>
+        New experiment
+      </Button>
+      <Button variant="ghost" size="sm" disabled icon={<ExperimentsIcon />}>
+        Experiments
+      </Button>
+    </>
+  );
+}
+
 /** Loads the dataset and picks what the page shows for each state. */
 function DatasetRoute({ datasetId }: { datasetId: string }) {
   const { data: dataset, isPending, error } = useDataset({ datasetId });
+  // The skeleton's Created header already sorts (through the URL, which the loaded list reads).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { sort, onSortChange } = useUrlSort({ searchParams, setSearchParams, allowedKeys: DATASET_ITEMS_SORT_KEYS });
   const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
 
   if (isPending) {
     return (
-      <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
-        <DatasetItemsLayout list={<DatasetItems.ListSkeleton />} />
+      <DatasetPageLayout
+        title="Dataset"
+        breadcrumbs={breadcrumbs}
+        headerActions={
+          <DatasetHeaderActionsSkeleton>
+            <ExperimentActionsSkeleton />
+          </DatasetHeaderActionsSkeleton>
+        }
+      >
+        <DatasetItemsLayout
+          toolbar={
+            <DatasetItems.Toolbar
+              start={<DatasetItems.SearchSkeleton />}
+              end={
+                <>
+                  <DatasetTagsEditorSkeleton tags={[]} />
+                  <DatasetItems.NewItemMenuSkeleton />
+                </>
+              }
+            />
+          }
+          list={<DatasetItems.ListSkeleton sort={sort} onSortChange={onSortChange} />}
+        />
       </DatasetPageLayout>
     );
   }

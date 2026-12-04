@@ -743,7 +743,7 @@ describe('Traces page view switch', () => {
   });
 
   describe('while the filter fields are still loading', () => {
-    it('keeps the Traces/Spans switch above the loading skeleton', async () => {
+    it('keeps the Traces/Spans switch and shows the real filter bar', async () => {
       setTracePageHandlers(traceQueryCapabilities);
       server.use(
         http.post(`${TEST_BASE_URL}/api/observability/traces/query/fields`, async () => {
@@ -755,7 +755,7 @@ describe('Traces page view switch', () => {
       renderPage();
 
       expect(await screen.findByRole('navigation', { name: 'Observability views' })).toBeTruthy();
-      expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
+      expect(await screen.findByRole('group', { name: 'Trace filters' })).toBeTruthy();
     });
   });
 

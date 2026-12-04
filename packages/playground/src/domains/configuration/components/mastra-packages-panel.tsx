@@ -1,7 +1,7 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
 import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
@@ -103,10 +103,9 @@ function UpdateStatus({
 }) {
   if (isLoadingUpdates) {
     return (
-      <p className="mt-0.5 flex items-center gap-1.5 text-meta text-muted-foreground">
-        <Spinner className="size-3" />
-        Checking for updates…
-      </p>
+      <span role="status" aria-label="Checking for updates" className="mt-0.5 block">
+        <SkeletonText line="text-meta" className="h-3 w-28" />
+      </span>
     );
   }
 

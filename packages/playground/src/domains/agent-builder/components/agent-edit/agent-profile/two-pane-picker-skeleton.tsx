@@ -1,7 +1,7 @@
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 
 const bars = (count: number, className: string) =>
-  Array.from({ length: count }, (_, i) => <Skeleton key={i} className={className} />);
+  Array.from({ length: count }, (_, i) => <SkeletonText key={i} className={className} />);
 
 export const TwoPanePickerSkeleton = ({ label, testId }: { label: string; testId: string }) => (
   <div
@@ -11,12 +11,12 @@ export const TwoPanePickerSkeleton = ({ label, testId }: { label: string; testId
     data-testid={testId}
   >
     <div aria-hidden className="flex min-h-0 flex-col gap-3 border-r border-border p-4">
-      <Skeleton className="h-10 w-full" />
+      <SkeletonText className="h-10 w-full" />
       <SkeletonText className="w-28" />
       {bars(4, 'h-control-sm w-full')}
     </div>
     <div aria-hidden className="flex min-h-0 flex-col gap-4 p-4">
-      <Skeleton className="h-10 w-full max-w-[30ch]" />
+      <SkeletonText className="h-10 w-full max-w-[30ch]" />
       <div className="flex flex-col gap-3">
         <SkeletonText className="w-24" />
         <div className="grid grid-cols-1 content-start gap-2 2xl:grid-cols-3 sm:grid-cols-2 lg:gap-4">

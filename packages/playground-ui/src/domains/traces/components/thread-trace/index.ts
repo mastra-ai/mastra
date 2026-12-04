@@ -85,3 +85,4 @@ export type {
   ThreadTraceTurnMessagesErrorProps,
   ThreadTraceTurnMessagesProps,
 } from './thread-trace-turn';
+export { ThreadTraceSkeleton };

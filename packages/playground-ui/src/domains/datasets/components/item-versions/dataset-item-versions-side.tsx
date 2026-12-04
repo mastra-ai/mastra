@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Card, CardContent, CardHeader } from '@/ds/components/Card';
-import { DataPanel } from '@/ds/components/DataPanel';
+import { SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 
 export interface DatasetItemVersionsSideProps {
   /** The version picker: `DatasetItemVersionsPageLayout.VersionSelect` or its skeleton. */
@@ -19,5 +19,12 @@ export function DatasetItemVersionsSide({ select, children }: DatasetItemVersion
   );
 }
 
-/** A column's details while the host loads that version. */
-export const DatasetItemVersionLoading = () => <DataPanel.LoadingData>Loading version</DataPanel.LoadingData>;
+/** A column's details while the host loads that version: label and value lines where the details go. */
+export const DatasetItemVersionLoading = () => (
+  <SkeletonRows label="Loading version" rows={4} className="gap-3">
+    <div aria-hidden className="grid gap-1">
+      <SkeletonText line="text-caption" className="h-3 w-20" />
+      <SkeletonText className="w-2/3" />
+    </div>
+  </SkeletonRows>
+);

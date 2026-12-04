@@ -5,7 +5,6 @@ import { SourceRow } from './source-row';
 import type { SourceSchemas, StartImport } from './source-schemas';
 import { Notice } from '@/ds/components/Notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
-import { Txt } from '@/ds/components/Txt';
 
 export interface WorkflowSourceProps {
   importFrom: ReactNode;
@@ -62,7 +61,7 @@ export function WorkflowSource({
             }}
             disabled={disabled}
           >
-            <SelectTrigger aria-label="Workflow" size="sm" className="w-48">
+            <SelectTrigger aria-label="Workflow" aria-busy={load === 'loading' || undefined} size="sm" className="w-48">
               <SelectValue placeholder="Select workflow" />
             </SelectTrigger>
             <SelectContent>
@@ -79,11 +78,8 @@ export function WorkflowSource({
               )}
             </SelectContent>
           </Select>
-          {load === 'loading' && (
-            <Txt as="span" variant="caption" tone="muted">
-              Loading schema...
-            </Txt>
-          )}
+          {/* The schemas fill the editors below once they arrive; until then the pick is busy. */}
+          {load === 'loading' && <span role="status" aria-label="Loading schema" className="sr-only" />}
         </>
       }
       note={

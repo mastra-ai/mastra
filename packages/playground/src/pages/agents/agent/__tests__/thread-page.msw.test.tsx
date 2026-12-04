@@ -307,9 +307,14 @@ afterEach(async () => {
 });
 
 async function composerInput(placeholder = 'Enter your message') {
-  await screen.findByPlaceholderText(placeholder);
+  // While the page loads, its skeleton draws an inert, read-only copy of the composer: wait for the live one.
+  await waitFor(() => expect(screen.queryAllByPlaceholderText(placeholder).filter(isLiveInput)).toHaveLength(1));
   await waitFor(() => expect(screen.queryByText('Restoring draft…')).toBeNull());
-  return screen.getByPlaceholderText<HTMLTextAreaElement>(placeholder);
+  return screen.getAllByPlaceholderText<HTMLTextAreaElement>(placeholder).filter(isLiveInput)[0];
+}
+
+function isLiveInput(element: HTMLElement) {
+  return !(element as HTMLTextAreaElement).readOnly;
 }
 
 describe('Standalone thread page', () => {

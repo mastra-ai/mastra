@@ -197,7 +197,7 @@ describe('Metrics storage support', () => {
 
       await waitFor(() => expect(onCapabilities).toHaveBeenCalled());
       try {
-        expect(screen.getByRole('status', { name: 'Loading storage capabilities' })).toBeTruthy();
+        expect(screen.getByRole('status', { name: 'Loading metrics' })).toBeTruthy();
         expect(screen.getByRole('button', { name: 'Last 24 hours' })).toBeTruthy();
         expect(screen.getByRole('group', { name: 'Metrics filters' })).toBeTruthy();
         expect(onMetrics).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe('Metrics storage support', () => {
         await act(async () => release());
       }
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-      expect(screen.queryByRole('status', { name: 'Loading storage capabilities' })).toBeNull();
+      expect(screen.queryByRole('status', { name: 'Loading metrics' })).toBeNull();
       expect(onMetrics).toHaveBeenCalled();
       expect(onDiscovery).toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Token usage' })).toBeTruthy();

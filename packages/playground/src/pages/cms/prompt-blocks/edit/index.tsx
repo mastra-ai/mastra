@@ -1,4 +1,3 @@
-import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { useCallback } from 'react';
@@ -6,6 +5,7 @@ import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { AgentEditLayout } from '@/domains/agents/components/agent-edit-page/agent-edit-layout';
 import { CmsEditHeaderActions } from '@/domains/cms/components/cms-edit-header-actions';
+import { CmsEditPageSkeleton } from '@/domains/cms/components/cms-edit-page-skeleton';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import {
@@ -55,11 +55,26 @@ function CmsPromptBlocksEditPage() {
     setSearchParams({});
   }, [setSearchParams]);
 
+  const actions = (
+    <CmsEditHeaderActions hasDraft={hasDraft}>
+      <PromptBlockVersionCombobox
+        blockId={blockId ?? ''}
+        value={selectedVersionId ?? ''}
+        onValueChange={handleVersionSelect}
+        variant="ghost"
+        activeVersionId={activeVersionId}
+      />
+      {isCmsAvailable && (
+        <DeletePromptBlockAction blockId={blockId ?? ''} blockName={block?.name ?? ''} disabled={!block} />
+      )}
+    </CmsEditHeaderActions>
+  );
+
   if (isLoading) {
     return (
-      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>
         <h1 className="sr-only">{blockId}</h1>
-        <BrandLoader fill />
+        <CmsEditPageSkeleton label="Loading prompt block" />
       </PageLayout>
     );
   }
@@ -74,19 +89,6 @@ function CmsPromptBlocksEditPage() {
       </PageLayout>
     );
   }
-
-  const actions = (
-    <CmsEditHeaderActions hasDraft={hasDraft}>
-      <PromptBlockVersionCombobox
-        blockId={blockId}
-        value={selectedVersionId ?? ''}
-        onValueChange={handleVersionSelect}
-        variant="ghost"
-        activeVersionId={activeVersionId}
-      />
-      {isCmsAvailable && <DeletePromptBlockAction blockId={blockId} blockName={block.name} />}
-    </CmsEditHeaderActions>
-  );
 
   return (
     <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>

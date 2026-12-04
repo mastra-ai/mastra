@@ -85,23 +85,19 @@ describe('KnowledgePageGraph', () => {
         expect(ids().sort()).toEqual(['org', 'refunds']);
         act(() => void vi.advanceTimersByTime(4100));
         expect(ids().sort()).toEqual(['billing', 'org', 'refunds']);
-        expect(screen.queryByTestId('knowledge-graph-loading')).toBeNull();
       } finally {
         vi.useRealTimers();
       }
     });
 
-    it('says it is loading only after 150ms, and stops when the data is in', () => {
+    it('holds its layout without a loading message while the data is out', () => {
       vi.useFakeTimers();
       try {
         const { rerender } = renderWithProviders(graph({ settled: false }));
-        expect(screen.queryByTestId('knowledge-graph-loading')).toBeNull();
-        act(() => void vi.advanceTimersByTime(149));
-        expect(screen.queryByTestId('knowledge-graph-loading')).toBeNull();
-        act(() => void vi.advanceTimersByTime(2));
-        expect(screen.getByTestId('knowledge-graph-loading')).toBeTruthy();
+        act(() => void vi.advanceTimersByTime(1000));
+        expect(screen.queryByRole('status')).toBeNull();
         rerender(graph({ settled: true }));
-        expect(screen.queryByTestId('knowledge-graph-loading')).toBeNull();
+        expect(screen.queryByRole('status')).toBeNull();
       } finally {
         vi.useRealTimers();
       }

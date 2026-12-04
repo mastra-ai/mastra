@@ -1,6 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
-import { ModelNotice, ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
+import { ModelNotice, ModelPicker, ModelPickerSkeleton, cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { useLLMProviders } from '@mastra/react/hooks/llm';
 import { usePlaygroundModelOptional } from '../context/playground-model-context';
@@ -17,16 +16,7 @@ export const ComposerModelSwitcher = () => {
 
   if (!selection) return null;
   // Reserve the picker footprint so the action row doesn't collapse then pop in.
-  if (providersLoading) {
-    // Lighter than the default `bg-muted`: the composer surface is already light, so the
-    // skeleton would otherwise read as a dark pill instead of a placeholder.
-    return (
-      <Skeleton
-        className="h-control-sm w-32 rounded-full bg-fill-subtle before:via-fill"
-        data-testid="composer-model-switcher-skeleton"
-      />
-    );
-  }
+  if (providersLoading) return <ModelPickerSkeleton />;
 
   const { provider: selectedProvider, model: selectedModel, agentModel, resetModel, setModel } = selection;
 

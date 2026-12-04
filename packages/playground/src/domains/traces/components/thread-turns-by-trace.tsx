@@ -1,5 +1,5 @@
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { ThreadTrace, ThreadTraceSkeleton } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { useTracesListSource } from '@mastra/react/hooks/traces';
 import type { UseTracesListSourceArgs } from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
@@ -52,7 +52,7 @@ export function ThreadTurnsByTrace({
   if (firstPageFailed) return <ThreadTrace.Error sessionExpired={<SessionExpired />} error={error} />;
   const olderTurnsFailed = !!error && !isFetchingNextPage;
   // Placeholder rows belong to the previous thread: they never reach the view.
-  if (isLoading || isPlaceholderData) return <ThreadTrace.Skeleton withFeedback={!!turnFeedback} />;
+  if (isLoading || isPlaceholderData) return <ThreadTraceSkeleton withFeedback={!!turnFeedback} />;
 
   return (
     <LoadedThread

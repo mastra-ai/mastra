@@ -1,7 +1,6 @@
 import { ClearFiltersButton } from '@mastra/playground-ui/components/ClearFiltersButton';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { cn } from '@mastra/playground-ui/utils/cn';
 
 type TemplatesToolsProps = {
@@ -15,6 +14,7 @@ type TemplatesToolsProps = {
   onSearchChange: (value: string) => void;
   onReset?: () => void;
   className?: string;
+  /** Tags and providers are still loading: the selects stay in place, disabled on "Any". */
   isLoading?: boolean;
 };
 
@@ -31,16 +31,6 @@ export function TemplatesTools({
   className,
   isLoading,
 }: TemplatesToolsProps) {
-  if (isLoading) {
-    return (
-      <div role="status" aria-label="Loading filters" className={cn('mx-auto flex flex-wrap gap-1.5 py-5', className)}>
-        {['w-60', 'w-28', 'w-28'].map((width, i) => (
-          <Skeleton key={i} aria-hidden className={cn('h-control-sm rounded-full', width)} />
-        ))}
-      </div>
-    );
-  }
-
   return (
     <div className={cn('sticky top-0 mx-auto flex flex-wrap gap-1.5 bg-background py-5', className)}>
       <SearchInput
@@ -50,7 +40,7 @@ export function TemplatesTools({
         value={searchTerm}
         onValueChange={onSearchChange}
       />
-      <Select value={selectedTag} onValueChange={onTagChange}>
+      <Select value={selectedTag} onValueChange={onTagChange} disabled={isLoading}>
         <SelectTrigger aria-label="Search by tag" size="sm" className="w-auto">
           <SelectValue placeholder="Select an option" />
         </SelectTrigger>
@@ -62,7 +52,7 @@ export function TemplatesTools({
           ))}
         </SelectContent>
       </Select>
-      <Select value={selectedProvider} onValueChange={onProviderChange}>
+      <Select value={selectedProvider} onValueChange={onProviderChange} disabled={isLoading}>
         <SelectTrigger aria-label="Search by provider" size="sm" className="w-auto">
           <SelectValue placeholder="Select an option" />
         </SelectTrigger>

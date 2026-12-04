@@ -1,4 +1,3 @@
-import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
 import type { StoredAgent } from '@mastra/react/hooks/agents';
 import { useStoredAgent } from '@mastra/react/hooks/agents';
@@ -6,6 +5,7 @@ import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { memo, useMemo, useState } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { Navigate, useParams } from 'react-router';
+import { AgentBuilderAgentViewSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { AgentBuilderMobileMenu } from '@/domains/agent-builder/components/agent-edit/agent-builder-mobile-menu';
 import { AgentChatPanelChat } from '@/domains/agent-builder/components/agent-edit/agent-chat-panel';
 import { ViewTopBar } from '@/domains/agent-builder/components/agent-view/view-top-bar';
@@ -34,7 +34,7 @@ export default function AgentBuilderAgentView() {
   if (!agentId) return null; // dead branch, agentId is forced to exist in this specific oute
 
   if (isStoredAgentLoading || isCurrentUserLoading) {
-    return <BrandLoader fill />;
+    return <AgentBuilderAgentViewSkeleton />;
   }
   if (!storedAgent) {
     return <Navigate to="/agent-builder/agents" replace />;

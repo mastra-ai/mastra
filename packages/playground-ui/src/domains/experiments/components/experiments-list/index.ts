@@ -58,3 +58,4 @@ export type { ExperimentsListNextPageProps } from './experiments-list-next-page'
 export type { ExperimentsListSkeletonProps } from './experiments-list-root';
 export { datasetLabel, filterExperiments, newestFirst } from './helpers';
 export type { ExperimentsListFilters } from './helpers';
+export { ExperimentsListSkeleton };

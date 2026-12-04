@@ -1,4 +1,23 @@
+import { AgentThreadContent } from './agent-thread-content';
+import { ThreadWelcomeSkeleton } from './thread-landing';
+import { dockedColumnClassName, landingColumnClassName, landingDockClasses } from './thread-landing-styles';
+import { ModelPickerSkeleton } from '@/domains/llm/model-picker-skeleton';
+import { Button } from '@/ds/components/Button';
+import { ChatShell } from '@/ds/components/ChatShell';
+import {
+  Composer,
+  ComposerActions,
+  ComposerActionsEnd,
+  ComposerActionsStart,
+  ComposerAttachMenu,
+  ComposerBox,
+  ComposerInput,
+  ComposerRing,
+} from '@/ds/components/Composer';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
+import { IconMicrophone } from '@/ds/icons/central/IconMicrophone';
+
 export function ChatMessagesLoadingSkeleton() {
   return (
     <div className="min-h-0 space-y-4 overflow-hidden pt-4">
@@ -19,50 +38,87 @@ export function ChatMessagesLoadingSkeleton() {
   );
 }
 
-export function AgentChatLoadingSkeleton() {
-  return (
-    <div className="grid size-full min-h-0 overflow-hidden p-4 md:px-10">
-      <div className="mx-auto grid size-full min-h-0 max-w-[80ch] grid-rows-[1fr_auto]">
-        <ChatMessagesLoadingSkeleton />
-        <ComposerLoadingSkeleton />
-      </div>
-    </div>
-  );
-}
+const noop = () => {};
 
+/**
+ * The agent composer before the chat can take input: the real composer frame, its empty one-line input and its
+ * action row (attach, model pill, dictation, send), inert. The model pill is the picker's own skeleton.
+ */
 export function ComposerLoadingSkeleton() {
   return (
-    <div className="rounded-3xl border border-border bg-background px-3 py-2.5">
-      <Skeleton className="h-5 w-1/2 rounded-full" />
-      <div className="mt-4 flex items-center justify-between">
-        <Skeleton className="h-control-md w-24 rounded-full" />
-        <Skeleton className="size-control-md rounded-full" />
-      </div>
+    <div aria-hidden inert className="relative">
+      <Composer className="relative" onSubmit={event => event.preventDefault()}>
+        <ComposerRing>
+          <ComposerBox>
+            <ComposerInput readOnly tabIndex={-1} value="" placeholder="Enter your message" />
+            <ComposerActions>
+              <ComposerActionsStart>
+                <ComposerAttachMenu size="icon-md" onFiles={noop} />
+              </ComposerActionsStart>
+              <ComposerActionsEnd>
+                <ModelPickerSkeleton />
+                <Button variant="ghost" size="icon-md" type="button" aria-label="Start dictation">
+                  <IconMicrophone />
+                </Button>
+                <Button type="submit" variant="primary" size="icon-md" aria-label="Send" disabled>
+                  <IconArrowUp />
+                </Button>
+              </ComposerActionsEnd>
+            </ComposerActions>
+          </ComposerBox>
+        </ComposerRing>
+      </Composer>
     </div>
   );
 }
 
-// Mirrors the /new landing silhouette (greeting, centered composer, prompt cards) so the
-// page resolves in place instead of jumping from a docked-chat skeleton.
-export function AgentLandingLoadingSkeleton() {
+/**
+ * An open thread while the agent loads: the same chat shell, column and dock the thread renders while its history
+ * loads, so the page resolves into it without moving.
+ */
+export function AgentChatLoadingSkeleton({ threadId = 'loading' }: { threadId?: string }) {
   return (
-    <div
-      className="flex size-full min-h-0 flex-col items-center justify-center p-4 md:px-10"
-      data-testid="agent-landing-skeleton"
-      aria-busy="true"
-    >
-      <div className="flex w-full max-w-[80ch] flex-col gap-6">
-        <div className="flex flex-col items-center gap-4">
-          <Skeleton className="size-avatar-lg rounded-full" />
-          <Skeleton className="h-7 w-2/3 rounded-full" />
-        </div>
-        <ComposerLoadingSkeleton />
-        <div className="flex flex-col gap-1 px-3">
-          <Skeleton className="h-control-md w-2/3 rounded-full" />
-          <Skeleton className="h-control-md w-1/2 rounded-full" />
-          <Skeleton className="h-control-md w-3/5 rounded-full" />
-        </div>
-      </div>
-    </div>
+    <AgentThreadContent threadId={threadId}>
+      <ChatShell className="h-full" data-testid="agent-thread-skeleton" aria-busy="true">
+        <ChatShell.Stage>
+          <ChatShell.Viewport>
+            <ChatShell.Content>
+              <ChatShell.Column className="flex-1 py-4">
+                <ChatMessagesLoadingSkeleton />
+              </ChatShell.Column>
+            </ChatShell.Content>
+            <ChatShell.Dock>
+              <ChatShell.Column className={dockedColumnClassName}>
+                <ComposerLoadingSkeleton />
+              </ChatShell.Column>
+            </ChatShell.Dock>
+          </ChatShell.Viewport>
+        </ChatShell.Stage>
+      </ChatShell>
+    </AgentThreadContent>
+  );
+}
+
+/**
+ * A new thread while the agent loads: the landing's own dock (greeting above the centred composer), so the page
+ * resolves in place. Suggested prompts come from the agent and are usually absent, so none are drawn.
+ */
+export function AgentLandingLoadingSkeleton({ threadId = 'new' }: { threadId?: string }) {
+  return (
+    <AgentThreadContent threadId={threadId}>
+      <ChatShell className="h-full" data-testid="agent-landing-skeleton" aria-busy="true">
+        <ChatShell.Stage>
+          <ChatShell.Viewport>
+            <ChatShell.Content className="flex-none" />
+            <ChatShell.Dock className={landingDockClasses(undefined)}>
+              <ChatShell.Column className={landingColumnClassName}>
+                <ThreadWelcomeSkeleton />
+                <ComposerLoadingSkeleton />
+              </ChatShell.Column>
+            </ChatShell.Dock>
+          </ChatShell.Viewport>
+        </ChatShell.Stage>
+      </ChatShell>
+    </AgentThreadContent>
   );
 }

@@ -51,7 +51,7 @@ const deferred = () => {
 };
 
 describe('AgentBuilderRoot', () => {
-  it('renders the loader while the stored-agents requests are pending', async () => {
+  it('renders the empty builder frame while the stored-agents requests are pending', async () => {
     const gate = deferred();
     server.use(
       http.get(`${BASE_URL}/api/stored/agents`, async () => {
@@ -62,11 +62,11 @@ describe('AgentBuilderRoot', () => {
 
     renderRoot();
 
-    expect(screen.getByRole('status', { name: 'Loading' })).not.toBeNull();
+    expect(screen.getByRole('status', { name: 'Loading agent builder' })).not.toBeNull();
     expect(screen.queryByTestId('navigate')).toBeNull();
 
     gate.resolve();
-    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading agent builder' })).toBeNull());
   });
 
   it('navigates to the create page when both stored-agents lists are empty', async () => {
@@ -76,7 +76,7 @@ describe('AgentBuilderRoot', () => {
 
     const navigate = await screen.findByTestId('navigate');
     expect(navigate.getAttribute('data-to')).toBe('/agent-builder/agents/create');
-    expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'Loading agent builder' })).toBeNull();
   });
 
   it('navigates to the agents list when at least one draft agent exists', async () => {

@@ -30,7 +30,7 @@ function WorkflowTab({ value, icon, label }: { value: WorkflowPageTab; icon: Rea
 
 export function WorkflowPageTabs({ workflowId, activeTab, showObservability = false }: WorkflowPageTabsProps) {
   const { navigate } = useLinkComponent();
-  const { data: schedules, isSuccess: schedulesLoaded } = useSchedules({ workflowId });
+  const { data: schedules, isSuccess: schedulesLoaded, isError: schedulesFailed } = useSchedules({ workflowId });
   const scheduleCount = schedules?.length ?? 0;
 
   const encodedWorkflowId = encodeURIComponent(workflowId);
@@ -45,7 +45,11 @@ export function WorkflowPageTabs({ workflowId, activeTab, showObservability = fa
     navigate(hrefMap[value]);
   };
 
-  const schedulesDisabled = schedulesLoaded && scheduleCount === 0;
+  // The Schedules tab waits for the schedules: a tab that showed while they load and then moved into a disabled button
+  // would jump. Graph and Traces don't depend on it, so they render from the first frame. On the Schedules route, or
+  // when availability is unknown (the request failed), the tab stays.
+  const schedulesDisabled = schedulesLoaded && scheduleCount === 0 && activeTab !== 'schedules';
+  const schedulesTab = activeTab === 'schedules' || schedulesFailed || (schedulesLoaded && scheduleCount > 0);
 
   return (
     <div className="flex min-w-0 items-center justify-between gap-2 p-1.5">
@@ -53,7 +57,7 @@ export function WorkflowPageTabs({ workflowId, activeTab, showObservability = fa
         <TabList variant="pill-ghost">
           <WorkflowTab value="graph" icon={<WorkflowIcon />} label="Graph" />
           {showObservability && <WorkflowTab value="traces" icon={<TraceIcon />} label="Traces" />}
-          {!schedulesDisabled && (
+          {schedulesTab && (
             <WorkflowTab
               value="schedules"
               icon={<IconCalendarClock4 />}

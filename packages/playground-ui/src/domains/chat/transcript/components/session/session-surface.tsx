@@ -4,7 +4,6 @@ import type { ReactNode } from 'react';
 import { TaskList } from '@/ds/components/ai/task-list';
 import { ChatShell } from '@/ds/components/ChatShell';
 import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
-import { Spinner } from '@/ds/components/Spinner';
 import { Sizes } from '@/ds/tokens/sizes';
 import { cn } from '@/utils/cn';
 
@@ -111,21 +110,22 @@ export function TaskPanel({ tasks }: { tasks: AgentControllerTaskSnapshot[] }) {
   );
 }
 
+/** Older messages loading above the transcript: the same placeholder turn as the first load, one of it. */
 export function TranscriptHistoryLoader({ loading }: { loading: boolean }) {
   if (!loading) return null;
 
   return (
-    <div className="flex w-full justify-center py-2">
-      <Spinner size="sm" className="text-muted-foreground" aria-label="Loading older messages" />
+    <div className="w-full py-2">
+      <TranscriptLoading turns={1} label="Loading older messages" />
     </div>
   );
 }
 
 /** Placeholder turns while a thread's first message window loads. */
-export function TranscriptLoading() {
+export function TranscriptLoading({ turns = 3, label = 'Loading messages' }: { turns?: number; label?: string }) {
   return (
-    <div role="status" aria-label="Loading messages" className="flex w-full flex-col gap-6">
-      {[0, 1, 2].map(turn => (
+    <div role="status" aria-label={label} className="flex w-full flex-col gap-6">
+      {Array.from({ length: turns }, (_, turn) => (
         <div key={turn} aria-hidden className="flex flex-col">
           {['w-1/2', 'w-1/3'].map(width => (
             <div key={width} className="flex h-6 items-center gap-2">

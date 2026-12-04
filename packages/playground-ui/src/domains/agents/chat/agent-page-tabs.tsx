@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { buttonVariants } from '@/ds/components/Button/Button';
 import { DisabledFeatureButton } from '@/ds/components/DisabledFeatureButton';
+import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconBranch } from '@/ds/icons/central/IconBranch';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
@@ -28,7 +29,24 @@ interface AgentPageTabsProps {
   showUnavailableFeatures?: boolean;
   showObservability?: boolean;
   showPlayground?: boolean;
+  /**
+   * False until the host knows which optional tabs (Traces, Editor) are available: each holds a tab-shaped
+   * placeholder where it would appear, so the row keeps its shape. Defaults to true.
+   */
+  featuresKnown?: boolean;
   extraTabs?: AgentPageExtraTab[];
+}
+
+const tabClassName = cn(buttonVariants({ variant: 'ghost', size: 'md' }), 'relative z-10 gap-1.5');
+
+/** A tab whose availability isn't known yet: the same box as `AgentTab`, its icon and label as placeholders. */
+function AgentTabSkeleton() {
+  return (
+    <span aria-hidden className={cn(tabClassName, 'pointer-events-none')}>
+      <Skeleton className="size-icon-xs" />
+      <SkeletonText line="text-caption" className="h-3 w-10" />
+    </span>
+  );
 }
 
 function AgentTab({ href, active, icon, label }: { href: string; active: boolean; icon: ReactNode; label: string }) {
@@ -37,11 +55,7 @@ function AgentTab({ href, active, icon, label }: { href: string; active: boolean
     <Link
       href={href}
       aria-current={active ? 'page' : undefined}
-      className={cn(
-        buttonVariants({ variant: 'ghost', size: 'md' }),
-        'relative z-10 gap-1.5',
-        active && 'text-foreground',
-      )}
+      className={cn(tabClassName, active && 'text-foreground')}
     >
       <Icon size="xs">{icon}</Icon>
       <Txt variant="caption" className="text-inherit">
@@ -60,8 +74,24 @@ export function AgentPageTabs({
   showPlayground = false,
   showObservability = false,
   showUnavailableFeatures = true,
+  featuresKnown = true,
   extraTabs = [],
 }: AgentPageTabsProps) {
+  if (!featuresKnown) {
+    return (
+      <nav aria-label="Agent views" aria-busy="true" className="flex min-w-0 items-center justify-between gap-2 p-1.5">
+        <div className="flex min-w-0 items-center gap-1">
+          <AgentTab href={chatHref} active={activeTab === 'chat'} icon={<IconChatBubble7 />} label="Chat" />
+          {tracesHref && <AgentTabSkeleton />}
+          {versionsHref && <AgentTabSkeleton />}
+          {extraTabs.map(tab => (
+            <AgentTab key={tab.id} href={tab.href} active={activeTab === tab.id} icon={tab.icon} label={tab.label} />
+          ))}
+        </div>
+      </nav>
+    );
+  }
+
   return (
     <nav aria-label="Agent views" className="flex min-w-0 items-center justify-between gap-2 p-1.5">
       <div className="flex min-w-0 items-center gap-1">

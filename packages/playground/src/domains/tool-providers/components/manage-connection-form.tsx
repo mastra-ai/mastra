@@ -4,7 +4,7 @@ import { DialogBody } from '@mastra/playground-ui/components/Dialog';
 import { Field, FieldError } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconChainLink3 } from '@mastra/playground-ui/icons/central/IconChainLink3';
 import { IconChevronLeftMedium } from '@mastra/playground-ui/icons/central/IconChevronLeftMedium';
@@ -109,9 +109,16 @@ export const ManageConnectionForm = ({
                   className="text-center"
                 />
                 {rename.isPending && (
-                  <span className="absolute top-1/2 right-2 -translate-y-1/2">
-                    <Spinner size="sm" aria-label="Saving" data-testid={`${testIdPrefix}-saving`} />
-                  </span>
+                  <Txt
+                    as="span"
+                    variant="meta"
+                    tone="muted"
+                    role="status"
+                    className="absolute top-1/2 right-2 -translate-y-1/2"
+                    data-testid={`${testIdPrefix}-saving`}
+                  >
+                    <Shimmer>Saving…</Shimmer>
+                  </Txt>
                 )}
               </div>
               <FieldError>{rename.error ? String(rename.error) : null}</FieldError>

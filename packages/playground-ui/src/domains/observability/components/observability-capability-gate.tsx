@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { TracesPageSkeleton } from '@/domains/traces/components/traces-page-skeleton';
+import type { TracesPageSkeletonProps } from '@/domains/traces/components/traces-page-skeleton';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 
@@ -35,14 +36,26 @@ export function ObservabilityCapabilityGate({
   );
 }
 
-export type ObservabilityCapabilityGateSkeletonProps = Pick<ObservabilityCapabilityGateProps, 'heading'>;
+export type ObservabilityCapabilityGateSkeletonProps = Pick<ObservabilityCapabilityGateProps, 'heading'> &
+  Pick<TracesPageSkeletonProps, 'scope' | 'columnPreferences'>;
 
-/** The page while the host loads the store's capabilities: the list page's toolbar and rows, so it does not jump. */
-export function ObservabilityCapabilityGateSkeleton({ heading }: ObservabilityCapabilityGateSkeletonProps) {
+/**
+ * The page while the host loads the store's capabilities: the list page's toolbar, histogram and rows under
+ * the list's own headers, so it does not jump.
+ */
+export function ObservabilityCapabilityGateSkeleton({
+  heading,
+  scope,
+  columnPreferences,
+}: ObservabilityCapabilityGateSkeletonProps) {
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
-      <TracesPageSkeleton label={`Loading ${heading.toLowerCase()}`} />
+      <TracesPageSkeleton
+        scope={scope}
+        columnPreferences={columnPreferences}
+        label={`Loading ${heading.toLowerCase()}`}
+      />
     </>
   );
 }

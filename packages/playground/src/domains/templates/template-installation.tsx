@@ -1,4 +1,4 @@
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
 import { ProcessStepList, ProcessStepProgressBar } from '@mastra/playground-ui/components/Steps';
 import type { ProcessStep } from '@mastra/playground-ui/components/Steps';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -74,7 +74,7 @@ export function TemplateInstallation({ name, streamResult, runId, workflowInfo }
       {/* Header */}
       <div className="text-center">
         <Txt as="h3" variant="heading" tone="ink">
-          {getPhaseMessage()}
+          <Shimmer active={phase === 'initializing' || phase === 'processing'}>{getPhaseMessage()}</Shimmer>
         </Txt>
         {(streamResult?.runId || runId) && (
           <Txt as="p" variant="caption" tone="muted" className="mt-2">
@@ -112,7 +112,6 @@ export function TemplateInstallation({ name, streamResult, runId, workflowInfo }
       {/* Simple loading state for initialization */}
       {!hasSteps && phase === 'initializing' && (
         <div className={cn('text-muted-foreground', 'grid justify-items-center gap-4 text-center')}>
-          <Spinner />
           <Txt as="p" variant="body">
             This may take some time...
           </Txt>

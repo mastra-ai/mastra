@@ -79,17 +79,32 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
   );
 }
 
-export function MemorySidebarSkeleton() {
+/**
+ * The memory sidebar while the agent's memory loads: the thread list (its header stays put while threads load) over
+ * the collapsed Memory card, with the card's config badges as placeholders.
+ */
+export function MemorySidebarSkeleton({ threadList }: { threadList?: ReactNode }) {
   return (
     <div
       role="status"
       aria-label="Loading memory"
       data-testid="memory-sidebar-skeleton"
-      className="flex size-full min-h-0 flex-col gap-2.5 p-3"
+      className="relative flex size-full min-h-0 flex-col overflow-hidden"
     >
-      {['w-28', 'w-20', 'w-24', 'w-16'].map(width => (
-        <Skeleton key={width} aria-hidden className={cn('h-3', width)} />
-      ))}
+      <div className="min-h-0 flex-1 overflow-hidden">{threadList}</div>
+      <div aria-hidden className="m-1 shrink-0 rounded-xl bg-nested px-3 py-2.5">
+        <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+          <MemoryIcon className="size-icon-md shrink-0" />
+          <Txt as="span" variant="column">
+            Memory
+          </Txt>
+        </span>
+        <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {['w-9', 'w-6.5', 'w-6.5', 'w-6.5'].map((width, index) => (
+            <Skeleton key={index} className={cn('h-4.5 rounded-full', width)} />
+          ))}
+        </span>
+      </div>
     </div>
   );
 }
@@ -162,12 +177,8 @@ export function AgentThreadSidebar({
     workingMemoryOn,
   ]);
 
-  if (isLoading) {
-    return <div className="flex size-full min-h-0 flex-col overflow-hidden">{threadList}</div>;
-  }
-
-  if (isMemoryLoading) {
-    return <MemorySidebarSkeleton />;
+  if (isLoading || isMemoryLoading) {
+    return <MemorySidebarSkeleton threadList={threadList} />;
   }
 
   if (memoryDetail) {

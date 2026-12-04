@@ -26,6 +26,7 @@ import {
   itemIdColumn,
   scoresColumn,
   tagsColumn,
+  ExperimentResultsListSkeleton,
 } from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
 import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
@@ -547,7 +548,7 @@ export function DatasetReview({
     return (
       <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={toolbar}>
         <h1 className="sr-only">Review Queue</h1>
-        <ExperimentResultsList.Skeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
+        <ExperimentResultsListSkeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
       </PageLayout>
     );
   }
@@ -686,7 +687,7 @@ export function DatasetReview({
       <div className="grid h-full min-h-0 w-full grid-cols-1 gap-6 overflow-hidden">
         <div className="min-h-0 w-full overflow-hidden">
           {isLoadingDisplay || (displayItems.length === 0 && displayQuery.hasNextPage) ? (
-            <ExperimentResultsList.Skeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
+            <ExperimentResultsListSkeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
           ) : displayItems.length === 0 ? (
             <EmptyState
               titleSlot={showCompleted ? 'No completed reviews yet' : 'No items to review'}

@@ -1,6 +1,6 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
@@ -47,10 +47,6 @@ export function PromptsList({
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   return (
     <DataList columns={COLUMNS} scrollRef={containerRef}>
       <DataList.Top>
@@ -67,7 +63,10 @@ export function PromptsList({
         )}
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
+      {isLoading ? <DataList.LoadingRows label="Loading prompts" /> : null}
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No Prompts match your search" />
+      ) : null}
 
       {filteredData.map((block, index) => {
         const name = truncateString(block.name, 50);
@@ -93,12 +92,14 @@ export function PromptsList({
         );
       })}
 
-      <DataList.Pagination
-        currentPage={currentPage}
-        hasMore={hasMore}
-        onNextPage={onNextPage}
-        onPrevPage={onPrevPage}
-      />
+      {isLoading ? null : (
+        <DataList.Pagination
+          currentPage={currentPage}
+          hasMore={hasMore}
+          onNextPage={onNextPage}
+          onPrevPage={onPrevPage}
+        />
+      )}
     </DataList>
   );
 }

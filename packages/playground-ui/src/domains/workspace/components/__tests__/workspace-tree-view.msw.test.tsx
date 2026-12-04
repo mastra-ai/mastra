@@ -144,7 +144,7 @@ describe('WorkspaceTreeView', () => {
       expect([...paths]).toEqual(['.', 'src']);
     });
 
-    it('shows a spinner next to the folder instead of skeleton rows while it loads', async () => {
+    it('shows a loading row under the folder while its files load', async () => {
       server.use(
         http.get(`${WORKSPACE_URL}/fs/list`, async ({ request }) => {
           if (new URL(request.url).searchParams.get('path') === 'src') await delay('infinite');
@@ -155,9 +155,9 @@ describe('WorkspaceTreeView', () => {
 
       fireEvent.click(await screen.findByRole('treeitem', { name: /^src/ }));
 
-      const folder = screen.getByRole('treeitem', { name: /^src/ });
-      expect(await within(folder).findByRole('status', { name: 'Loading src' })).toBeTruthy();
-      expect(screen.queryByTestId('workspace-folder-skeleton')).toBeNull();
+      const loadingRow = (await screen.findByRole('status', { name: 'Loading src' })).closest('[role="treeitem"]');
+      expect(loadingRow?.getAttribute('aria-level')).toBe('2');
+      expect(screen.getByRole('treeitem', { name: /^src/ }).getAttribute('aria-expanded')).toBe('true');
     });
   });
 

@@ -1,5 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { surfaceRimFocus } from '@mastra/playground-ui/primitives/form-element';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
@@ -40,12 +40,12 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
           <div className="flex flex-wrap items-stretch justify-center gap-4">
             {[0, 1].map(i => (
               <div key={i} className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl p-4')}>
-                <Skeleton className="size-14 rounded-xl" />
+                <SkeletonText className="size-14 rounded-xl" />
                 <div className="flex flex-col items-center gap-1">
                   <SkeletonText line="text-subheading" className="w-24" />
                   <SkeletonText line="text-meta" className="w-32" />
                 </div>
-                <Skeleton className="h-badge-default w-20 rounded-full" />
+                <SkeletonText className="h-badge-default w-20 rounded-full" />
               </div>
             ))}
           </div>

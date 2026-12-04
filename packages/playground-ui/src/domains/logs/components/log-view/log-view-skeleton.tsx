@@ -1,16 +1,18 @@
-import { LogViewFill } from './log-view-fill';
-import { SkeletonText } from '@/ds/components/Skeleton';
+import { LogViewLoadingRows } from './log-view-loading-rows';
+import { LogStream } from '@/ds/components/LogStream';
 
-const SKELETON_WIDTHS = ['w-3/4', 'w-1/2', 'w-2/3', 'w-5/6', 'w-3/5', 'w-4/5'] as const;
-
+/** `LogView` while the host loads the first lines: the stream's header over loading lines. */
 export function LogViewSkeleton() {
   return (
-    <LogViewFill>
-      <div className="flex flex-col gap-1 px-3 py-2" aria-busy="true">
-        {SKELETON_WIDTHS.map(width => (
-          <SkeletonText key={width} className={width} />
-        ))}
-      </div>
-    </LogViewFill>
+    <div role="status" aria-label="Loading logs" className="flex min-h-0 min-w-0 flex-1 flex-col px-1 pb-1">
+      <LogStream className="flex-1">
+        <LogStream.Header>
+          <LogStream.HeaderCell>Time</LogStream.HeaderCell>
+          <LogStream.HeaderCell>Level</LogStream.HeaderCell>
+          <LogStream.HeaderCell>Message</LogStream.HeaderCell>
+        </LogStream.Header>
+        <LogViewLoadingRows />
+      </LogStream>
+    </div>
   );
 }

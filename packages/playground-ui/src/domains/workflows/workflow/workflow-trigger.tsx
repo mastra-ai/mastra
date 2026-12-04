@@ -17,8 +17,8 @@ import type { WorkflowTriggerFormProps } from './workflow-trigger-form';
 import { InitialWorkflowHeader } from './workflow-trigger-header';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { statusDotClass } from '@/ds/components/StatusIndicators';
 import { Txt } from '@/ds/components/Txt';
-import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { Icon } from '@/ds/icons/Icon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { toast } from '@/utils/toast';
@@ -198,7 +198,7 @@ export function WorkflowTrigger({
         {isSuspendedSteps && isStreamingWorkflow && (
           <div className="-mt-5 flex items-center gap-2 border-b border-border bg-card px-5 py-2">
             <Icon>
-              <IconLoadingCircle className="animate-spin text-foreground" />
+              <span className={statusDotClass({ tone: 'progress' })} />
             </Icon>
             <Txt>Resuming workflow</Txt>
           </div>

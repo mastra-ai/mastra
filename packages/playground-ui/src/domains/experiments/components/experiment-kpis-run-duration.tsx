@@ -1,5 +1,5 @@
 import type { DatasetExperiment } from '@mastra/client-js';
-import { KpiCard } from '@/domains/metrics/components';
+import { KpiCard, KpiCardSkeleton } from '@/domains/metrics/components';
 import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
 import { formatDate } from '@/utils/date-format';
 import { formatDuration } from '@/utils/duration';
@@ -29,3 +29,6 @@ export function ExperimentKpisRunDuration({ experiment, avgItemDurationMs }: Exp
     />
   );
 }
+
+/** The card while the host loads the experiment. */
+export const ExperimentKpisRunDurationSkeleton = () => <KpiCardSkeleton label="Run duration" icon={IconStopwatch} />;

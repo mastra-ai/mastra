@@ -9,6 +9,7 @@ import {
   scorerColumns,
   tokensColumn,
   useExperimentItemPanel,
+  ExperimentResultsListSkeleton,
 } from '@mastra/playground-ui/domains/experiments';
 import type { ExperimentResultsListColumn } from '@mastra/playground-ui/domains/experiments';
 import type { useDatasetExperimentResults } from '@mastra/react/hooks/datasets';
@@ -57,7 +58,7 @@ export function ExperimentResults({ experiment, results, selection }: Experiment
 
   if (results.isPending) {
     return (
-      <ExperimentResultsList.Skeleton
+      <ExperimentResultsListSkeleton
         columns={[itemIdColumn(), inputColumn(), ...usageColumns, durationColumn()]}
         selectable
       />

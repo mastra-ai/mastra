@@ -67,8 +67,23 @@ export function DatasetItemsBody({ dataset, selection, addActions, menu, toolbar
   if (items.isPending) {
     return (
       <DatasetItemsLayout
-        toolbar={<DatasetItems.Toolbar end={toolbarActions} />}
-        list={<DatasetItems.ListSkeleton />}
+        toolbar={
+          <DatasetItems.Toolbar
+            start={
+              <>
+                {searchField}
+                {oldVersionNotice}
+              </>
+            }
+            end={
+              <>
+                {toolbarActions}
+                {newItemMenu}
+              </>
+            }
+          />
+        }
+        list={<DatasetItems.ListSkeleton selectable={!isOldVersion} sort={sort} onSortChange={onSortChange} />}
       />
     );
   }

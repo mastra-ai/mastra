@@ -6,7 +6,7 @@ import { useMcpAppHostContext } from '../context/mcp-app-host-context-value';
 import type { McpAppModelContextParams, McpAppRef } from '../context/mcp-app-host-context-value';
 import { useMcpAppToolCall } from '../hooks/use-mcp-app-tool-call';
 import { McpAppViewer } from './mcp-app-viewer';
-import { Txt } from '@/ds/components/Txt';
+import { Skeleton } from '@/ds/components/Skeleton';
 
 interface McpAppToolResultProps {
   appInfo: McpAppToolInfo;
@@ -63,13 +63,12 @@ export function McpAppToolResult({
 
   const handleToolCall = useMcpAppToolCall(appInfo.serverId);
 
-  if (isLoading || !html) {
-    return (
-      <Txt as="p" variant="body" tone="muted" className="rounded-md bg-nested p-4">
-        Loading MCP App UI…
-      </Txt>
-    );
+  if (isLoading) {
+    // The viewer's own starting height, so the app lands where its placeholder stood.
+    return <Skeleton role="status" aria-label="Loading MCP app UI" className="h-100 w-full" />;
   }
+
+  if (!html) return null;
 
   return (
     <McpAppViewer

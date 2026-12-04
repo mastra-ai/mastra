@@ -114,7 +114,6 @@ describe('WorkflowPageTabs', () => {
       server.use(...commonHandlers());
       const { queryClient } = renderLayout();
 
-      await screen.findByRole('tab', { name: 'Schedules' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.status).toBe('success'),
       );
@@ -129,7 +128,6 @@ describe('WorkflowPageTabs', () => {
       server.use(...commonHandlers());
       const { queryClient } = renderLayout();
 
-      await screen.findByRole('tab', { name: 'Schedules' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.status).toBe('success'),
       );
@@ -158,7 +156,7 @@ describe('WorkflowPageTabs', () => {
   });
 
   describe('when the schedules query is pending', () => {
-    it('keeps the Schedules tab enabled until availability is known', async () => {
+    it('holds the Schedules slot empty until availability is known', async () => {
       server.use(
         http.get(`${BASE_URL}/api/schedules`, async () => {
           await new Promise<void>(() => {});
@@ -168,11 +166,12 @@ describe('WorkflowPageTabs', () => {
       );
       const { queryClient } = renderLayout();
 
-      const schedules = await screen.findByRole('tab', { name: 'Schedules' });
+      await screen.findByRole('tab', { name: 'Graph' });
       await waitFor(() =>
         expect(queryClient.getQueryState(['schedules', { workflowId: WORKFLOW_ID }])?.fetchStatus).toBe('fetching'),
       );
-      expect(schedules.getAttribute('aria-disabled')).not.toBe('true');
+      expect(screen.queryByRole('tab', { name: 'Schedules' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Schedules' })).toBeNull();
     });
   });
 

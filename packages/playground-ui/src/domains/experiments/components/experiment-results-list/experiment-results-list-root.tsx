@@ -2,12 +2,13 @@
 
 import type { ReactNode } from 'react';
 import { ExperimentResultsListContext } from './experiment-results-list-context';
+import { ExperimentResultsListHeader } from './experiment-results-list-header';
 import type {
   ExperimentResultsListColumn,
   ExperimentResultsListItem,
   ExperimentResultsListSelection,
 } from './experiment-results-list-types';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 
 export interface ExperimentResultsListProps {
   /** The results to list, in order. */
@@ -46,9 +47,16 @@ export interface ExperimentResultsListSkeletonProps {
   label?: string;
 }
 
-/** The list's place while the host loads its first page: the same columns, skeleton rows. */
+const noSelection: ExperimentResultsListSelection = { selectedIds: new Set(), onToggle: () => {} };
+
+/** The list's place while the host loads its first page: the real header over skeleton rows. */
 export const ExperimentResultsListSkeleton = ({
   columns,
   selectable = false,
   label = 'Loading results',
-}: ExperimentResultsListSkeletonProps) => <DataListSkeleton label={label} columns={gridTracks(columns, selectable)} />;
+}: ExperimentResultsListSkeletonProps) => (
+  <ExperimentResultsListRoot results={[]} columns={columns} selection={selectable ? noSelection : undefined}>
+    <ExperimentResultsListHeader />
+    <DataList.LoadingRows label={label} />
+  </ExperimentResultsListRoot>
+);

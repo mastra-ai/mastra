@@ -11,7 +11,6 @@ export type CsvImportState =
   /** `mapping` is the one picked before, when coming back to this step. */
   | { step: 'mapping'; csv: ParsedCSV; mapping?: ColumnMapping }
   | { step: 'review'; csv: ParsedCSV; mapping: ColumnMapping; items: CsvImportItem[]; validation: CsvValidationResult }
-  | { step: 'importing'; total: number }
   | { step: 'complete'; imported: number; skipped: number }
   /** The host could not add the items: none of the `count` items made it, and `reason` says why. */
   | { step: 'failed'; count: number; reason: string };

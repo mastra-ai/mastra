@@ -1,7 +1,7 @@
 import { ExperimentKpisAvgScore, ExperimentKpisAvgScoreSkeleton } from './experiment-kpis-avg-score';
 import { ExperimentKpisCost, ExperimentKpisCostSkeleton } from './experiment-kpis-cost';
 import { ExperimentKpisRoot } from './experiment-kpis-root';
-import { ExperimentKpisRunDuration } from './experiment-kpis-run-duration';
+import { ExperimentKpisRunDuration, ExperimentKpisRunDurationSkeleton } from './experiment-kpis-run-duration';
 import { ExperimentKpisTokens, ExperimentKpisTokensSkeleton } from './experiment-kpis-tokens';
 
 /**
@@ -20,6 +20,7 @@ export const ExperimentKpis = Object.assign(ExperimentKpisRoot, {
   Cost: ExperimentKpisCost,
   CostSkeleton: ExperimentKpisCostSkeleton,
   RunDuration: ExperimentKpisRunDuration,
+  RunDurationSkeleton: ExperimentKpisRunDurationSkeleton,
   Tokens: ExperimentKpisTokens,
   TokensSkeleton: ExperimentKpisTokensSkeleton,
   AvgScore: ExperimentKpisAvgScore,

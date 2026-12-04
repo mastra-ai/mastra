@@ -118,8 +118,10 @@ export function WorkspaceActiveFileHeader({ children }: { children: ReactNode })
 }
 
 export function WorkspaceActiveFileContent({ renderPreview }: { renderPreview?: WorkspacePreviewFactory }) {
-  const { activeFilePath } = useWorkspaceContext();
-  if (!activeFilePath) return <EmptyState variant="fill" titleSlot="Select a file" />;
+  const { workspaceId, activeFilePath } = useWorkspaceContext();
+  // The tree's skeleton covers the first load; "Select a file" only once there are files to pick.
+  const { isLoading } = useWorkspaceDirectory({ workspaceId: workspaceId, path: ROOT_PATH });
+  if (!activeFilePath) return isLoading ? null : <EmptyState variant="fill" titleSlot="Select a file" />;
   return (
     <ScrollArea className="min-h-0 flex-1">
       <ActiveFileBody renderPreview={renderPreview} />

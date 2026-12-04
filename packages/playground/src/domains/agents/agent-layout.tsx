@@ -57,8 +57,8 @@ function AgentConfigMount({ children }: { children: ReactNode }) {
 export const AgentLayout = ({ children }: { children: ReactNode }) => {
   const { agentId } = useParams();
   const location = useLocation();
-  const { isCmsAvailable } = useIsCmsAvailable();
-  const { hasObservability } = useHasObservability();
+  const { isCmsAvailable, isLoading: isCmsLoading } = useIsCmsAvailable();
+  const { hasObservability, isLoading: isObservabilityLoading } = useHasObservability();
   const { canCreateAgent } = useCanCreateAgent();
   const { paths } = useLinkComponent();
   const sidePanel = useRouteSidePanel();
@@ -66,8 +66,10 @@ export const AgentLayout = ({ children }: { children: ReactNode }) => {
   const isExperimentalFeatures = coreFeatures.has('datasets');
   const showPlayground = isCmsAvailable && isExperimentalFeatures;
   const showObservability = hasObservability && isExperimentalFeatures;
+  // Without experimental features both tabs are off from the start; otherwise they wait on the installed packages.
+  const featuresKnown = !isExperimentalFeatures || (!isCmsLoading && !isObservabilityLoading);
 
-  const { data: agent } = useAgent({
+  const { data: agent, isLoading: isAgentLoading } = useAgent({
     agentId: agentId!,
     requestContext: useEntityRequestContext('agent', agentId!)[0],
     queryOptions: { enabled: Boolean(agentId) },
@@ -109,7 +111,8 @@ export const AgentLayout = ({ children }: { children: ReactNode }) => {
         </ToolDrawer>
 
         <AgentPage
-          agent={{ id: agentId!, name: agent?.name || agentId! }}
+          // The name shows as a skeleton while the agent loads, never the raw id first.
+          agent={{ id: agentId!, name: isAgentLoading ? undefined : agent?.name || agentId! }}
           overviewHref="/agents"
           switcher={<AgentSwitcher />}
           actions={{
@@ -124,6 +127,7 @@ export const AgentLayout = ({ children }: { children: ReactNode }) => {
             versionsHref: `/agents/${agentId}/editor`,
             showPlayground,
             showObservability,
+            featuresKnown,
           }}
           config={
             activeTab === 'versions'

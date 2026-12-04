@@ -18,7 +18,7 @@ import {
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 import type { UserConnectProvider } from '@mastra/playground-ui/domains/connect';
@@ -208,9 +208,8 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
           <>
             <DialogBody>
               <div className="flex flex-col items-center gap-3 py-6 text-center">
-                <Spinner />
                 <Txt as="p" variant="body">
-                  Waiting for authorization
+                  <Shimmer>Waiting for authorization</Shimmer>
                 </Txt>
                 <Txt as="p" variant="body-sm" tone="muted">
                   Finish signing in to {attempt.displayName ?? attempt.id} in the provider window.

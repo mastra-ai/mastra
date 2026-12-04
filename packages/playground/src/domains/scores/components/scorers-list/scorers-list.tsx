@@ -1,6 +1,6 @@
 import type { GetScorerResponse, RouteResponse } from '@mastra/client-js';
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
@@ -75,10 +75,6 @@ export function ScorersList({
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: keyboardGlobal });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   const sortFor = (key: ScorersSortKey) => (sort?.key === key ? sort.direction : undefined);
 
   return (
@@ -126,6 +122,7 @@ export function ScorersList({
         )}
       </DataList.Top>
 
+      {isLoading ? <DataList.LoadingRows label="Loading scorers" /> : null}
       {filteredData.map((scorer, index) => {
         const name = scorer.scorer.config?.name || scorer.id;
         const description = scorer.scorer.config?.description || '';

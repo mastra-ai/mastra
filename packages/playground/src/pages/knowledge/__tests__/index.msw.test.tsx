@@ -535,6 +535,8 @@ describe('Knowledge page', () => {
         ),
       );
       renderPage();
+      // The skeleton holds a disabled search field in the same place; type into the live one.
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading knowledge' })).toBeNull());
       fireEvent.change(await screen.findByLabelText('Search knowledge'), { target: { value: 'deploy' } });
       fireEvent.click(
         await within(await screen.findByRole('listbox')).findByRole('button', { name: 'Deploy Runbook' }),

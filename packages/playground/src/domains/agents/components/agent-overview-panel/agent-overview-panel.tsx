@@ -1,8 +1,8 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { AgentOverviewPanelSkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { AgentConfigSurface } from '@mastra/playground-ui/domains/agents/config/agent-config-surface';
 import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
 import { AgentMetadataSection } from '@mastra/playground-ui/domains/agents/config/agent-metadata-section';
@@ -156,16 +156,7 @@ function AgentOverviewSections({ agentId }: AgentOverviewPanelProps) {
   const { data: channelPlatforms } = useChannelPlatforms();
 
   if (isLoading) {
-    return (
-      <div role="status" aria-label="Loading agent" data-testid="agent-overview-panel-skeleton">
-        {['w-16', 'w-20'].map(width => (
-          <div key={width} className="flex flex-col gap-3 p-4">
-            <SkeletonText line="text-label" className={width} />
-            <Skeleton className="h-control-md" />
-          </div>
-        ))}
-      </div>
-    );
+    return <AgentOverviewPanelSkeleton />;
   }
 
   if (!agent) {

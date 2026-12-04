@@ -96,20 +96,15 @@ export default function PromptBlocks() {
     );
   }
 
-  if (promptBlocks.length === 0 && !isLoading && page === 0) {
-    return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Prompts</h1>
-        <NoPromptBlocksInfo canCreate={canCreate} />
-      </PageLayout>
-    );
-  }
+  // The empty state keeps the page's frame (the search row), so loading doesn't resolve into a new layout. Its own
+  // "Create prompt" replaces the header action.
+  const isEmpty = promptBlocks.length === 0 && !isLoading && page === 0 && !search;
 
   return (
     <PageLayout
       variant="page"
       breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-      headerActions={<PromptBlocksHeaderCreateAction />}
+      headerActions={isEmpty ? undefined : <PromptBlocksHeaderCreateAction />}
       actionRow={
         <ActionRow>
           <ActionRow.Start>
@@ -126,17 +121,21 @@ export default function PromptBlocks() {
       }
     >
       <h1 className="sr-only">Prompts</h1>
-      <PromptsList
-        promptBlocks={promptBlocks}
-        isLoading={isLoading}
-        search={search}
-        currentPage={page}
-        hasMore={hasMore}
-        onNextPage={handleNextPage}
-        onPrevPage={handlePrevPage}
-        updatedSort={sort?.direction}
-        onSortChange={handleSortChange}
-      />
+      {isEmpty ? (
+        <NoPromptBlocksInfo canCreate={canCreate} />
+      ) : (
+        <PromptsList
+          promptBlocks={promptBlocks}
+          isLoading={isLoading}
+          search={search}
+          currentPage={page}
+          hasMore={hasMore}
+          onNextPage={handleNextPage}
+          onPrevPage={handlePrevPage}
+          updatedSort={sort?.direction}
+          onSortChange={handleSortChange}
+        />
+      )}
     </PageLayout>
   );
 }

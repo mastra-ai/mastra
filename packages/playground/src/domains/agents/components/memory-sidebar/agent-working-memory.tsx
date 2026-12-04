@@ -2,9 +2,9 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { WorkingMemorySkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { useCopyToClipboard } from '@mastra/playground-ui/hooks/use-copy-to-clipboard';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
@@ -55,12 +55,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
   }
 
   if (isLoading || isConfigLoading) {
-    return (
-      <div role="status" aria-label="Loading working memory" className="flex flex-col gap-4 p-4">
-        <SkeletonText line="text-subheading mb-2" className="w-32" />
-        <Skeleton className="h-[150px] rounded-lg" />
-      </div>
-    );
+    return <WorkingMemorySkeleton />;
   }
 
   return (

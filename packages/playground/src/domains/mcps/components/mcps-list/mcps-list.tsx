@@ -1,6 +1,7 @@
 import type { McpServerListResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
@@ -29,6 +30,15 @@ const sortAccessors = {
   name: (server: McpServer) => server.name || server.id,
 };
 
+/** A tool count, or a skeleton in its line while the server's tools load. */
+function ToolCountCell({ count, isPending }: { count: number; isPending: boolean }) {
+  return (
+    <DataList.TextCell className="text-center">
+      {isPending ? <SkeletonText className="mx-auto w-4" /> : count || ''}
+    </DataList.TextCell>
+  );
+}
+
 function McpServerRow({ server, rowProps }: { server: McpServer; rowProps?: Record<string, unknown> }) {
   const { paths, Link } = useLinkComponent();
   const client = useMastraClient();
@@ -39,7 +49,7 @@ function McpServerRow({ server, rowProps }: { server: McpServer; rowProps?: Reco
   const transportPath = hasSse ? 'sse' : 'mcp';
   const serverUrl = baseUrl ? `${baseUrl}/api/mcp/${server.id}/${transportPath}` : '';
 
-  const { data: tools } = useMCPServerTools({ selectedServer: server });
+  const { data: tools, isPending: isToolsPending } = useMCPServerTools({ selectedServer: server });
   const toolsList = Object.values(tools || {});
   const toolsCount = toolsList.length;
   const agentToolsCount = toolsList.filter(t => t.toolType === 'agent').length;
@@ -51,9 +61,9 @@ function McpServerRow({ server, rowProps }: { server: McpServer; rowProps?: Reco
     <DataList.RowLink to={paths.mcpServerLink(server.id)} LinkComponent={Link} {...rowProps}>
       <DataList.NameCell>{name}</DataList.NameCell>
       <DataList.DescriptionCell>{serverUrl}</DataList.DescriptionCell>
-      <DataList.TextCell className="text-center">{agentToolsCount || ''}</DataList.TextCell>
-      <DataList.TextCell className="text-center">{toolsCount || ''}</DataList.TextCell>
-      <DataList.TextCell className="text-center">{workflowToolsCount || ''}</DataList.TextCell>
+      <ToolCountCell count={agentToolsCount} isPending={isToolsPending} />
+      <ToolCountCell count={toolsCount} isPending={isToolsPending} />
+      <ToolCountCell count={workflowToolsCount} isPending={isToolsPending} />
     </DataList.RowLink>
   );
 }
@@ -69,10 +79,6 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
   }, [mcpServers, search, sort]);
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto auto auto" />;
-  }
 
   return (
     <DataList columns="auto 1fr auto auto auto" scrollRef={containerRef}>
@@ -99,11 +105,16 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
         />
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No MCP Servers match your search" /> : null}
-
-      {filteredData.map((server, index) => (
-        <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
-      ))}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading MCP servers" />
+      ) : (
+        <>
+          {filteredData.length === 0 && search ? <DataList.NoMatch message="No MCP Servers match your search" /> : null}
+          {filteredData.map((server, index) => (
+            <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
+          ))}
+        </>
+      )}
     </DataList>
   );
 }

@@ -1,4 +1,4 @@
-import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+import { ThreadTrace, ThreadTraceSkeleton } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { getTraceRootSpan } from '@mastra/playground-ui/domains/traces/components/trace-thread-context';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
@@ -43,7 +43,7 @@ export function LoadedThread({
   // Studio opens each turn's trace, tools and delegated agents through its router.
   const navigation = useStudioTraceNavigation();
 
-  if (!isReady) return <ThreadTrace.Skeleton withFeedback={!!turnFeedback} />;
+  if (!isReady) return <ThreadTraceSkeleton withFeedback={!!turnFeedback} />;
   if (turns.length === 0) return <ThreadTrace.Empty />;
 
   return (

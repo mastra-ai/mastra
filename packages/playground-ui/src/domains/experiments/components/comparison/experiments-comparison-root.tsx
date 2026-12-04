@@ -3,7 +3,6 @@ import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { ComparisonRow } from './build-comparison-rows';
 import { ExperimentsComparisonContext } from './experiments-comparison-context';
-import { Spinner } from '@/ds/components/Spinner';
 
 export interface ExperimentsComparisonProps {
   /** The baseline first, then the contenders in column order. */
@@ -69,14 +68,5 @@ export function ExperimentsComparisonRoot({
       {itemPanel?.({ itemId: selectedItemId, onClose: () => setSelectedItemId(undefined) })}
       {tracePanel?.({ traceId: featuredTraceId, onClose: () => setFeaturedTraceId(undefined) })}
     </ExperimentsComparisonContext.Provider>
-  );
-}
-/** The table's place while the host loads the comparison and the compared experiments. */
-export function ExperimentsComparisonSkeleton() {
-  // Centred on the viewport, like the app boot spinner, so swapping from one to the other doesn't shift.
-  return (
-    <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
-      <Spinner />
-    </div>
   );
 }

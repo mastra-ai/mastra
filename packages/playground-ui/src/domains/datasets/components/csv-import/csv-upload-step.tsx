@@ -3,7 +3,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
-import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowOutOfBox } from '@/ds/icons/central/IconArrowOutOfBox';
 import { Icon } from '@/ds/icons/Icon';
@@ -107,28 +106,18 @@ export function CSVUploadStep({ onFileSelect, isParsing, parseError }: CSVUpload
           isParsing && 'cursor-wait opacity-60',
         )}
       >
-        {isParsing ? (
-          <>
-            <Spinner />
-            <Txt as="span" tone="muted">
-              Parsing CSV...
-            </Txt>
-          </>
-        ) : (
-          <>
-            <Icon className="text-muted-foreground">
-              <IconArrowOutOfBox />
-            </Icon>
-            <div className="flex flex-col items-center gap-1">
-              <Txt as="span" variant="subheading" tone="faint">
-                Click to upload or drag and drop
-              </Txt>
-              <Txt as="span" variant="caption" tone="muted">
-                CSV files only
-              </Txt>
-            </div>
-          </>
-        )}
+        {/* While the file is read the dropzone dims and ignores clicks (see above): parsing takes a moment. */}
+        <Icon className="text-muted-foreground">
+          <IconArrowOutOfBox />
+        </Icon>
+        <div className="flex flex-col items-center gap-1">
+          <Txt as="span" variant="subheading" tone="faint">
+            Click to upload or drag and drop
+          </Txt>
+          <Txt as="span" variant="caption" tone="muted">
+            CSV files only
+          </Txt>
+        </div>
       </div>
 
       <FieldError>{parseError}</FieldError>

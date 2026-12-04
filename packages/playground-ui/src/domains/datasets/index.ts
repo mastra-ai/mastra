@@ -67,7 +67,7 @@ export { DatasetPageLayout } from './components/dataset-detail/dataset-page-layo
 export type { DatasetPageLayoutProps } from './components/dataset-detail/dataset-page-layout';
 export { DatasetPageError } from './components/dataset-detail/dataset-page-error';
 export type { DatasetPageErrorProps } from './components/dataset-detail/dataset-page-error';
-export { DatasetHeaderActions } from './components/dataset-detail/dataset-header-actions';
+export { DatasetHeaderActions, DatasetHeaderActionsSkeleton } from './components/dataset-detail/dataset-header-actions';
 export type { DatasetHeaderActionsProps } from './components/dataset-detail/dataset-header-actions';
 export { DatasetBreadcrumbs } from './components/dataset-detail/dataset-breadcrumbs';
 export type {

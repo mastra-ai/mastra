@@ -117,7 +117,7 @@ export function MemorySidebarBody({
 
   // Mutually exclusive views, each an early return of bare content.
   if (isMemoryLoading) {
-    return <MemorySidebarSkeleton />;
+    return <MemorySidebarSkeleton threadList={threadsSlot} />;
   }
 
   if (showMemoryDetail) {

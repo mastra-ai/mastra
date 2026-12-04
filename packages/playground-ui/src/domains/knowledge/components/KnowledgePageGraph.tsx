@@ -160,8 +160,6 @@ type PageNodeData = PageFlowNode['data'] & {
   far?: boolean;
 };
 
-/** How long a focus change loads before the graph says so. */
-const LOADING_HINT_DELAY_MS = 150;
 /** How long it holds the old layout for pages that never arrive before drawing what it has. */
 const LOADING_RELEASE_MS = 4000;
 
@@ -985,32 +983,18 @@ export function KnowledgePageGraph(props: KnowledgePageGraphProps) {
         knownLinks: held.current.knownLinks,
         nearIds: held.current.nearIds,
       };
-  const [slow, setSlow] = useState(false);
+  // Holding the last layout is the graph's loading state: no overlay message, the view moves once when the data is in.
   useEffect(() => {
     if (settled) {
-      setSlow(false);
       setReleased(false);
       return;
     }
-    const hint = setTimeout(() => setSlow(true), LOADING_HINT_DELAY_MS);
     const deadline = setTimeout(() => setReleased(true), LOADING_RELEASE_MS);
-    return () => {
-      clearTimeout(hint);
-      clearTimeout(deadline);
-    };
+    return () => clearTimeout(deadline);
   }, [settled, props.selectedPageId]);
   return (
     <ReactFlowProvider>
       <KnowledgePageGraphInner {...shown} />
-      {slow && holding ? (
-        <p
-          role="status"
-          data-testid="knowledge-graph-loading"
-          className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2 rounded border border-border bg-card px-3 py-1 text-body-sm text-muted-foreground shadow-overlay"
-        >
-          Loading pages…
-        </p>
-      ) : null}
     </ReactFlowProvider>
   );
 }

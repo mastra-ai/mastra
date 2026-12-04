@@ -1,6 +1,7 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { useMCPServers } from '@mastra/react/hooks/mcps';
 import { useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
@@ -24,18 +25,14 @@ export const McpServerPage = () => {
     isLoading || server ? (
       <PageHeader>
         <PageHeader.Title isLoading={isLoading}>{server?.name}</PageHeader.Title>
-        {server && (
-          <PageHeader.Meta beside>
-            <Badge size="sm">v{server.version_detail.version}</Badge>
-          </PageHeader.Meta>
-        )}
-        {server && (
-          <PageHeader.Description>
-            {hasSse
-              ? 'This MCP server can be accessed through multiple transport methods. Choose the one that best fits your use case.'
-              : 'This MCP server speaks Streamable HTTP only (protocol 2026-07-28).'}
-          </PageHeader.Description>
-        )}
+        <PageHeader.Meta beside>
+          {server ? <Badge size="sm">v{server.version_detail.version}</Badge> : <SkeletonText className="w-10" />}
+        </PageHeader.Meta>
+        <PageHeader.Description isLoading={isLoading}>
+          {hasSse
+            ? 'This MCP server can be accessed through multiple transport methods. Choose the one that best fits your use case.'
+            : 'This MCP server speaks Streamable HTTP only (protocol 2026-07-28).'}
+        </PageHeader.Description>
       </PageHeader>
     ) : undefined;
 

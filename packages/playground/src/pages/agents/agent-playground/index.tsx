@@ -1,5 +1,4 @@
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
@@ -10,7 +9,10 @@ import { useMemory } from '@mastra/react/hooks/memory';
 import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 import { AgentOverviewPanel } from '@/domains/agents/components/agent-overview-panel/agent-overview-panel';
-import { AgentPlaygroundView } from '@/domains/agents/components/agent-playground/agent-playground-view';
+import {
+  AgentPlaygroundView,
+  AgentPlaygroundViewSkeleton,
+} from '@/domains/agents/components/agent-playground/agent-playground-view';
 import { AgentEditFormProvider } from '@/domains/agents/context/agent-edit-form-context';
 import { useAgentCmsForm } from '@/domains/agents/hooks/use-agent-cms-form';
 import { isCodeBackedAgent } from '@/domains/agents/utils/agent-source';
@@ -143,7 +145,7 @@ function AgentPlayground() {
   }
 
   if (isLoading) {
-    return <Spinner fill />;
+    return <AgentPlaygroundViewSkeleton agentId={agentId!} />;
   }
 
   // A 404 is authoritative even if a previous fetch left stale data in the cache.

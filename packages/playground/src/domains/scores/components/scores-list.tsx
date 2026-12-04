@@ -1,5 +1,5 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
-import { ScoresDataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, ScoresDataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { ScoreDataPanel } from '@mastra/playground-ui/domains/scores';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
@@ -85,14 +85,6 @@ export function ScoresList({
     onScoreClick?.('');
   }, [onScoreClick]);
 
-  if (isLoading) {
-    return <DataListSkeleton columns={columns} />;
-  }
-
-  if (!scores) {
-    return null;
-  }
-
   const header = (
     <ScoresDataList.Top>
       {onSortChange ? (
@@ -122,6 +114,21 @@ export function ScoresList({
       {visibleColumns.has('input') && <ScoresDataList.TopCell>Input</ScoresDataList.TopCell>}
     </ScoresDataList.Top>
   );
+
+  if (isLoading) {
+    return (
+      <div className="flex h-full min-h-0 min-w-0 flex-col">
+        <ScoresDataList columns={columns} className="min-h-0">
+          {header}
+          <DataList.LoadingRows label="Loading scores" />
+        </ScoresDataList>
+      </div>
+    );
+  }
+
+  if (!scores) {
+    return null;
+  }
 
   if (errorMsg) {
     return (

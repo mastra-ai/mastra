@@ -1,7 +1,7 @@
 import { Code } from '@mastra/playground-ui/components/Code';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
 import { IconSend } from '@mastra/playground-ui/icons/central/IconSend';
 import type { ToolRun } from '../utils/tool-run';
 import { getRunCode } from '../utils/tool-run';
@@ -14,7 +14,11 @@ export interface ToolResponseBodyProps {
 export function ToolResponseBody({ isRunning, lastRun }: ToolResponseBodyProps) {
   if (isRunning) {
     return (
-      <EmptyState iconSlot={<Spinner />} titleSlot="Running…" descriptionSlot="Waiting for the tool to respond." />
+      <EmptyState
+        iconSlot={<IconSend />}
+        titleSlot={<Shimmer>Running…</Shimmer>}
+        descriptionSlot="Waiting for the tool to respond."
+      />
     );
   }
 

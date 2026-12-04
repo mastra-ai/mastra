@@ -1,12 +1,13 @@
 import type { McpServerInfo } from '@mastra/client-js';
 import { Card, CardContent, CardHeader, CardTitle } from '@mastra/playground-ui/components/Card';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEffect, useState } from 'react';
 import { McpServerEventsList } from './mcp-server-events-list';
 import { McpServerTasksList } from './mcp-server-tasks-list';
-import { McpServerToolsList } from './mcp-server-tools-list';
+import { McpServerToolsList, McpServerToolsListSkeleton } from './mcp-server-tools-list';
 
 export interface MCPDetailProps {
   isLoading: boolean;
@@ -44,7 +45,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
     setUrls({ sseUrl, httpStreamUrl });
   }, [server]);
 
-  if (isLoading) return null;
+  if (isLoading) return <MCPDetailSkeleton />;
 
   if (!server)
     return (
@@ -125,3 +126,26 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
     </div>
   );
 };
+
+/** The detail while the servers load: the Connect card and the tools list, in place. */
+function MCPDetailSkeleton() {
+  return (
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 border-b border-border">
+          <CardTitle className="shrink-0">Connect</CardTitle>
+          <div aria-hidden className="flex gap-1">
+            <SkeletonText line="" className="h-6 w-12" />
+            <SkeletonText line="" className="h-6 w-10" />
+            <SkeletonText line="" className="h-6 w-10" />
+          </div>
+        </CardHeader>
+        <CardContent role="status" aria-label="Loading the server" className="flex flex-col gap-3">
+          <SkeletonText line="text-body" className="w-72 max-w-full" />
+          <SkeletonText line="" className="h-11 w-full rounded-lg" />
+        </CardContent>
+      </Card>
+      <McpServerToolsListSkeleton />
+    </div>
+  );
+}

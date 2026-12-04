@@ -10,10 +10,8 @@ import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Metadata } from '@/ds/components/Metadata';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
-import { Spinner } from '@/ds/components/Spinner';
 import { ThreadList, ThreadListEmpty, ThreadListItem, ThreadListItems } from '@/ds/components/ThreadList';
 import { Txt } from '@/ds/components/Txt';
-import { Icon } from '@/ds/icons/Icon';
 import { useLinkComponent } from '@/lib/framework';
 import { formatDate } from '@/utils/date-format';
 import { toast } from '@/utils/toast';
@@ -113,24 +111,21 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
         <CollapsibleTrigger className="flex shrink-0 items-center gap-2 px-4 py-3 text-left text-caption text-muted-foreground">
           <DisclosureChevron direction="right" className="size-4 text-muted-foreground" />
           <span>Recent runs</span>
-          {!isLoading && !error && (
+          {isLoading ? (
+            <SkeletonText line="text-meta" className="h-2.5 w-4" />
+          ) : !error ? (
             <Txt as="span" variant="meta" tone="muted">
               {runList.length}
               {hasNextPage ? '+' : ''}
             </Txt>
-          )}
+          ) : null}
         </CollapsibleTrigger>
         <CollapsibleContent keepMounted fill className="flex min-h-0 flex-col">
           <ScrollArea className="min-h-0 w-full flex-1" mask={{ top: false }}>
             {isLoading ? (
-              <SkeletonRows label="Loading runs" className="gap-1 p-1">
-                <div aria-hidden className="flex items-center gap-2.5 px-4 py-1">
-                  <Skeleton className="size-icon-sm shrink-0 rounded-full" />
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <SkeletonText line="text-column" className="h-3 w-4/5" />
-                    <SkeletonText line="text-meta" className="h-2.5 w-1/2" />
-                  </div>
-                </div>
+              // One row: about the height of the empty state, the most likely answer for a workflow's first visit.
+              <SkeletonRows label="Loading runs" rows={1} className="gap-1 p-1">
+                <RunRowSkeleton />
               </SkeletonRows>
             ) : (
               <ThreadList aria-label="Workflow runs" embedded>
@@ -191,10 +186,10 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
                     })}
 
                     {isFetchingNextPage && (
-                      <li className="flex items-center justify-center py-2">
-                        <Icon>
-                          <Spinner />
-                        </Icon>
+                      <li>
+                        <SkeletonRows label="Loading more runs" rows={2} className="gap-1">
+                          <RunRowSkeleton />
+                        </SkeletonRows>
                       </li>
                     )}
                     <li>
@@ -244,3 +239,16 @@ const DeleteRunDialog = ({ open, onOpenChange, onDelete }: DeleteRunDialogProps)
     </AlertDialog>
   );
 };
+
+/** One run row while runs load: the status icon and the two lines (run id, meta) of a loaded row. */
+function RunRowSkeleton() {
+  return (
+    <div aria-hidden className="flex items-center gap-2.5 px-4 py-1">
+      <Skeleton className="size-icon-sm shrink-0 rounded-full" />
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <SkeletonText line="text-column" className="h-3 w-4/5" />
+        <SkeletonText line="text-meta" className="h-2.5 w-1/2" />
+      </div>
+    </div>
+  );
+}

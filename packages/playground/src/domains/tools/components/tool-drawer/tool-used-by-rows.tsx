@@ -1,4 +1,4 @@
-import { DataList, DataListSkeletonRows } from '@mastra/playground-ui/components/DataList';
+import { DataList } from '@mastra/playground-ui/components/DataList';
 import { SettingsContainer } from '@mastra/playground-ui/new/settings';
 import { useToolAgents } from '../../hooks/use-tool-agents';
 import { ToolAgentRow } from './tool-agent-row';
@@ -31,7 +31,7 @@ export function ToolUsedByRows({ toolId, currentAgentId }: ToolUsedByRowsProps) 
   return (
     <DataList columns="minmax(0,1fr) auto" fit="container" aria-busy={isLoading || undefined}>
       {isLoading ? (
-        <DataListSkeletonRows columnCount={2} numberOfRows={2} />
+        <DataList.LoadingRows label="Loading agents" rows={2} />
       ) : (
         agents.map(agent => <ToolAgentRow key={agent.id} agent={agent} isCurrent={agent.id === currentAgentId} />)
       )}

@@ -2,15 +2,14 @@ import { workflowStatusTone, workflowStatusToneText } from '../workflow-status-t
 import { WorkflowCard } from './workflow-card';
 import { TripwireNotice } from '@/domains/chat/messages/tripwire-notice';
 import { CodeEditor } from '@/ds/components/CodeEditor';
+import { statusDotClass } from '@/ds/components/StatusIndicators';
 import { Txt } from '@/ds/components/Txt';
 import { IconHourglass } from '@/ds/icons/central/IconHourglass';
-import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconPause } from '@/ds/icons/central/IconPause';
 import { IconShield2 } from '@/ds/icons/central/IconShield2';
 import { CheckIcon } from '@/ds/icons/CheckIcon';
 import { CrossIcon } from '@/ds/icons/CrossIcon';
 import { Icon } from '@/ds/icons/Icon';
-import { cn } from '@/utils/cn';
 
 export interface TripwireInfo {
   reason?: string;
@@ -40,7 +39,7 @@ export const WorkflowStatus = ({ stepId, status, result, tripwire }: WorkflowSta
             {status === 'tripwire' && <IconShield2 className="text-warning-foreground" />}
             {status === 'suspended' && <IconPause className={toneText} />}
             {status === 'waiting' && <IconHourglass className={toneText} />}
-            {status === 'running' && <IconLoadingCircle className={cn('animate-spin', toneText)} />}
+            {status === 'running' && <span className={statusDotClass({ tone: 'progress' })} />}
           </Icon>
           <Txt as="span" variant="heading" tone="ink">
             {stepId.charAt(0).toUpperCase() + stepId.slice(1)}
