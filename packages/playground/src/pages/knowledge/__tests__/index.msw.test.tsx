@@ -114,13 +114,17 @@ describe('Knowledge page', () => {
   ])('when the server %s', (_condition, respond, title) => {
     const withoutKnowledge = () => server.use(http.get(api, respond));
 
-    it('links to the Knowledge docs', async () => {
+    it(`shows "${title}"`, async () => {
       withoutKnowledge();
       renderPage();
       expect(await screen.findByText(title)).toBeTruthy();
-      expect(screen.getByRole('link', { name: /Knowledge documentation/ }).getAttribute('href')).toBe(
-        'https://mastra.ai/docs/knowledge/overview',
-      );
+    });
+
+    it('links to the Knowledge docs', async () => {
+      withoutKnowledge();
+      renderPage();
+      const link = await screen.findByRole('link', { name: /Knowledge documentation/ });
+      expect(link.getAttribute('href')).toBe('https://mastra.ai/docs/knowledge/overview');
     });
   });
 
