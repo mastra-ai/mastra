@@ -285,6 +285,25 @@ describe('command suggestions on screen', () => {
     expect(app.scrollback()).toEqual(before.scrollback);
   });
 
+  it('keep the prompt on the same row while they narrow and widen as you type', async () => {
+    app = createApp();
+    suggest();
+    await app.render();
+    await type('/');
+    const prompt = rowWith(app.screen(), '/');
+    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
+
+    await type('c');
+    expect(rowWith(app.screen(), 'c4')).toBe(-1);
+    expect(app.screen()[prompt]).toMatch(/\/\s*c/);
+    expect(rowWith(app.screen(), 'c1')).toBeGreaterThan(prompt);
+    expect(app.screen().at(-1)).toContain('status line');
+
+    await type('\x7f');
+    expect(rowWith(app.screen(), '/')).toBe(prompt);
+    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
+  });
+
   it('leave no blank rows under the status line once the menu they opened closes', async () => {
     app = createApp();
     suggest();
