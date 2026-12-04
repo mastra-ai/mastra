@@ -21,6 +21,6 @@ for (;;) {
 }
 ```
 
-Added `Factory.knowledgeChanges({ signal })`, the project's Knowledge writes as a stream of `KnowledgeChangeNotice`, read the same way. A change it can't read is skipped rather than failing the stream.
+Added `Factory.knowledgeChanges({ signal })`, the project's Knowledge writes as a stream of `KnowledgeChangeNotice`, read the same way. A change that isn't valid JSON fails the stream, so the reader reconnects; one that isn't an object is skipped.
 
 Server-sent event streams, such as `Knowledge.events()`, now also read frames whose lines end in a lone `\r`.

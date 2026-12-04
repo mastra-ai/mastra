@@ -326,18 +326,22 @@ describe('Factory resource', () => {
       expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/feed-events');
     });
 
-    it("reads the project's Knowledge changes, skipping pings and a change it can't read", async () => {
+    it("reads the project's Knowledge changes, skipping pings and a change that isn't an object", async () => {
       const fetchMock = streamFetch(
         [
           ': ping\n\n',
-          'event: change\ndata: not json\n\n',
-          'event: change\ndata: {"kind":"page"}\n\n',
+          'event: change\ndata: [1]\n\n',
           'event: change\ndata: {"kind":"page","op":"update","pageId":"p1","at":"2026-12-04T00:00:00.000Z"}\n\n',
         ].join(''),
       );
       const changes = await readAll(await client.getFactory('fp-1').knowledgeChanges());
       expect(changes).toEqual([{ kind: 'page', op: 'update', pageId: 'p1', at: '2026-12-04T00:00:00.000Z' }]);
       expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/knowledge/events');
+    });
+
+    it('fails the Knowledge stream on a change that is not JSON', async () => {
+      streamFetch('event: change\ndata: not json\n\n');
+      await expect(readAll(await client.getFactory('fp-1').knowledgeChanges())).rejects.toThrow(SyntaxError);
     });
 
     describe('when the feed goes quiet', () => {

@@ -214,18 +214,11 @@ function readFeedFrame({ event, data }: SseFrame): FactoryFeedEvent | undefined 
   return answer && { type: 'move', answer };
 }
 
-/** A `change` frame's notice; nothing for one this client can't make sense of. */
+/** A `change` frame's notice. Invalid JSON fails the stream, so the reader reconnects; a value that isn't an object is skipped. */
 function readKnowledgeChange({ event, data }: SseFrame): KnowledgeChangeNotice | undefined {
   if (event !== 'change' || data === undefined) return undefined;
-  let value: unknown;
-  try {
-    value = JSON.parse(data);
-  } catch {
-    return undefined;
-  }
-  if (typeof value !== 'object' || value === null) return undefined;
-  const { kind, op, at } = value as Record<string, unknown>;
-  if (typeof kind !== 'string' || typeof op !== 'string' || typeof at !== 'string') return undefined;
+  const value: unknown = JSON.parse(data);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   return value as KnowledgeChangeNotice;
 }
 

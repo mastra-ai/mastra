@@ -35,6 +35,7 @@ function serveChanges(answer?: () => Response) {
           'event: change\ndata: {"kind":"page","op":"update","pageId":"p1","at":"2026-12-04T00:00:00.000Z"}\n\n',
         ),
       ),
+    garble: () => source?.enqueue(encoder.encode('event: change\ndata: not json\n\n')),
   };
 }
 
@@ -82,5 +83,17 @@ describe('useKnowledgeLiveUpdates', () => {
     await waitFor(() => expect(stream.opens.count).toBe(1));
 
     await waitFor(() => expect(stream.opens.count).toBe(2), { timeout: PAST_ONE_RETRY_MS });
+  }, 10_000);
+
+  it('reconnects and re-reads Knowledge after a change it cannot read', async () => {
+    const stream = serveChanges();
+    const { reads, view } = renderLiveKnowledge();
+    await waitFor(() => expect(view.result.current).toBe(true));
+    await waitFor(() => expect(reads.count).toBe(2));
+
+    stream.garble();
+
+    await waitFor(() => expect(stream.opens.count).toBe(2), { timeout: PAST_ONE_RETRY_MS });
+    await waitFor(() => expect(reads.count).toBe(3));
   }, 10_000);
 });
