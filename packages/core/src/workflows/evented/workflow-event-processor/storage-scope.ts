@@ -205,25 +205,13 @@ export function scopedRunStorage(runId: string, runStorage: RunStorage): RunStor
     return statePatch.length > 0 ? { ...write, statePatch } : write;
   };
 
-  // A step message's dispatch holds the results of steps outside its entry as stubs: retiring a
-  // predecessor (its successor's start guard, or the successor marking it continued) writes the
-  // stored result the stub stands for.
+  // A step message's dispatch holds the results of steps outside its entry as stubs. A write of a
+  // stub writes the stored result it stands for. A predecessor a step retires is named by
+  // `continued` instead, and the store marks its own stored result.
   const unstubbed = async (write: Parameters<RunStorage['writeStepResult']>[0]) => {
-    const { startGuard } = write;
-    const previousStep = startGuard?.previousStep;
-    if (!isStepResultStub(write.result) && !isStepResultStub(previousStep?.result)) return write;
-    const stored = await storedResults(runStorage, runId, {
-      [write.stepId]: write.result,
-      ...(previousStep && { [previousStep.stepId]: previousStep.result }),
-    });
-    return {
-      ...write,
-      result: stored[write.stepId]!,
-      startGuard:
-        startGuard && previousStep
-          ? { ...startGuard, previousStep: { ...previousStep, result: stored[previousStep.stepId]! } }
-          : startGuard,
-    };
+    if (!isStepResultStub(write.result)) return write;
+    const stored = await storedResults(runStorage, runId, { [write.stepId]: write.result });
+    return { ...write, result: stored[write.stepId]! };
   };
 
   const overrides: Partial<RunStorage> = {
