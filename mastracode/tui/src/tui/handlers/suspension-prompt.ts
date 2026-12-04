@@ -100,18 +100,22 @@ export function getResumeForm(schema: Record<string, unknown> | undefined): Resu
 /** What an optional string field takes to send an empty string, since an empty answer leaves it out. */
 const EXPLICIT_EMPTY_STRING = '""';
 
-/** The choice that leaves an optional enum or boolean field out of the answer. */
+/** The label of the choice that leaves an optional enum or boolean field out of the answer. */
 export const SKIP_CHOICE = 'Skip (leave out)';
 
 /**
- * The options of an enum or boolean field, `undefined` for a text field. An optional field lists
- * "Skip" first, so it is the highlighted default: Enter alone leaves the field out rather than
- * picking a value the user never chose.
+ * The options of an enum or boolean field, `undefined` for a text field. An optional field lists a
+ * skip choice first, so it is the highlighted default: Enter alone leaves the field out rather than
+ * picking a value the user never chose. The list answers with the chosen label, so the skip label is
+ * made unlike every value's label (`Skip (leave out) #2`, ...) when a value is spelled the same.
  */
-export function getFieldChoices(field: ResumeField): string[] | undefined {
+export function getFieldChoices(field: ResumeField): { labels: string[]; skipLabel?: string } | undefined {
   if (!field.values) return undefined;
   const labels = field.values.map(String);
-  return field.required ? labels : [SKIP_CHOICE, ...labels];
+  if (field.required) return { labels };
+  let skipLabel = SKIP_CHOICE;
+  for (let n = 2; labels.includes(skipLabel); n++) skipLabel = `${SKIP_CHOICE} #${n}`;
+  return { labels: [skipLabel, ...labels], skipLabel };
 }
 
 /**
@@ -143,8 +147,6 @@ export function parseFieldAnswer(
     case 'boolean':
     case 'enum': {
       const match = field.values?.find(value => String(value) === text);
-      // A value that happens to read like the skip choice is still that value.
-      if (match === undefined && !field.required && text === SKIP_CHOICE) return { omit: true };
       return match === undefined
         ? { error: `${field.name} must be one of ${field.values?.join(', ')}` }
         : { value: match };
@@ -349,8 +351,10 @@ export function handleGenericSuspension(
       const field = fields[index]!;
       // The first prompt carries what the tool is waiting for; the next ones only their field.
       const lines = index === 0 ? [...header, '', fieldLabel(field)] : [fieldLabel(field)];
-      show(withError(lines, error), { choices: getFieldChoices(field), retry }, answer => {
-        const parsed = parseFieldAnswer(field, answer);
+      const choices = getFieldChoices(field);
+      show(withError(lines, error), { choices: choices?.labels, retry }, answer => {
+        // The skip label never equals a value's label, so choosing it always leaves the field out.
+        const parsed = answer === choices?.skipLabel ? ({ omit: true } as const) : parseFieldAnswer(field, answer);
         if ('error' in parsed) return askField(fields, index, parsed.error);
         if ('value' in parsed) values[field.name] = parsed.value;
         if (index + 1 < fields.length) askField(fields, index + 1);

@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react';
 import type { McpInputRequestPayload } from '../mcp-input-request';
 import { isDeferredCall } from '../tool-card-kind';
 import { BackgroundTaskMetadataDialogTrigger } from './background-task-metadata-dialog';
 import { BackgroundMcpTaskChip, McpTaskChip } from './mcp-task-chip';
-import { ToolResume } from './tool-resume';
+import { ToolResumeQuestion } from './tool-resume-question';
+import { ToolResumeRoot } from './tool-resume-root';
 import { resumeSchemaOf, withoutResumeSchema } from './tool-resume-schema';
 import { useMcpTaskProgress } from './use-mcp-task-progress';
 import type { MessageMetadata } from '@/domains/chat';
@@ -40,10 +42,12 @@ export interface ToolBadgeProps extends Omit<ToolApprovalRequest, 'toolCalled'> 
   suspendPayload?: any;
   /** The resume schema core stored with the call's suspension (JSON text); the payload's own `resumeSchema` wins. */
   resumeSchema?: unknown;
-  /** Resumes the suspended call with an answer. With it and a resume schema, the card asks through a form. */
-  onResume?: (resumeData: unknown) => Promise<void>;
-  /** The chat is busy, so an answer can't be sent yet. */
-  resumeDisabled?: boolean;
+  /**
+   * Draws the answer form for the suspended call (`ToolResumeAnswer`), given its resume schema. Set only
+   * while the call can be answered; with it and a resume schema, the card asks through that form. Passed
+   * in, not imported, so read-only cards (traces, MCP apps) don't bundle the form stack.
+   */
+  resumeAnswer?: (schema: Record<string, unknown>) => ReactNode;
   toolCalled?: boolean;
   withoutArgs?: boolean;
   status?: ActivityStatus;
@@ -65,8 +69,7 @@ export const ToolBadge = ({
   toolApprovalMetadata,
   suspendPayload,
   resumeSchema,
-  onResume,
-  resumeDisabled,
+  resumeAnswer,
   isNetwork,
   toolCalled: toolCalledProp,
   withoutArgs,
@@ -94,8 +97,8 @@ export const ToolBadge = ({
   const toolCalled = toolCalledProp ?? (result || toolOutput.length > 0);
   const needsApproval = awaitsToolApproval({ toolApprovalMetadata, toolCalled });
   // A suspension that says what answer it takes gets a form, payload or not; any other shows its payload as
-  // before. `onResume` is only set while this call is suspended.
-  const answerSchema = onResume ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
+  // before. `resumeAnswer` is only set while this call is suspended.
+  const answerSchema = resumeAnswer ? resumeSchemaOf(suspendPayload, resumeSchema) : undefined;
   const hasBody =
     toolCallHasBody(view) || Boolean(suspendPayload) || Boolean(answerSchema) || toolOutput.length > 0 || needsApproval;
 
@@ -147,11 +150,11 @@ export const ToolBadge = ({
         <>
           <ToolCallBody {...view} showFullArguments={needsApproval} />
 
-          {answerSchema && onResume ? (
-            <ToolResume tool={label}>
-              <ToolResume.Question payload={withoutResumeSchema(suspendPayload)} />
-              <ToolResume.Answer schema={answerSchema} onResume={onResume} disabled={resumeDisabled} />
-            </ToolResume>
+          {answerSchema && resumeAnswer ? (
+            <ToolResumeRoot tool={label}>
+              <ToolResumeQuestion payload={withoutResumeSchema(suspendPayload)} />
+              {resumeAnswer(answerSchema)}
+            </ToolResumeRoot>
           ) : (
             suspendPayload !== undefined &&
             suspendPayload && (

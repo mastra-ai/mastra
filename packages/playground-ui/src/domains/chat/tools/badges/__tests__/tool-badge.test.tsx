@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolBadge } from '../tool-badge';
+import { ToolResumeAnswer } from '../tool-resume-answer';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
@@ -39,7 +40,7 @@ describe('ToolBadge', () => {
         toolCallId="call-1"
         toolApprovalMetadata={undefined}
         isNetwork={false}
-        onResume={vi.fn(async () => {})}
+        resumeAnswer={schema => <ToolResumeAnswer schema={schema} onResume={vi.fn(async () => {})} />}
         {...props}
       />
     );

@@ -125,12 +125,17 @@ describe('resume schema -> prompt', () => {
   it('puts a skip choice first only for optional select fields', () => {
     const field = (required: boolean, values: Array<string | number | boolean>) =>
       ({ name: 'f', kind: 'enum', values, required }) as const;
-    expect(getFieldChoices(field(false, ['a', 2]))).toEqual([SKIP_CHOICE, 'a', '2']);
-    expect(getFieldChoices(field(true, ['a', 2]))).toEqual(['a', '2']);
+    expect(getFieldChoices(field(false, ['a', 2]))).toEqual({
+      labels: [SKIP_CHOICE, 'a', '2'],
+      skipLabel: SKIP_CHOICE,
+    });
+    expect(getFieldChoices(field(true, ['a', 2]))).toEqual({ labels: ['a', '2'] });
     expect(getFieldChoices({ name: 'f', kind: 'string', required: false })).toBeUndefined();
-    expect(parseFieldAnswer(field(false, ['a']), SKIP_CHOICE)).toEqual({ omit: true });
-    expect(parseFieldAnswer(field(true, ['a']), SKIP_CHOICE)).toHaveProperty('error');
-    // An enum value spelled like the skip choice is still that value.
+    // A value spelled like the skip choice keeps its label; the skip choice takes one no value has.
+    expect(getFieldChoices(field(false, [SKIP_CHOICE, `${SKIP_CHOICE} #2`]))).toEqual({
+      labels: [`${SKIP_CHOICE} #3`, SKIP_CHOICE, `${SKIP_CHOICE} #2`],
+      skipLabel: `${SKIP_CHOICE} #3`,
+    });
     expect(parseFieldAnswer(field(false, [SKIP_CHOICE]), SKIP_CHOICE)).toEqual({ value: SKIP_CHOICE });
   });
 
@@ -279,6 +284,29 @@ describe('handleGenericSuspension', () => {
     );
     // Only an optional field offers to leave it out.
     expect(screen().includes('Skip (leave out)')).toBe(required.length === 0);
+    for (const key of keys) state.activeInlineQuestion!.handleInput(key);
+    state.activeInlineQuestion!.handleInput('\r');
+    await done;
+    const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+    expect({ ...resumeData }).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: 'the skip choice leaves the field out', keys: [], expected: {} },
+    { name: 'the value with the same text is sent', keys: ['\x1b[B'], expected: { pick: 'Skip (leave out)' } },
+  ])('optional enum with a value spelled like the skip choice: $name', async ({ keys, expected }) => {
+    const { ctx, state, screen } = createCtx();
+    const done = handleGenericSuspension(
+      ctx,
+      'call-10',
+      'pick',
+      {},
+      {
+        type: 'object',
+        properties: { pick: { enum: ['Skip (leave out)', 'other'] } },
+      },
+    );
+    expect(screen()).toContain('Skip (leave out) #2');
     for (const key of keys) state.activeInlineQuestion!.handleInput(key);
     state.activeInlineQuestion!.handleInput('\r');
     await done;

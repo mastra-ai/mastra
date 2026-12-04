@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { SectionLabel } from '../../components/section-label';
 import type { MessageMetadata } from '../../messages/message-metadata';
 import { codeModeCallRows, getCodeModeSuspension, nestedApproval } from '../code-mode';
@@ -7,7 +8,8 @@ import { awaitsToolApproval } from './awaits-tool-approval';
 import { CodeModeCalls } from './code-mode-calls';
 import type { ToolApprovalRequest } from './tool-approval-badge';
 import { ToolApprovalBadge } from './tool-approval-badge';
-import { ToolResume } from './tool-resume';
+import { ToolResumeQuestion } from './tool-resume-question';
+import { ToolResumeRoot } from './tool-resume-root';
 import { resumeSchemaOf, withoutResumeSchema } from './tool-resume-schema';
 import { agentGlyph } from '@/ds/components/AgentIndicator';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
@@ -33,10 +35,12 @@ export interface CodeModeBadgeProps extends Omit<ToolApprovalRequest, 'toolCalle
    * by the program. The suspend payload's own `resumeSchema` wins over it.
    */
   resumeSchema?: unknown;
-  /** Resumes the parked call with the answer; without it the question shows read-only. */
-  onResume?: (resumeData: unknown) => Promise<void>;
-  /** The chat is busy, so an answer can't be sent yet. */
-  resumeDisabled?: boolean;
+  /**
+   * Draws the answer form for the parked call (`ToolResumeAnswer`), given its resume schema if any;
+   * without it the question shows read-only. Passed in, not imported, so read-only cards (traces,
+   * MCP apps) don't bundle the form stack.
+   */
+  resumeAnswer?: (schema: Record<string, unknown> | undefined) => ReactNode;
   metadata?: MessageMetadata;
   toolCalled?: boolean;
   status?: ActivityStatus;
@@ -49,8 +53,7 @@ export const CodeModeBadge = ({
   progress,
   suspendPayload,
   resumeSchema,
-  onResume,
-  resumeDisabled,
+  resumeAnswer,
   metadata,
   toolCallId,
   toolApprovalMetadata,
@@ -162,23 +165,17 @@ export const CodeModeBadge = ({
           )}
 
           {waitingForInput && (
-            <ToolResume
+            <ToolResumeRoot
               // A new suspension starts with a fresh form.
               key={suspension?.checkpoint}
               tool={suspension ? suspension.call.tool : toolName}
             >
-              <ToolResume.Question
+              <ToolResumeQuestion
                 payload={suspension ? suspension.suspendPayload : withoutResumeSchema(suspendPayload)}
               />
               {/* Always answerable: the program waits on this call, so JSON stands in for a missing schema. */}
-              {onResume && (
-                <ToolResume.Answer
-                  schema={resumeSchemaOf(suspendPayload, resumeSchema)}
-                  onResume={onResume}
-                  disabled={resumeDisabled}
-                />
-              )}
-            </ToolResume>
+              {resumeAnswer?.(resumeSchemaOf(suspendPayload, resumeSchema))}
+            </ToolResumeRoot>
           )}
 
           {error && (

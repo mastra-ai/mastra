@@ -6,6 +6,7 @@ import { KnowledgeToolBadge, knowledgeCard } from './badges/knowledge-tool-badge
 import { DeferredMcpInputRequest, ForegroundMcpInputRequest } from './badges/mcp-input-request-badge';
 import { SandboxExecutionBadge } from './badges/sandbox-execution-badge';
 import { ToolBadge } from './badges/tool-badge';
+import { ToolResumeAnswer } from './badges/tool-resume-answer';
 import { useDeferredInputRequest } from './badges/use-deferred-input-request';
 import { useWorkflowStream, WorkflowBadge } from './badges/workflow-badge';
 import { suspendedMcpInputRequest } from './mcp-input-request';
@@ -141,11 +142,17 @@ export const ToolCardInner = ({
   const suspension = ownSuspension(suspendedToolMetadata, toolCallId);
   // A network run resumes through its own route, which can't carry resume data yet.
   const resumeWith = suspension && !readOnly && !isNetwork ? toolCallContext?.approveToolcall : undefined;
-  const onResume = resumeWith
-    ? async (resumeData: unknown) => {
-        // Typed void, but the chat's approval returns the resumed stream's promise.
-        await Promise.resolve(resumeWith(toolCallId, resumeData));
-      }
+  const resumeAnswer = resumeWith
+    ? (schema: Record<string, unknown> | undefined) => (
+        <ToolResumeAnswer
+          schema={schema}
+          disabled={toolCallContext?.isRunning}
+          onResume={async resumeData => {
+            // Typed void, but the chat's approval returns the resumed stream's promise.
+            await Promise.resolve(resumeWith(toolCallId, resumeData));
+          }}
+        />
+      )
     : undefined;
 
   const body = renderKind();
@@ -318,8 +325,7 @@ export const ToolCardInner = ({
               progress={call.progress}
               suspendPayload={suspension?.suspendPayload}
               resumeSchema={suspension?.resumeSchema}
-              onResume={onResume}
-              resumeDisabled={toolCallContext?.isRunning}
+              resumeAnswer={resumeAnswer}
               metadata={metadata}
               toolCallId={toolCallId}
               toolApprovalMetadata={toolApprovalMetadata}
@@ -368,8 +374,7 @@ export const ToolCardInner = ({
           toolApprovalMetadata={toolApprovalMetadata}
           suspendPayload={suspendedToolMetadata?.suspendPayload}
           resumeSchema={suspension?.resumeSchema}
-          onResume={onResume}
-          resumeDisabled={toolCallContext?.isRunning}
+          resumeAnswer={resumeAnswer}
           isNetwork={isNetwork}
           toolCalled={toolCalled}
           status={status}
