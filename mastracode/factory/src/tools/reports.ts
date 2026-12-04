@@ -416,7 +416,14 @@ export function createWorkItemRunEndReporter({
       });
       if (recipients.length === 0) return { waiting: false };
       const { label, attributes } = await workItemReportAttributes(workItems, input);
-      const kickoff = input.outcome.status === 'blocked' ? undefined : await currentKickoff(workItems, input);
+      const kickoff =
+        input.outcome.status === 'blocked'
+          ? undefined
+          : // Without it the report still goes out, judged as if no one had started the stage again.
+            await currentKickoff(workItems, input).catch(error => {
+              console.warn('[Factory reports] Unable to read what started this run; reporting without it.', error);
+              return undefined;
+            });
       return await sendRunEndReport(resolved, {
         sender: input.sender,
         recipients,

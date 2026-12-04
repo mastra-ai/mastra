@@ -1,4 +1,4 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -10,16 +10,27 @@ import type { EndedRun } from './run-watch.js';
 /** A session whose runs are numbered as core numbers them: a new id after each end, the same across a resume. */
 function fakeSession() {
   const listeners = new Set<(event: AgentControllerEvent) => void>();
+  const beforeEnd = new Set<SessionBeforeAgentEndListener>();
   let run = 1;
   return {
     run: { getRunId: () => `run-${run}` },
+    /** Starts the next run, as a caller waiting on this run's end may do before `agent_end` goes out. */
+    advance: () => void run++,
     emit: (event: AgentControllerEvent) => {
+      if (event.type === 'agent_end') {
+        const runId = `run-${run}`;
+        beforeEnd.forEach(listener => void listener(event, { runId }));
+        if (event.reason !== 'suspended' && runId === `run-${run}`) run++;
+      }
       listeners.forEach(listener => listener(event));
-      if (event.type === 'agent_end' && event.reason !== 'suspended') run++;
     },
     subscribe: (listener: (event: AgentControllerEvent) => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
+    },
+    onBeforeAgentEnd: (listener: SessionBeforeAgentEndListener) => {
+      beforeEnd.add(listener);
+      return () => void beforeEnd.delete(listener);
     },
   };
 }
@@ -92,6 +103,20 @@ describe('observeSessionRunReports', () => {
     session.emit(end('complete'));
 
     expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1', 'run-3']);
+  });
+
+  it('names the run that ended even when the session moves on to the next run before its end goes out', () => {
+    const session = fakeSession();
+    // Something told of the end first starts the next run, as a caller awaiting it may.
+    session.onBeforeAgentEnd(() => session.advance());
+    const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
+    observeSessionRunReports(session, report);
+
+    session.emit({ type: 'agent_start' } as AgentControllerEvent);
+    session.emit(end('complete'));
+
+    expect(session.run.getRunId()).toBe('run-2');
+    expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1']);
   });
 
   it('keeps one run, and when it started, across a parked run and its resume', () => {

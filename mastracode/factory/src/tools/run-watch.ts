@@ -1,4 +1,4 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
 
 import type { FactoryRunOutcome } from './reports.js';
@@ -40,6 +40,8 @@ export interface ParkedTool {
 
 export interface RunReportSession {
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
+  /** Called before each run's `agent_end`, with the id of the run that is ending. */
+  onBeforeAgentEnd(listener: SessionBeforeAgentEndListener): () => void;
   run: { getRunId(): string | null };
 }
 
@@ -85,14 +87,15 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
-  let run: EndedRun = { startedAt: new Date() };
+  /** When this process first saw each open run. */
+  const startedAt = new Map<string, Date>();
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
-  return session.subscribe(event => {
-    const runId = session.run.getRunId() ?? undefined;
-    if (runId && runId !== run.id) run = { id: runId, startedAt: new Date() };
+  const unsubscribe = session.subscribe(event => {
+    const runId = session.run.getRunId();
+    if (runId && !startedAt.has(runId)) startedAt.set(runId, new Date());
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -112,12 +115,16 @@ export function observeSessionRunReports(
     }
     if (event.type === 'tool_suspension_cancelled' && parked?.toolCallId === event.toolCallId) {
       parked = undefined;
-      return;
     }
-    if (event.type !== 'agent_end') return;
+  });
+  // The end is read before `agent_end` goes out: core names the ending run there, while the
+  // session may already track the next run by the time `agent_end` is emitted.
+  const unhook = session.onBeforeAgentEnd((event, { runId }) => {
     const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
     parked = undefined;
     lastError = undefined;
+    const run: EndedRun = { ...(runId ? { id: runId } : {}), startedAt: (runId && startedAt.get(runId)) || new Date() };
+    if (runId && event.reason !== 'suspended') startedAt.delete(runId);
     if (!outcome) return;
     // Not an end: the Factory answers the call and the same run carries on.
     if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
@@ -125,6 +132,10 @@ export function observeSessionRunReports(
     if (!run.id) console.warn('[Factory reports] A session run ended without a run id; reporting it unchecked.');
     settle(report(outcome, run));
   });
+  return () => {
+    unsubscribe();
+    unhook();
+  };
 }
 
 /**

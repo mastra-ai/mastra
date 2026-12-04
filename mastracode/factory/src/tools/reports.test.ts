@@ -452,6 +452,37 @@ describe('createWorkItemRunEndReporter', () => {
     expect(order).toEqual(['hook', 'reporting']);
   });
 
+  it('still reports a run end when what started the run cannot be read', async () => {
+    const env = reporting();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const report = createWorkItemRunEndReporter({
+      workItems: {
+        ...workItems([subscriber('item-7', 'session-1')]),
+        listDeferredDecisions: vi.fn(async () => {
+          throw new Error('storage unavailable');
+        }),
+      },
+      reporting: async () => env.reporting,
+    });
+    await report({
+      orgId: 'org-1',
+      factoryProjectId: 'project-1',
+      workItemId: 'item-7',
+      role: 'review',
+      sender: SENDER,
+      runId: 'run-1',
+      outcome: { status: 'failed', reason: 'the run ended in error.' },
+    });
+    expect(env.deliveries.map(entry => entry.notification.summary)).toEqual([
+      'The review session for #7 failed: the run ended in error.',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      '[Factory reports] Unable to read what started this run; reporting without it.',
+      expect.any(Error),
+    );
+  });
+
   it('reports a repeat failure again when a person starts the stage again, not for retries or automatic starts', async () => {
     // The guard compares creation times; keep each report in its own millisecond.
     vi.useFakeTimers({ toFake: ['Date'], now: 0 });

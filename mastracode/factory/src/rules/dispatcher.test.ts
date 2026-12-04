@@ -124,6 +124,9 @@ function createSession(
   let threadId = 'thread-1';
   const settings: Record<string, unknown> = {};
   const agentEndListeners = new Set<(event: { type: string; reason?: string; error?: unknown }) => void>();
+  const beforeAgentEndListeners = new Set<
+    (event: { type: string; reason?: string }, context: { runId: string }) => void
+  >();
   const emitAgentEnd = (reason = options?.agentEndReason) => {
     if (reason === 'error' && options?.runError) {
       for (const listener of agentEndListeners) {
@@ -137,6 +140,9 @@ function createSession(
       for (const listener of agentEndListeners) {
         listener({ type: 'om_observation_failed', error: options.omObservationError });
       }
+    }
+    for (const listener of beforeAgentEndListeners) {
+      listener({ type: 'agent_end', reason }, { runId: 'run-1' });
     }
     for (const listener of agentEndListeners) {
       listener({ type: 'agent_end', reason });
@@ -272,6 +278,12 @@ function createSession(
       agentEndListeners.add(listener);
       return () => agentEndListeners.delete(listener);
     }),
+    onBeforeAgentEnd: vi.fn(
+      (listener: (event: { type: string; reason?: string }, context: { runId: string }) => void) => {
+        beforeAgentEndListeners.add(listener);
+        return () => beforeAgentEndListeners.delete(listener);
+      },
+    ),
     respondToToolSuspension: vi.fn(async () => {
       // Answering a suspension resumes the run over the wire, so it settles well
       // after the suspension's own `agent_end` has already been dispatched.
