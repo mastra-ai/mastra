@@ -4946,26 +4946,29 @@ describe('ProcessorRunner', () => {
         expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
       });
 
-      // The thread was never stored: only the request context had it, so the write creates it.
-      it('still creates a thread only the request context had', async () => {
-        const storage = new InMemoryStore();
-        const memory = new MockMemory({ storage });
+      // The request context still holds a full copy of a thread someone deleted before the step read
+      // it: the copy does not show the thread was never stored, so nothing is written.
+      it('stays deleted when deleted before the first read and the request context holds a copy', async () => {
+        const { memory, store } = await storedMemory();
+        const copy = await store.getThreadById({ threadId: 'thread-1' });
+        await memory.deleteThread('thread-1');
         await runStep({
           memory,
-          contextThread: {
-            id: 'thread-2',
-            resourceId: 'resource-1',
-            title: 'From the request',
-            metadata: {},
-            createdAt: new Date(),
-            updatedAt: new Date(),
+          contextThread: copy!,
+          processor: {
+            id: 'phase',
+            processInputStep: async ({ sendStateSignal }) => {
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+            },
           },
-          processor: { id: 'phase', computeStateSignal: () => ({ cacheKey: 'phase:v1', contents: 'phase' }) },
+        });
+        await runStep({
+          memory,
+          contextThread: copy!,
+          processor: { id: 'phase-2', computeStateSignal: () => ({ cacheKey: 'phase-2:v1', contents: 'phase 2' }) },
         });
 
-        const stored = await (await storage.getStore('memory'))!.getThreadById({ threadId: 'thread-2' });
-        expect(stored?.title).toBe('From the request');
-        expect((stored?.metadata?.mastra as any)?.stateSignals?.phase).toMatchObject({ currentCacheKey: 'phase:v1' });
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
       });
     });
   });
