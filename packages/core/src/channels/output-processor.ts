@@ -9,7 +9,7 @@ import type { AgentChannels } from './agent-channels';
 import { runStaticDriver } from './chat-driver-static';
 import { runStreamingDriver } from './chat-driver-streaming';
 import type { PendingApprovalRecord } from './stream-helpers';
-import type { ChannelAdapterBaseConfig, ToolDisplay, ToolDisplayFn } from './types';
+import type { ChannelAdapterBaseConfig, StreamingOptions, ToolDisplay, ToolDisplayFn } from './types';
 
 /**
  * Per-run render dependencies stashed onto `requestContext` by
@@ -27,7 +27,7 @@ export interface ChatChannelRenderContext {
   adapter: Adapter;
   chatThread: Thread;
   platform: string;
-  streaming: { enabled: boolean; options?: { updateIntervalMs?: number } };
+  streaming: { enabled: boolean; options?: StreamingOptions };
   toolDisplay: ToolDisplay;
   toolDisplayFn?: ToolDisplayFn;
   channelToolNames: Set<string>;

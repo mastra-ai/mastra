@@ -63,7 +63,14 @@ function createRecording() {
 
 function makeChannels(
   opts: {
-    streaming?: boolean | { updateIntervalMs?: number };
+    streaming?:
+      | boolean
+      | {
+          updateIntervalMs?: number;
+          groupTasks?: 'plan' | 'timeline';
+          holdToolsUntilText?: boolean;
+          messagePer?: 'step' | 'run';
+        };
     textFormat?: 'markdown' | 'plain';
     textDisplay?: 'show' | 'hidden';
     onAbort?: 'flush' | 'discard';
@@ -3064,5 +3071,181 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
 
     expect(rebuild).not.toHaveBeenCalled();
     expect(calls.filter(c => c.kind === 'post')).toEqual([{ kind: 'post', arg: { markdown: 'live path' } }]);
+  });
+});
+
+describe('streaming options for custom tool display', () => {
+  beforeAll(async () => {
+    await getChatModule();
+  });
+
+  const taskStreamingToolDisplay = (event: any) => {
+    if (event.kind === 'running') {
+      return {
+        kind: 'stream',
+        chunk: { type: 'task_update', id: event.toolCallId, title: event.toolName, status: 'in_progress' },
+      };
+    }
+    if (event.kind === 'result') {
+      return {
+        kind: 'stream',
+        chunk: { type: 'task_update', id: event.toolCallId, title: event.toolName, status: 'complete' },
+      };
+    }
+    return undefined;
+  };
+
+  const twoStepRun = [
+    { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
+    { type: 'tool-result', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' } },
+    { type: 'finish', payload: {} },
+    { type: 'step-finish', payload: { stepResult: { isContinued: true } } },
+    { type: 'text-delta', payload: { text: 'It is rainy.' } },
+    { type: 'finish', payload: {} },
+    { type: 'step-finish', payload: { stepResult: { isContinued: false } } },
+  ];
+
+  it('groups task_updates streamed by a toolDisplay function when streaming.groupTasks is set', async () => {
+    const { channels, calls, chatThread } = makeChannels({
+      streaming: { groupTasks: 'plan' },
+      toolDisplay: taskStreamingToolDisplay,
+    });
+    await drive(channels, twoStepRun, chatThread);
+
+    const posts = calls.filter(c => c.kind === 'post') as Extract<Call, { kind: 'post' }>[];
+    expect((posts[0].arg as any).options.groupTasks).toBe('plan');
+  });
+
+  it('leaves task grouping to the chat SDK default for a toolDisplay function without groupTasks', async () => {
+    const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: taskStreamingToolDisplay });
+    await drive(channels, twoStepRun, chatThread);
+
+    const posts = calls.filter(c => c.kind === 'post') as Extract<Call, { kind: 'post' }>[];
+    expect((posts[0].arg as any).options.groupTasks).toBeUndefined();
+  });
+
+  it("posts one streamed message per run with streaming.messagePer: 'run'", async () => {
+    const { channels, calls, chatThread } = makeChannels({
+      streaming: { messagePer: 'run' },
+      toolDisplay: taskStreamingToolDisplay,
+    });
+    await drive(channels, twoStepRun, chatThread);
+
+    const posts = calls.filter(c => c.kind === 'post') as Extract<Call, { kind: 'post' }>[];
+    expect(posts).toHaveLength(1);
+    const drained = await drainStreamingPlan(posts[0].arg);
+    expect(drained.filter(p => typeof p === 'object').map((p: any) => `${p.id}:${p.status}`)).toEqual([
+      't1:in_progress',
+      't1:complete',
+    ]);
+    expect(drained.filter(p => typeof p === 'string').join('')).toBe('It is rainy.');
+  });
+
+  it('posts one streamed message per step by default', async () => {
+    const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: taskStreamingToolDisplay });
+    await drive(channels, twoStepRun, chatThread);
+
+    expect(calls.filter(c => c.kind === 'post')).toHaveLength(2);
+  });
+
+  describe('streaming.holdToolsUntilText', () => {
+    const postingToolDisplay = (event: any) =>
+      event.kind === 'result' ? { kind: 'post', message: `TOOL ${event.toolName}: ${event.resultText}` } : undefined;
+
+    const toolChunks = [
+      { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
+      {
+        type: 'tool-result',
+        payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
+      },
+      { type: 'finish', payload: {} },
+      { type: 'step-finish', payload: { stepResult: { isContinued: true } } },
+    ];
+    const textChunks = [
+      { type: 'text-delta', payload: { text: 'It is rainy.' } },
+      { type: 'finish', payload: {} },
+      { type: 'step-finish', payload: { stepResult: { isContinued: false } } },
+    ];
+
+    // Feed chunks one at a time so the test can look at what reached the
+    // platform before the run produced any text.
+    function startRun(channels: AgentChannels, chatThread: any) {
+      const render = (channels as any)._buildRenderContext(chatThread, 'test', {});
+      const processor = new ChatChannelOutputProcessor();
+      const requestContext = new Map<string, unknown>([[CHAT_CHANNEL_RENDER_CONTEXT_KEY, render]]);
+      const state: Record<string, unknown> = {};
+      return async (chunks: any[]) => {
+        for (const part of chunks) {
+          await processor.processOutputStream({
+            part,
+            state,
+            requestContext: { get: (key: string) => requestContext.get(key) } as any,
+          } as any);
+        }
+      };
+    }
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+    it('posts nothing for tools until the run produces text, then posts the tools before the text', async () => {
+      const { channels, calls, chatThread } = makeChannels({
+        streaming: { holdToolsUntilText: true },
+        toolDisplay: postingToolDisplay,
+      });
+      const feed = startRun(channels, chatThread);
+
+      await feed(toolChunks);
+      await settle();
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
+
+      await feed(textChunks);
+      const posts = calls.filter(c => c.kind === 'post') as Extract<Call, { kind: 'post' }>[];
+      expect(posts).toHaveLength(2);
+      expect(posts[0].arg).toBe('TOOL weather: rainy');
+      expect(await drainStreamingPlan(posts[1].arg)).toEqual(['It is rainy.']);
+    });
+
+    it('reports the real tool duration for held tools', async () => {
+      const durations: number[] = [];
+      const { channels, chatThread } = makeChannels({
+        streaming: { holdToolsUntilText: true },
+        toolDisplay: (event: any) => {
+          if (event.kind === 'result') durations.push(event.durationMs);
+          return undefined;
+        },
+      });
+      const feed = startRun(channels, chatThread);
+      await feed(toolChunks.slice(0, 1));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      await feed(toolChunks.slice(1));
+      await feed(textChunks);
+
+      expect(durations).toHaveLength(1);
+      expect(durations[0]).toBeGreaterThanOrEqual(50);
+    });
+
+    it('posts held tools when the run ends without text', async () => {
+      const { channels, calls, chatThread } = makeChannels({
+        streaming: { holdToolsUntilText: true },
+        toolDisplay: postingToolDisplay,
+      });
+      await drive(
+        channels,
+        [...toolChunks.slice(0, 3), { type: 'step-finish', payload: { stepResult: { isContinued: false } } }],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post') as Extract<Call, { kind: 'post' }>[];
+      expect(posts.map(p => p.arg)).toEqual(['TOOL weather: rainy']);
+    });
+
+    it('posts tools as soon as they finish by default', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: postingToolDisplay });
+      const feed = startRun(channels, chatThread);
+
+      await feed(toolChunks);
+      await settle();
+      expect(calls.filter(c => c.kind === 'post')).toHaveLength(1);
+      await feed(textChunks);
+    });
   });
 });
