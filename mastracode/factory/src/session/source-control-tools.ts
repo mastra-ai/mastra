@@ -1,4 +1,10 @@
-import { mergeRequestNumberFromBranch } from '@internal/factory-contract';
+import {
+  isPullRequestCard,
+  legacyGithubWorkItemBranch,
+  mergeRequestNumberFromBranch,
+  workItemBranch,
+  workItemBranchSource,
+} from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -6,12 +12,15 @@ import type { WorkspaceSandbox } from '@mastra/core/workspace';
 
 import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
+import { boardForWorkItem } from '../boards/semantics.js';
 import type { IntegrationConnection } from '../capabilities/connection.js';
 import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
   ensureLocalBranch,
   isCheckoutOf,
+  isValidGitRef,
+  pushExistingRepositoryHead,
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
@@ -31,6 +40,7 @@ import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
 import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
+import { resolveWorkItemRepository } from './work-item-repository.js';
 
 type RepositorySessionState = {
   factoryProjectId?: string;
@@ -51,7 +61,8 @@ interface SessionTarget {
   repository: SourceControlRepository;
   orgId: string;
   userId: string;
-  /** True when the target is the link the session is filed under, the default. */
+  factoryProjectId: string;
+  /** True when this is the session's own repository. */
   ownRepository: boolean;
 }
 
@@ -162,6 +173,7 @@ async function resolveSessionTarget(
       repository: match.repository,
       orgId,
       userId,
+      factoryProjectId: ownConnection.factoryProjectId,
       ownRepository: match.link.id === ownRepository.id,
     };
   }
@@ -176,6 +188,7 @@ async function resolveSessionTarget(
     repository,
     orgId,
     userId,
+    factoryProjectId: ownConnection.factoryProjectId,
     ownRepository: true,
   };
 }
@@ -251,7 +264,10 @@ export async function createSourceControlTools({
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
-  workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
+  workItems?: Pick<
+    WorkItemsStorage,
+    'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions'
+  >;
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
@@ -322,6 +338,45 @@ export async function createSourceControlTools({
     })),
     actingUserId: target.userId,
   });
+
+  const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
+    const { orgId, factoryProjectId, provider, session, repository, projectRepository } = target;
+    if (!workItems || provider.id !== 'github') {
+      throw new Error('Pushing to a work item requires a GitHub-backed Factory with work items enabled.');
+    }
+    const scope = { orgId, factoryProjectId };
+    const subscriptions = await workItems.listSessionSubscriptions({ ...scope, sessionId: session.sessionId });
+    if (!subscriptions.some(subscription => subscription.workItemId === workItemId)) {
+      throw new Error('This session does not follow that work item.');
+    }
+    const item = await workItems.getForProject(orgId, factoryProjectId, workItemId);
+    const source = workItemBranchSource(item?.externalSource);
+    if (!item || boardForWorkItem(item) !== 'work' || isPullRequestCard({ source })) {
+      throw new Error('The followed card is not a Work item that owns a pull request.');
+    }
+    const link = await resolveWorkItemRepository({ ...scope, sourceControl: provider.storage, item });
+    if (link.status !== 'resolved' || link.projectRepositoryId !== projectRepository.id) {
+      throw new Error('The work item does not resolve to the selected repository.');
+    }
+    const number = item.metadata?.openPullRequestNumber;
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number <= 0) {
+      throw new Error('The work item has no recorded open pull request.');
+    }
+    const pr = await provider.versionControl.getPullRequest({
+      ...(await reference(target)),
+      pullRequestId: String(number),
+    });
+    if (!pr || pr.state !== 'open' || pr.merged || pr.headRepositoryExternalId !== repository.externalId) {
+      throw new Error('The work item has no open pull request with a head in the selected repository.');
+    }
+    const branch = workItemBranch({ id: item.id, source, metadata: item.workItem.metadata });
+    const legacy = pr.headBranch === legacyGithubWorkItemBranch(branch) && item.sessions.work?.branch === pr.headBranch;
+    if ((pr.headBranch !== branch && !legacy) || !isValidGitRef(pr.headBranch) || !/^[0-9a-f]{40}$/.test(pr.headSha)) {
+      throw new Error('The pull request head does not match the work item branch.');
+    }
+    return { branch: pr.headBranch, expectedHead: pr.headSha };
+  };
+
   // Gated by `offersCheckoutRefresh`; execute still checks the binding it resolves at call time.
   const createRefreshCheckoutTool = () =>
     createTool({
@@ -362,10 +417,11 @@ export async function createSourceControlTools({
     ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
-      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
-      inputSchema: repositorySchema,
+      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Pass the UUID of a Work card this session follows as workItem to fast-forward its existing same-repository GitHub PR instead. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
+      inputSchema: repositorySchema.extend({ workItem: z.string().uuid().optional() }),
       execute: async (input, { workspace }) => {
         const target = await targetFor(input);
+        const destination = input.workItem ? await resolveWorkItemPush(target, input.workItem) : undefined;
         const sandbox = executableSandbox(workspace?.sandbox);
         const workdir = await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug);
         const access = await target.provider.versionControl.getRepositoryAccess({
@@ -375,8 +431,24 @@ export async function createSourceControlTools({
         // Another environment repository's directory may not be its checkout:
         // a boot skips a link whose directory name collides with another's, and
         // a session that booted single-repository has no siblings at all.
-        if (!target.ownRepository && !(await isCheckoutOf(sandbox, workdir, access.cloneUrl))) {
+        if ((destination || !target.ownRepository) && !(await isCheckoutOf(sandbox, workdir, access.cloneUrl))) {
           throw new Error(`There is no checkout of ${target.repository.slug} in this session.`);
+        }
+        if (destination) {
+          const { branch, expectedHead } = destination;
+          const commit = await pushExistingRepositoryHead(sandbox, workdir, { branch, expectedHead, access });
+          await emitAgentAudit(audit, requestContext, {
+            action: 'factory.agent.push',
+            targets: [{ type: 'repository', id: target.repository.slug }],
+            metadata: {
+              branch,
+              commit,
+              workItemId: input.workItem,
+              provider: target.provider.id,
+              repository: target.repository.slug,
+            },
+          });
+          return { pushed: true, branch, repository: target.repository.slug, workItemId: input.workItem, commit };
         }
         const branch = target.session.branch;
         // Materialize the session branch at the active HEAD without discarding
