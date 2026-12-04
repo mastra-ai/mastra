@@ -423,7 +423,7 @@ await mastra.schedules.delete('pinger')
     name: 'nextFireAt',
     type: 'number',
     description:
-      'When the schedule fires next, in milliseconds since the Unix epoch. The scheduler advances it when it claims an occurrence, before publishing the start event.',
+      'The stored time of the next occurrence, in milliseconds since the Unix epoch. When a claim completes a schedule, the field keeps a timestamp but the schedule doesn\'t fire again; check `status`. The in-process scheduler advances it when it claims an occurrence, before publishing the start event. For tenant schedules driven by `runScheduleTick()`, the host dispatches the occurrence first and the row advances after.',
   },
   {
     name: 'lastFireAt',
@@ -436,7 +436,7 @@ await mastra.schedules.delete('pinger')
     name: 'lastRunId',
     type: 'string',
     description:
-      'The run ID of the last claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Absent until the first fire.',
+      'The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Manual fires from `run()` don\'t update it. Absent until the first automatic fire.',
     isOptional: true,
   },
   {
@@ -452,7 +452,7 @@ await mastra.schedules.delete('pinger')
 ]}
 />
 
-The schedule doesn't store the outcome of its runs. To check the last run of a workflow schedule, look it up by `lastRunId`. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
+The schedule doesn't store the outcome of its runs. To check the last automatic run of a workflow schedule, look it up by `lastRunId`. For a manual fire, use the `claimId` that `run()` returns instead; workflow runs use it as their run ID. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
 
 ```typescript
 const schedule = await mastra.schedules.get('daily-report-schedule')
@@ -464,6 +464,8 @@ if (schedule?.workflowId && schedule.lastRunId) {
   console.log(run?.status)
 }
 ```
+
+`getWorkflowRunById()` can return no run even when `lastRunId` is set. The claim records the ID before the start event is published, so a failed publication, a publisher crash, or a run that hasn't written its first snapshot yet leaves no run to find. Check the schedule's trigger history, shown on its detail page in Studio, for the recorded publication outcome. See [Delivery guarantees](#delivery-guarantees).
 
 ## Schedule behavior
 

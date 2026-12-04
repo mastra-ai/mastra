@@ -1119,7 +1119,7 @@ For the streaming version of the same chunk shape, see the [ChunkType reference]
     name: 'totalUsage',
     type: 'LanguageModelUsage',
     description:
-      'Token usage summed across every step of the run, with the same fields as `usage`. When the provider omits `totalTokens`, Mastra fills it in as `inputTokens + outputTokens`.',
+      'Token usage summed across every step of the run, with the same fields as `usage`. When the provider omits `totalTokens` and reports both `inputTokens` and `outputTokens`, Mastra fills it in as their sum. If either count is missing, `totalTokens` stays undefined.',
   },
   {
     name: 'steps',
