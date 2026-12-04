@@ -182,6 +182,32 @@ describe('OrchestrationWorker', () => {
     expect(subscribers.size).toBe(0);
   });
 
+  it('does not report local workflow execution while start() is still subscribing', async () => {
+    const { Mastra } = await import('../mastra');
+    let releaseSubscribe!: () => void;
+    const pubsub = {
+      supportedModes: ['pull'],
+      publish: vi.fn().mockResolvedValue(undefined),
+      subscribe: vi.fn(async () => {
+        await new Promise<void>(r => (releaseSubscribe = r));
+      }),
+      unsubscribe: vi.fn().mockResolvedValue(undefined),
+      flush: vi.fn().mockResolvedValue(undefined),
+    };
+    worker = new OrchestrationWorker();
+    const mastra = new Mastra({ logger: false, pubsub: pubsub as any, workers: [worker] });
+
+    const starting = mastra.startWorkers('orchestration');
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    expect(worker.isRunning).toBe(true);
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(false);
+
+    releaseSubscribe();
+    await starting;
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(true);
+    await mastra.stopWorkers();
+  });
+
   it('a second Mastra.startWorkers() waits for the in-flight start and sees its failure', async () => {
     const { Mastra } = await import('../mastra');
     let failSubscribe!: (e: Error) => void;

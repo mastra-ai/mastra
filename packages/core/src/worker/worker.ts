@@ -53,6 +53,11 @@ export abstract class MastraWorker {
   abstract stop(options?: WorkerStopOptions): Promise<void>;
   abstract get isRunning(): boolean;
 
+  /** True only once start() has finished; unlike `isRunning`, excludes a start still in flight. */
+  get isStarted(): boolean {
+    return this.isRunning;
+  }
+
   /** Settles when a start already in flight finishes; resolves immediately if none is pending. */
   whenStarted(): Promise<void> {
     return Promise.resolve();

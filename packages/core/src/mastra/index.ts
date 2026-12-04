@@ -4402,8 +4402,9 @@ export class Mastra<
     // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
     // has already unsubscribed: an event kept local now would reach nobody.
     if (this.#workflowIntakeStopped) return false;
+    // A worker still starting has not subscribed yet: a local-only event would reach nobody.
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
-    return !!orchestration?.isRunning;
+    return !!orchestration?.isStarted;
   }
 
   /**

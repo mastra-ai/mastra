@@ -180,6 +180,10 @@ export class OrchestrationWorker extends MastraWorker {
     return this.#running || this.#starting !== undefined;
   }
 
+  override get isStarted(): boolean {
+    return this.#running;
+  }
+
   async #processEvent(
     event: Event,
     ack?: () => Promise<void>,
