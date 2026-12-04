@@ -23,6 +23,7 @@ import {
   workspaceSkillFileLink,
 } from './lib/app-routing';
 import { Link } from './lib/link';
+import { getStudioEndpoint } from './lib/studio-endpoint';
 import { StudioIndexRedirect } from './lib/studio-index-redirect';
 import { AgentBuilderRoot } from './pages/agent-builder';
 import AgentBuilderAgents from './pages/agent-builder/agents';
@@ -558,13 +559,8 @@ function App() {
 }
 
 export default function AppWrapper() {
-  const protocol = window.MASTRA_SERVER_PROTOCOL || 'http';
-  const host = window.MASTRA_SERVER_HOST || 'localhost';
-  const port = window.MASTRA_SERVER_PORT || 4111;
   const apiPrefix = window.MASTRA_API_PREFIX || '/api';
-  const cloudApiEndpoint = window.MASTRA_CLOUD_API_ENDPOINT || '';
-  const autoDetectUrl = window.MASTRA_AUTO_DETECT_URL === 'true';
-  const endpoint = cloudApiEndpoint || (autoDetectUrl ? window.location.origin : `${protocol}://${host}:${port}`);
+  const endpoint = getStudioEndpoint();
 
   return (
     <PlaygroundQueryClient>

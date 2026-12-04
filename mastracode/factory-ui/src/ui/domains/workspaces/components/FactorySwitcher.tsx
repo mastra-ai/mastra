@@ -5,6 +5,7 @@ import { Factory as FactoryIcon } from 'lucide-react';
 import { Link, useLocation, useParams } from 'react-router';
 import { useFactoriesQuery, useFactoryQuery } from '../../../../hooks/useFactories';
 import { factorySwitchPath } from '../services/factoryPaths';
+import { useLastKnownFactoryName } from '../../../layouts/navMemory';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconChevronDownMedium } from '@mastra/playground-ui/icons/central/IconChevronDownMedium';
 
@@ -15,6 +16,8 @@ export function FactorySwitcher() {
   const activeFactoryQuery = useFactoryQuery(factoryId);
   const factories = factoriesQuery.data ?? [];
   const activeFactory = activeFactoryQuery.data;
+  // While the Factory loads, its name as it was last time, so the header reads the same on reload.
+  const name = useLastKnownFactoryName(factoryId, activeFactory?.name);
 
   if (factories.length === 1) {
     return (
@@ -38,13 +41,13 @@ export function FactorySwitcher() {
         className="-ml-[calc(var(--control-px)-2px)] min-w-0 gap-1"
       >
         <FactoryIcon />
-        {factoryId && activeFactoryQuery.isPending ? (
+        {factoryId && activeFactoryQuery.isPending && !name ? (
           <span role="status" aria-label="Loading factory" className="min-w-0">
-            <SkeletonText line="text-caption" className="h-3 w-24" />
+            <SkeletonText line="text-caption" className="h-3 w-24 motion-reduce:before:animate-none" />
           </span>
         ) : (
           <Txt tone="ink" as="span" variant="caption" className="min-w-0 truncate">
-            {activeFactory?.name ?? 'Select a factory…'}
+            {name ?? 'Select a factory…'}
           </Txt>
         )}
         <IconChevronDownMedium className="text-muted-foreground size-icon-sm shrink-0" />

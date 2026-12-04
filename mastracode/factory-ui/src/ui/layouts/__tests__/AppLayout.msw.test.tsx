@@ -16,8 +16,30 @@ import { AppPageLoader } from '../AppPageLoader';
 import { FactoryBootShell } from '../FactoryBootShell';
 import { lazyPage } from '../PageSuspense';
 import { createAppRoutes } from '../../router';
+import type { BoardCatalogResponse } from '../../../api/types';
 
 const FACTORY_ID = 'fp-1';
+
+const roadmapCatalog: BoardCatalogResponse = {
+  boards: [
+    {
+      id: 'board-1',
+      name: 'Roadmap',
+      title: 'Roadmap',
+      initialPhase: 'queued',
+      phases: [
+        {
+          id: 'queued',
+          name: 'Queued',
+          title: 'Queued',
+          kind: 'resting',
+          nextPhases: [],
+          transitions: [],
+        },
+      ],
+    },
+  ],
+};
 
 function stubFactory() {
   server.use(
@@ -454,10 +476,18 @@ describe('AppLayout', () => {
     expect(within(sidebar).queryByText('Boards')).not.toBeInTheDocument();
   });
 
-  it('boots the main nav as the Factory last showed it: its boards count, New session and New board', () => {
-    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:boards`, '4');
-    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:canCreateBoard`, 'false');
+  it('boots the main nav as the Factory last showed it: its name, boards by name, New session, New board and account', () => {
+    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:name`, JSON.stringify('Acme Factory'));
+    window.localStorage.setItem(
+      `factory:${FACTORY_ID}:nav:boards`,
+      JSON.stringify([
+        { id: 'board-1', title: 'Roadmap' },
+        { id: 'board-2', title: 'Bugs' },
+      ]),
+    );
+    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:canCreateBoard`, 'true');
     window.localStorage.setItem(`factory:${FACTORY_ID}:nav:hasRepositories`, 'true');
+    window.localStorage.setItem('factory:nav:account', JSON.stringify({ name: 'Ada Lovelace' }));
     renderWithProviders(
       <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
         <FactoryBootShell />
@@ -465,13 +495,45 @@ describe('AppLayout', () => {
     );
 
     const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-    expect(within(sidebar).getByRole('button', { name: 'New session' })).toBeDisabled();
-    expect(within(sidebar).getByRole('button', { name: 'Board settings' })).toBeDisabled();
-    const boards = within(sidebar).getByRole('status', { name: 'Loading boards' });
-    expect(boards.querySelectorAll(':scope > ul')).toHaveLength(4);
+    expect(within(sidebar).getByText('Acme Factory')).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: 'New session' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'Roadmap' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'Bugs' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'New board' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'Board settings' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'Settings for Ada Lovelace' })).toBeInTheDocument();
+    // Everything was remembered, so nothing waits behind a skeleton.
+    expect(within(sidebar).queryByRole('status', { name: 'Loading boards' })).not.toBeInTheDocument();
     expect(within(sidebar).queryByRole('status', { name: 'Loading board actions' })).not.toBeInTheDocument();
-    // The board page's own loading state fills the content area.
-    const card = document.querySelector<HTMLElement>('[data-slot="main-card"]');
-    expect(card && within(card).getByRole('status', { name: 'Loading boards' })).toBeInTheDocument();
+    expect(within(sidebar).queryByRole('status', { name: 'Checking sign-in' })).not.toBeInTheDocument();
+  });
+
+  it('boots a first visit with the static nav for real and skeleton rows only where data goes', () => {
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
+        <FactoryBootShell />
+      </MemoryRouter>,
+    );
+
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    expect(within(sidebar).getByText('Boards')).toBeInTheDocument();
+    expect(within(sidebar).getByRole('status', { name: 'Loading boards' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('status', { name: 'Loading board actions' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('status', { name: 'Checking sign-in' })).toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'New session' })).not.toBeInTheDocument();
+  });
+
+  it('remembers the board names the sidebar listed, so the next boot lists them at once', async () => {
+    stubFactory();
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () => HttpResponse.json(roadmapCatalog)),
+    );
+    renderApp();
+
+    await waitFor(() =>
+      expect(JSON.parse(window.localStorage.getItem(`factory:${FACTORY_ID}:nav:boards`) ?? 'null')).toEqual([
+        { id: 'board-1', title: 'Roadmap' },
+      ]),
+    );
   });
 });

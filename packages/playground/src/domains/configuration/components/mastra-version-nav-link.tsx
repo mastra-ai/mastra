@@ -9,9 +9,8 @@ import { useMastraPackages } from '@mastra/react/hooks/configuration';
 import { useState } from 'react';
 import { usePackageUpdates } from '../hooks/use-package-updates';
 import { MastraPackagesPanel } from './mastra-packages-panel';
+import { isStoredMastraVersion, mastraVersionMemoryKey } from './mastra-version-memory';
 import { useStudioConfig } from '@/domains/configuration/context/studio-config-state';
-
-const isVersion = (stored: unknown): stored is string | null => stored === null || typeof stored === 'string';
 
 export interface MastraVersionNavLinkProps {
   state?: SidebarState;
@@ -35,7 +34,7 @@ export const MastraVersionNavLink = ({ state }: MastraVersionNavLinkProps) => {
       : null
     : undefined;
   // On reload the row shows the last known version at once, so the footer doesn't move; never seen yet, a skeleton row.
-  const version = useLastKnown(`mastra:studio:${baseUrl}:version`, loadedVersion, isVersion);
+  const version = useLastKnown(mastraVersionMemoryKey(baseUrl), loadedVersion, isStoredMastraVersion);
 
   if (version === undefined) return <Sidebar.NavSkeletonRow />;
   if (version === null) return null;
