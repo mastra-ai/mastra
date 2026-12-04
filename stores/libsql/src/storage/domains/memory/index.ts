@@ -160,6 +160,14 @@ function addSqliteMetadataValuePredicate(
   params.push(path, value ? 'true' : 'false', path, value ? 1 : 0);
 }
 
+/**
+ * Carries an error thrown by an `updateThreadMetadata` callback past the write retry, which would
+ * otherwise rerun the callback on an error that looks like `SQLITE_BUSY`.
+ */
+class ThreadMetadataCallbackError {
+  constructor(readonly cause: unknown) {}
+}
+
 export class MemoryLibSQL extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
   readonly supportsObservationalMemory = true;
@@ -1749,13 +1757,19 @@ export class MemoryLibSQL extends MemoryStorage {
       return await this.#db.executeWriteOperationWithRetry(
         () =>
           inWriteTransaction(this.#client, async tx => {
-            if (check) await assertRunFence(tx, check);
             const thread = await this.#readThreadInTransaction(tx, id, resourceId);
             if (!thread) return null;
 
-            const patch = update(thread);
+            let patch: Record<string, unknown> | undefined;
+            try {
+              patch = update(thread);
+            } catch (error) {
+              throw new ThreadMetadataCallbackError(error);
+            }
             if (!patch) return thread;
 
+            // Only a write needs the fence; a missing thread or a no-op returns as before.
+            if (check) await assertRunFence(tx, check);
             const now = new Date();
             const metadata = { ...thread.metadata, ...patch };
             await tx.execute({
@@ -1770,7 +1784,8 @@ export class MemoryLibSQL extends MemoryStorage {
     } catch (error) {
       if (isRunFenceConflictError(error)) throw error;
       // `update` runs inside the transaction; whatever it throws reaches the caller unchanged, as
-      // in the base implementation and pg.
+      // in the base implementation and pg, after the transaction rolled back.
+      if (error instanceof ThreadMetadataCallbackError) throw error.cause;
       if (error instanceof MastraError) throw error;
       throw new MastraError(
         {

@@ -157,6 +157,50 @@ describe('MemoryLibSQL thread metadata concurrency', () => {
     expect(await storedMetadata(a)).toEqual({ seed: true });
   });
 
+  it('updateThreadMetadata passes a plain error thrown by update through unchanged', async () => {
+    const thrown = new Error('callback failed');
+
+    await expect(
+      a.updateThreadMetadata({
+        id: THREAD_ID,
+        update: () => {
+          throw thrown;
+        },
+      }),
+    ).rejects.toBe(thrown);
+    expect(await storedMetadata(a)).toEqual({ seed: true });
+  });
+
+  it('updateThreadMetadata does not retry an update that throws a lock-shaped error', async () => {
+    const thrown = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    let calls = 0;
+
+    await expect(
+      a.updateThreadMetadata({
+        id: THREAD_ID,
+        update: () => {
+          calls++;
+          throw thrown;
+        },
+      }),
+    ).rejects.toBe(thrown);
+    expect(calls).toBe(1);
+    expect(await storedMetadata(a)).toEqual({ seed: true });
+  });
+
+  it('updateThreadMetadata with a stale fence still returns null for a missing thread and the thread for a no-op', async () => {
+    const fenceA: RunFence = { runId: 'run-2', generation: 1, ownerId: 'a' };
+    const fenceB: RunFence = { runId: 'run-2', generation: 2, ownerId: 'b' };
+    await a.raiseRunFence(fenceA);
+    await b.raiseRunFence(fenceB);
+    const before = await a.getThreadById({ threadId: THREAD_ID });
+
+    expect(await a.updateThreadMetadata({ id: 'missing', update: () => ({ x: 1 }), fence: fenceA })).toBeNull();
+    const unchanged = await a.updateThreadMetadata({ id: THREAD_ID, update: () => undefined, fence: fenceA });
+    expect(unchanged?.updatedAt).toEqual(before!.updatedAt);
+    expect(await storedMetadata(a)).toEqual({ seed: true });
+  });
+
   it('updateThreadMetadata rejects a stale fence', async () => {
     const fenceA: RunFence = { runId: 'run-1', generation: 1, ownerId: 'a' };
     const fenceB: RunFence = { runId: 'run-1', generation: 2, ownerId: 'b' };
