@@ -96,21 +96,41 @@ function guardPlanFileWrite({ workspaceToolName, input, context }: WorkspaceTool
 
 const BACKGROUND_TOOL_CONFIG = { enabled: true, defaultDisposition: 'foreground' } as const;
 
+export interface MastraCodeWorkspaceToolsOptions {
+  /**
+   * Token cap for output from the command, file-reading and search tools.
+   * Defaults to the core workspace tool limit (2,000 tokens) when unset.
+   */
+  maxOutputTokens?: number;
+}
+
 export function createMastraCodeWorkspaceTools(
   backgroundToolsEnabled = false,
   plansDir?: string,
+  options: MastraCodeWorkspaceToolsOptions = {},
 ): WorkspaceToolsConfig {
   const background = backgroundToolsEnabled ? BACKGROUND_TOOL_CONFIG : undefined;
+  const outputCap = options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {};
   return {
     ...TOOL_NAME_OVERRIDES,
     // The TUI shows this description in place of the raw command.
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND],
       requireDescription: true,
+      ...outputCap,
+    },
+    [WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]: {
+      ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT],
+      ...outputCap,
+    },
+    [WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS]: {
+      ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.SANDBOX.KILL_PROCESS],
+      ...outputCap,
     },
     [WORKSPACE_TOOLS.FILESYSTEM.READ_FILE]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE],
       ...(background ? { background } : {}),
+      ...outputCap,
     },
     [WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES],
@@ -123,6 +143,7 @@ export function createMastraCodeWorkspaceTools(
     [WORKSPACE_TOOLS.FILESYSTEM.GREP]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.FILESYSTEM.GREP],
       ...(background ? { background } : {}),
+      ...outputCap,
     },
     [WORKSPACE_TOOLS.LSP.LSP_INSPECT]: {
       ...TOOL_NAME_OVERRIDES[WORKSPACE_TOOLS.LSP.LSP_INSPECT],

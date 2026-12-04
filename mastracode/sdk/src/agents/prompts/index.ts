@@ -23,7 +23,7 @@ import {
 import type { InstructionSource } from './agent-instructions.js';
 import { buildModePromptFn } from './build.js';
 import { fastModePrompt } from './fast.js';
-import { modelSpecificPrompts } from './model.js';
+import { getModelSpecificPrompt } from './model.js';
 import { planModePrompt } from './plan.js';
 import { buildToolGuidance } from './tool-guidance.js';
 
@@ -166,9 +166,7 @@ export function buildFullPromptSections(ctx: PromptContext, loadedInstructions?:
   const modeSpecific =
     (typeof entry === 'function' ? entry({ ...ctx, submitPlanAvailable: !deniedTools.has('submit_plan') }) : entry) ??
     '';
-  const modelSpecific = ctx.modelId
-    ? (modelSpecificPrompts[ctx.modelId as keyof typeof modelSpecificPrompts] ?? '')
-    : '';
+  const modelSpecific = ctx.modelId ? getModelSpecificPrompt(ctx.modelId) : '';
 
   // The current task list is carried on the agent state-signal lane (see
   // TaskStateProcessor) rather than injected into the cached system prompt. This

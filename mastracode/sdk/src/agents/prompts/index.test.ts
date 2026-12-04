@@ -339,3 +339,48 @@ describe('web search guidance for model aliases', () => {
     expect(buildFullPrompt({ ...context, modelId: 'mastra/google/gemini-2.5-flash' })).not.toContain('**web_search**');
   });
 });
+
+describe('model-specific prompt', () => {
+  const context = {
+    projectPath: '/tmp/project',
+    projectName: 'test-project',
+    modeId: 'build',
+    workingDir: '/tmp/project',
+    platform: 'linux',
+    date: '2026-03-23',
+    mode: 'build',
+  };
+  const gpt55Prompt = '<coding_behavior>';
+  const gpt54Prompt = '<autonomy_and_persistence>';
+
+  it.each(['openai/gpt-5.6', 'openai/gpt-6.1-sol', 'openai/gpt-6-luna', 'openai/gpt-7'])(
+    'gives %s, a newer OpenAI model with no prompt of its own, the GPT-5.5 prompt',
+    modelId => {
+      const prompt = buildFullPrompt({ ...context, modelId });
+      expect(prompt).toContain(gpt55Prompt);
+      expect(prompt).not.toContain(gpt54Prompt);
+    },
+  );
+
+  it.each(['openai/gpt-5.5:fast', 'mastra/openai/gpt-5.5', 'openai/gpt-6.1-sol:fast'])(
+    'gives the %s selection the prompt of the model it runs',
+    modelId => {
+      expect(buildFullPrompt({ ...context, modelId })).toContain(gpt55Prompt);
+    },
+  );
+
+  it('keeps the exact prompt for models that have one', () => {
+    const prompt = buildFullPrompt({ ...context, modelId: 'openai/gpt-5.4:fast' });
+    expect(prompt).toContain(gpt54Prompt);
+    expect(prompt).not.toContain(gpt55Prompt);
+  });
+
+  it.each(['openai/gpt-5.2', 'openai/gpt-4o', 'anthropic/claude-sonnet-4-5', 'openai/o3'])(
+    'adds no model prompt for %s',
+    modelId => {
+      const prompt = buildFullPrompt({ ...context, modelId });
+      expect(prompt).not.toContain(gpt55Prompt);
+      expect(prompt).not.toContain(gpt54Prompt);
+    },
+  );
+});

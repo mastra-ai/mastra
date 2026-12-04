@@ -84,6 +84,7 @@ const {
 | `idGenerator` | `() => string` | Default | Override id generation for threads/messages (useful for deterministic tests) |
 | `intervalHandlers` | `IntervalHandler[]` | gateway-sync | Override interval (background task) handlers |
 | `workspace` | `Workspace` | Local FS + sandbox | Override the workspace |
+| `workspaceToolMaxOutputTokens` | `number` | `2000` | Token cap for output from `execute_command`, `get_process_output`, `kill_process`, `view` and `search_content` on the built-in workspace. Ignored when `workspace` is set |
 | `configDir` | `string` | `.mastracode` | Override the config directory name |
 | `mcpServers` | `Record<string, McpServerConfig>` | `{}` | Programmatic MCP server configs, merged with file-based configs |
 | `disableMcp` | `boolean` | `false` | Disable MCP server discovery |
@@ -92,6 +93,7 @@ const {
 | `disablePlugins` | `boolean` | `false` | Disable plugin discovery and loading |
 | `disableGithubSignals` | `boolean` | `false` | Disable the polling GitHub signal provider even when enabled in global settings |
 | `disableSettingsOmSeed` | `boolean` | `false` | Skip seeding observational memory settings from `settings.json` |
+| `observationalMemory` | `MastraCodeObservationalMemoryOptions` | - | Tuning for the built-in observational memory: `observationThreshold` (used when neither `settings.json`, the session, nor a Factory memory-settings row sets one), `observation: { bufferOnIdle, bufferActivation, blockAfter, extract }` and `reflection: { bufferActivation, blockAfter, extract }`. Unset fields keep the built-in defaults. Ignored when `memory` is set |
 | `pluginManager` | `PluginManager` | Built-in manager | Override the plugin manager |
 | `memory` | `Memory \| MemoryFactory \| false` | Built-in gateway | Override the memory instance or factory |
 | `browser` | `BrowserProvider` | - | Browser provider; when set the agent gains browser tools |
