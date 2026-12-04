@@ -2,7 +2,7 @@ import type { FilePart } from '@mastra/react/ui';
 
 import { isTextMimeType } from '../../attachments/attachment-kind';
 import { MessageAttachment } from '../../attachments/message-attachment';
-import { isBrowserFetchableUrl, isNonFetchableRemoteUrl } from '@/lib/file';
+import { isBrowserFetchableUrl, isNonFetchableRemoteUrl } from '@/lib/file/schemes';
 
 const textPreview = (data: string) => {
   if (!data.startsWith('data:')) return data;

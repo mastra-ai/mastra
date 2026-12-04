@@ -21,6 +21,8 @@ export type StatelessWidgetProps = {
   results?: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
   scope: DashboardScope;
   onDrilldown?: OnDashboardDrilldown;
   expand?: DashboardExpand;

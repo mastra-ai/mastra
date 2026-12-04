@@ -6,7 +6,7 @@ import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Metadata> = {
-  title: 'Layout/Metadata',
+  title: 'Design System/Layout/Metadata',
   component: Metadata,
   parameters: { layout: 'centered' },
 };

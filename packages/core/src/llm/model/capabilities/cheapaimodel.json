@@ -9,6 +9,12 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "grok-4.7": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
+      }
+    ],
     "glm-5.3": [
       {
         "type": "effort",
@@ -22,12 +28,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "grok-4.7": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "glm-5.3-flash": [
