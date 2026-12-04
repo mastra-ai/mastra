@@ -1692,6 +1692,33 @@ describe('stopping a produced run whose starting process is gone', () => {
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
   }, 60_000);
 
+  // The stop lands on a process that doesn't follow the thread. It finds the run through the thread lease, which the
+  // parked run keeps until it lapses, and no live process holds the run to act on the thread request.
+  it('a stop of a parked run from a process that does not follow the thread cancels it', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const q = await c.boot('q', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    api.kill();
+    expect(await q.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(true);
+
+    const workflows = await q.mastra.getStorage()!.getStore('workflows');
+    await waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled'),
+    );
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.process, event.data.status])).toEqual([
+      ['run-completed', 'q', 'canceled'],
+    ]);
+  }, 60_000);
+
   // The run topic and the thread can be on different buses: a refused run-stream abort leaves the thread its end.
   it('a stop of a parked run whose run-stream abort is refused still ends the stream for followers', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });

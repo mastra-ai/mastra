@@ -11378,7 +11378,10 @@ export class Agent<
     // asked directly whatever the request clears.
     const produced = this.#producesThreadStream(false);
     // Started first: the workers' stop uses the run's own bus and must not depend on the thread request going out.
-    if (produced) void this.#stopRunOnWorkers(runId);
+    // It returns once the run leaves running, which includes parking on an approval; a parked run keeps the thread
+    // lease, so its holder may be gone too, and the run is canceled here. The cancel only takes a still-parked run:
+    // a holder acting on the thread request, or a resume elsewhere, that got there first leaves it alone.
+    if (produced) void this.#stopRunOnWorkers(runId).then(() => this.#stopParkedProducedRun(runId));
     await Promise.all([
       agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
       options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
