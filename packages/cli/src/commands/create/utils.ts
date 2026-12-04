@@ -59,7 +59,13 @@ export async function writePreviewRegistryConfig(
   if (!registry?.startsWith(PREVIEW_REGISTRY_PREFIX)) return false;
 
   const npmrcPath = path.join(projectPath, '.npmrc');
-  const existing = await fs.readFile(npmrcPath, 'utf8').catch(() => '');
+  let existing = '';
+  try {
+    existing = await fs.readFile(npmrcPath, 'utf8');
+  } catch (error) {
+    // Only a missing file is safe to create; rewriting one we couldn't read would drop its settings.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   const separator = existing && !existing.endsWith('\n') ? '\n' : '';
   await fs.writeFile(npmrcPath, `${existing}${separator}registry=${registry}\n`, 'utf8');
   return true;

@@ -333,8 +333,51 @@ describe('preview registry config', () => {
     );
   });
 
+  it('leaves an existing .npmrc untouched when it cannot be read', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    await fs.writeFile(npmrcPath, 'engine-strict=true\n', 'utf8');
+    const readError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const readFile = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(readError);
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toBe(readError);
+    } finally {
+      readFile.mockRestore();
+    }
+
+    expect(await fs.readFile(npmrcPath, 'utf8')).toBe('engine-strict=true\n');
+  });
+
+  describe('when no registry is passed', () => {
+    const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY'] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const name of names) {
+        saved.set(name, process.env[name]);
+        delete process.env[name];
+      }
+    });
+
+    afterEach(() => {
+      for (const name of names) {
+        const value = saved.get(name);
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+
+    it('writes nothing when neither registry environment variable is set', async () => {
+      const projectPath = await createInvocationDirectory();
+
+      await expect(writePreviewRegistryConfig(projectPath)).resolves.toBe(false);
+
+      expect(await listRelativeFiles(projectPath)).toEqual([]);
+    });
+  });
+
   it.each([
-    ['no registry is set', undefined],
     ['the public npm registry is set', 'https://registry.npmjs.org/'],
     ['a private mirror is set', 'https://npm.internal.example.com/'],
     ['another Artifact Registry project is set', 'https://us-central1-npm.pkg.dev/someone-else/npm/'],
