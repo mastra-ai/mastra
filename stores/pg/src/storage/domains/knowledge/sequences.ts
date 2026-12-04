@@ -71,6 +71,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "writtenBy" text NOT NULL,
       "pageId" text,
       "placementIdentity" text,
+      "stampScopeIds" text[] COLLATE "C",
       UNIQUE ("sequenceId", "externalId")
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
@@ -109,6 +110,7 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenBy: row.writtenBy,
   pageId: row.pageId ?? null,
   placementIdentity: row.placementIdentity ?? null,
+  stampScopeIds: row.stampScopeIds ?? null,
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`; `arg` binds a value and returns its placeholder. */
@@ -399,7 +401,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       isStaleKnowledgeSequenceEdit,
       knowledgeSequenceItemContent,
       knowledgeSequenceItemSearchText,
+      knowledgeSequenceItemStamps,
       knowledgeSequencePlacementIdentity,
+      KnowledgeSequenceItemInvalidError,
       sameKnowledgeSequenceItem,
     } = await loadCore();
     return this.#client.tx(async tx => {
@@ -415,6 +419,21 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
         return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
       }
+      const stamps = knowledgeSequenceItemStamps(input, stored);
+      if (input.stampScopeIds) {
+        const live = await tx.any(
+          `SELECT "id" FROM ${this.#t.pages} WHERE "id" = ANY($1::text[]) AND "isScope" AND "deletedAt" IS NULL`,
+          [stamps],
+        );
+        const found = new Set(live.map(row => row.id as string));
+        const missing = stamps!.find(id => !found.has(id));
+        if (missing !== undefined) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'stampScopeIds',
+            `A sequence item's stamp ${missing} is not a live scope.`,
+          );
+        }
+      }
       const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
       const content = knowledgeSequenceItemContent(input);
       const fields = [
@@ -429,11 +448,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         input.writtenBy,
         position,
         knowledgeSequencePlacementIdentity(input, stored),
+        stamps,
       ];
       if (!stored) {
         await tx.none(
-          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "placementIdentity", "id", "sequenceId", "externalId", "writtenAt", "version")
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, now(), 1)`,
+          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "placementIdentity", "stampScopeIds", "id", "sequenceId", "externalId", "writtenAt", "version")
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, $12::text[], $13, $14, $15, now(), 1)`,
           [...fields, createKnowledgeUlid(), input.sequenceId, input.externalId],
         );
         return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -442,7 +462,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         return { status: 'unchanged' as const, item: stored };
       }
       await tx.none(
-        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "type" = $3, "title" = $4, "body" = $5, "links" = $6::jsonb, "properties" = $7::jsonb, "searchText" = $8, "writtenBy" = $9, "position" = $10, "placementIdentity" = $11, "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $12`,
+        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "type" = $3, "title" = $4, "body" = $5, "links" = $6::jsonb, "properties" = $7::jsonb, "searchText" = $8, "writtenBy" = $9, "position" = $10, "placementIdentity" = $11, "stampScopeIds" = $12::text[], "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $13`,
         [...fields, stored.id],
       );
       return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
@@ -476,6 +496,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
   }
 
+  /**
+   * Item `alias` is unstamped, or a stamp is a scope page readable under `read`, matched by the
+   * same scope rules as pages.
+   */
+  #stampReadable(alias: string, filter: ReadFilter): string {
+    const readable = filter.readable('sp');
+    if (readable === 'TRUE') return 'TRUE';
+    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" WHERE ${readable}))`;
+  }
+
   async getItem(input: {
     sequenceId: string;
     id: string;
@@ -485,7 +515,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const sequence = params.add(input.sequenceId);
     const id = params.add(input.id);
     const row = await this.#client.oneOrNone(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id}`,
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages))}`,
       params.values,
     );
     return row ? toItem(row) : null;
@@ -516,6 +546,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
     const arg = (value: unknown) => params.add(value);
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
+    where.push(this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages)));
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
@@ -548,6 +579,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
       filter.readable('s'),
+      this.#stampReadable('e', filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];
     if (input.sequenceIds) where.push(`e."sequenceId" = ANY(${params.add(input.sequenceIds)}::text[])`);
