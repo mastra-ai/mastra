@@ -100,7 +100,12 @@ import {
   emitIterationStartEvent,
   publishStepStartChunk,
 } from '../../stream-adapter';
-import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput, SerializableDurableState } from '../../types';
+import type {
+  DurableAgenticWorkflowInput,
+  DurableLLMStepOutput,
+  DurableToolCallInput,
+  SerializableDurableState,
+} from '../../types';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
@@ -277,7 +282,11 @@ type LLMExecutionParams = ExecuteFunctionParams<
   DefaultEngineType
 >;
 
-type StepLifetime = { closed: boolean; onClose?: () => void; scopeGrant?: () => SerializableDurableState['scopeGrant'] };
+type StepLifetime = {
+  closed: boolean;
+  onClose?: () => void;
+  scopeGrant?: () => SerializableDurableState['scopeGrant'];
+};
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
 function withStepLifetime<Params, Result extends { state?: SerializableDurableState }>(

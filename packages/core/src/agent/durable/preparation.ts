@@ -706,12 +706,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     requestContext,
     options.onRequestContextEntryOmitted,
   );
-  // Persist the run's scope set unconditionally — [] included — so a cold resume can tell
-  // "held no scopes" (recorded [], re-supplied scopes are rejected) from a pre-upgrade
-  // snapshot (key absent, supplied scopes are adopted). The live run context deliberately
-  // omits the key when the run has no non-identity scopes, so only the persisted entries
-  // carry the empty marker. Persist the scopes Core trusts, not the raw key: every restore
-  // marks the persisted copy, so an input processor's write must not land in it.
+  // Keep only Core-verified scopes in the context snapshot, including an explicit empty
+  // copy. Restoration trusts only the separate Core grant, never this context entry.
   const verifiedScopes = getRunAgentScopes(requestContext);
   requestContextEntriesSnapshot = {
     ...requestContextEntriesSnapshot,

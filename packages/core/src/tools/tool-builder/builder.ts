@@ -772,9 +772,11 @@ export class CoreToolBuilder extends MastraBase {
           }
 
           const requestContext = mergeRequestContexts(options.requestContext, execOptions.requestContext);
-          (execOptions as MastraToolInvocationOptions & {
-            [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
-          })[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
+          (
+            execOptions as MastraToolInvocationOptions & {
+              [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
+            }
+          )[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
           // Pass sanitized args as first parameter, context as second
           // Properly structure context based on execution source
           const baseContext = {

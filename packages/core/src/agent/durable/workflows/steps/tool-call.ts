@@ -53,7 +53,7 @@ import type { ProcessorState } from '../../../../processors';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
 import { isProcessorWorkflow } from '../../../../processors/is-processor-workflow';
 import { ProcessorRunner } from '../../../../processors/runner';
-import type { RequestContext } from '../../../../request-context';
+import { RequestContext } from '../../../../request-context';
 import { persistProcessorDataChunk } from '../../../../stream/base/output';
 import type { ChunkType } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
@@ -527,7 +527,7 @@ export function createDurableToolCallStep() {
         params.runId,
         stepRequestContext,
       );
-      const requestContext = liveContext ?? stepRequestContext;
+      const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
       restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveContext));
       let toolRequestContext = requestContext;
       const effectiveScopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, toolRequestContext);

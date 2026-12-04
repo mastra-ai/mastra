@@ -219,6 +219,12 @@ describe.each([
     expect(seen).toEqual([['org:a'], []]);
   });
 
+  it('a different-value replacement by a tool leaves later steps without scopes', async () => {
+    const { seen, toolSaw } = await run({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:other']) });
+    expect(toolSaw).toEqual([['org:a']]);
+    expect(seen).toEqual([['org:a'], []]);
+  });
+
   it('scopes replaced while the run is prepared give no step or tool anything', async () => {
     const { seen, toolSaw } = await run({ inPrepare: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
     expect([...seen, ...toolSaw].flat()).not.toContain('org:evil');

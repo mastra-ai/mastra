@@ -95,8 +95,8 @@ describe.each([
     const requestContext = new RequestContext([[MASTRA_THREAD_ID_KEY, 'middleware-thread']]);
     const result = await agent.prepare('hello', { requestContext });
     expect(result.threadId).toBeUndefined();
-    // The persisted entries record the (empty) scope set unconditionally so a cold resume
-    // can distinguish a scopeless run from a pre-upgrade snapshot.
+    // The request-context snapshot keeps the verified copy; the separate grant is authoritative.
+    expect(result.workflowInput.state.scopeGrant).toEqual({ version: 1, scopes: [] });
     expect(result.workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY]).toEqual([]);
   });
 
@@ -135,7 +135,11 @@ describe.each([
   });
 
   /** An agent whose first model call asks for an approved tool. A resumed process skips that call. */
-  function approvalAgent(config: Partial<ConstructorParameters<typeof Agent>[0]> = {}, resumedProcess = false) {
+  function approvalAgent(
+    config: Partial<ConstructorParameters<typeof Agent>[0]> = {},
+    resumedProcess = false,
+    suspendInTool = false,
+  ) {
     let calls = resumedProcess ? 1 : 0;
     const model = new MockLanguageModelV2({
       doStream: async () => {
@@ -164,9 +168,15 @@ describe.each([
       id: 'approve',
       description: 'needs approval',
       inputSchema: z.object({}),
-      requireApproval: true,
+      requireApproval: !suspendInTool,
+      resumeSchema: z.object({ approved: z.boolean() }),
+      suspendSchema: z.object({ question: z.string() }),
       execute: async (_input, context) => {
         toolSeen.push(context.requestContext?.get(MASTRA_SCOPES_KEY));
+        if (suspendInTool && !context.agent?.resumeData) {
+          context.requestContext?.delete(MASTRA_SCOPES_KEY);
+          await context.agent?.suspend?.({ question: 'Continue?' });
+        }
         return { ok: true };
       },
     });
@@ -186,6 +196,49 @@ describe.each([
     await vi.waitFor(() => expect(suspended).toBeDefined());
     return { agent, initial, toolSeen };
   }
+
+  it.each(['warm', 'fresh process'] as const)('keeps scopes cleared by a suspending tool on %s resume', async mode => {
+    const storage = new MockStore();
+    const nextModelScopes: unknown[] = [];
+    const observeStep = ({ requestContext }: Parameters<NonNullable<Processor['processInputStep']>>[0]) => {
+      nextModelScopes.push(requestContext?.get(MASTRA_SCOPES_KEY));
+    };
+    const config = { inputProcessors: [{ id: 'observe-resumed-model', processInputStep: observeStep }] };
+    const initialAgent = approvalAgent(config, false, true);
+    new Mastra({ logger: false, storage, agents: { scopedAgent: initialAgent.agent } });
+    let suspended: unknown;
+    const initial = await initialAgent.agent.stream('go', {
+      scopes: ['org:a'],
+      onSuspended: data => (suspended = data),
+    });
+    await vi.waitFor(() => expect(suspended).toBeDefined());
+    expect(initialAgent.toolSeen).toEqual([['org:a']]);
+
+    nextModelScopes.length = 0;
+    let target = initialAgent;
+    if (mode === 'fresh process') {
+      initial.cleanup();
+      globalRunRegistry.clear();
+      target = approvalAgent(config, true, true);
+      new Mastra({ logger: false, storage, agents: { scopedAgent: target.agent } });
+    }
+    let finished = false;
+    const resumed = await target.agent.resume(
+      initial.runId,
+      { approved: true },
+      {
+        onFinish: () => {
+          finished = true;
+        },
+      },
+    );
+    await vi.waitFor(() => expect(finished).toBe(true));
+    expect(target.toolSeen.at(-1)).toBeUndefined();
+    expect(target.toolSeen).toHaveLength(mode === 'warm' ? 2 : 1);
+    expect(nextModelScopes).toEqual([undefined]);
+    resumed.cleanup();
+    initial.cleanup();
+  });
 
   it('resume keeps the suspended run scopes and accepts a subset from middleware', async () => {
     const { agent, initial, toolSeen } = await suspendForApproval(['org:a', 'resource:u1', 'thread:t1', 'team:core']);
