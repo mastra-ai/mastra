@@ -16,12 +16,14 @@ import { getBackgroundToolMetadata } from '../background-tool-result.js';
 import { reconcileChatBoundarySpacers } from '../chat-boundary-reconciliation.js';
 import { AskQuestionInlineComponent } from '../components/ask-question-inline.js';
 import { AssistantMessageComponent } from '../components/assistant-message.js';
+import { isCodeModeArgs, isNestedApproval, parseCodeModeSuspension } from '../components/code-mode-result.js';
 import { PlanApprovalInlineComponent } from '../components/plan-approval-inline.js';
 import { SubagentExecutionComponent } from '../components/subagent-execution.js';
 import { ToolApprovalDialogComponent } from '../components/tool-approval-dialog.js';
 import type { ApprovalAction } from '../components/tool-approval-dialog.js';
 import { ToolExecutionComponentEnhanced } from '../components/tool-execution-enhanced.js';
 import type { ToolResult } from '../components/tool-execution-enhanced.js';
+import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
 import { DEFAULT_RENDER_COALESCE_MS, requestRender, flushRender } from '../render-scheduler.js';
 import { sanitizeAnsiForRendering } from '../sanitize-ansi.js';
 import { getMarkdownTheme } from '../theme.js';
@@ -69,6 +71,26 @@ interface PendingShellOutput {
 }
 
 const pendingShellOutputs = new Map<string, PendingShellOutput>();
+
+/**
+ * Rows of suspended calls the user answered. The parked run's end clears `pendingTools` before the
+ * resumed call finishes, so later events for the call (another suspension or approval, its
+ * `tool_end`) find the row here instead. An entry is dropped once the call ends.
+ */
+const resumedToolRows = new Map<string, IToolExecutionComponent>();
+
+/** Keeps a suspended call's row so the result of its resumed run is drawn on it. */
+export function keepToolRowForResume(toolCallId: string, row: IToolExecutionComponent | undefined): void {
+  if (row) resumedToolRows.set(toolCallId, row);
+}
+
+/** A call's row, whether it is still running in this run or was resumed after a suspension. */
+export function findToolRow(
+  state: EventHandlerContext['state'],
+  toolCallId: string,
+): IToolExecutionComponent | undefined {
+  return state.pendingTools.get(toolCallId) ?? resumedToolRows.get(toolCallId);
+}
 
 export function clearPendingShellOutputs(): void {
   for (const pending of pendingShellOutputs.values()) {
@@ -361,6 +383,21 @@ export function handleToolApprovalRequired(
   args: unknown,
 ): void {
   const { state } = ctx;
+  // A nested tool's approval inside a Code Mode call arrives under the outer call's id with the
+  // nested tool's name and args; show it as the call's waiting row until the prompt is answered.
+  // The event carries no `parentToolName`, so this relies on isNestedApproval's comparison.
+  const pendingComponent = findToolRow(state, toolCallId);
+  const pendingCall = pendingComponent?.getToolCall?.();
+  const showsNestedApproval =
+    !!pendingCall && isCodeModeArgs(pendingCall.args) && isNestedApproval(pendingCall, { toolName, args });
+  if (showsNestedApproval) pendingComponent?.setCodeModePause?.({ kind: 'approval', toolName, args });
+  const clearNestedApproval = () => {
+    if (!showsNestedApproval) return;
+    pendingComponent?.setCodeModePause?.(undefined);
+    // The approved call may finish in a later run, after this run's rows are cleared.
+    keepToolRowForResume(toolCallId, pendingComponent);
+  };
+
   // Compute category label for the dialog
   const category = getToolCategory(toolName);
   const categoryLabel = category ? TOOL_CATEGORIES[category]?.label : undefined;
@@ -405,7 +442,10 @@ export function handleToolApprovalRequired(
   });
 
   // The prompt lives inline in the chat; keys reach it through the editor (see activeInlineApproval).
+  // Every answer (approve, always allow, YOLO, decline, dismiss) goes through here, so the call
+  // stops showing as awaiting approval: it runs on, or ends with the denial as its result.
   const removeApproval = () => {
+    clearNestedApproval();
     if (state.activeInlineApproval === dialog) state.activeInlineApproval = undefined;
     state.chatContainer.removeChild(dialog);
     state.ui.requestRender();
@@ -424,6 +464,20 @@ export function handleToolApprovalRequired(
   state.activeInlineApproval = dialog;
   dialog.focused = true;
   flushRender(state);
+}
+
+/**
+ * Shows a Code Mode call paused by a nested `suspend()`: the calls that finished and the one it waits on.
+ * The answer is asked for by the generic resume prompt (handleGenericSuspension).
+ */
+export function handleCodeModeSuspended(ctx: EventHandlerContext, toolCallId: string, suspendPayload: unknown): void {
+  const pause = parseCodeModeSuspension(suspendPayload);
+  if (!pause) return;
+  const component = findToolRow(ctx.state, toolCallId);
+  if (!component?.setCodeModePause) return;
+  component.setCodeModePause(pause);
+  reconcileToolBoundaries(ctx);
+  requestRender(ctx.state);
 }
 
 export function handleToolStart(ctx: EventHandlerContext, toolCallId: string, toolName: string, args: unknown): void {
@@ -858,7 +912,7 @@ export function handleToolEnd(
     return;
   }
 
-  const component = state.pendingTools.get(toolCallId);
+  const component = findToolRow(state, toolCallId);
   if (component) {
     const isPendingTaskTool = state.pendingTaskToolIds?.has(toolCallId) ?? false;
     const effectiveIsError = isError || isToolResultError(result);
@@ -880,6 +934,7 @@ export function handleToolEnd(
     if (!isBackgroundPlaceholder) {
       state.pendingTools.delete(toolCallId);
       state.pendingTaskToolIds?.delete(toolCallId);
+      resumedToolRows.delete(toolCallId);
     }
     flushRender(state);
   }

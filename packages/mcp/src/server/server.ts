@@ -17,7 +17,12 @@ import type {
 } from '@mastra/core/mcp';
 import { EntityType, SpanType, getOrCreateSpan } from '@mastra/core/observability';
 import type { Span, TracingContext } from '@mastra/core/observability';
-import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
+import {
+  MASTRA_AUTH_TOKEN_KEY,
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+} from '@mastra/core/request-context';
 import { isStandardSchemaWithJSON, standardSchemaToJSONSchema, toStandardSchema } from '@mastra/core/schema';
 import type { StandardSchemaWithJSON } from '@mastra/core/schema';
 import { createTool, getValidationIssuePaths, isValidationError, validateToolInput } from '@mastra/core/tools';
@@ -54,6 +59,7 @@ import type {
   BlobResourceContents,
   CallToolResult,
   ClientCapabilities,
+  CompleteResult,
   HandlerResultTypeMap,
   Implementation,
   InputRequiredResult,
@@ -99,6 +105,19 @@ import {
   toToolExecutionContext,
 } from './request';
 import type { ContinuationEnvelope } from './request';
+import {
+  SERVER_CARD_PATH_SUFFIX,
+  createServerCard,
+  defaultServerCardName,
+  isServerCardName,
+  isServerCardWebsiteUrl,
+  renderServerCard,
+  serverCardProtocolVersions,
+  toServerCardEndpointUrl,
+  toServerCardText,
+  validateServerCardOptions,
+} from './server-card';
+import type { MCPServerCardOptions, ServerCard } from './server-card';
 import { registerSkillHandlers, servesDirectories, skillFileContents, skillSourceFor } from './skills';
 import type { MCPServerSkills, SkillSource } from './skills';
 import { BackgroundTaskMCPTaskStore } from './tasks/background-store';
@@ -133,6 +152,7 @@ import type {
   AppResources,
   MCPAuthInfoToUserMapper,
   MCPServerCacheHints,
+  MCPServerCompletion,
   MCPServerHTTPRequestOptions,
   MCPServerPrompts,
   MCPServerRequest,
@@ -140,9 +160,35 @@ import type {
   MCPServerResources,
   MCPServerToolResultOptions,
 } from './types';
-import { matchesUriTemplate } from './uri-template';
+import { matchesUriTemplate, uriTemplateVariables } from './uri-template';
 
 const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/** The spec caps a completion response at 100 values. */
+const MAX_COMPLETION_VALUES = 100;
+
+const EMPTY_COMPLETION: CompleteResult = { completion: { values: [], hasMore: false } };
+
+/**
+ * Bounds a callback's completion to the spec: at most 100 string values, with `hasMore` set when
+ * values were dropped or the total reports more matches than were sent.
+ */
+function completionResult(completion: MCPServerCompletion): CompleteResult {
+  const values: unknown = completion?.values;
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
+    throw new Error('Completion callback must return { values: string[] }');
+  }
+  const sent = values.slice(0, MAX_COMPLETION_VALUES);
+  const truncated = values.length > sent.length;
+  const total = completion.total ?? (truncated ? values.length : undefined);
+  return {
+    completion: {
+      values: sent,
+      ...(total !== undefined ? { total } : {}),
+      hasMore: truncated || completion.hasMore === true || (total !== undefined && total > sent.length),
+    },
+  };
+}
 
 /**
  * Prefix of the `Mcp-Session-Id` handed to a 2025-era client that declared the UI extension at
@@ -280,6 +326,14 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * `resources/directory/read`, and each file as a `skill://` resource.
    */
   skills?: MCPServerSkills;
+  /**
+   * Serve an MCP Server Card (SEP-2127) at `GET <httpPath>/server-card` from `startHTTP`: public metadata that lets
+   * clients and registries discover the server before connecting. `true` derives every field from this server;
+   * an object overrides some of them. Off by default. `getServerCard()` builds the card either way.
+   *
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  serverCard?: boolean | MCPServerCardOptions;
 }
 
 /** Skill sources by `skills` config, so servers built per request from one config hash its files once. */
@@ -406,6 +460,7 @@ export class MCPServer extends MCPServerBase {
   private readonly webhooks?: WebhookDispatcher;
   private readonly legacy: 'reject' | 'stateless';
   private readonly maxRequestBodySize?: number;
+  private readonly serverCardOptions?: MCPServerCardOptions;
   private readonly toolResultOptions: MCPServerToolResultOptions;
   private readonly tasks: ResolvedTasksConfig;
   /** Where tasks are kept: `tasks.store`, or the store picked on first use. */
@@ -437,6 +492,10 @@ export class MCPServer extends MCPServerBase {
     this.eventsOptions = config.eventsOptions ?? {};
     this.legacy = config.legacy ?? 'reject';
     this.maxRequestBodySize = config.maxRequestBodySize;
+    if (config.serverCard) {
+      this.serverCardOptions = config.serverCard === true ? {} : config.serverCard;
+      validateServerCardOptions(this.serverCardOptions);
+    }
     this.toolResultOptions = config.toolResult ?? {};
     this.tasks = resolveTasksConfig(config.tasks, {
       tools: Object.keys(config.tools ?? {}),
@@ -538,18 +597,38 @@ export class MCPServer extends MCPServerBase {
           description: `Ask agent '${agent.name}' a question. Agent description: ${description}`,
           inputSchema: {
             type: 'object' as const,
-            properties: { message: { type: 'string', description: 'The question or input for the agent.' } },
+            properties: {
+              message: { type: 'string', description: 'The question or input for the agent.' },
+              threadId: {
+                type: 'string',
+                description:
+                  'Continue an existing conversation. Omit to start one when a resourceId is known and the agent has memory; a call with neither resourceId nor threadId stays stateless.',
+              },
+              resourceId: {
+                type: 'string',
+                description: 'The resource (typically the end user) the conversation belongs to.',
+              },
+            },
             required: ['message'],
             additionalProperties: false,
           },
           mcp: { toolType: 'agent' },
           execute: async (inputData, context) => {
-            const { message } = inputData as { message: string };
-            return agent.generate(message, {
+            const { message, threadId, resourceId } = inputData as {
+              message: string;
+              threadId?: string;
+              resourceId?: string;
+            };
+            const memory = this.agentMemoryIdentity(context?.requestContext, threadId, resourceId);
+            const result = await agent.generate(message, {
               requestContext: context?.requestContext,
               tracingContext: context?.tracingContext,
               abortSignal: context?.abortSignal,
+              memory,
             });
+            // The thread the run actually used, so a rebuilt conversation reads back the same one.
+            const usedThread = result.messages.find(entry => entry.threadId)?.threadId ?? memory?.thread;
+            return usedThread ? { ...result, threadId: usedThread } : result;
           },
         }),
       );
@@ -592,6 +671,31 @@ export class MCPServer extends MCPServerBase {
 
     this.logger.info(`${Object.keys(converted).length} tools registered`);
     return converted;
+  }
+
+  /**
+   * The memory identity for one generated agent tool call.
+   *
+   * Reserved request-context ids win over the caller's arguments, matching core: the deployment's
+   * auth sets them from the authenticated identity, so a request body cannot route memory to another
+   * user's thread. The ids only select a conversation, they are not authentication, and core still
+   * checks the thread belongs to the resource.
+   *
+   * No identity at all keeps the call stateless, as it always was. A resource with no thread mints
+   * one, which the result returns so the caller can continue it. A thread with no resource is passed
+   * through so core rejects it, rather than silently dropping the caller's request for memory.
+   */
+  private agentMemoryIdentity(
+    requestContext: RequestContext | undefined,
+    threadId: string | undefined,
+    resourceId: string | undefined,
+  ): { thread: string; resource?: string } | undefined {
+    const trustedThread = requestContext?.get(MASTRA_THREAD_ID_KEY);
+    const trustedResource = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+    const thread = typeof trustedThread === 'string' && trustedThread ? trustedThread : threadId;
+    const resource = typeof trustedResource === 'string' && trustedResource ? trustedResource : resourceId;
+    if (!thread && !resource) return undefined;
+    return { thread: thread ?? randomUUID(), ...(resource ? { resource } : {}) };
   }
 
   /**
@@ -785,6 +889,7 @@ export class MCPServer extends MCPServerBase {
       };
     }
     if (this.promptOptions) capabilities.prompts = { listChanged: true };
+    if (this.promptOptions?.complete || this.resourceOptions?.complete) capabilities.completions = {};
     if (this.appResourceList.length > 0 || this.hasUiMetadata()) {
       capabilities.extensions = { ...capabilities.extensions, [UI_EXTENSION_ID]: {} };
     }
@@ -852,6 +957,7 @@ export class MCPServer extends MCPServerBase {
     this.registerToolHandlers(server);
     this.registerResourceHandlers(server);
     this.registerPromptHandlers(server);
+    this.registerCompletionHandler(server);
     if (this.skillsConfig) {
       registerSkillHandlers(server, {
         config: this.skillsConfig,
@@ -2325,6 +2431,56 @@ export class MCPServer extends MCPServerBase {
     });
   }
 
+  /**
+   * Serves `completion/complete` when `prompts.complete` or `resources.complete` is set. A ref must
+   * name a prompt or template the caller is listed, and the argument one it declares, so callbacks
+   * never see names the caller couldn't have discovered.
+   */
+  private registerCompletionHandler(server: Server): void {
+    const prompts = this.promptOptions;
+    const resources = this.resourceOptions;
+    if (!prompts?.complete && !resources?.complete) return;
+
+    this.setTracedHandler(server, 'completion/complete', async (request, ctx, trace) => {
+      const { ref, argument, context } = request.params;
+      const extra = toToolExecutionContext(ctx, this.name).extra;
+      const requestContext = trace.requestContext;
+      const completionRequest = { argument, context, extra, requestContext };
+
+      if (ref.type === 'ref/prompt') {
+        const listed = prompts ? await prompts.listPrompts({ extra, requestContext }) : [];
+        const prompt = listed.find(p => p.name === ref.name);
+        if (!prompt) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Prompt "${ref.name}" not found`);
+        if (!prompt.arguments?.some(arg => arg.name === argument.name)) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            `Prompt "${ref.name}" has no argument "${argument.name}"`,
+          );
+        }
+        if (!prompts!.complete) return EMPTY_COMPLETION;
+        return completionResult(await prompts!.complete({ name: ref.name, ...completionRequest }));
+      }
+
+      const templates = resources?.resourceTemplates
+        ? await resources.resourceTemplates({ extra, requestContext })
+        : [];
+      // The spec allows a template or a concrete URI; callbacks always receive the template.
+      const template =
+        templates.find(t => t.uriTemplate === ref.uri) ??
+        templates.find(t => matchesUriTemplate(t.uriTemplate, ref.uri));
+      if (!template)
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource template not found: ${ref.uri}`);
+      if (!uriTemplateVariables(template.uriTemplate).includes(argument.name)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Resource template ${template.uriTemplate} has no variable "${argument.name}"`,
+        );
+      }
+      if (!resources!.complete) return EMPTY_COMPLETION;
+      return completionResult(await resources!.complete({ uri: template.uriTemplate, ...completionRequest }));
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // App resources
 
@@ -2483,6 +2639,14 @@ export class MCPServer extends MCPServerBase {
    * `legacy: 'stateless'` is configured.
    */
   async startHTTP({ url, httpPath, req, res, options }: MCPServerHTTPOptions): Promise<void> {
+    if (this.serverCardOptions && url.pathname === `${httpPath}${SERVER_CARD_PATH_SUFFIX}`) {
+      try {
+        await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      } catch (error) {
+        this.respondHTTPError(error, res);
+      }
+      return;
+    }
     if (url.pathname !== httpPath) {
       res.writeHead(404);
       res.end();
@@ -2503,23 +2667,73 @@ export class MCPServer extends MCPServerBase {
       const parsedBody = (req as http.IncomingMessage & { body?: unknown }).body;
       await this.getNodeHandler()(req, res, parsedBody);
     } catch (error) {
-      const mastraError = new MastraError(
-        {
-          id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
-          domain: ErrorDomain.MCP,
-          category: ErrorCategory.USER,
-          text: 'Failed to handle MCP request',
-        },
-        error,
-      );
-      this.logger.trackException(mastraError);
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }),
-        );
-      }
+      this.respondHTTPError(error, res);
     }
+  }
+
+  private respondHTTPError(error: unknown, res: http.ServerResponse<http.IncomingMessage>): void {
+    const mastraError = new MastraError(
+      {
+        id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
+        domain: ErrorDomain.MCP,
+        category: ErrorCategory.USER,
+        text: 'Failed to handle MCP request',
+      },
+      error,
+    );
+    this.logger.trackException(mastraError);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }));
+    }
+  }
+
+  /**
+   * Builds this server's MCP Server Card (SEP-2127) for its Streamable HTTP endpoint, applying the `serverCard`
+   * overrides. Use it to serve the card from your own host; `startHTTP` serves it when `serverCard` is set.
+   *
+   * @param url Public URL of the Streamable HTTP endpoint. `serverCard.url` takes precedence.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  getServerCard({ url }: { url: string }): ServerCard {
+    const overrides = this.serverCardOptions ?? {};
+    const requested = overrides.url ?? url;
+    const endpoint = toServerCardEndpointUrl(requested) ?? requested;
+    const repository =
+      overrides.repository ??
+      (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });
+    return createServerCard({
+      name: overrides.name ?? (isServerCardName(this.name) ? this.name : defaultServerCardName(endpoint, this.id)),
+      version: this.version,
+      description:
+        overrides.description ?? toServerCardText(this.description, `${this.name} MCP server`) ?? 'MCP server',
+      title: overrides.title ?? toServerCardText(this.title, this.name),
+      // The server's own `websiteUrl` isn't validated, so a card leaves out one the schema would reject.
+      websiteUrl:
+        overrides.websiteUrl ??
+        (this.websiteUrl && isServerCardWebsiteUrl(this.websiteUrl) ? this.websiteUrl : undefined),
+      repository,
+      icons: overrides.icons ?? this.icons,
+      remotes: [
+        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: serverCardProtocolVersions(this.legacy) },
+      ],
+    });
+  }
+
+  private async writeServerCard(
+    url: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse<http.IncomingMessage>,
+  ): Promise<void> {
+    const ifNoneMatch = req.headers['if-none-match'];
+    // A card derived from the request URL may differ per Host, so shared caches revalidate it instead of reusing it.
+    const result = await renderServerCard(
+      this.getServerCard({ url }),
+      { method: req.method ?? 'GET', ifNoneMatch: Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch },
+      { cacheControl: this.serverCardOptions?.url ? undefined : 'no-cache' },
+    );
+    res.writeHead(result.status, result.headers);
+    res.end(result.body);
   }
 
   async close(): Promise<void> {

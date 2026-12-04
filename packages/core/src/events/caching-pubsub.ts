@@ -40,8 +40,7 @@ export interface CachingPubSubOptions {
   shouldCache?: (topic: string) => boolean;
   /**
    * Only append to topics whose log this cache already holds. A publish to a
-   * topic with no log is delivered live and unnumbered, and `onUnlogged` is
-   * called with the topic.
+   * topic with no log is delivered live and unnumbered.
    *
    * A process-local cache can only number a topic's frames consistently in the
    * process that started its log. Another process numbering the same topic
@@ -51,12 +50,6 @@ export interface CachingPubSubOptions {
    * @internal
    */
   extendExistingLogsOnly?: boolean;
-  /**
-   * Called when `extendExistingLogsOnly` leaves a publish unnumbered.
-   *
-   * @internal
-   */
-  onUnlogged?: (topic: string) => void;
   /**
    * @deprecated No longer used. Evented steps now cache their frames when they
    * publish, so nothing needs to be copied in from another PubSub. Accepted and
@@ -144,7 +137,6 @@ export class CachingPubSub extends PubSub {
   private readonly logger?: IMastraLogger;
   private readonly shouldCache?: (topic: string) => boolean;
   private readonly extendExistingLogsOnly: boolean;
-  private readonly onUnlogged?: (topic: string) => void;
   private readonly logTtls: CachedLogTtls;
   /** Maps original callbacks to their wrapped versions for proper unsubscribe */
   private callbackMap = new Map<EventCallback, EventCallback>();
@@ -168,7 +160,6 @@ export class CachingPubSub extends PubSub {
     this.logger = options.logger;
     this.shouldCache = options.shouldCache;
     this.extendExistingLogsOnly = options.extendExistingLogsOnly ?? false;
-    this.onUnlogged = options.onUnlogged;
     this.logTtls = { runLogTtlMs: options.runLogTtlMs, threadStreamLogTtlMs: options.threadStreamLogTtlMs };
   }
 
@@ -202,8 +193,8 @@ export class CachingPubSub extends PubSub {
   /**
    * Topics `shouldCache` leaves out only reach the inner transport. With
    * `extendExistingLogsOnly`, a process that doesn't hold a run's log
-   * publishes it live only; that setup is already warned about (`onUnlogged`)
-   * and its replays miss those frames whatever they carry, so it still counts
+   * publishes it live only; Mastra warns about that setup at startup, and its
+   * replays miss those frames whatever they carry, so it still counts
    * as kept.
    */
   override __replaysTopic(topic: string): boolean {
@@ -316,7 +307,6 @@ export class CachingPubSub extends PubSub {
     }
 
     if (this.extendExistingLogsOnly && !(await this.hasLog(topic))) {
-      this.onUnlogged?.(topic);
       await this.inner.publish(topic, fullEvent, options);
       return;
     }

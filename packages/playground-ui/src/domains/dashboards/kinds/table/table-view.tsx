@@ -1,4 +1,5 @@
 import type { DashboardQuery } from '@mastra/client-js';
+import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { formatCount } from '../../../metrics/lib/chart-format';
@@ -17,7 +18,19 @@ import { Txt } from '@/ds/components/Txt';
 const isAggregate = (query: DashboardQuery | undefined) => query !== undefined && aggregateSource(query) !== undefined;
 
 export function TableView(props: TableTabProps & { index: number; page: DashboardPageContext }) {
-  const { view, index, page, widget, onDrilldown, state, onStateChange, results, onRetry, projectLabel } = props;
+  const {
+    view,
+    index,
+    page,
+    widget,
+    onDrilldown,
+    state,
+    onStateChange,
+    results,
+    onRetry,
+    sessionExpired,
+    projectLabel,
+  } = props;
   const { options, queries } = view;
   const onClick = useDrilldown(widget, view, onDrilldown);
   const { columns } = parseColumns(view.columns);
@@ -45,10 +58,17 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
 
   const waited = current.flatMap((r, i) => (r && isRowQuery(i) ? [r] : []));
   if (waited.some(r => r.isError)) {
+    // The loaded card's tree, so the card (and its drag handle) stays mounted when a retry lands.
     return (
-      <TableFrame {...props}>
-        <ChartCardError error={waited.find(r => r.isError)?.error} onRetry={onRetry} />
-      </TableFrame>
+      <CardUpdating updating={false}>
+        <TableFrame {...props}>
+          <ChartCardError
+            error={waited.find(r => r.isError)?.error}
+            onRetry={onRetry}
+            sessionExpired={sessionExpired}
+          />
+        </TableFrame>
+      </CardUpdating>
     );
   }
 
@@ -73,27 +93,29 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
       : undefined;
 
   return (
-    <TableFrame {...props} isUpdating={aggregates.length ? aggregates.some(r => r.isRefetching) : undefined}>
-      <ChartArea>
-        <MetricsTable
-          aria-label={options.ariaLabel}
-          columns={columns.map(c => tableColumn(c, page.window, comparedColumn, changeOf, projectLabel))}
-          rows={content?.rows ?? []}
-          getRowKey={row => row.key}
-          sort={sort}
-          defaultSort={options.defaultSort}
-          onSortChange={onSortChange}
-          onRowClick={onClick && (row => onClick(rowDrilldown(options, row)))}
-          pageSize={options.pageSize}
-          isLoading={isLoading}
-          empty={options.emptyMessage ?? 'No data'}
-        />
-        {content?.truncated && content.limit !== undefined && (
-          <Txt variant="caption" tone="muted" className="pt-2">
-            Showing the {formatCount(content.limit)} busiest; sorting covers only these.
-          </Txt>
-        )}
-      </ChartArea>
-    </TableFrame>
+    <CardUpdating updating={aggregates.some(r => r.isRefetching)}>
+      <TableFrame {...props}>
+        <ChartArea>
+          <MetricsTable
+            aria-label={options.ariaLabel}
+            columns={columns.map(c => tableColumn(c, page.window, comparedColumn, changeOf, projectLabel))}
+            rows={content?.rows ?? []}
+            getRowKey={row => row.key}
+            sort={sort}
+            defaultSort={options.defaultSort}
+            onSortChange={onSortChange}
+            onRowClick={onClick && (row => onClick(rowDrilldown(options, row)))}
+            pageSize={options.pageSize}
+            isLoading={isLoading}
+            empty={options.emptyMessage ?? 'No data'}
+          />
+          {content?.truncated && content.limit !== undefined && (
+            <Txt variant="caption" tone="muted" className="pt-2">
+              Showing the {formatCount(content.limit)} busiest; sorting covers only these.
+            </Txt>
+          )}
+        </ChartArea>
+      </TableFrame>
+    </CardUpdating>
   );
 }

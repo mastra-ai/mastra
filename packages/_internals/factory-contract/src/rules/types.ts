@@ -13,6 +13,7 @@ export type WorkItemSource =
   | 'github-dependabot-alert'
   | 'vanta-vulnerability'
   | 'detail-finding'
+  | 'platform-alert'
   | 'manual';
 
 export function externalSourceForWorkItem(
@@ -41,7 +42,9 @@ export function externalSourceForWorkItem(
                       ? ['vanta', 'vulnerability']
                       : source === 'detail-finding'
                         ? ['detail', 'finding']
-                        : ['factory', 'manual'];
+                        : source === 'platform-alert'
+                          ? ['mastra-alerts', 'alert']
+                          : ['factory', 'manual'];
   return { integrationId, type, externalId: sourceKey, ...(url ? { url } : {}) };
 }
 
@@ -75,6 +78,7 @@ export function workItemSource(source: ExternalWorkItemSource | null): WorkItemS
   if (source.integrationId === 'incidentio') return 'incidentio-follow-up';
   if (source.integrationId === 'vanta') return 'vanta-vulnerability';
   if (source.integrationId === 'detail') return 'detail-finding';
+  if (source.integrationId === 'mastra-alerts') return 'platform-alert';
   // Only GitHub, GitLab, Linear, Jira, and incident.io have provider-specific
   // rules; anything else (a Slack thread, say) is a plain work item, not a
   // mislabeled GitHub issue.
@@ -138,6 +142,7 @@ export const FACTORY_RULE_SOURCES = [
   'dependabotAlert',
   'vantaVulnerability',
   'detailFinding',
+  'platformAlert',
   'manual',
 ] as const;
 export type FactoryRuleSource = (typeof FACTORY_RULE_SOURCES)[number];
@@ -188,6 +193,14 @@ export const FACTORY_DEPENDABOT_EVENTS = ['alertObserved', 'alertClosed'] as con
 export type FactoryDependabotEventName = (typeof FACTORY_DEPENDABOT_EVENTS)[number];
 export const FACTORY_VANTA_EVENTS = ['vulnerabilityObserved', 'vulnerabilityClosed'] as const;
 export type FactoryVantaEventName = (typeof FACTORY_VANTA_EVENTS)[number];
+export const FACTORY_PLATFORM_ALERT_EVENTS = [
+  'alertOpened',
+  'alertRefired',
+  'alertSeverityRaised',
+  'alertResolved',
+  'alertThreadLinked',
+] as const;
+export type FactoryPlatformAlertEventName = (typeof FACTORY_PLATFORM_ALERT_EVENTS)[number];
 
 export type FactoryRuleJsonValue =
   | null
@@ -234,7 +247,18 @@ export type FactoryRuleActor =
   | { type: 'system'; id: string };
 
 export interface FactoryRuleIngressIdentity {
-  type: 'human' | 'agent' | 'toolResult' | 'github' | 'gitlab' | 'linear' | 'jira' | 'incidentio' | 'vanta' | 'rule';
+  type:
+    | 'human'
+    | 'agent'
+    | 'toolResult'
+    | 'github'
+    | 'gitlab'
+    | 'linear'
+    | 'jira'
+    | 'incidentio'
+    | 'vanta'
+    | 'platform-alert'
+    | 'rule';
   id: string;
 }
 
@@ -657,6 +681,53 @@ export interface FactoryVantaRuleContext extends FactoryRuleContextBase {
   };
 }
 
+/** A Mastra Alerts event as Platform's alert event log carries it (no secrets). */
+export interface PlatformAlertEvent {
+  eventId: string;
+  type: 'alert.opened' | 'alert.severity_raised' | 'alert.resolved' | 'alert.thread_linked';
+  occurredAt: string;
+  organizationId: string;
+  incident: {
+    id: string;
+    fingerprint: string;
+    eventType: string;
+    severity: 'info' | 'warning' | 'error' | 'critical';
+    openedAt: string;
+    resolvedAt: string | null;
+    eventCount: number;
+  };
+  /** What a card is keyed on: the rule (re-fires land on one card), else the fingerprint. */
+  workKey: { kind: 'rule'; ruleId: string } | { kind: 'fingerprint'; fingerprint: string };
+  projectId: string | null;
+  region: 'us' | 'eu';
+  product?: string;
+  environmentName?: string;
+  serviceId?: string;
+  rule?: { id: string; name: string; conditionSummary: string; windowSeconds: number; url: string };
+  summary: string;
+  repo?: { owner: string; name: string; defaultBranch: string; projectRoot?: string };
+  slack?: { teamId: string; channelId: string; ts: string };
+  capped?: true;
+}
+
+export interface FactoryPlatformAlertRuleContext extends FactoryRuleContextBase {
+  boardEvent?: BoardEventFacts;
+  item?: FactoryRuleItemContext;
+  board?: FactoryRuleBoard;
+  itemRevision?: number;
+  boardClosure?: FactoryRuleBoardClosure;
+  phase?: FactoryRulePhaseContext;
+  intake?: FactoryRuleIntakeTarget;
+  event: FactoryPlatformAlertEventName;
+  alert: PlatformAlertEvent;
+  /** The source key a new card files under: the work key plus its generation. */
+  sourceKey: string;
+  /** The card this alert's previous generation filed, when a re-fire came after the cooldown. */
+  previousCardId?: string;
+  /** Lowest severity that files a card. */
+  severityFloor: PlatformAlertEvent['incident']['severity'];
+}
+
 export type FactoryRuleHandler<TContext> = (
   context: Readonly<TContext>,
 ) => FactoryRuleDecision | void | Promise<FactoryRuleDecision | void>;
@@ -702,6 +773,11 @@ export interface FactoryTransitionDecision extends FactoryCommitDecisionBase {
    * it has to start over.
    */
   reenter?: boolean;
+  /**
+   * Waits until no run is in flight on the item, then moves it, so a run underway (a review that
+   * has yet to record its verdict, say) is not pulled out of its phase mid-run.
+   */
+  afterRun?: boolean;
   /**
    * The status event this move answers. The project's intake routes on the card's board then
    * decide where the card goes instead, and this move applies only when no route on the board
@@ -817,9 +893,9 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
    */
   startsAfterOwnMove?: boolean;
   /**
-   * The run was queued by a card move on an outside author's pull request event. Starting a run
-   * stays a person's call there: the dispatcher parks it for approval even in a phase that
-   * starts on its own.
+   * Set by older releases on a run queued by a card move on an outside author's pull request
+   * event: the dispatcher still parks one for approval. Nothing new sets it; routes decide such
+   * events with `actor.trusted`.
    */
   untrustedPullRequestEvent?: boolean;
   /**
@@ -861,9 +937,8 @@ export interface FactorySendMessageDecision extends FactoryCommitDecisionBase {
   idleBehavior?: 'persist' | 'wake';
   prepareBinding?: boolean;
   /**
-   * The message answers an outside author's pull request event. Waking an idle session (or
-   * starting one with `prepareBinding`) on that author's say-so waits for a person; the
-   * dispatcher parks the decision as a proposal instead of delivering it.
+   * Set by older releases on a message answering an outside author's pull request event: the
+   * dispatcher still parks one for approval. Nothing new sets it.
    */
   untrustedPullRequestEvent?: boolean;
 }
@@ -942,6 +1017,8 @@ export function factoryRuleSourceForWorkItem(source: WorkItemSource): FactoryRul
       return 'vantaVulnerability';
     case 'detail-finding':
       return 'detailFinding';
+    case 'platform-alert':
+      return 'platformAlert';
     case 'manual':
       return 'manual';
   }

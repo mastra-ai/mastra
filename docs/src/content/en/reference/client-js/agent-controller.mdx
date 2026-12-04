@@ -277,11 +277,11 @@ Renames a thread.
 
 Deletes a thread. If it's the active thread, its run is asked to stop first, with a wait of up to five seconds, and the session unbinds.
 
-### `listMessages(threadId, limit?)`
+### `listMessages(threadId, limit?)`, `listMessages(threadId, options)`
 
-Lists the messages of a thread with `createdAt` hydrated to `Date`.
+Lists the messages of a thread with `createdAt` hydrated to `Date`. With no second argument or a numeric `limit`, it returns an array of messages. Pass an options object with `page`, `perPage`, `orderBy`, `filter`, or `include` to get a paginated result instead.
 
-Returns: `Promise<MastraDBMessage[]>`
+Returns: `Promise<MastraDBMessage[]>` for the `limit` form, or `Promise<AgentControllerListMessagesResult>` (`{ messages, total, page, perPage, hasMore }`) for the options form
 
 ### `getGoal()`, `setGoal(objective, options?)`, `updateGoal(options)`, `clearGoal()`
 

@@ -1,9 +1,12 @@
 import {
   assertKnowledgePageWritesBatchable,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgePageKeyProblem,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { KnowledgeConflictError, KnowledgeNotFoundError } from './base';
 import {
   assertKnowledgeNoteTextWithinBound,
@@ -594,6 +597,18 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return sources;
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }) {
+    const refs = new Set(input.refs);
+    const targets = new Set(input.toPageIds);
+    const sources: string[] = [];
+    for (const [pageId, links] of this.#bodyLinks) {
+      if (links.some(link => link.toPageId !== null && targets.has(link.toPageId) && refs.has(link.ref))) {
+        sources.push(pageId);
+      }
+    }
+    return sources;
+  }
+
   /** Every resolved link both of whose ends are live and readable, and not a self-link. */
   #visibleLinks(read: KnowledgeReadScope, kinds: KnowledgePageLinkKind[] | undefined): KnowledgePageLinkEdge[] {
     const wanted = new Set(kinds ?? ['body', 'note']);
@@ -990,63 +1005,76 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const limit = input.limit === undefined ? DEFAULT_SEARCH_LIMIT : pageSize(input.limit);
     const inScope = (page: KnowledgePage) => !input.scopeIds || input.scopeIds.includes(page.scopeId);
     const lower = (text: string | undefined) => (text ?? '').toLowerCase();
-    const pageScore = (page: KnowledgePage) => {
-      const name = lower(page.name);
-      const description = lower(page.description);
-      const body = lower(page.body);
+    const pages = [...this.#pages.values()].filter(
+      page => !page.isScope && !page.deletedAt && inScope(page) && this.#pageReadable(page, input.read),
+    );
+    const notes = [...this.#notes.values()].filter(note => {
+      const page = this.#pages.get(note.pageId)!;
+      return !note.deletedAt && !page.deletedAt && inScope(page) && this.#noteVisible(note, input.read);
+    });
+    const pageFields = pages.map(page => [lower(page.name), lower(page.description), lower(page.body)] as const);
+    const noteTexts = notes.map(note => lower(note.text));
+    const df = words.map(
+      word =>
+        pageFields.filter(fields => fields.some(field => field.includes(word))).length +
+        noteTexts.filter(text => text.includes(word)).length,
+    );
+    const weights = knowledgeSearchTermWeights(df, pages.length + notes.length);
+    const ranked: (KnowledgeSearchRank & { hit: () => KnowledgePageSearchHit })[] = [];
+    pages.forEach((page, i) => {
+      const [name, description, body] = pageFields[i]!;
       let matched = 0;
       let score = 0;
-      for (const word of words) {
-        if (name.includes(word)) score += KNOWLEDGE_SEARCH_WEIGHTS.name;
-        else if (description.includes(word)) score += KNOWLEDGE_SEARCH_WEIGHTS.description;
-        else if (body.includes(word)) score += KNOWLEDGE_SEARCH_WEIGHTS.body;
-        else continue;
+      let points = 0;
+      words.forEach((word, w) => {
+        const field = name.includes(word)
+          ? KNOWLEDGE_SEARCH_WEIGHTS.name
+          : description.includes(word)
+            ? KNOWLEDGE_SEARCH_WEIGHTS.description
+            : body.includes(word)
+              ? KNOWLEDGE_SEARCH_WEIGHTS.body
+              : 0;
+        if (!field) return;
         matched++;
-      }
-      return { matched, score };
-    };
-    const noteScore = (note: KnowledgeNote) => {
-      const text = lower(note.text);
-      return words.filter(word => text.includes(word)).length;
-    };
-    const pageHits = [...this.#pages.values()]
-      .filter(page => !page.isScope && !page.deletedAt && inScope(page) && this.#pageReadable(page, input.read))
-      .map(page => ({
-        page,
-        phrase: canonicalKnowledgeName(page.name).includes(phrase) ? 0 : 1,
-        ...pageScore(page),
-      }))
-      .filter(hit => hit.matched > 0)
-      .sort(
-        (a, b) =>
-          a.phrase - b.phrase ||
-          b.matched - a.matched ||
-          b.score - a.score ||
-          b.page.updatedAt.getTime() - a.page.updatedAt.getTime() ||
-          (a.page.id < b.page.id ? -1 : 1),
-      );
-    const noteHits = [...this.#notes.values()]
-      .filter(note => {
-        const page = this.#pages.get(note.pageId)!;
-        return !note.deletedAt && !page.deletedAt && inScope(page) && this.#noteVisible(note, input.read);
-      })
-      .map(note => ({ note, score: noteScore(note) }))
-      .filter(hit => hit.score > 0)
-      .sort(
-        (a, b) =>
-          b.score - a.score ||
-          b.note.updatedAt.getTime() - a.note.updatedAt.getTime() ||
-          (a.note.id < b.note.id ? 1 : a.note.id > b.note.id ? -1 : 0),
-      )
-      .map(hit => hit.note);
-    return [
-      ...pageHits.map(({ page }) => ({ type: 'page' as const, page: clone(page) })),
-      ...noteHits.map(note => ({
-        type: 'note' as const,
-        note: clone(note),
-        page: clone(this.#pages.get(note.pageId)!),
-      })),
-    ].slice(0, limit);
+        score += weights[w]!;
+        points += field;
+      });
+      if (!matched) return;
+      ranked.push({
+        tier: canonicalKnowledgeName(page.name).includes(phrase) ? 0 : 1,
+        score,
+        matched,
+        points,
+        updatedAt: page.updatedAt,
+        type: 'page',
+        id: page.id,
+        hit: () => ({ type: 'page', page: clone(page) }),
+      });
+    });
+    notes.forEach((note, i) => {
+      let matched = 0;
+      let score = 0;
+      words.forEach((word, w) => {
+        if (!noteTexts[i]!.includes(word)) return;
+        matched++;
+        score += weights[w]!;
+      });
+      if (!matched) return;
+      ranked.push({
+        tier: 1,
+        score,
+        matched,
+        points: matched * KNOWLEDGE_SEARCH_WEIGHTS.body,
+        updatedAt: note.updatedAt,
+        type: 'note',
+        id: note.id,
+        hit: () => ({ type: 'note', note: clone(note), page: clone(this.#pages.get(note.pageId)!) }),
+      });
+    });
+    return ranked
+      .sort(compareKnowledgeSearchHits)
+      .slice(0, limit)
+      .map(rank => rank.hit());
   }
 
   async listPageActivity(input: Parameters<Store['listPageActivity']>[0]) {

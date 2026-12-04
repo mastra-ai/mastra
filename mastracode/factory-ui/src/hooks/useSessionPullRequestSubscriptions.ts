@@ -1,3 +1,4 @@
+import { useFactoryWeb } from '@mastra/react/hooks/factory';
 import { queryOptions, skipToken, useQueries } from '@tanstack/react-query';
 
 import { queryKeys } from '../api/keys';
@@ -5,7 +6,6 @@ import type {
   ChangeRequestProvider,
   PullRequestSubscription,
 } from '../ui/domains/factory/services/githubSubscriptions';
-import { listPullRequestSubscriptions } from '../ui/domains/factory/services/githubSubscriptions';
 
 export interface SessionPullRequestTarget {
   sessionId: string;
@@ -14,21 +14,18 @@ export interface SessionPullRequestTarget {
 }
 
 export function useSessionPullRequestSubscriptions({
-  baseUrl,
   targets,
   enabled,
 }: {
-  baseUrl: string;
   targets: readonly SessionPullRequestTarget[];
   enabled: boolean;
 }): Record<string, readonly PullRequestSubscription[] | undefined> {
+  const web = useFactoryWeb();
   const queries = useQueries({
     queries: targets.map(target =>
       queryOptions({
         queryKey: queryKeys.sidebarPullRequestSubscriptions(target.provider, target.sessionId, target.threadId),
-        queryFn: enabled
-          ? () => listPullRequestSubscriptions(baseUrl, target.sessionId, target.threadId, target.provider)
-          : skipToken,
+        queryFn: enabled ? ({ signal }) => web.pullRequestSubscriptions(target, { signal }) : skipToken,
         // The feed provider refreshes this. A hidden tab holds no stream, so refresh on return.
         refetchOnWindowFocus: true,
       }),

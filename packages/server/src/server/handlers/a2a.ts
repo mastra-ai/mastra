@@ -15,6 +15,7 @@ import type {
   Artifact,
 } from '@mastra/core/a2a';
 import type { Agent } from '@mastra/core/agent';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { IMastraLogger } from '@mastra/core/logger';
 import type { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod/v4';
@@ -40,6 +41,7 @@ import type { Context } from '../types';
 import { convertInstructionsToString } from '../utils';
 import { getAgentFromSystem } from './agents';
 import { getPublicOrigin } from './auth';
+import { getServerlessOptions } from './utils';
 
 // Mirrors @a2a-js/sdk's Part discriminated union (text | file | data) and the
 // part shape already declared in ../schemas/a2a.ts. Before this widening, the
@@ -1129,6 +1131,7 @@ async function executeMessageSend({
   logger,
   requestContext,
   resume,
+  waitUntil,
 }: {
   requestId: number | string;
   message: MessageSendParams['message'];
@@ -1140,6 +1143,7 @@ async function executeMessageSend({
   logger?: IMastraLogger;
   requestContext: RequestContext;
   resume?: ResumeClaim;
+  waitUntil?: WaitUntilFn;
 }) {
   try {
     const memory = {
@@ -1151,11 +1155,13 @@ async function executeMessageSend({
           runId: resume.runId,
           ...(resume.toolCallId ? { toolCallId: resume.toolCallId } : {}),
           requestContext,
+          serverless: getServerlessOptions(waitUntil),
         })
       : await agent.generate([convertToCoreMessage(message)], {
           runId: currentData.id,
           requestContext,
           memory,
+          serverless: getServerlessOptions(waitUntil),
         });
 
     const latestTask = await taskStore.load({ agentId, taskId: currentData.id });
@@ -1281,6 +1287,7 @@ export async function handleMessageSend({
   agentId,
   logger,
   requestContext,
+  waitUntil,
 }: {
   requestId: number | string;
   params: MessageSendParams;
@@ -1291,6 +1298,7 @@ export async function handleMessageSend({
   agentId: string;
   logger?: IMastraLogger;
   requestContext: RequestContext;
+  waitUntil?: WaitUntilFn;
 }) {
   validateMessageSendParams(params);
 
@@ -1374,6 +1382,7 @@ export async function handleMessageSend({
     logger,
     requestContext,
     resume,
+    waitUntil,
   });
 
   if (params.configuration?.blocking === false) {
@@ -1612,6 +1621,7 @@ export async function* handleMessageStream({
   logger,
   requestContext,
   abortSignal,
+  waitUntil,
 }: {
   requestId: number | string;
   params: MessageSendParams;
@@ -1623,6 +1633,7 @@ export async function* handleMessageStream({
   logger?: IMastraLogger;
   requestContext: RequestContext;
   abortSignal?: AbortSignal;
+  waitUntil?: WaitUntilFn;
 }) {
   validateMessageSendParams(params);
 
@@ -1717,12 +1728,14 @@ export async function* handleMessageStream({
           ...(resume.toolCallId ? { toolCallId: resume.toolCallId } : {}),
           requestContext,
           abortSignal: taskAbortController.signal,
+          serverless: getServerlessOptions(waitUntil),
         })
       : await agent.stream([convertToCoreMessage(message)], {
           runId: taskId,
           requestContext,
           abortSignal: taskAbortController.signal,
           memory,
+          serverless: getServerlessOptions(waitUntil),
         });
     let sawTextArtifact = false;
     let pendingTextChunk: string | undefined;
@@ -2240,6 +2253,7 @@ export async function getAgentExecutionHandler({
   pushNotificationSender,
   logger,
   abortSignal,
+  waitUntil,
   protocolVersion = '0.3',
 }: Context & {
   requestId: number | string;
@@ -2263,6 +2277,7 @@ export async function getAgentExecutionHandler({
   pushNotificationSender?: DefaultPushNotificationSender;
   logger?: IMastraLogger;
   abortSignal?: AbortSignal;
+  waitUntil?: WaitUntilFn;
   protocolVersion?: A2AProtocolVersion;
 }): Promise<any> {
   const agent = await getAgentFromSystem({ mastra, agentId, requestContext });
@@ -2293,6 +2308,7 @@ export async function getAgentExecutionHandler({
           agentId,
           logger,
           requestContext,
+          waitUntil,
         });
         return protocolVersion === '1.0' ? convertV1Response(result, method) : result;
       }
@@ -2308,6 +2324,7 @@ export async function getAgentExecutionHandler({
           logger,
           requestContext,
           abortSignal,
+          waitUntil,
         });
         return protocolVersion === '1.0' ? convertV1Stream(result, method) : result;
       }
@@ -2481,7 +2498,7 @@ export const AGENT_EXECUTION_ROUTE = createRoute({
   description: 'Executes an agent action via JSON-RPC 2.0 over A2A protocol',
   tags: ['Agent-to-Agent'],
   requiresAuth: true,
-  handler: async ({ mastra, agentId, requestContext, taskStore, abortSignal, request, ...bodyParams }) => {
+  handler: async ({ mastra, agentId, requestContext, taskStore, abortSignal, waitUntil, request, ...bodyParams }) => {
     const { id: requestId } = bodyParams;
     let { method } = bodyParams;
     const params = 'params' in bodyParams ? bodyParams.params : undefined;
@@ -2508,6 +2525,7 @@ export const AGENT_EXECUTION_ROUTE = createRoute({
       params,
       taskStore: taskStore!,
       abortSignal,
+      waitUntil,
       protocolVersion,
     });
 

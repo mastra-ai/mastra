@@ -3,30 +3,37 @@ import { ExperimentResultsTagPicker } from './experiment-results-tag-picker';
 import { Button } from '@/ds/components/Button';
 import { IconClipboard2 } from '@/ds/icons/central/IconClipboard2';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { usePendingAction } from '@/hooks/use-pending-action';
+import { toast } from '@/utils/toast';
 
 export interface ExperimentResultsBulkActionsProps {
   selectedResults: Array<Pick<DatasetExperimentResult, 'tags'>>;
   onClearSelection: () => void;
-  /** Flags the selected results for review; the button is hidden when absent. */
-  onRequestReview?: () => void;
-  isRequestingReview?: boolean;
-  /** Adds a tag to the selected results; the tag picker is hidden when absent. */
-  onAddTag?: (tag: string) => void;
-  isTagging?: boolean;
+  /** Flags the selected results for review; the actions hold still until it settles, and a rejection is toasted. Hidden when absent. */
+  onRequestReview?: () => Promise<unknown>;
+  /** Adds a tag to the selected results; the actions hold still until it settles, and a rejection is toasted. Hidden when absent. */
+  onAddTag?: (tag: string) => Promise<unknown>;
   tagVocabulary?: string[];
 }
+
+const noAction = async () => {};
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
 
 /** Selection count (a button clearing the selection once non-empty), plus the actions acting on the selected results. */
 export function ExperimentResultsBulkActions({
   selectedResults,
   onClearSelection,
   onRequestReview,
-  isRequestingReview = false,
   onAddTag,
-  isTagging = false,
   tagVocabulary = [],
 }: ExperimentResultsBulkActionsProps) {
-  const busy = isRequestingReview || isTagging;
+  const reviewRequest = usePendingAction(onRequestReview ?? noAction, {
+    onError: error => toast.error(`Failed to request review: ${errorMessage(error)}`),
+  });
+  const tagging = usePendingAction(onAddTag ?? noAction, {
+    onError: error => toast.error(`Failed to add tag: ${errorMessage(error)}`),
+  });
+  const busy = reviewRequest.isRunning || tagging.isRunning;
   const isEmpty = selectedResults.length === 0;
 
   return (
@@ -43,7 +50,7 @@ export function ExperimentResultsBulkActions({
         {selectedResults.length} selected
       </Button>
       {!isEmpty && onRequestReview && (
-        <Button size="sm" disabled={busy} onClick={onRequestReview} icon={<IconClipboard2 />}>
+        <Button size="sm" disabled={busy} onClick={() => void reviewRequest.run()} icon={<IconClipboard2 />}>
           Request review
         </Button>
       )}
@@ -51,7 +58,7 @@ export function ExperimentResultsBulkActions({
         <ExperimentResultsTagPicker
           selectedResults={selectedResults}
           vocabulary={tagVocabulary}
-          onAddTag={onAddTag}
+          onAddTag={tag => void tagging.run(tag)}
           disabled={busy}
         />
       )}

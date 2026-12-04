@@ -188,8 +188,7 @@ function RulesContent({ factoryProjectId }: { factoryProjectId: string | undefin
             ))}
             <LoadMoreSentinel
               hasNextPage={decisionsQuery.hasNextPage}
-              isFetchingNextPage={decisionsQuery.isFetchingNextPage}
-              onLoadMore={() => void decisionsQuery.fetchNextPage()}
+              onLoadMore={() => decisionsQuery.fetchNextPage()}
               loaded={decisions.length}
               label="Load more effects"
             />

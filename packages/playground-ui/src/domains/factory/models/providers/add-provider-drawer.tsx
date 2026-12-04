@@ -1,9 +1,10 @@
 import type { OAuthStartResponse, ProviderInfo } from '@mastra/client-js';
-import { useConnectMastraGateway, useStartProviderOAuth } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { providerDisplayName } from '../model-picker-catalog';
 import { CustomEndpointIcon, OptionRow, ProviderOptionRow } from '../provider-rows';
 import { MastraGatewayBilling } from './mastra-gateway-billing';
+import type { ProviderCredentialActions } from './provider-actions';
 
 import {
   CREDENTIAL_LABEL,
@@ -52,11 +53,16 @@ function emptyMessage(search: string): string {
   return trimmed ? `No providers match “${trimmed}”.` : 'No providers offer sign-in.';
 }
 
+/** The writes the drawer makes: starting a sign-in, and connecting Mastra Gateway. */
+export type AddProviderActions = Pick<ProviderCredentialActions, 'startOAuth' | 'connectGateway'>;
+
 export function AddProviderDrawer({
   open,
   providers,
   credentialScope,
   requestScope,
+  actions,
+  gatewayBilling,
   onOAuthStarted,
   onAddKey,
   onAddCustomProvider,
@@ -66,6 +72,9 @@ export function AddProviderDrawer({
   providers: ProviderInfo[];
   credentialScope: CredentialScope;
   requestScope: CredentialScope | undefined;
+  actions: AddProviderActions;
+  /** How Mastra Gateway bills, under its name: e.g. `MastraGatewayBilling` with the balance the host read. */
+  gatewayBilling?: ReactNode;
   onOAuthStarted: (provider: string, session: OAuthStartResponse) => void;
   onAddKey: (provider: ProviderInfo) => void;
   /** Omit when the host has no custom endpoints. */
@@ -73,8 +82,9 @@ export function AddProviderDrawer({
   onClose: () => void;
 }) {
   const sidePanel = useSidePanelDrawer();
-  const startOAuthMutation = useStartProviderOAuth();
-  const connectGatewayMutation = useConnectMastraGateway();
+  // The provider whose sign-in or connection is starting, and why the last attempt failed.
+  const [startingProvider, setStartingProvider] = useState<string>();
+  const [startError, setStartError] = useState<string>();
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
   const sorted = providers.toSorted(
@@ -91,22 +101,30 @@ export function AddProviderDrawer({
       )
     : signInProviders;
   const keyOnlyCount = providers.filter(provider => provider.oauth?.supported !== true && takesApiKey(provider)).length;
-  const connectingGateway = connectGatewayMutation.isPending ? providers.find(isGateway)?.provider : undefined;
-  const startingProvider = startOAuthMutation.isPending ? startOAuthMutation.variables.provider : connectingGateway;
-  const startError = startOAuthMutation.error ?? connectGatewayMutation.error;
 
-  // Each attempt shows its own error, not one left over from the other way to connect.
-  const signIn = (provider: ProviderInfo) => {
-    connectGatewayMutation.reset();
-    startOAuthMutation.mutate(signInRequest(provider, requestScope), {
-      onSuccess: session => onOAuthStarted(provider.provider, session),
-    });
+  /** Runs one way to connect. Each attempt shows its own error, not one left over from another attempt. */
+  const start = async <T,>(provider: ProviderInfo, write: () => Promise<T>, onStarted: (result: T) => void) => {
+    setStartError(undefined);
+    setStartingProvider(provider.provider);
+    try {
+      const result = await write();
+      setStartingProvider(undefined);
+      onStarted(result);
+    } catch (error) {
+      setStartingProvider(undefined);
+      setStartError(error instanceof Error ? error.message : String(error));
+    }
   };
 
-  const connectGateway = () => {
-    startOAuthMutation.reset();
-    connectGatewayMutation.mutate({ scope: requestScope }, { onSuccess: onClose });
-  };
+  const signIn = (provider: ProviderInfo) =>
+    void start(
+      provider,
+      () => actions.startOAuth(signInRequest(provider, requestScope)),
+      session => onOAuthStarted(provider.provider, session),
+    );
+
+  const connectGateway = (provider: ProviderInfo) =>
+    void start(provider, () => actions.connectGateway({ scope: requestScope }), onClose);
 
   const closeUnlessStarting = (nextOpen: boolean) => {
     if (!nextOpen && startingProvider === undefined) onClose();
@@ -115,8 +133,7 @@ export function AddProviderDrawer({
   const resetOnceHidden = (nextOpen: boolean) => {
     if (nextOpen) return;
     setSearch('');
-    startOAuthMutation.reset();
-    connectGatewayMutation.reset();
+    setStartError(undefined);
   };
 
   return (
@@ -146,6 +163,7 @@ export function AddProviderDrawer({
                   provider={gateway}
                   credentialScope={credentialScope}
                   startingProvider={startingProvider}
+                  gatewayBilling={gatewayBilling}
                   onSignIn={signIn}
                   onConnectGateway={connectGateway}
                   onAddKey={onAddKey}
@@ -168,6 +186,7 @@ export function AddProviderDrawer({
                   provider={provider}
                   credentialScope={credentialScope}
                   startingProvider={startingProvider}
+                  gatewayBilling={gatewayBilling}
                   onSignIn={signIn}
                   onConnectGateway={connectGateway}
                   onAddKey={onAddKey}
@@ -197,7 +216,7 @@ export function AddProviderDrawer({
           )}
           {startError && (
             <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
-              {startError.message}
+              {startError}
             </Txt>
           )}
         </DrawerBody>
@@ -210,6 +229,7 @@ function AddProviderRow({
   provider,
   credentialScope,
   startingProvider,
+  gatewayBilling,
   onSignIn,
   onConnectGateway,
   onAddKey,
@@ -217,13 +237,15 @@ function AddProviderRow({
   provider: ProviderInfo;
   credentialScope: CredentialScope;
   startingProvider: string | undefined;
+  gatewayBilling: ReactNode;
   onSignIn: (provider: ProviderInfo) => void;
-  onConnectGateway: () => void;
+  onConnectGateway: (provider: ProviderInfo) => void;
   onAddKey: (provider: ProviderInfo) => void;
 }) {
   const displayName = providerDisplayName(provider.provider);
   const label =
-    connectionLabel(provider, credentialScope) ?? (isGateway(provider) ? <MastraGatewayBilling /> : undefined);
+    connectionLabel(provider, credentialScope) ??
+    (isGateway(provider) ? (gatewayBilling ?? <MastraGatewayBilling />) : undefined);
   const starting = startingProvider !== undefined;
   return (
     <ProviderOptionRow provider={provider.provider} label={label}>
@@ -243,7 +265,7 @@ function AddProviderRow({
           variant="primary"
           aria-label={`Connect ${displayName}`}
           disabled={starting}
-          onClick={onConnectGateway}
+          onClick={() => onConnectGateway(provider)}
           loading={startingProvider === provider.provider}
         >
           Connect

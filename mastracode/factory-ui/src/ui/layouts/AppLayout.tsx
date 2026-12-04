@@ -19,11 +19,22 @@ function SidebarShortcuts() {
   return null;
 }
 
+/** Full-width rows above the sidebar and the page. */
+function AppBanners() {
+  const problem = useServerStatus().data?.problems[0];
+  return (
+    <>
+      {problem ? <ServerProblemBanner problem={problem} /> : null}
+      <PwaInstallBanner />
+    </>
+  );
+}
+
 function AppFrame() {
   const { state, collapsedWidth } = useSidebar();
   const edgeToEdge = state === 'collapsed' && collapsedWidth === 0;
   return (
-    <AppShell sidebar={<AppSidebar />} mobileHeader={<MobileHeader />} edgeToEdge={edgeToEdge}>
+    <AppShell banner={<AppBanners />} sidebar={<AppSidebar />} mobileHeader={<MobileHeader />} edgeToEdge={edgeToEdge}>
       <MainCard className="flex flex-col" edgeToEdge={edgeToEdge}>
         <Outlet />
       </MainCard>
@@ -32,29 +43,22 @@ function AppFrame() {
 }
 
 /**
- * Application frame rendered once at the router level: sidebar + page card
+ * Application frame rendered once at the router level: banners, sidebar + page card
  * around the routed page. Pages render only their body (see `PageLayout`).
  * Mounted under `FactoryLayout` so the sidebar only ever sees a valid factory.
- * The mobile PWA install banner takes the top row so it never covers the page.
  */
 export function AppLayout() {
-  const problem = useServerStatus().data?.problems[0];
-
   return (
-    <div className="bg-sidebar flex h-dvh flex-col">
-      {problem ? <ServerProblemBanner problem={problem} /> : null}
-      <PwaInstallBanner />
-      <div className="min-h-0 flex-1">
-        <Sidebar.Provider storageKey="mastracode-web" collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
-          <SidebarShortcuts />
-          <OverlaysProvider>
-            <ChatSessionRouteProvider>
-              <AppFrame />
-              <ChatOverlays />
-            </ChatSessionRouteProvider>
-          </OverlaysProvider>
-        </Sidebar.Provider>
-      </div>
+    <div className="bg-sidebar h-dvh">
+      <Sidebar.Provider storageKey="mastracode-web" collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
+        <SidebarShortcuts />
+        <OverlaysProvider>
+          <ChatSessionRouteProvider>
+            <AppFrame />
+            <ChatOverlays />
+          </ChatSessionRouteProvider>
+        </OverlaysProvider>
+      </Sidebar.Provider>
     </div>
   );
 }

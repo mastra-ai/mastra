@@ -2384,6 +2384,8 @@ export interface UpdateWorkflowStateOptions {
   resumeLeasedClaimAt?: number;
   /** What an agent resume claims this run with. See `WorkflowRunState.resumeClaimIntent`. */
   resumeClaimIntent?: WorkflowRunState['resumeClaimIntent'];
+  /** The `workflow.start` event that took this run from `pending`. See `WorkflowRunState.startEventId`. */
+  startEventId?: string;
   /**
    * Optional compare-and-set guard. When provided, the update is applied only if the
    * persisted snapshot's status matches one of these values. Otherwise the update is a
@@ -2606,7 +2608,7 @@ export type StorageBrowserRef = { type: 'inline'; config: StorageBrowserConfig }
 // Dataset Types
 // ============================================
 
-export type TargetType = 'agent' | 'workflow' | 'scorer' | 'processor';
+export type TargetType = 'agent' | 'agent-controller' | 'workflow' | 'scorer' | 'processor';
 
 export interface DatasetRecord {
   id: string;

@@ -63,7 +63,8 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * Wall-clock budget for one flush's settle slice; it stops before the next node once this has
    * passed. Default 10 seconds, well inside `flushBudgetMs`. Settle work is also capped at 200
-   * nodes examined and 50 moves per flush.
+   * nodes examined and 50 moves per flush. At 0 or less nothing settles, and a run doesn't chain
+   * for linking pages a flush left to re-resolve.
    */
   settleBudgetMs?: number;
   /**
@@ -322,6 +323,7 @@ export function createLocalKnowledgeImporterHost(
 ): KnowledgeImporterServiceHost {
   const author = options.author ?? (binding => `importer:${binding.id}`);
   const leaseMs = options.leaseMs;
+  const settleBudgetMs = options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS;
   /** The clock leases are judged by: the store's under `leaseMs`, else this process's. */
   const clock = async (importers: KnowledgeImportersStorage) => (leaseMs !== undefined ? importers.now() : new Date());
   /** Why a running run is no longer live at `now`, or null while it is. */
@@ -398,7 +400,10 @@ export function createLocalKnowledgeImporterHost(
    * flushes and finish are refused as `run_not_active`; exact replays still return receipts.
    */
   const staleAfter = leaseMs ?? options.staleRunAfterMs ?? DEFAULT_STALE_RUN_AFTER_MS;
-  /** Ends `run` if it isn't live; the caller holds the guard and the run's lock. */
+  /**
+   * Ends `run` if it isn't live; the caller holds the guard and the run's lock. The caller clears the
+   * run's path-warning marker once its transaction commits: a rollback brings the run back.
+   */
   const expireLocked = async (importers: KnowledgeImportersStorage, run: KnowledgeImporterRunRecord) => {
     const why = lapsed(run, await clock(importers), staleAfter);
     if (!why) return false;
@@ -409,16 +414,18 @@ export function createLocalKnowledgeImporterHost(
       finish,
       status: finish.outcome === 'canceled' ? 'canceled' : 'failed',
     });
-    pathWarned.delete(run.id);
     return true;
   };
+  /** Ends the binding's runs that aren't live, returning the ones it ended. */
   const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
+    const ended: string[] = [];
     for (const candidate of await importers.listRuns(bindingId)) {
       if (candidate.status !== 'running') continue;
       const run = await importers.lockRun(candidate.id);
       if (!run || run.status !== 'running') continue;
-      await expireLocked(importers, run);
+      if (await expireLocked(importers, run)) ended.push(run.id);
     }
+    return ended;
   };
 
   /**
@@ -490,7 +497,7 @@ export function createLocalKnowledgeImporterHost(
               throw conflict('stale_generation', 'The claim belongs to another writer generation or write path.');
             }
             await importers.registerBinding({ id: binding.id, importer: binding.importer, target: binding.target });
-            await reclaimStaleRuns(importers, binding.id);
+            const ended = await reclaimStaleRuns(importers, binding.id);
             // r352 S4: the claim, the scope and the run row commit together or not at all.
             if (start?.admit) {
               try {
@@ -517,7 +524,7 @@ export function createLocalKnowledgeImporterHost(
             const state: Record<string, string> = Object.fromEntries(
               Object.entries(saved).filter(([key]) => !key.startsWith(RESERVED_STATE_PREFIX)),
             );
-            return { run, state };
+            return { run, state, ended };
           });
         let result: Awaited<ReturnType<typeof attempt>>;
         try {
@@ -529,6 +536,7 @@ export function createLocalKnowledgeImporterHost(
           exclusive = true;
           result = await attempt();
         }
+        for (const runId of result.ended) pathWarned.delete(runId);
         if (result.run.status !== 'started') return { status: 'skipped', runId: result.run.run.id };
         return {
           status: 'started',
@@ -677,10 +685,11 @@ export function createLocalKnowledgeImporterHost(
                         after: restarting ? null : hostState[SETTLE_CURSOR_KEY] || null,
                         candidates: Math.max(1, SETTLE_CANDIDATES >> timeouts),
                         moves: SETTLE_MOVES,
-                        until: Math.min(Date.now() + (options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS), deadlineAt),
+                        until: Math.min(Date.now() + settleBudgetMs, deadlineAt),
                         onStart: () => {
                           settling = true;
                         },
+                        state: hostState,
                       },
                     }
                   : {}),
@@ -708,6 +717,7 @@ export function createLocalKnowledgeImporterHost(
                 ...applied.counts,
                 refused: applied.refused,
                 pending: settled?.pending ?? false,
+                ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
@@ -720,6 +730,7 @@ export function createLocalKnowledgeImporterHost(
                   ...applied.counts,
                   refused: applied.refused.length,
                   settled: settled?.settled ?? 0,
+                  ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
@@ -830,7 +841,10 @@ export function createLocalKnowledgeImporterHost(
             const run = await importers.lockRun(runId);
             return !!run && run.status === 'running' && (await expireLocked(importers, run));
           });
-          if (ended) expired.push(runId);
+          if (ended) {
+            expired.push(runId);
+            pathWarned.delete(runId);
+          }
         }
         return { expired };
       } catch (error) {
@@ -895,15 +909,23 @@ export function createLocalKnowledgeImporterHost(
             return runReceipt(canceled);
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
-          // so a parent that never arrives can't chain runs forever (O3 §C′).
+          // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
+          // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
+          // only while settling has time: a run that re-resolved none doesn't chain for them.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const pending = (last?.receipt as KnowledgeImporterFlushReceipt | undefined)?.pending === true;
+          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+          const pending = lastReceipt?.pending === true;
+          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
           const binding = await importers.getBinding(run.bindingId);
           const gaveUp =
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             normalized.backlog ||
-            (normalized.outcome === 'succeeded' && pending && !gaveUp && (run.counts.settled ?? 0) > 0);
+            (normalized.outcome === 'succeeded' &&
+              pending &&
+              !gaveUp &&
+              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

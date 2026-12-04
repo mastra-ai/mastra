@@ -19,8 +19,7 @@ function FactoryMetadata({ label, value, font = 'mono' }: { label: string; value
 }
 
 export function EmptyThreadState() {
-  const { factoryProjectId: factoryId } = useSessionHost();
-  const { data: activeFactory } = useSessionHost().data.useProject(factoryId);
+  const activeFactory = useSessionHost().data.project;
   const { sessionId, resourceId, factorySessionState } = useChatSessionContext();
   if (!activeFactory) return null;
 
