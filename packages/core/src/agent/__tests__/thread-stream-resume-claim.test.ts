@@ -884,8 +884,13 @@ describe('thread identity on durable execution claims', () => {
     expect(remoteFollower.errors()).toEqual([]);
     // A session in the starting process reads the parked stream and nothing of the failed one.
     expect(localFollower.parts.map(part => part.type)).toEqual(localPartsBefore);
-    // One that subscribed while the registration was pending gets nothing of the failed stream either.
-    expect(lateFollower.parts).toEqual([]);
+    // One that subscribed while the registration was pending gets nothing of the failed stream either, and once the
+    // discard is announced it reads the parked stream, as a session subscribed before the resume does: the run's parts
+    // up to its pending approval, without reconnecting.
+    await vi.waitFor(() => expect(lateFollower.parts.map(part => part.type)).toEqual(localPartsBefore), {
+      timeout: 5_000,
+    });
+    expect(lateFollower.parts.map(part => part.type)).toContain('tool-call-approval');
 
     api.connection.failThreadEvent = undefined;
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));

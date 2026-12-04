@@ -9319,6 +9319,22 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-discarded') {
         discardStream(data.runId, data.streamId);
+        // A session that subscribed here while a resume's registration was pending was seeded with that resume's
+        // stream, not the parked one it replaced. The failed registration restored the parked record before announcing
+        // the discard, so read that record now: it carries the run's suspension and pending approval.
+        const parked = state.threadRunsById.get(data.runId);
+        if (
+          parked &&
+          parked.streamId !== data.streamId &&
+          parked.lifecycle === 'suspended' &&
+          state.activeThreadStreamIds.get(key) === parked.streamId
+        ) {
+          // The discarded stream never answered the parked one's prompt, so it no longer counts as a later half.
+          registeredSeqsByRunId.get(data.runId)?.delete(data.streamId);
+          answeredStreamIds.delete(parked.streamId);
+          localStreamIds.add(parked.streamId);
+          enqueueRun(parked);
+        }
         // The control-channel drain ran before discardStream released the run, so it found the thread busy.
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
         return;
