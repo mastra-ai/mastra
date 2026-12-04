@@ -1,4 +1,4 @@
-import { TablePagination } from '@mastra/playground-ui/components/Table';
+import { PaginatedList, TablePagination } from '@mastra/playground-ui/components/Table';
 import { FeedbackThread } from '@mastra/playground-ui/domains/traces/components/feedback-thread';
 import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
 import { useDeleteFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
@@ -31,19 +31,21 @@ export function TurnFeedbackList({ traceId }: { traceId: string }) {
   return (
     <>
       {feedback.isError && <FeedbackThread.ListError onRetry={retry} />}
-      <FeedbackThread.Items
-        items={shown.feedback}
-        onDelete={feedbackId => remove.mutateAsync({ feedbackId })}
-        onMarkReviewed={feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })}
-      />
-      {(shownPage > 0 || shown.pagination?.hasMore) && (
-        <TablePagination
-          aria-label="Feedback pages"
-          page={shownPage}
-          hasMore={shown.pagination?.hasMore ?? false}
-          onPageChange={page => setPaging({ page, shownBefore: shownPage })}
+      <PaginatedList>
+        <FeedbackThread.Items
+          items={shown.feedback}
+          onDelete={feedbackId => remove.mutateAsync({ feedbackId })}
+          onMarkReviewed={feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })}
         />
-      )}
+        {(shownPage > 0 || shown.pagination?.hasMore) && (
+          <TablePagination
+            aria-label="Feedback pages"
+            page={shownPage}
+            hasMore={shown.pagination?.hasMore ?? false}
+            onPageChange={page => setPaging({ page, shownBefore: shownPage })}
+          />
+        )}
+      </PaginatedList>
     </>
   );
 }

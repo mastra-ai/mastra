@@ -18,6 +18,7 @@ import {
   DrawerTitle,
 } from '@/ds/components/Drawer';
 import { Metadata } from '@/ds/components/Metadata';
+import { PaginatedList } from '@/ds/components/Table/paginated-list';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -170,13 +171,11 @@ export function ThemeDetailPanel({
                       <Txt className="mt-3 text-destructive-foreground">Unable to load examples.</Txt>
                     )}
                     {examplesQuery.data && (
-                      <>
+                      <PaginatedList className="mt-3">
                         {examplesQuery.data.examples.length === 0 ? (
-                          <Txt tone="muted" className="mt-3">
-                            No examples in this snapshot.
-                          </Txt>
+                          <Txt tone="muted">No examples in this snapshot.</Txt>
                         ) : (
-                          <ul className="mt-3 space-y-3">
+                          <ul className="space-y-3">
                             {examplesQuery.data.examples.map(example => (
                               <li key={example.traceId}>
                                 <button
@@ -202,7 +201,7 @@ export function ThemeDetailPanel({
                           offset={examplesOffset}
                           onOffsetChange={offset => setExamplesPage({ contextKey: examplesContextKey, offset })}
                         />
-                      </>
+                      </PaginatedList>
                     )}
                   </section>
 

@@ -3,6 +3,7 @@ import { Fragment } from 'react';
 import { TraceScoresListViewEmpty } from './trace-scores-list-view-empty';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import { PaginatedList } from '@/ds/components/Table/paginated-list';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
@@ -23,7 +24,7 @@ export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }:
   const pageCount = pagination.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
 
   return (
-    <div className="grid gap-2">
+    <PaginatedList>
       <dl className="grid auto-rows-[minmax(1.5rem,auto)] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1">
         {scores.scores.map(score => (
           <TraceScoreLine key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
@@ -37,7 +38,7 @@ export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }:
           onPageChange={onPageChange}
         />
       )}
-    </div>
+    </PaginatedList>
   );
 }
 

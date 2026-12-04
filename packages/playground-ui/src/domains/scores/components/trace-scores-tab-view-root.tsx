@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { TraceScoresTabViewEmpty } from './trace-scores-tab-view-empty';
 import { Metadata } from '@/ds/components/Metadata';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
+import { PaginatedList } from '@/ds/components/Table/paginated-list';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { getShortId } from '@/ds/components/Text';
 import { Txt } from '@/ds/components/Txt';
@@ -25,12 +26,14 @@ export function TraceScoresTabViewRoot({ scores, onScoreSelect, onPageChange }: 
   if (scores.scores.length === 0) return <TraceScoresTabViewEmpty />;
 
   return (
-    <div className="grid content-start gap-3">
-      {scores.scores.map(score => (
-        <TraceScoreCard key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
-      ))}
+    <PaginatedList>
+      <div className="grid content-start gap-3">
+        {scores.scores.map(score => (
+          <TraceScoreCard key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
+        ))}
+      </div>
       <TraceScoresPagination pagination={scores.pagination} onPageChange={onPageChange} />
-    </div>
+    </PaginatedList>
   );
 }
 

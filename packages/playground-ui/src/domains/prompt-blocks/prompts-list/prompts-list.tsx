@@ -2,6 +2,7 @@ import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
+import { PaginatedList } from '@/ds/components/Table/paginated-list';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
@@ -53,7 +54,7 @@ export function PromptsList({
   }
 
   return (
-    <>
+    <PaginatedList>
       <DataList columns={COLUMNS} scrollRef={containerRef}>
         <DataList.Top>
           <DataList.TopCell>Name</DataList.TopCell>
@@ -100,6 +101,6 @@ export function PromptsList({
       {onPageChange && (pageCount > 1 || page > 0) && (
         <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
       )}
-    </>
+    </PaginatedList>
   );
 }
