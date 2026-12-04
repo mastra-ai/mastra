@@ -43,6 +43,7 @@ const ENTITY_TYPE_ALIASES: Record<string, EntityType> = {
   workflow_step: EntityType.WORKFLOW_STEP,
   memory: EntityType.MEMORY,
   memory_operation: EntityType.MEMORY,
+  mcp_server: EntityType.MCP_SERVER,
 };
 
 const METADATA_TEXT_FILTER_FIELDS = [
@@ -223,6 +224,10 @@ function addScoreFilters(conditions: string[], params: unknown[], filters: Parse
     const aliases = Object.entries(ENTITY_TYPE_ALIASES)
       .filter(([, entityType]) => entityType === value)
       .map(([alias]) => alias);
+    if (aliases.length === 0) {
+      conditions.push('FALSE');
+      continue;
+    }
     const binds = aliases.map(alias => addParam(params, alias));
     conditions.push(`${contextText(field, sources)} IN (${binds.join(', ')})`);
   }

@@ -475,6 +475,13 @@ describe('PostgresStore observability scores bridge', () => {
     await expect(observability.getScoreById('retried-score')).resolves.toMatchObject({ score: 0.9 });
   });
 
+  it.each(Object.values(EntityType))('filters by every entity type without an error (%s)', async entityType => {
+    for (const field of ['entityType', 'parentEntityType', 'rootEntityType'] as const) {
+      const result = await observability.listScores({ filters: { [field]: entityType, scorerId: 'no-such-scorer' } });
+      expect(result.scores).toEqual([]);
+    }
+  });
+
   it.each([
     ['AGENT', EntityType.AGENT],
     ['WORKFLOW', EntityType.WORKFLOW_RUN],
