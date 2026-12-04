@@ -4088,7 +4088,6 @@ export class AgentThreadStreamRuntime {
     state.forwardedIdleLeaseChecks.set(key, check);
   }
 
-  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   /**
    * Wait until the thread lease no longer names `runId`, for a produced run whose end this process read before the
    * workers that run it released the thread: their settle releases it after the run's last step. Polls as
@@ -4104,6 +4103,7 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   async #leaseMayStillName(pubsub: PubSub | undefined, key: string, runId: string): Promise<boolean> {
     const { provider } = this.#resolveLeaseProvider(pubsub);
     try {
