@@ -550,13 +550,13 @@ async function executeAgentController(
     let endReason: string | undefined;
     const unsubscribe = session.subscribe(event => {
       // An abort that lands while sendMessage is still preparing the run has no run to stop yet.
-      if (event.type === 'agent_start' && signal?.aborted) session.abort();
+      if (event.type === 'agent_start' && signal?.aborted) void session.abort();
       if (event.type === 'error') runError ??= event.error;
       if (event.type === 'agent_end') endReason = event.reason;
       // Nobody can answer an approval or a suspended tool during an experiment, so stop the run.
       if ((event.type === 'tool_approval_required' || event.type === 'tool_suspended') && !blockedBy) {
         blockedBy = `Tool "${event.toolName}" ${event.type === 'tool_approval_required' ? 'needs approval' : 'suspended for input'}, which an experiment can't give`;
-        session.abort();
+        void session.abort();
       }
     });
     const abortSession = () => session.abort();

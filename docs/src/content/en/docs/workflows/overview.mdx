@@ -630,6 +630,8 @@ const restartedResult = await run.restart()
 
 When a workflow run is active, it will have a `status` of `running` or `waiting`. You can check the workflow's `status` to confirm it's active, and use `active` to identify the active workflow run.
 
+A run on the evented engine has the status `pending` from its start until a worker takes it, and `running` from then on. A started run stays `pending` while no worker consumes the workflow topic. If the process that started the run stops before a worker takes it, [recovery](#restarting-active-workflow-runs) restarts the run when the PubSub backend doesn't redeliver unacknowledged events.
+
 ```typescript
 const activeRuns = await workflow.listActiveWorkflowRuns()
 if (activeRuns.runs.length > 0) {

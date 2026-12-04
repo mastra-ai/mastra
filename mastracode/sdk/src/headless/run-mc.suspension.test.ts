@@ -31,6 +31,9 @@ interface FakeSessionOptions {
   resumable?: boolean;
   /** Whether the resumed run hangs until it is aborted. */
   resumedRunHangs?: boolean;
+  /** The suspending tool and its payload; `request_access` by default. */
+  toolName?: string;
+  suspendPayload?: unknown;
 }
 
 function createFakeSession({
@@ -38,6 +41,8 @@ function createFakeSession({
   cancelledToolCallId,
   resumable = true,
   resumedRunHangs = false,
+  toolName = 'request_access',
+  suspendPayload = { path: '/shared' },
 }: FakeSessionOptions = {}) {
   let listener: ((event: AgentControllerEvent) => void) | undefined;
   const emit = (event: Record<string, unknown>) => listener?.(event as AgentControllerEvent);
@@ -57,14 +62,14 @@ function createFakeSession({
   async function startRun() {
     emit({ type: 'agent_start' });
     for (const toolCallId of suspendedToolCallIds) {
-      emit({ type: 'tool_start', toolCallId, toolName: 'request_access', args: { path: '/shared' } });
+      emit({ type: 'tool_start', toolCallId, toolName, args: { path: '/shared' } });
       // The suspension is registered before it is emitted, and the run only
       // settles once the stream loop has broken out.
       const suspension = {
         toolCallId,
-        toolName: 'request_access',
+        toolName,
         args: { path: '/shared' },
-        suspendPayload: { path: '/shared' },
+        suspendPayload,
       };
       parked.set(toolCallId, suspension);
       emit({ type: 'tool_suspended', ...suspension });
@@ -237,5 +242,30 @@ describe('runMC suspension lifecycle', () => {
     expect(fake.session.abort).toHaveBeenCalled();
     expect(result.status).toBe('aborted');
     expect(result.exitCode).toBe(1);
+  });
+
+  it('aborts with a reason naming the tool when the default policy cannot answer it', async () => {
+    const fake = createFakeSession({
+      toolName: 'execute',
+      suspendPayload: {
+        type: 'code-mode-suspended',
+        checkpoint: 'cp',
+        call: { key: 'call-2', tool: 'askHuman' },
+        suspendPayload: { question: 'Pick a color' },
+        resumeSchema: { type: 'object', properties: { color: { type: 'string' } } },
+      },
+    });
+    const result = await run(fake.session).result;
+
+    // Nothing is resumed with data the tool's schema would reject.
+    expect(fake.responses).toEqual([]);
+    expect(fake.session.abort).toHaveBeenCalled();
+    expect(result.status).toBe('aborted');
+    expect(result.exitCode).toBe(1);
+    expect(result.error).toEqual({
+      name: 'SuspensionAborted',
+      message:
+        'askHuman (called from execute) is waiting for input that headless mode cannot provide. Run it interactively to answer it.',
+    });
   });
 });
