@@ -1086,6 +1086,13 @@ export async function handleApi(req, res) {
  */
 const ANSWERS_KEPT = 256;
 const ANSWER_BYTES = 16 << 10;
+/**
+ * Request ids seen, kept far longer than their answers (an id costs a few dozen bytes): a repeat of one whose answer
+ * is gone gets EUNKNOWN rather than running again, since its first attempt ran and its outcome can't be told. Ids
+ * whose answer was too large to keep (reads) are not kept here, so their repeats simply run again.
+ */
+const IDS_KEPT = 65_536;
+const seen = new Set();
 const answers = new Map();
 /** Settled answers by request id, oldest first: the ones eviction may drop. */
 const settled = new Map();
@@ -1099,7 +1106,14 @@ async function answerOnce(req, res) {
       res.writeHead(a.status, { 'content-type': 'application/json' });
       return void res.end(a.body);
     }
+  } else if (seen.has(rid)) {
+    return send(res, 409, {
+      error: 'this request already ran and its answer is no longer kept: its outcome is unknown',
+      code: 'EUNKNOWN',
+    });
   }
+  seen.add(rid);
+  if (seen.size > IDS_KEPT) seen.delete(seen.values().next().value);
   let settle;
   const answer = new Promise(r => (settle = r));
   answers.set(rid, answer);
@@ -1124,6 +1138,7 @@ async function answerOnce(req, res) {
     else {
       settle(undefined);
       answers.delete(rid);
+      seen.delete(rid);
     }
     return end(body, ...rest);
   };

@@ -541,12 +541,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     // Ends once `endpoint` is no longer the VM in use (replaced, or stopped): its volumes are no one's concern then.
     while (this.#volumesDue && this.#current(endpoint)) {
       const under = this.#checking;
-      // A check for a VM since replaced: its outcome says nothing about this one, so it is waited out, not joined.
-      if (under && under.endpoint !== endpoint) {
-        await under.done.catch(() => {});
-        continue;
-      }
-      if (!under) {
+      // A check for a VM since replaced is neither joined nor waited for: its outcome says nothing about this VM, and it
+      // records nothing once its VM is no longer current (#applyVolumes), ending after the apply it is in. This VM gets
+      // its own check, which the calls on it share.
+      if (!under || under.endpoint !== endpoint) {
         const done: Promise<void> = (async () => {
           while (this.#volumesDue && this.#current(endpoint)) await this.#applyVolumes(endpoint);
         })().finally(() => {

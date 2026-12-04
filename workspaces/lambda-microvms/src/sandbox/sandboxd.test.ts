@@ -389,6 +389,24 @@ describe('sandboxd over HTTP', () => {
     expect(fs.readFileSync(runs, 'utf8').split('\n').filter(Boolean).sort()).toEqual(['x', 'y']);
   });
 
+  it('answers a repeat whose answer it no longer keeps as of unknown outcome, rather than running it again', async () => {
+    const op = (rid: string) =>
+      api('/v1/fs/op', {
+        method: 'POST',
+        headers: { 'x-mastra-request-id': rid },
+        body: JSON.stringify({ op: 'mkdir', path: path.join(tmp, rid), recursive: false }),
+      });
+    expect((await op('first')).status).toBe(200);
+    // Enough later requests to push the first answer out of the cache (256 kept).
+    for (let i = 0; i < 260; i++) expect((await op(`later-${i}`)).status).toBe(200);
+    fs.rmdirSync(path.join(tmp, 'first'));
+    const again = await op('first');
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: 'EUNKNOWN' });
+    // Not run again: the directory the first attempt made (and the test removed) is not made a second time.
+    expect(fs.existsSync(path.join(tmp, 'first'))).toBe(false);
+  });
+
   it('answers a JSON body over its limit with 413 before closing the connection', async () => {
     const { id } = await spawn('cat >/dev/null', { stdin: 'pipe' });
     const r = await api(`/v1/processes/${id}/stdin`, {

@@ -107,7 +107,7 @@ afterEach(async () => {
     if (at?.startsWith(tmp)) spawnSync('umount', ['-l', at]);
   }
   spawnSync('pkill', ['-f', `${bin}/amazon-efs-mount-watchdog`]);
-  aws.close();
+  await aws.close();
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.rmSync('/tmp/.mastra-volumes', { recursive: true, force: true });
 });

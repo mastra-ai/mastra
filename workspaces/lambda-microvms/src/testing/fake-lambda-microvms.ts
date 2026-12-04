@@ -15,8 +15,11 @@ import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import type { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
+import { sessionMembers as sandboxdSessionMembers } from '../../server/sandboxd.mjs';
 
 export const SANDBOXD = fileURLToPath(new URL('../../server/sandboxd.mjs', import.meta.url));
+/** The members of a session, read from /proc (none where there is no /proc). */
+const sessionMembers = sandboxdSessionMembers as (sid: number) => number[];
 const HOOKS = '/aws/lambda-microvms/runtime/v1/';
 export const FAKE_IMAGE_ARN = 'arn:aws:lambda:us-east-1:111122223333:microvm-image:img';
 
@@ -67,28 +70,48 @@ export async function launchSandboxd(
 }
 
 /**
- * Stop a sandboxd and every command session it started first: those are detached (each in a session of its own), so
- * killing sandboxd alone would leave them running on this host.
+ * Stop a sandboxd and, first, every command session it started: those are detached (each in a session of its own), so
+ * killing sandboxd alone would leave them running on this host. A command whose output has closed can still have left
+ * work in its session (`cmd >file &`), which sandboxd no longer signals: on Linux every member of each command's
+ * session is killed from here (sandboxd's own sessionMembers, over /proc). Resolves once sandboxd has exited, or after
+ * 2 s.
  */
-export function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): void {
+export async function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
   const base = `http://127.0.0.1:${d.api}/v1/processes`;
-  void fetch(base)
-    .then(r => r.json() as Promise<{ id: string; running: boolean }[]>)
-    .then(list =>
-      Promise.all(
-        list
-          .filter(p => p.running)
-          .map(p =>
-            fetch(`${base}/${p.id}/kill`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ signal: 'SIGKILL' }),
-            }),
-          ),
-      ),
-    )
-    .catch(() => {})
-    .finally(() => d.child.kill(signal));
+  try {
+    const list = (await (await fetch(base, { signal: AbortSignal.timeout(2_000) })).json()) as {
+      id: string;
+      pid: string;
+      running: boolean;
+    }[];
+    await Promise.all(
+      list
+        .filter(p => p.running)
+        .map(p =>
+          fetch(`${base}/${p.id}/kill`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ signal: 'SIGKILL' }),
+            signal: AbortSignal.timeout(2_000),
+          }).catch(() => {}),
+        ),
+    );
+    for (const p of list) {
+      for (const member of sessionMembers(Number(p.pid))) {
+        try {
+          process.kill(member, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+    }
+  } catch {
+    // sandboxd already gone, or not answering: only it is stopped below.
+  }
+  if (d.child.exitCode !== null || d.child.signalCode !== null) return;
+  const exited = new Promise<void>(resolve => d.child.once('exit', () => resolve()));
+  d.child.kill(signal);
+  await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2_000))]);
 }
 
 export const hookUrl = (port: number, hook: string) => `http://127.0.0.1:${port}${HOOKS}${hook}`;
@@ -198,7 +221,8 @@ export interface FakeLambdaMicrovms {
   rewriteStatus?: (status: Record<string, unknown>) => Record<string, unknown>;
   /** Answer /v1/status in sandboxd's place whenever this returns an answer (to play a sandboxd that refuses the caller). */
   replaceStatus?: () => { status: number; body: unknown } | undefined;
-  close(): void;
+  /** Ends every VM: its command sessions, then its sandboxd. */
+  close(): Promise<void>;
 }
 
 export interface FakeLambdaMicrovmsOptions {
@@ -386,7 +410,8 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
           if (v.state === 'SUSPENDING' || v.resuming) throw conflict(v, 'terminate');
           v.state = 'TERMINATED';
           cut(v);
-          stopSandboxd(v);
+          // Returns at once, as TerminateMicrovm does; close() waits for the teardown at the end of a test.
+          void stopSandboxd(v);
           closeServers(v);
           return {};
         }
@@ -407,7 +432,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       const v = vm(id);
       v.state = 'TERMINATED';
       cut(v);
-      stopSandboxd(v, 'SIGKILL');
+      void stopSandboxd(v, 'SIGKILL');
     },
     stopAnswering(id: string) {
       const v = vm(id);
@@ -428,11 +453,13 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       failures.set(command, [...(failures.get(command) ?? []), error]);
     },
     close() {
-      for (const v of vms.values()) {
-        cut(v);
-        stopSandboxd(v);
-        closeServers(v);
-      }
+      return Promise.all(
+        [...vms.values()].map(async v => {
+          cut(v);
+          await stopSandboxd(v);
+          closeServers(v);
+        }),
+      ).then(() => {});
     },
   };
   return fake;

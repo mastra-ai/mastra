@@ -46,7 +46,7 @@ let tmp: string;
 const sandboxes: LambdaMicrovmSandbox[] = [];
 
 const setup = (options: FakeLambdaMicrovmsOptions = {}) => {
-  aws?.close();
+  void aws?.close();
   aws = createFakeLambdaMicrovms(options);
 };
 const make = (o: Partial<LambdaMicrovmSandboxOptions> = {}) => {
@@ -82,7 +82,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   for (const s of sandboxes.splice(0)) for (const pid of [...s.processes['_tracked'].keys()]) s.processes.release(pid);
-  aws.close();
+  await aws.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
