@@ -130,7 +130,7 @@ const filesystem = new GCSFilesystem({
     name: 'readOnly',
     type: 'boolean',
     description:
-      'When true, writes through the workspace are rejected. Write tools are disabled when every mounted filesystem is read-only; when this mount shares a workspace with writable mounts, the tools stay available but writes to this mount fail. Sandbox mounts with credentials stay writable because gcsfuse is not mounted read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
+      'When true, writes through the workspace are rejected. Write tools are disabled when every mounted filesystem is read-only; when this mount shares a workspace with writable mounts, the tools stay available but writes to this mount fail. Sandbox mounts with `credentials` passed as a key object stay writable because gcsfuse is not mounted read-only. Key file paths are not passed to sandbox mounts, so those mounts fall back to anonymous, read-only access. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },
