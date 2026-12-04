@@ -8,13 +8,13 @@ import { comboboxItemClass, comboboxStyles, comboboxTriggerClass } from './combo
 import type { ComboboxVariant } from './combobox-styles';
 import { ButtonChevron, ButtonIcon, isIconButtonSize } from '@/ds/components/Button/Button';
 import type { ButtonSize, TextButtonSize } from '@/ds/components/Button/Button';
-import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
 import { menuLabelClass, menuSeparatorClass } from '@/ds/primitives/menu-item';
+import { MenuScrollArea } from '@/ds/primitives/menu-scroll-area';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { usePopupAnchor } from '@/ds/primitives/popup-anchor';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
@@ -288,11 +288,9 @@ function ComboboxContent({
 /** The scrolling list. Children: a render function per item (or per group), like Base UI's List. */
 function ComboboxList({ className, ...props }: BaseCombobox.List.Props) {
   return (
-    <ScrollArea maxHeight="var(--spacing-dropdown)">
-      <ScrollAreaViewport className="scroll-py-8">
-        <BaseCombobox.List data-slot="combobox-list" className={cn(comboboxStyles.list, className)} {...props} />
-      </ScrollAreaViewport>
-    </ScrollArea>
+    <MenuScrollArea maxHeight="var(--spacing-dropdown)" padded={false}>
+      <BaseCombobox.List data-slot="combobox-list" className={cn(comboboxStyles.list, className)} {...props} />
+    </MenuScrollArea>
   );
 }
 
