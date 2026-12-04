@@ -2,7 +2,6 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import {
   IconPicker,
-  IconPickerClear,
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
@@ -33,19 +32,18 @@ function StoredValue({ value }: { value: IconAppearance | undefined }) {
   );
 }
 
-function Picker({ initial, clear }: { initial: IconAppearance | undefined; clear?: boolean }) {
+function Picker({ initial }: { initial: IconAppearance | undefined }) {
   const [value, setValue] = useState(initial);
   return (
     <div className="flex items-center gap-3">
-      <IconPicker value={value} onValueChange={setValue}>
-        <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} />
+      <IconPicker value={value} onValueChange={setValue} fallback={<IconKanbanView />}>
+        <IconPickerTrigger label="Board icon" />
         <IconPickerContent>
           <IconPickerHeader>
             <IconPickerSearch />
             <IconPickerColors />
           </IconPickerHeader>
           <IconPickerGrid />
-          {clear ? <IconPickerClear /> : null}
         </IconPickerContent>
       </IconPicker>
       <StoredValue value={value} />
@@ -57,12 +55,8 @@ export const Default: Story = {
   render: () => <Picker initial={{ name: 'rocket', color: 'orange' }} />,
 };
 
-export const WithClear: Story = {
-  render: () => <Picker initial={{ name: 'bot', color: 'blue' }} clear />,
-};
-
 export const EmptyWithFallback: Story = {
-  render: () => <Picker initial={undefined} clear />,
+  render: () => <Picker initial={undefined} />,
 };
 
 export const InFormRow: Story = {
@@ -72,15 +66,14 @@ export const InFormRow: Story = {
       <Field className="w-80">
         <FieldLabel>Board</FieldLabel>
         <div className="flex items-center gap-2">
-          <IconPicker value={value} onValueChange={setValue}>
-            <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} size="md" />
+          <IconPicker value={value} onValueChange={setValue} fallback={<IconKanbanView />}>
+            <IconPickerTrigger label="Board icon" size="md" />
             <IconPickerContent>
               <IconPickerHeader>
                 <IconPickerSearch />
                 <IconPickerColors />
               </IconPickerHeader>
               <IconPickerGrid />
-              <IconPickerClear />
             </IconPickerContent>
           </IconPicker>
           <Input defaultValue="Release train" className="flex-1" />

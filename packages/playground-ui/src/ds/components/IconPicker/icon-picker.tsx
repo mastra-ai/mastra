@@ -26,6 +26,7 @@ const GRID_COLUMNS = 8;
 
 interface IconPickerContextValue {
   value: IconAppearance | undefined;
+  fallback: ReactNode;
   /** The color the picker shows and the next pick uses: the value's, else the last one chosen. */
   color: IconColor;
   search: string;
@@ -46,15 +47,20 @@ function useIconPicker() {
 export interface IconPickerProps {
   /** A value from `parseIconAppearance`. `undefined` means the entity uses the host's default. */
   value: IconAppearance | undefined;
-  /** Called with the new appearance, or `undefined` from `IconPickerClear`. */
+  /** Called with the new appearance, or `undefined` when the user goes back to the default. */
   onValueChange: (next: IconAppearance | undefined) => void;
+  /**
+   * What the host draws when there is no icon. The trigger shows it, and the grid offers it first,
+   * so a user can always go back to it.
+   */
+  fallback: ReactNode;
   /** The color the first pick uses while `value` is empty. */
   defaultColor?: IconColor;
   children: ReactNode;
 }
 
 /** Holds the value, the search text, and the open state. Controlled: the host owns the stored value. */
-export function IconPicker({ value, onValueChange, defaultColor = 'neutral', children }: IconPickerProps) {
+export function IconPicker({ value, onValueChange, fallback, defaultColor = 'neutral', children }: IconPickerProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [chosenColor, setChosenColor] = useState(defaultColor);
@@ -62,6 +68,7 @@ export function IconPicker({ value, onValueChange, defaultColor = 'neutral', chi
 
   const picker: IconPickerContextValue = {
     value,
+    fallback,
     color,
     search,
     setSearch,
@@ -100,15 +107,13 @@ export function IconPicker({ value, onValueChange, defaultColor = 'neutral', chi
 export interface IconPickerTriggerProps {
   /** Names what the icon belongs to, e.g. "Board icon". The current icon and color are added to it. */
   label: string;
-  /** What the host draws when there is no icon. */
-  fallback: ReactNode;
   size?: IconSize;
   className?: string;
 }
 
 /** The current icon on its tile, as the button that opens the picker. */
-export function IconPickerTrigger({ label, fallback, size = 'lg', className }: IconPickerTriggerProps) {
-  const { value } = useIconPicker();
+export function IconPickerTrigger({ label, size = 'lg', className }: IconPickerTriggerProps) {
+  const { value, fallback } = useIconPicker();
 
   return (
     <PopoverTrigger
@@ -277,15 +282,27 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
 
 export interface IconPickerGridProps {
   label?: string;
+  /** Names the first cell, the host's `fallback`, which removes the icon. */
+  defaultLabel?: string;
   /** Shown when the search matches nothing. */
   empty?: ReactNode;
   className?: string;
 }
 
-/** The icons matching the search, drawn in the current color. Arrow keys move by one and by a row, Home/End to the ends. */
-export function IconPickerGrid({ label = 'Icons', empty, className }: IconPickerGridProps) {
-  const { value, color, search, pickIcon } = useIconPicker();
+/**
+ * The host's default first, then the icons matching the search, drawn in the current color.
+ * Arrow keys move by one and by a row, Home/End to the ends.
+ */
+export function IconPickerGrid({
+  label = 'Icons',
+  defaultLabel = 'Default icon',
+  empty,
+  className,
+}: IconPickerGridProps) {
+  const { value, fallback, color, search, pickIcon, clear } = useIconPicker();
   const names = searchIcons(ICON_NAMES, ICON_CATALOG, search);
+  // The default is not an icon to search for, so it only leads the full grid.
+  const withDefault = !search.trim();
   const cells = useRef<Array<HTMLButtonElement | null>>([]);
 
   if (names.length === 0) {
@@ -296,12 +313,17 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
     );
   }
 
+  const count = names.length + (withDefault ? 1 : 0);
+  const cellRef = (index: number) => (cell: HTMLButtonElement | null) => {
+    cells.current[index] = cell;
+  };
+
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!isGridKey(event.key)) return;
-    const index = cells.current.findIndex(cell => cell === event.target);
+    const index = cells.current.slice(0, count).findIndex(cell => cell === event.target);
     if (index < 0) return;
     event.preventDefault();
-    const target = cellForKey({ index, key: event.key, count: names.length, columns: GRID_COLUMNS });
+    const target = cellForKey({ index, key: event.key, count, columns: GRID_COLUMNS });
     if (target !== undefined) cells.current[target]?.focus();
   };
 
@@ -315,33 +337,36 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
           className="grid gap-0.5"
           style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
         >
+          {withDefault ? (
+            <GridCell
+              ref={cellRef(0)}
+              label={defaultLabel}
+              pressed={!value}
+              onPick={clear}
+              // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
+              className={cn(
+                'border border-dashed border-border',
+                ICON_COLOR_STYLES.neutral.glyph,
+                !value && ICON_COLOR_STYLES.neutral.tile,
+              )}
+            >
+              {fallback}
+            </GridCell>
+          ) : null}
           {names.map((name, index) => {
             const { label: iconLabel, Glyph } = ICON_CATALOG[name];
+            const pressed = value?.name === name;
             return (
-              <Tooltip key={name}>
-                <TooltipTrigger
-                  render={
-                    <ToolbarPrimitive.Button
-                      ref={cell => {
-                        cells.current[index] = cell;
-                      }}
-                      aria-label={iconLabel}
-                      aria-pressed={value?.name === name}
-                      onClick={() => pickIcon(name)}
-                      className={cn(
-                        'flex aspect-square cursor-pointer items-center justify-center rounded-xl aria-[pressed=false]:hover:bg-fill-hover',
-                        iconSizeClasses.md,
-                        ICON_COLOR_STYLES[color].glyph,
-                        value?.name === name && ICON_COLOR_STYLES[color].tile,
-                        focusRingInset,
-                      )}
-                    />
-                  }
-                >
-                  <Glyph />
-                </TooltipTrigger>
-                <TooltipContent>{iconLabel}</TooltipContent>
-              </Tooltip>
+              <GridCell
+                key={name}
+                ref={cellRef(index + (withDefault ? 1 : 0))}
+                label={iconLabel}
+                pressed={pressed}
+                onPick={() => pickIcon(name)}
+                className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
+              >
+                <Glyph />
+              </GridCell>
             );
           })}
         </ToolbarPrimitive.Root>
@@ -350,18 +375,37 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
   );
 }
 
-export interface IconPickerClearProps {
-  children?: ReactNode;
-  className?: string;
+interface GridCellProps {
+  ref: (cell: HTMLButtonElement | null) => void;
+  label: string;
+  pressed: boolean;
+  onPick: () => void;
+  className: string;
+  children: ReactNode;
 }
 
-/** Removes the icon so the host draws its default. Only for hosts that have one. */
-export function IconPickerClear({ children = 'Use default icon', className }: IconPickerClearProps) {
-  const { value, clear } = useIconPicker();
-
+function GridCell({ ref, label, pressed, onPick, className, children }: GridCellProps) {
   return (
-    <Button variant="ghost" size="sm" disabled={!value} onClick={clear} className={cn('self-start', className)}>
-      {children}
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ToolbarPrimitive.Button
+            ref={ref}
+            aria-label={label}
+            aria-pressed={pressed}
+            onClick={onPick}
+            className={cn(
+              'flex aspect-square cursor-pointer items-center justify-center rounded-xl aria-[pressed=false]:hover:bg-fill-hover',
+              iconSizeClasses.md,
+              className,
+              focusRingInset,
+            )}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   );
 }

@@ -4,7 +4,6 @@ export { IconTile } from './icon-tile';
 export type { IconTileProps } from './icon-tile';
 export {
   IconPicker,
-  IconPickerClear,
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
@@ -13,7 +12,6 @@ export {
   IconPickerTrigger,
 } from './icon-picker';
 export type {
-  IconPickerClearProps,
   IconPickerColorsProps,
   IconPickerContentProps,
   IconPickerGridProps,

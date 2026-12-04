@@ -21,8 +21,8 @@ const icon = parseIconAppearance(board.icon); // unknown name → undefined, unk
 
 <IconTile appearance={icon} fallback={<IconKanbanView />} />;
 
-<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })}>
-  <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} />
+<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+  <IconPickerTrigger label="Board icon" />
   <IconPickerContent>
     <IconPickerHeader>
       <IconPickerSearch />

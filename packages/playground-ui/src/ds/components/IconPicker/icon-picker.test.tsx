@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   IconPicker,
-  IconPickerClear,
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
@@ -25,19 +24,19 @@ function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultC
     <IconPicker
       value={value}
       defaultColor={defaultColor}
+      fallback={<span>default</span>}
       onValueChange={next => {
         emitted(next);
         setValue(next);
       }}
     >
-      <IconPickerTrigger label="Board icon" fallback={<span>default</span>} />
+      <IconPickerTrigger label="Board icon" />
       <IconPickerContent>
         <IconPickerHeader>
           <IconPickerSearch />
           <IconPickerColors />
         </IconPickerHeader>
         <IconPickerGrid />
-        <IconPickerClear />
       </IconPickerContent>
     </IconPicker>
   );
@@ -55,6 +54,7 @@ async function open(initial?: IconAppearance, defaultColor?: IconColor) {
 }
 
 const icon = (name: string) => screen.getByRole('button', { name });
+const gridCells = () => within(screen.getByRole('toolbar', { name: 'Icons' })).getAllByRole('button');
 
 describe('IconPicker', () => {
   it('searches and picks an icon in the current color, then closes', async () => {
@@ -152,39 +152,40 @@ describe('IconPicker', () => {
 
   it('moves focus by one with left/right and by a row with up/down, and picks with Enter', async () => {
     const user = await open();
-    const cells = screen.getAllByRole('button', { pressed: false });
+    const cells = gridCells();
     const at = (index: number) => cells[index]?.getAttribute('aria-label');
 
-    act(() => cells[0]?.focus());
+    act(() => cells[1]?.focus());
     await user.keyboard('{ArrowRight}');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(1));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(2));
     await user.keyboard('{ArrowDown}');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(9));
-    await user.keyboard('{ArrowRight}');
     expect(document.activeElement?.getAttribute('aria-label')).toBe(at(10));
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(11));
     await user.keyboard('{ArrowUp}');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(2));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(3));
     await user.keyboard('{ArrowUp}');
-    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(2));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(3));
     await user.keyboard('{Enter}');
 
+    // The default leads the grid, so the fourth cell is the third icon.
     expect(emitted).toHaveBeenLastCalledWith({ name: ICON_NAMES[2], color: 'neutral' });
   });
 
-  it('jumps to the first and last icon with Home and End', async () => {
+  it('jumps to the default and the last icon with Home and End', async () => {
     const user = await open();
-    const cells = screen.getAllByRole('button', { pressed: false });
+    const cells = gridCells();
 
     act(() => cells[3]?.focus());
     await user.keyboard('{End}');
     expect(document.activeElement).toBe(cells.at(-1));
     await user.keyboard('{Home}');
-    expect(document.activeElement).toBe(cells[0]);
+    expect(document.activeElement).toBe(icon('Default icon'));
   });
 
   it('moves down into a shorter last row onto its last icon', async () => {
     const user = await open();
-    const cells = screen.getAllByRole('button', { pressed: false });
+    const cells = gridCells();
     const lastFullRowEnd = Math.floor((cells.length - 1) / 8) * 8 - 1;
 
     act(() => cells[lastFullRowEnd]?.focus());
@@ -193,10 +194,12 @@ describe('IconPicker', () => {
     expect(document.activeElement).toBe(cells.at(-1));
   });
 
-  it('clears to the host default', async () => {
+  it('goes back to the host default from the first cell, which draws the fallback', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
 
-    await user.click(screen.getByRole('button', { name: 'Use default icon' }));
+    expect(gridCells()[0]).toBe(icon('Default icon'));
+    expect(icon('Default icon').textContent).toBe('default');
+    await user.click(icon('Default icon'));
 
     expect(emitted).toHaveBeenLastCalledWith(undefined);
     expect(screen.getByRole('button', { name: 'Board icon' }).textContent).toBe('default');
@@ -205,7 +208,7 @@ describe('IconPicker', () => {
   it('keeps the cleared icon color for the next pick', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
 
-    await user.click(screen.getByRole('button', { name: 'Use default icon' }));
+    await user.click(icon('Default icon'));
     await user.click(screen.getByRole('button', { name: 'Board icon' }));
     await user.click(await screen.findByRole('button', { name: 'Star' }));
 
@@ -218,10 +221,14 @@ describe('IconPicker', () => {
     expect(screen.getByRole('button', { name: 'Board icon: Rocket, Neutral' })).toBeTruthy();
   });
 
-  it('disables Clear while the host default is in use', async () => {
-    await open();
+  it('marks the default pressed while no icon is set, and leaves it out of a search', async () => {
+    const user = await open();
 
-    expect(screen.getByRole('button', { name: 'Use default icon' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getAllByRole('button', { pressed: true }).map(cell => cell.getAttribute('aria-label'))).toEqual([
+      'Default icon',
+    ]);
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock');
+    expect(screen.queryByRole('button', { name: 'Default icon' })).toBeNull();
   });
 
   it('marks the current icon pressed and the colors as a labelled radio group', async () => {

@@ -159,7 +159,6 @@ Parse the stored value on read, draw it with `IconTile`, and place `IconPicker` 
 ```tsx
 import {
   IconPicker,
-  IconPickerClear,
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
@@ -174,18 +173,19 @@ const icon = parseIconAppearance(board.icon);
 
 <IconTile appearance={icon} fallback={<IconKanbanView />} />;
 
-<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })}>
-  <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} />
+<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+  <IconPickerTrigger label="Board icon" />
   <IconPickerContent>
     <IconPickerHeader>
       <IconPickerSearch />
       <IconPickerColors />
     </IconPickerHeader>
     <IconPickerGrid />
-    <IconPickerClear />
   </IconPickerContent>
 </IconPicker>;
 ```
+
+The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking it sends `undefined`, so the entity goes back to the host default.
 
 `parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
 
