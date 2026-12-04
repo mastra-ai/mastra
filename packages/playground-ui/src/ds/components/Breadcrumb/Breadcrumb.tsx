@@ -2,7 +2,7 @@ import React from 'react';
 
 import { Icon } from '../../icons/Icon';
 import { SlashIcon } from '../../icons/SlashIcon';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { controlSizeClasses } from '@/ds/primitives/control-size';
 import { PopupAnchorProvider } from '@/ds/primitives/popup-anchor';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -51,7 +51,12 @@ export interface CrumbProps {
   'data-testid'?: string;
 }
 
-export const CrumbSkeleton = (props: { 'data-testid'?: string }) => <Skeleton className="h-3 w-24" {...props} />;
+/** A crumb's label while it loads: a bar the height of the crumb's text, not a box of its own. */
+export const CrumbSkeleton = (props: { 'data-testid'?: string }) => (
+  <span className="flex" {...props}>
+    <SkeletonText className="w-24" />
+  </span>
+);
 
 export const Crumb = ({
   className,
