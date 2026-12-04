@@ -2,6 +2,31 @@ import { describe, it, expect } from 'vitest';
 import { MASTRA_AUTH_TOKEN_KEY, MASTRA_INHERITED_MEMORY_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from './index';
 
 describe('RequestContext', () => {
+  describe('write count', () => {
+    it('grows on every write, including one that puts a value back, and stays out of the entries', () => {
+      const requestContext = new RequestContext([['tenant', 'a']]);
+      const counts = [requestContext.__getWriteCount()];
+      const writes = [
+        () => requestContext.set('tenant', 'b'),
+        () => requestContext.set('tenant', 'a'),
+        () => requestContext.setRaw('mastra__route', 'x'),
+        () => requestContext.delete('tenant'),
+        () => requestContext.deleteRaw('mastra__route'),
+        () => requestContext.clear(),
+      ];
+      for (const write of writes) {
+        write();
+        counts.push(requestContext.__getWriteCount());
+      }
+
+      expect(counts).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      requestContext.set('tenant', 'a');
+      expect([...requestContext.entries()]).toEqual([['tenant', 'a']]);
+      expect(requestContext.toJSON()).toEqual({ tenant: 'a' });
+      expect(new RequestContext([['tenant', 'a']])).toEqual(requestContext);
+    });
+  });
+
   describe('constructor', () => {
     it('should construct from a plain object (e.g. deserialized from JSON)', () => {
       const original = new RequestContext();

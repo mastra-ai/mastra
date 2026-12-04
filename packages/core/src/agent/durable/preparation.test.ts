@@ -804,49 +804,60 @@ describe('durable preparation', () => {
       expect(calls()).toBe(1);
     });
 
-    // Known limit: a value changed and restored while a resolution is pending leaves no trace in
-    // the entries, so the result computed for the passing value is kept. Seeing it would need a
-    // write counter inside the request context.
-    it('does not see a value changed and restored while a resolution is pending', async () => {
-      const read = deferred();
-      const picked = deferred();
-      const settle = deferred();
-      const workspaces: Record<string, Workspace> = {
-        a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath }) }),
-        b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
-      };
-      const agent = new Agent({
-        id: 'restored-while-pending-agent',
-        name: 'Restored While Pending Agent',
-        instructions: 'You are a helpful assistant.',
-        model: createTextModel() as LanguageModelV2,
-        workspace: async ({ requestContext }) => {
+    // A value changed and put back while a resolution is pending leaves the entries as they were,
+    // but the resolver may have read the passing value, so its result is not kept.
+    it.each(['workspace', 'memory'] as const)(
+      'resolves the %s again after a value changed and restored while a resolution is pending',
+      async resolver => {
+        const read = deferred();
+        const picked = deferred();
+        const settle = deferred();
+        const values = {
+          workspace: {
+            a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath }) }),
+            b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+          },
+          memory: { a: new MockMemory(), b: new MockMemory() },
+        }[resolver] as Record<string, unknown>;
+        // Reads the tenant once released, then settles only when told to.
+        const slowResolver = async ({ requestContext }: { requestContext: RequestContext }) => {
           await read.promise;
-          const workspace = workspaces[requestContext.get('tenant') as string];
+          const value = values[requestContext.get('tenant') as string];
           picked.resolve();
           await settle.promise;
-          return workspace;
-        },
-      });
-      const requestContext = new RequestContext();
-      requestContext.set('tenant', 'a');
-      const close = agent.__openPreparationScope(requestContext);
-      let second: unknown;
-      try {
-        const first = agent.getWorkspace({ requestContext });
-        // The resolver reads the passing value, then the original one comes back before it settles.
-        requestContext.set('tenant', 'b');
-        read.resolve();
-        await picked.promise;
+          return value;
+        };
+        const agent = new Agent({
+          id: 'restored-while-pending-agent',
+          name: 'Restored While Pending Agent',
+          instructions: 'You are a helpful assistant.',
+          model: createTextModel() as LanguageModelV2,
+          [resolver]: slowResolver,
+        } as ConstructorParameters<typeof Agent>[0]);
+        const lookUp = (requestContext: RequestContext): Promise<unknown> =>
+          resolver === 'workspace' ? agent.getWorkspace({ requestContext }) : agent.getMemory({ requestContext });
+        const requestContext = new RequestContext();
         requestContext.set('tenant', 'a');
-        settle.resolve();
-        await first;
-        second = await agent.getWorkspace({ requestContext });
-      } finally {
-        close();
-      }
-      expect(second).toBe(workspaces.b);
-    });
+        const close = agent.__openPreparationScope(requestContext);
+        let first: unknown;
+        let second: unknown;
+        try {
+          const pending = lookUp(requestContext);
+          // The resolver reads the passing value, then the original one comes back before it settles.
+          requestContext.set('tenant', 'b');
+          read.resolve();
+          await picked.promise;
+          requestContext.set('tenant', 'a');
+          settle.resolve();
+          first = await pending;
+          second = await lookUp(requestContext);
+        } finally {
+          close();
+        }
+        expect(first).toBe(values.b);
+        expect(second).toBe(values.a);
+      },
+    );
 
     // The entries a resolution is checked against are copied when it starts, so a write made
     // while it runs, by the resolver itself or by anyone else, counts as a change.
@@ -873,9 +884,8 @@ describe('durable preparation', () => {
       } finally {
         close();
       }
-      // The second call sees the factory's own write; the third reuses the second's resolution,
-      // whose write set the value the key already held.
-      expect(calls).toBe(2);
+      // Each resolution wrote the context while it ran, so none is kept: every call resolves.
+      expect(calls).toBe(3);
     });
 
     it('resolves again after a write that lands while a resolution is pending', async () => {

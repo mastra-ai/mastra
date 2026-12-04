@@ -2516,15 +2516,15 @@ export class Agent<
    *
    * A cached resolution is reused only while all of these hold: the request context has exactly
    * the entries it had when that resolution started (the same keys, each with the same value by
-   * identity), it still had them when the resolution settled, and no input-processor run lies
-   * between the resolution and its reuse. A write that
-   * changes an entry, by anyone (preparation, an input processor, a resolver, a tools callback),
-   * makes the next call resolve again; storing the same value or object again changes nothing.
-   * To signal a change to later resolvers, set the key to a new value; an object changed in
-   * place is seen only across input processors, and state a resolver reads from outside the
-   * context (a closure, a module variable, the `mastra` instance) is not re-read while the context
-   * is unchanged. A value changed and changed back while a resolution is pending is not seen
-   * either. Once a second scope opens on an object that already has one, nothing is cached
+   * identity), nothing wrote the context while the resolution was pending (even a write that put
+   * a value back), and no input-processor run lies between the resolution and its reuse. After
+   * the resolution settled, a write that changes an entry, by anyone (preparation, an input
+   * processor, a resolver, a tools callback), makes the next call resolve again; storing the same
+   * value or object again changes nothing. To signal a change to later resolvers, set the key to
+   * a new value; an object changed in place is seen only across input processors, and state a
+   * resolver reads from outside the context (a closure, a module variable, the `mastra` instance)
+   * is not re-read while the context is unchanged. Once a second scope opens on an object that
+   * already has one, nothing is cached
    * for that object until all of them have closed, so overlapping preparations never share or
    * invalidate each other's resolutions. A rejected resolution is dropped, so the next call runs
    * the resolver again.
@@ -2591,7 +2591,8 @@ export class Agent<
     if (!scope || scope.overlapped || scope.paused) return resolve();
     // Taken before the resolver runs, so a resolver that writes the context invalidates its own entry.
     const entries = contextEntriesOf(requestContext);
-    if (!entries) return resolve();
+    const writeCount = requestContext!.__getWriteCount?.();
+    if (!entries || writeCount === undefined) return resolve();
 
     const cached = scope.resolutions.get(key);
     if (cached && sameContextEntries(cached.entries, entries)) return cached.promise as Promise<Awaited<R>>;
@@ -2602,13 +2603,12 @@ export class Agent<
     const drop = () => {
       if (scope.resolutions.get(key) === entry) scope.resolutions.delete(key);
     };
-    // Kept only if the context is still what it was when the resolver started: a resolver that
-    // read a value written meanwhile must not be served once that value is gone again. A rejected
-    // resolution is dropped too, so the next call retries. Registered before any caller awaits
-    // `resolution`, so callers resume with the entry already checked.
+    // Kept only if nothing wrote the context while the resolver ran: it may have read a value
+    // written meanwhile, even one put back before it settled. A rejected resolution is dropped
+    // too, so the next call retries. Registered before any caller awaits `resolution`, so callers
+    // resume with the entry already checked.
     resolution.then(() => {
-      const settledEntries = contextEntriesOf(requestContext);
-      if (!settledEntries || !sameContextEntries(entries, settledEntries)) drop();
+      if (requestContext!.__getWriteCount() !== writeCount) drop();
     }, drop);
     return resolution;
   }
