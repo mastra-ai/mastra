@@ -1002,7 +1002,7 @@ importers:
   browser/firecrawl:
     dependencies:
       firecrawl:
-        specifier: ^4.54.0
+        specifier: ^4.57.0
         version: 4.57.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
     devDependencies:
       '@internal/lint':
@@ -1042,8 +1042,8 @@ importers:
   browser/stagehand:
     dependencies:
       '@browserbasehq/stagehand':
-        specifier: ^3.7.3
-        version: 3.7.3(@cfworker/json-schema@4.1.4)(encoding@0.1.14)(playwright-core@1.64.1)(supports-color@10.2.2)(zod@4.6.7)
+        specifier: ^3.7.4
+        version: 3.7.4(@cfworker/json-schema@4.1.4)(encoding@0.1.14)(playwright-core@1.64.1)(supports-color@10.2.2)(zod@4.6.7)
     devDependencies:
       '@internal/browser-test-utils':
         specifier: workspace:*
@@ -7719,6 +7719,9 @@ importers:
       '@mastra/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@mastra/memory':
+        specifier: workspace:*
+        version: link:../../packages/memory
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
@@ -12763,8 +12766,8 @@ packages:
   '@browserbasehq/sdk@2.24.0':
     resolution: {integrity: sha512-v8yTJNUmdn2i4dWqu70EmIbpLChLexduul1SRMO+t+0U6NKA9nLNCynFP74y+r5lKFUpx6JLQkCjqeDOC1PpcA==}
 
-  '@browserbasehq/stagehand@3.7.3':
-    resolution: {integrity: sha512-aaQRqnGtXLLAsWITdQpLTZui1or4UIrGXu8oMUh9hhKxr0d95iLPFOpipi0BZW+i0+GfFjQrT4ZMDnKANeLh3w==}
+  '@browserbasehq/stagehand@3.7.4':
+    resolution: {integrity: sha512-NhNrcrSDYXyzNqh4TE+EOdQVpX96WXZw2bS0ED8x0lyWYBnYta2gDOOHX53877yuLci3/fOR9cE+livZKasg7g==}
     engines: {node: ^20.19.0 || >=22.12.0}
     peerDependencies:
       patchright-core: ^1.55.2
@@ -35239,7 +35242,7 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@browserbasehq/stagehand@3.7.3(@cfworker/json-schema@4.1.4)(encoding@0.1.14)(playwright-core@1.64.1)(supports-color@10.2.2)(zod@4.6.7)':
+  '@browserbasehq/stagehand@3.7.4(@cfworker/json-schema@4.1.4)(encoding@0.1.14)(playwright-core@1.64.1)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 2.0.5
       '@anthropic-ai/sdk': 0.39.0(encoding@0.1.14)

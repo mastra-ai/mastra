@@ -41,19 +41,9 @@
     "@cf/zai-org/glm-5.3"
   ],
   "reasoning": {
-    "@cf/qwen/qwen3.8-27b": [
+    "@cf/google/gemma-4-26b-a4b-it": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ],
     "@cf/thinkingmachines/inkling-2-small": [
@@ -62,9 +52,13 @@
         "values": ["none", "minimal", "low", "medium", "high", "max"]
       }
     ],
-    "@cf/google/gemma-4-26b-a4b-it": [
+    "@cf/qwen/qwen3.8-27b": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       }
     ],
     "@cf/openai/gpt-oss-20b": [
@@ -77,6 +71,12 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "@cf/zai-org/glm-4.7-flash": [

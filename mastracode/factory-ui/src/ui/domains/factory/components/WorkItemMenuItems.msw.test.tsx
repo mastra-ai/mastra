@@ -1,11 +1,9 @@
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 
 import { builtinBoardCatalog, releaseBoard, shipBoard } from '../../../../../e2e/ui/board-catalog';
-import { server } from '../../../../../e2e/ui/msw-server';
 import { renderWithProviders, waitForMutationsIdle } from '../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../api/types';
 import type { BoardCardOwner, WorkItemMenuProps } from '@mastra/playground-ui/domains/factory';
@@ -40,9 +38,6 @@ function renderMenu(
   boards: BoardCatalogResponse['boards'] = [releaseBoard],
   props: Partial<WorkItemMenuProps> = {},
 ) {
-  server.use(
-    http.get('*/web/factory/projects/:id/boards', () => HttpResponse.json({ boards } satisfies BoardCatalogResponse)),
-  );
   const onMove = vi.fn();
   const rendered = renderWithProviders(
     <MemoryRouter>
@@ -54,6 +49,7 @@ function renderMenu(
             columnStage={stage}
             moves={[]}
             owner={{ kind: 'free' }}
+            boards={boards}
             {...props}
             onMove={onMove}
             onMoveToBoard={vi.fn()}

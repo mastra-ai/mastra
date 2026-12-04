@@ -1,5 +1,31 @@
 # @mastra/factory
 
+## 0.33.0-alpha.3
+
+### Patch Changes
+
+- Fixed brokered Factory pull request creation to add the linked card creator alongside the requester without replacing existing assignees. Verified linked GitHub accounts are included in creation-tool guidance for best-effort CLI assignment. PR observers remain subscription-only; no assignee state is persisted. ([#32396](https://github.com/mastra-ai/mastra/pull/32396))
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`3b13e72`](https://github.com/mastra-ai/mastra/commit/3b13e7299040aba7052d53deb97d9945417db942), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/code-sdk@1.23.0-alpha.3
+
+## 0.33.0-alpha.2
+
+### Patch Changes
+
+- Update Factory onboarding recommendations and tenant fallbacks for connected providers to GPT-6.1 Sol, Claude Fable 5.2, Grok 4.7, Gemini 4 Neon, and DeepSeek V4 Pro. Saved choices are unchanged. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Factory no longer replays a whole run when the model provider rate-limits the request or the account is out of quota. The run now stops after the first attempt with a "Provider rate limit or quota reached" failure you can retry by hand once the limit resets, instead of repeating the same request until the attempts run out. Recovery guidance for a rate-limited run also suggests reducing the context or starting a new session when the provider says the request itself exceeds the allowance, alongside continuing, switching credential or switching model. ([#32181](https://github.com/mastra-ai/mastra/pull/32181))
+
+  Model-layer retries, fallback and routing are unchanged.
+
+  Fixes #28696.
+
+- Updated dependencies [[`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/code-sdk@1.23.0-alpha.2
+  - @mastra/core@1.88.0-alpha.2
+
 ## 0.33.0-alpha.1
 
 ### Patch Changes
