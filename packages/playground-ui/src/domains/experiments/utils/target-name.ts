@@ -12,6 +12,7 @@ import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 
 export const TARGET_ICON = {
   agent: AgentIcon,
+  'agent-controller': AgentIcon,
   workflow: WorkflowIcon,
   scorer: ScorersIcon,
   processor: ProcessorIcon,
@@ -19,6 +20,7 @@ export const TARGET_ICON = {
 
 export const TARGET_LABEL = {
   agent: 'Agent',
+  'agent-controller': 'Agent controller',
   workflow: 'Workflow',
   scorer: 'Scorer',
   processor: 'Processor',

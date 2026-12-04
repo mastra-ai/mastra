@@ -5451,6 +5451,11 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      /**
+       * @internal The request context the session's FGA check authorizes this signal with,
+       * when it differs from the context the run gets. Defaults to `requestContext`.
+       */
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       /**
        * When true, the returned `accepted` promise awaits the agent's real
@@ -5531,7 +5536,7 @@ export class Session<TState = unknown> {
     );
     const signal = submittedWhileWorking ? asInterjection(submitted) : submitted;
     const accepted = Promise.resolve().then(async () => {
-      await this.machinery.authorizeExecute?.(requestContextInput);
+      await this.machinery.authorizeExecute?.(options?.authorizationRequestContext ?? requestContextInput);
       const threadId = await this.thread.ensureId({ requestContext: requestContextInput });
 
       const agent = this.machinery.getAgent();
@@ -5840,6 +5845,7 @@ export class Session<TState = unknown> {
     tracingContext,
     tracingOptions,
     requestContext: requestContextInput,
+    authorizationRequestContext,
     untilIdle,
     author,
     scopes,
@@ -5849,6 +5855,11 @@ export class Session<TState = unknown> {
     tracingContext?: TracingContext;
     tracingOptions?: TracingOptions;
     requestContext?: RequestContext;
+    /**
+     * @internal The request context the session's FGA check authorizes this message with,
+     * when it differs from the context the run gets. Defaults to `requestContext`.
+     */
+    authorizationRequestContext?: RequestContext;
     untilIdle?: boolean | { maxIdleMs?: number };
     author?: MessageAuthor;
     scopes?: string[];
@@ -5869,6 +5880,7 @@ export class Session<TState = unknown> {
           tracingContext,
           tracingOptions,
           requestContext: requestContextInput,
+          authorizationRequestContext,
           untilIdle,
           author,
           scopes,
@@ -5887,6 +5899,7 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
@@ -5907,7 +5920,7 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true },
+        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
