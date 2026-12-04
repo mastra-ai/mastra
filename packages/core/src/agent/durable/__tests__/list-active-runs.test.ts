@@ -341,10 +341,12 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(total).toBe(200);
     expect(runs).toHaveLength(200);
 
-    expect(spy).toHaveBeenCalledTimes(3);
-    for (const [i, call] of spy.mock.calls.entries()) {
+    // Three batches of `running` runs, then one of `pending` runs: a start no worker took yet is active too.
+    expect(spy).toHaveBeenCalledTimes(4);
+    for (const [i, call] of spy.mock.calls.slice(0, 3).entries()) {
       expect(call[0]).toMatchObject({ status: 'running', perPage: 100, page: i });
     }
+    expect(spy.mock.calls[3]![0]).toMatchObject({ status: 'pending', perPage: 100, page: 0 });
   });
 
   it('pages filtered results across storage batches while counting matches beyond the requested page', async () => {
@@ -376,6 +378,15 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(await agent.listActiveRuns({ threadId: 'target-thread', page: 2 })).toEqual(all);
   });
 
+  // An evented start is stored `pending`, marked as started, until a worker takes it; a run only created is not.
+  it('lists a pending run whose start was written, and not one that was only created', async () => {
+    await seed(store, { ...makeSnapshot('started', 'pending', { agentId: 'agent-A' }), startRequested: true });
+    await seed(store, { ...makeSnapshot('created', 'pending', { agentId: 'agent-A' }), context: {} as any });
+
+    const { runs } = await agent.listActiveRuns();
+    expect(runs.map(run => run.runId)).toEqual(['started']);
+  });
+
   it('does not loop when the storage adapter ignores pagination', async () => {
     for (let i = 0; i < 150; i++) {
       await seed(
@@ -396,7 +407,8 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     const { runs, total } = await agent.listActiveRuns();
     expect(total).toBe(150);
     expect(runs).toHaveLength(150);
-    expect(spy).toHaveBeenCalledTimes(1);
+    // One call per active status, `running` and `pending`.
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 
   it('rejects invalid perPage', async () => {

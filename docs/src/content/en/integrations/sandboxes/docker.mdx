@@ -128,7 +128,7 @@ commands, all under the working directory. With `continueOnSetupFailure`,
 check `.mastra-sandbox/setup-failed` first.
 
 If any entry's access or head can't be resolved, the whole resolution rejects
-and the sandbox falls back to its default template.
+and `start()` fails with that error.
 
 ## Docker Cloud Sandboxes
 

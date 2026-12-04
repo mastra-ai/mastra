@@ -6,7 +6,6 @@ import {
   getFilterBarItemValue,
   targetFromItems,
   targetToItems,
-  useTargetFilterFields,
 } from '@mastra/playground-ui/domains/datasets';
 import type { TargetFilterValue } from '@mastra/playground-ui/domains/datasets';
 import { getExperimentDisplayName } from '@mastra/playground-ui/domains/experiments/utils/experiment-display-name';
@@ -15,6 +14,7 @@ import { IconLab } from '@mastra/playground-ui/icons/central/IconLab';
 import { IconTag } from '@mastra/playground-ui/icons/central/IconTag';
 import { hueAccentColor } from '@mastra/playground-ui/utils/colors';
 import { useMemo } from 'react';
+import { useTargetFilterFields } from '../../shared/hooks/use-target-filter-fields';
 import type { ReviewListStatus } from './dataset-review';
 
 export const EXPERIMENT_FIELD_ID = 'experiment';

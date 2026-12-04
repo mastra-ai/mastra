@@ -1,4 +1,5 @@
-import type { Resolver } from 'react-hook-form';
+import { useMemo, useRef } from 'react';
+import type { Resolver, UseFormReturn } from 'react-hook-form';
 import { useForm } from 'react-hook-form';
 
 import type { ScorerFormValues } from './utils/form-validation';
@@ -36,23 +37,47 @@ const scorerFormResolver: Resolver<ScorerFormValues> = async values => {
 
 export interface UseScorerEditFormOptions {
   initialValues?: Partial<ScorerFormValues>;
+  /**
+   * The judge model to preselect when `initialValues` has none. It usually arrives after the form mounts, so it fills
+   * the model in then, unless it was already picked.
+   */
+  defaultModel?: ScorerFormValues['model'];
 }
 
 export function useScorerEditForm(options: UseScorerEditFormOptions = {}) {
-  const { initialValues } = options;
+  const { initialValues, defaultModel } = options;
+
+  const defaultValues: ScorerFormValues = {
+    name: initialValues?.name ?? '',
+    description: initialValues?.description ?? '',
+    type: initialValues?.type ?? 'llm-judge',
+    model: initialValues?.model ?? { provider: '', name: '' },
+    instructions: initialValues?.instructions ?? '',
+    scoreRange: initialValues?.scoreRange ?? { min: 0, max: 1 },
+    defaultSampling: initialValues?.defaultSampling,
+  };
+
+  // Applied as `values` with dirty fields kept, so whatever was typed before it arrived stays. The model is one choice:
+  // once a provider or model was picked, the default fills in neither (a cleared model isn't dirty, it equals '').
+  const formRef = useRef<UseFormReturn<ScorerFormValues> | null>(null);
+  const defaultModelProvider = initialValues?.model ? undefined : defaultModel?.provider;
+  const defaultModelName = initialValues?.model ? undefined : defaultModel?.name;
+  const values = useMemo(() => {
+    if (!defaultModelProvider || !defaultModelName) return undefined;
+    const form = formRef.current;
+    if (form?.getFieldState('model.provider').isDirty || form?.getFieldState('model.name').isDirty) return undefined;
+    return { ...defaultValues, model: { provider: defaultModelProvider, name: defaultModelName } };
+    // Only a new default model refills the form; `defaultValues` is rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultModelProvider, defaultModelName]);
 
   const form = useForm<ScorerFormValues>({
     resolver: scorerFormResolver,
-    defaultValues: {
-      name: initialValues?.name ?? '',
-      description: initialValues?.description ?? '',
-      type: initialValues?.type ?? 'llm-judge',
-      model: initialValues?.model ?? { provider: '', name: '' },
-      instructions: initialValues?.instructions ?? '',
-      scoreRange: initialValues?.scoreRange ?? { min: 0, max: 1 },
-      defaultSampling: initialValues?.defaultSampling,
-    },
+    defaultValues,
+    values,
+    resetOptions: { keepDirtyValues: true },
   });
+  formRef.current = form;
 
   return { form };
 }

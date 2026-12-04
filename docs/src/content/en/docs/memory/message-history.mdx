@@ -35,21 +35,7 @@ Install the Mastra memory module along with a [storage adapter](/docs/storage#su
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-Message history requires a storage adapter to persist conversations. Configure storage on your Mastra instance if you haven't already:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { LibSQLStore } from '@mastra/libsql'
-
-export const mastra = new Mastra({
-  storage: new LibSQLStore({
-    id: 'mastra-storage',
-    url: 'file:./mastra.db',
-  }),
-})
-```
-
-Instantiate a [`Memory`](/reference/memory/memory-class) instance in your agent:
+Create an agent with a [`Memory`](/reference/memory/memory-class) instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
 
 ```typescript title="src/mastra/agents/test-agent.ts"
 import { Memory } from '@mastra/memory'
@@ -57,6 +43,9 @@ import { Agent } from '@mastra/core/agent'
 
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       lastMessages: 10,
@@ -65,7 +54,23 @@ export const agent = new Agent({
 })
 ```
 
-When you call the agent, messages are automatically saved to the database. You can specify a `threadId`, `resourceId`, and optional `metadata`:
+Register the agent on your Mastra instance and configure a storage adapter to persist conversations:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { agent } from './agents/test-agent'
+
+export const mastra = new Mastra({
+  agents: { agent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+})
+```
+
+Get the registered agent with `mastra.getAgent("agent")`. When you call it with a thread and resource, Mastra saves the messages to the database:
 
 <Tabs>
   <TabItem value="generate" label=".generate()">
@@ -140,6 +145,9 @@ import { Memory } from '@mastra/memory'
 
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       messageHistory: { maxTokens: 8_000, atMaxRemoveTokens: 2_000 },
@@ -207,6 +215,8 @@ export const supportAgent = new Agent({
 ```
 
 Title generation runs asynchronously after the agent responds and doesn't affect response time.
+
+On serverless runtimes, the platform can stop a request as soon as the response is sent, which cancels background work. Mastra's server passes the platform's `waitUntil` to agent runs so title generation finishes: Cloudflare Workers, Netlify, and Vercel deployments handle this automatically. When you call an agent directly inside your own serverless handler, pass `serverless: { waitUntil }` in the execution options.
 
 ### Streaming the generated title
 

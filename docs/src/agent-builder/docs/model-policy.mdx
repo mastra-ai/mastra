@@ -35,7 +35,7 @@ This restricts the Builder's model picker to one OpenAI model and one Anthropic 
 
 Mastra validates the model policy at server boot and throws an error for invalid configurations.
 
-- When `allowed` is empty or omitted, every registered model is available.
+- When `allowed` is empty or omitted, every model from a connected provider is available. A provider is connected when its API key is configured.
 - When `allowed` is non-empty, `default` (if set) must satisfy the allowlist. If `default` fails this check, Mastra throws an error at startup. Add the model to `allowed` or change `default`.
 - To hide the end-user model picker, set `features.agent.model: false` in [AgentBuilderOptions](/reference/agent-builder-options). When the picker is hidden, provide a `default` so new agents resolve a model.
 

@@ -3,6 +3,7 @@ import {
   carryEndedSegment,
   endFailedIteration,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   stopAbandonedDurableExecution,
   settleEventedDurableExecution,
@@ -55,7 +56,7 @@ import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
 import { hydrateStepResults } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
-import type { RunStorage } from '../../run-storage';
+import type { HeaderPatchResult, RunStorage } from '../../run-storage';
 import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
 import type { ScheduledWorkflowTrigger } from '../../scheduler/types';
 import {
@@ -237,6 +238,13 @@ const WORKFLOW_CONTROL_ABORT = 'workflow.control.abort';
  * when the run has none).
  */
 type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: WorkflowRunState | null };
+
+/**
+ * A fenced step message's run load, started while its delivery verifies ownership (see
+ * `#prefetchRun`), with the control state taken before it. Passed down to that delivery's dispatch
+ * only, so no other load reuses it.
+ */
+type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
@@ -753,6 +761,47 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Whether this worker runs a fresh top-level start. The caller wrote the run `pending` and settles a start whose
+   * dispatch publish rejected by moving it from `pending` to `failed` with a compare-and-set; this moves it from
+   * `pending` to `running` the same way, recording the start event, so a start is either run here or settled failed
+   * by its caller, never both. A broker can store a start and still reject its publish, or deliver it twice.
+   *
+   * A delivery of the start that took the run (an unacked redelivery, or a second copy of the event) runs it again
+   * only while no step has a result: then the first delivery got no further than writing the run. A run that went
+   * past its start, ended, or was taken by another start event is dropped. A run that isn't stored has nothing to
+   * race on and runs. On a store whose header updates are not atomic (`supportsConcurrentUpdates()` is false) there
+   * is no compare-and-set: only a run already ended or canceled is dropped.
+   * @param eventId - The delivered `workflow.start` event's id
+   */
+  async #admitStart(workflowId: string, runId: string, eventId: string): Promise<boolean> {
+    const store = await this.mastra.getStorage()?.getStore('workflows');
+    if (!store) return true;
+    const runStorage = this.#runStorage(workflowId, runId);
+    const atomic = store.supportsConcurrentUpdates();
+    if (
+      atomic &&
+      (await runStorage.updateHeader({ status: 'running', expectedStatus: 'pending', startEventId: eventId }))
+    ) {
+      return true;
+    }
+    const header = await runStorage.loadHeader();
+    if (!header) return true;
+    if (!atomic) return header.status === 'pending' || header.status === 'running';
+    if (header.status === 'running' && header.startEventId === eventId) {
+      const stored = await runStorage.loadForResume({ wait: false });
+      const started = Object.keys(stored?.context ?? {}).some(id => id !== 'input' && id !== '__state');
+      if (!started) return true;
+    }
+    this.mastra.getLogger()?.debug('Dropping a workflow start: the run was settled, ended or already started', {
+      workflowId,
+      runId,
+      eventId,
+      storedStatus: header.status,
+    });
+    return false;
+  }
+
+  /**
    * Applies the workflow's `pruneSnapshot` option to an already-persisted snapshot.
    *
    * The evented engine persists suspensions via merge operations
@@ -1266,10 +1315,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     // back to the resourceId carried on the event, which is how schedule-fired
     // runs — that have no pre-existing snapshot — get attributed.
     const runStorage = this.#runStorage(workflow.id, runId);
-    const resourceId = (await runStorage.loadResourceId()) ?? eventResourceId;
     // The process that started the run saved its resume tracing context with the run record. This
     // worker may have no live span for the run, so a suspend here can only save what it carries over.
-    const header = await runStorage.loadHeader();
+    // Both read the same row and nothing is written between them, so they don't wait on each other.
+    const [storedResourceId, header] = await Promise.all([runStorage.loadResourceId(), runStorage.loadHeader()]);
+    const resourceId = storedResourceId ?? eventResourceId;
     const tracingContext = header?.tracingContext;
 
     // Check shouldPersistSnapshot option - default to true if not specified
@@ -1402,6 +1452,11 @@ export class WorkflowEventProcessor extends EventProcessor {
               appliedTriggerTargetStartedBy: (timeTravel?.stepResults ?? stepResults)?.[targetId!]?.metadata?.startedBy,
             }
           : header?.appliedTriggerEventIds && { appliedTriggerEventIds: header.appliedTriggerEventIds }),
+        // Kept, or recorded for a start whose run wasn't stored before it (a scheduled fire), so a repeated delivery
+        // of this start is recognized (see `#admitStart`).
+        ...(header?.startEventId
+          ? { startEventId: header.startEventId }
+          : !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length && eventId && { startEventId: eventId }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),
@@ -2320,7 +2375,14 @@ export class WorkflowEventProcessor extends EventProcessor {
           ([, result]) => result?.status === 'success' && result.metadata?.startedBy === previousEventId,
         );
       const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
-      if (previous && this.#guardsSteps(workflowsStore)) {
+      if (previous && this.#guardsSteps(workflowsStore) && currentStorageVersion() === 2) {
+        // Without a result, the store marks its own stored one, which may be held here as a stub.
+        await this.#runStorage(workflowId, runId).writeStepResult({
+          stepId: previous[0],
+          requestContext: {},
+          completionGuard: { eventId: previousEventId, pruneOnly: true },
+        });
+      } else if (previous && this.#guardsSteps(workflowsStore)) {
         await this.#runStorage(workflowId, runId).writeStepResult({
           stepId: previous[0],
           result: this.pruneStepResultForPersist({
@@ -3133,6 +3195,25 @@ export class WorkflowEventProcessor extends EventProcessor {
       return error.storedResult;
     };
     if (shouldPersistRunning || guardStart) {
+      // The run's routing state once the step is recorded running.
+      // `expectedStatus` makes this a compare-and-set: the row is 'running' on
+      // the normal path (written by processWorkflowStart for both start and
+      // resume), and if a concurrent sibling already committed a suspension
+      // this write no-ops instead of clobbering it.
+      // `activePaths` carries the FULL execution path of the running leaf —
+      // the same shape the default engine persists (handlers/entry.ts) and the
+      // shape restart routing expects: `createRestartExecutionParams` feeds it
+      // back as the workflow.start executionPath, and parallel/conditional
+      // restart routing keeps it at the same depth instead of re-appending.
+      // A step write below carries it, so storage v2 applies both in one store write;
+      // without that write (or when the write is refused) it is written on its own.
+      const runningClaim: UpdateWorkflowStateOptions = {
+        status: 'running',
+        activePaths: executionPath,
+        activeStepsPath,
+        expectedStatus: 'running',
+      };
+      let claim: HeaderPatchResult | undefined;
       // A resumed step skips this generic write (it is claimed separately
       // below, keeping a suspended or running record whole): its suspendPayload is
       // the richer resume artifact (stream state, nested-run ids) and a
@@ -3143,6 +3224,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       // Record first, then routing state: if the process dies between the two
       // writes recovery still routes through the old path, whereas the reverse
       // order would point restart at a step whose input was never recorded.
+      // A storage v2 store that supports it makes both in one write.
       if (!isResumedEntry && step.type !== 'foreach') {
         // Redelivery guard: a `step.run` redelivered (at-least-once transport)
         // after the step suspended must not clobber the stored 'suspended'
@@ -3212,26 +3294,32 @@ export class WorkflowEventProcessor extends EventProcessor {
                 metadata: { ...(runningRecord.metadata as Record<string, unknown> | undefined), nestedRunId },
               }
             : runningRecord;
+        // On storage v2 the store marks the predecessor from its own stored result, so a stub of it
+        // here isn't loaded first.
+        const continuedStep = currentStorageVersion() === 2 ? previousStep : undefined;
+        const retiredStep = continuedStep ? undefined : previousStep;
         try {
-          await runStorage.writeStepResult({
+          const written = await runStorage.writeStepResult({
             stepId: leafId,
             result: runningResult,
             requestContext: withoutAuthToken(requestContext),
+            headerPatch: runningClaim,
             ...(guardStart
               ? {
+                  ...(continuedStep && { continued: { stepId: continuedStep[0], eventId: previousEventId } }),
                   startGuard: {
                     eventId: args.eventId!,
                     expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
-                    ...(previousStep && {
+                    ...(retiredStep && {
                       previousStep: {
-                        stepId: previousStep[0],
+                        stepId: retiredStep[0],
                         eventId: previousEventId,
                         result: this.pruneStepResultForPersist({
                           ...args,
                           state: currentState,
                           stepResults: { ...snapshot?.context, [leafId]: runningResult },
-                          stepId: previousStep[0],
-                          storedResult: previousStep[1],
+                          stepId: retiredStep[0],
+                          storedResult: retiredStep[1],
                         }),
                       },
                     }),
@@ -3239,6 +3327,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                 }
               : {}),
           });
+          claim = written?.header;
         } catch (error) {
           completedResult = reclaimCompleted(error);
         }
@@ -3313,10 +3402,11 @@ export class WorkflowEventProcessor extends EventProcessor {
             ...(resumedNestedPaths ? { resumedNestedPaths } : {}),
           };
           try {
-            await runStorage.writeStepResult({
+            const written = await runStorage.writeStepResult({
               stepId: leafId,
               result: claimed,
               requestContext: withoutAuthToken(requestContext),
+              headerPatch: runningClaim,
               ...(guardStart
                 ? {
                     startGuard: {
@@ -3327,6 +3417,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                   }
                 : {}),
             });
+            claim = written?.header;
           } catch (error) {
             completedResult = reclaimCompleted(error);
           }
@@ -3343,24 +3434,13 @@ export class WorkflowEventProcessor extends EventProcessor {
           ? this.#processLoop(continuation, step, completedResult, args.eventId)
           : this.processWorkflowStepEnd(continuation);
       }
-      // `expectedStatus` makes this a compare-and-set: the row is 'running' on
-      // the normal path (written by processWorkflowStart for both start and
-      // resume), and if a concurrent sibling already committed a suspension
-      // this write no-ops instead of clobbering it.
-      // `activePaths` carries the FULL execution path of the running leaf —
-      // the same shape the default engine persists (handlers/entry.ts) and the
-      // shape restart routing expects: `createRestartExecutionParams` feeds it
-      // back as the workflow.start executionPath, and parallel/conditional
-      // restart routing keeps it at the same depth instead of re-appending.
-      const claimed = await runStorage.updateHeader({
-        status: 'running',
-        activePaths: executionPath,
-        activeStepsPath,
-        expectedStatus: 'running',
-      });
+      if (!claim) {
+        const claimed = await runStorage.updateHeader(runningClaim);
+        claim = { applied: !!claimed, stored: claimed ?? (await runStorage.loadHeader()) };
+      }
       // The run ended after this delivery was dispatched: its step must not run. A canceled run
       // is left to the cancel check that aborts its steps.
-      const stored = claimed ? undefined : await runStorage.loadHeader();
+      const stored = claim.applied ? undefined : claim.stored;
       if (hasRunEnded(stored) && stored.status !== 'canceled') {
         this.mastra.getLogger()?.warn('Not running a step: the run already ended', {
           type: 'workflow.step.run',
@@ -5505,13 +5585,22 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
       const result = await this.#handle(event);
-      if (result.ok) endFailedIteration(this.mastra, event);
+      if (result.ok) {
+        endFailedIteration(this.mastra, event);
+        // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
+        // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
+        // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
+        // run was already canceled ends nothing: the cancellation is the stream's end. Only a produced run's stored
+        // status is read for that, within the end's bound, so other workflows never wait on storage here.
+        await publishProducedRunEnd(this.mastra, event, { writeFailure: true, unlessCanceled: true });
+      }
       return result;
     }
     try {
       if (await retrySettledDurableExecution(this.mastra, event)) return { ok: true };
+      const prefetched = this.#prefetchRun(event);
       const execute = async () => {
-        const result = await this.#handle(event);
+        const result = await this.#handle(event, prefetched);
         if (result.ok) {
           endFailedIteration(this.mastra, event);
           await settleEventedDurableExecution(this.mastra, event);
@@ -5535,6 +5624,28 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Starts a step message's run load before its delivery verifies the run's ownership, so the two
+   * overlap; the delivery's dispatch takes the load instead of reading again. The load only reads,
+   * and it starts after the event was published, so it sees every write made before the publish.
+   */
+  #prefetchRun(event: Event): PrefetchedRun | undefined {
+    if (!STEP_MESSAGES.has(event.type) || !event.data?.workflowId) return undefined;
+    // Taken before the load starts, as the dispatch would: see isControlSubscriptionReady.
+    const control = this.#controlAtDispatch(event.type);
+    const storageVersion = storageVersionOf(event.data);
+    const run = runInStorageScope(storageVersion, () => this.#loadRun(event.type, event.data, storageVersion));
+    // A delivery that never dispatches drops the load, failed or not.
+    run.catch(() => {});
+    return { control, run };
+  }
+
+  #controlAtDispatch(type: string): ControlAtDispatch {
+    return type === 'workflow.step.run'
+      ? { ready: this.isControlSubscriptionReady(), missedAborts: this.missedControlAborts }
+      : {};
+  }
+
+  /**
    * Dispatches one delivery of `event` within its delivery budget. A delivery
    * past `MAX_DELIVERY_ATTEMPTS` is not dispatched: it fails the run, unless
    * the run already ended on a store with step guards, or it is a
@@ -5542,7 +5653,7 @@ export class WorkflowEventProcessor extends EventProcessor {
    * when the run still has to continue from the step's saved result,
    * dispatched once more to continue it.
    */
-  async #handle(event: Event): Promise<{ ok: true } | { ok: false; retry: boolean }> {
+  async #handle(event: Event, prefetched?: PrefetchedRun): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     // Build a stable retry key once per call. If event.id is missing we fall
     // back to a deterministic composite of type/runId/workflowId/executionPath
     // so the same logical event lands in the same bucket on each redelivery
@@ -5574,6 +5685,8 @@ export class WorkflowEventProcessor extends EventProcessor {
     // from the delivery count and survives eviction.
     try {
       if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) {
+        // Its dispatch must read the run after the checks below, not before them.
+        prefetched = undefined;
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
           const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
           if (workflowsStore?.supportsWorkflowStepGuards()) {
@@ -5623,7 +5736,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         });
       }
 
-      await this.#dispatch(event);
+      await this.#dispatch(event, prefetched);
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
@@ -5815,9 +5928,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
-  async #dispatch(event: Event) {
+  async #dispatch(event: Event, prefetched?: PrefetchedRun) {
     const storageVersion = storageVersionOf(event.data);
-    return runInStorageScope(storageVersion, () => this.#dispatchInScope(event, storageVersion));
+    return runInStorageScope(storageVersion, () => this.#dispatchInScope(event, storageVersion, prefetched));
   }
 
   /**
@@ -5825,9 +5938,15 @@ export class WorkflowEventProcessor extends EventProcessor {
    * stubs (see `stubStepResult`), and `#hydrateEntrySteps` loads the ones its handler reads.
    */
   async #loadRun(type: string, data: Record<string, any>, storageVersion: 1 | 2) {
-    if (storageVersion === 2 && STEP_MESSAGES.has(type)) {
-      const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
-      if (summary) return summary;
+    if (STEP_MESSAGES.has(type)) {
+      if (storageVersion === 2) {
+        const summary = await this.#runStorage(data.workflowId, data.runId).loadForResume({ wait: false });
+        if (summary) return summary;
+      } else {
+        // A step message's handler reads and writes the run through its event's storage version, so
+        // the run is in that version's table. Searching only there saves a v2 lookup per delivery.
+        return this.#runStorage(data.workflowId, data.runId).loadFull();
+      }
     }
     return this.loadData({ workflowId: data.workflowId, runId: data.runId });
   }
@@ -5863,17 +5982,14 @@ export class WorkflowEventProcessor extends EventProcessor {
     );
   }
 
-  async #dispatchInScope(event: Event, storageVersion: 1 | 2) {
+  async #dispatchInScope(event: Event, storageVersion: 1 | 2, prefetched?: PrefetchedRun) {
     const { type } = event;
     let { data } = event;
 
     // Taken before the state load below: see isControlSubscriptionReady.
-    const control: ControlAtDispatch =
-      type === 'workflow.step.run'
-        ? { ready: this.isControlSubscriptionReady(), missedAborts: this.missedControlAborts }
-        : {};
+    const control = prefetched?.control ?? this.#controlAtDispatch(type);
 
-    const currentState = await this.#loadRun(type, data, storageVersion);
+    const currentState = await (prefetched?.run ?? this.#loadRun(type, data, storageVersion));
     if (type === 'workflow.step.run') control.storedRun = currentState ?? null;
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
@@ -5974,6 +6090,18 @@ export class WorkflowEventProcessor extends EventProcessor {
       scheduleTrigger
     ) {
       await this.#runScheduledDefaultWorkflow(workflow, workflowData, scheduleTrigger, currentState);
+      return;
+    }
+
+    // Before anything of the start is seen: a start the caller already settled as failed is dropped whole.
+    if (
+      type === 'workflow.start' &&
+      workflow &&
+      !workflowData.parentWorkflow &&
+      !workflowData.restart &&
+      !workflowData.timeTravel &&
+      !(await this.#admitStart(workflowData.workflowId, workflowData.runId, event.id))
+    ) {
       return;
     }
 
