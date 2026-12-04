@@ -86,11 +86,20 @@ function allowFullscreen() {
       return Promise.resolve();
     },
   });
+  Object.defineProperty(document, 'exitFullscreen', {
+    configurable: true,
+    value: () => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    },
+  });
 }
 
 function removeFullscreen() {
   Reflect.deleteProperty(document, 'fullscreenEnabled');
   Reflect.deleteProperty(document, 'fullscreenElement');
+  Reflect.deleteProperty(document, 'exitFullscreen');
   Reflect.deleteProperty(Element.prototype, 'requestFullscreen');
 }
 
@@ -433,6 +442,17 @@ describe('VideoPlayer', () => {
       expect(document.fullscreenElement).toBe(getPlayer());
       expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeTruthy();
     });
+
+    it('puts the player itself in full screen while the page around it is', async () => {
+      allowFullscreen();
+      const { user } = renderPlayer();
+      document.body.requestFullscreen();
+      loadVideo(60);
+
+      await user.click(screen.getByRole('button', { name: 'Full screen' }));
+
+      expect(document.fullscreenElement).toBe(getPlayer());
+    });
   });
 
   describe('when the browser has no full screen', () => {
@@ -472,6 +492,34 @@ describe('VideoPlayer', () => {
       await user.click(screen.getByRole('button', { name: 'Retry' }));
 
       expect(getVideo().getAttribute('src')).toBe('/recording.mp4');
+      expect(screen.getByRole('status', { name: 'Loading video' })).toBeTruthy();
+    });
+
+    it('starts the new video unmuted at normal speed, as the controls say', async () => {
+      const { user } = renderPlayer({ playbackRates: [1, 2] });
+      loadVideo(60);
+      await user.click(screen.getByRole('button', { name: 'Mute' }));
+      await user.click(screen.getByRole('button', { name: 'Playback speed 1×' }));
+      failVideo(2);
+
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+      expect(getVideo().muted).toBe(false);
+      expect(getVideo().playbackRate).toBe(1);
+      expect(screen.getByRole('button', { name: 'Mute' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Playback speed 1×' })).toBeTruthy();
+    });
+  });
+
+  describe('when the caller passes a new source after a failure', () => {
+    it('loads the new video in place of the error', () => {
+      const { rerender } = renderPlayer();
+      failVideo(4);
+
+      rerender(<VideoPlayer src="/other.mp4" aria-label="Session recording" />);
+
+      expect(screen.queryByRole('heading', { name: 'Couldn’t load the video' })).toBeNull();
+      expect(getVideo().getAttribute('src')).toBe('/other.mp4');
       expect(screen.getByRole('status', { name: 'Loading video' })).toBeTruthy();
     });
   });

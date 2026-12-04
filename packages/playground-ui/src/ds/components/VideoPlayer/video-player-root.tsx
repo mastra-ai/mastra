@@ -30,7 +30,7 @@ export function VideoPlayerRoot({
       className={cn(raisedSurfaceStyle, 'overflow-hidden rounded-xl', className)}
     >
       <VideoPlayerBody
-        key={attempt}
+        key={`${attempt}:${src}`}
         src={src}
         aria-label={ariaLabel}
         poster={poster}
