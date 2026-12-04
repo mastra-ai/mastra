@@ -112,7 +112,7 @@ const storage = new PostgresStore({
     name: 'pipeline',
     type: 'boolean',
     description:
-      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on the memory writes a durable agent run makes in a transaction (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on selected memory writes of an agent run (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
     isOptional: true,
   },
   {
