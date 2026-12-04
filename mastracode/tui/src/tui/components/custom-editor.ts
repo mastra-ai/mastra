@@ -215,6 +215,11 @@ export class CustomEditor extends Editor {
   private lastAutocompleteStartRow = -1;
   /** Rows of the last render taken by the suggestions and the blank row above them. */
   suggestionRows = 0;
+  /**
+   * The most rows the suggestions have taken since they opened, at the width they were drawn for. Narrowing
+   * them as you type leaves blank rows under the list, so the input above it stays where it is.
+   */
+  private tallestSuggestions = { rows: 0, width: 0 };
   /** Autocomplete list row under the mouse pointer, so hover follows the pointer when the list scrolls. */
   private hoveredAutocompleteRow: number | undefined;
   private inputLayout: InputLayout | undefined;
@@ -422,6 +427,14 @@ export class CustomEditor extends Editor {
       return hasSuggestions && i >= suggestionsStart ? ` ${line}` : `${' '.repeat(promptWidth)}${line}`;
     });
     if (hasSuggestions) rows.splice(suggestionsStart, 0, '');
+    // Rows the list itself takes, before any blank rows that hold the tallest height.
+    const listEnd = rows.length;
+    if (!hasSuggestions || this.tallestSuggestions.width !== width) this.tallestSuggestions = { rows: 0, width };
+    if (hasSuggestions) {
+      const tallest = Math.max(this.tallestSuggestions.rows, rows.length - suggestionsStart);
+      this.tallestSuggestions.rows = tallest;
+      while (rows.length - suggestionsStart < tallest) rows.push('');
+    }
     this.suggestionRows = hasSuggestions ? rows.length - suggestionsStart : 0;
     // The shade fades to the terminal background on the right, starting a little darker than the
     // sent-message panel (step 2).
@@ -433,7 +446,7 @@ export class CustomEditor extends Editor {
     }
 
     // fadePanel adds one edge row above the content; autocomplete rows trail the content.
-    this.lastAutocompleteStartRow = autocompleteList ? 1 + rows.length - autocompleteList.renderedRowCount : -1;
+    this.lastAutocompleteStartRow = autocompleteList ? 1 + listEnd - autocompleteList.renderedRowCount : -1;
     this.lastCursorRow = result.findIndex(line => line.includes(CURSOR_MARKER));
     this.lastRenderedRowCount = result.length;
 
