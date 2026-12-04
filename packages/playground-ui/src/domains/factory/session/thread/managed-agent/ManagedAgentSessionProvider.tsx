@@ -106,6 +106,20 @@ function resolveThreadModel(model: ThreadModel, packs: ModelPackSet): ResolvedTh
 const personalPacks = (personal: PersonalModelDefaultsResponse | undefined) =>
   routedModelDefaults('user', undefined, personal);
 
+const NO_PERSONAL_DEFAULTS_RESPONSE: PersonalModelDefaultsResponse = {
+  modelId: null,
+  thinkingLevel: null,
+  modelPacks: [],
+  defaultModelPackId: null,
+};
+
+/** A host that reads no personal defaults gets none: no packs and the built-in thinking default. */
+const NO_PERSONAL_DEFAULTS: PersonalModelDefaults = {
+  data: NO_PERSONAL_DEFAULTS_RESPONSE,
+  error: undefined,
+  load: () => Promise.resolve(NO_PERSONAL_DEFAULTS_RESPONSE),
+};
+
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
@@ -124,7 +138,7 @@ export function ManagedAgentSessionProvider({
   threadId,
   baseUrl,
   activeModelId,
-  personalDefaults,
+  personalDefaults = NO_PERSONAL_DEFAULTS,
   onActivityChange,
   beforeFirstSend,
   children,
@@ -135,8 +149,11 @@ export function ManagedAgentSessionProvider({
   threadId?: string;
   baseUrl: string;
   activeModelId?: string;
-  /** The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`. */
-  personalDefaults: PersonalModelDefaults;
+  /**
+   * The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`.
+   * Without it the session offers no packs and uses the built-in thinking default.
+   */
+  personalDefaults?: PersonalModelDefaults;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
   onActivityChange?: (threadId: string, status: ActivityStatus | undefined) => void;
   /** Runs before the message that creates the thread, e.g. to tie the new thread to a board card. A rejection stops the send. */

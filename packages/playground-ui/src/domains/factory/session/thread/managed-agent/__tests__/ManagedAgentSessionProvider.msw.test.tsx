@@ -2,7 +2,7 @@
 import '@/test/inert-resize-observer';
 import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
+import { factoryWebKeys, usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -947,6 +947,68 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain(`"model":"${SONNET}"`);
+      });
+
+      it("sends nothing on the defaults read before when the model defaults can't be read again", async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadModel({ packId: 'deep' });
+        const { queryClient } = renderSession();
+        await thread.ready();
+        await waitFor(() => expect(queryClient.getQueryState(factoryWebKeys.defaultModel())?.status).toBe('success'));
+
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () => new HttpResponse(null, { status: 500 })),
+        );
+        await act(() => queryClient.refetchQueries({ queryKey: factoryWebKeys.defaultModel() }));
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        expect(await screen.findByText('Unable to load your model defaults. Try again.')).toBeTruthy();
+        expect(thread.requests.map(request => request.path)).not.toContain('send-message');
+      });
+
+      it('sends on the agent model without reading model defaults when the host passes none', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        let defaultsReads = 0;
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () => {
+            defaultsReads += 1;
+            return new HttpResponse(null, { status: 500 });
+          }),
+        );
+        renderWithProviders(
+          <SessionHostContext.Provider value={host}>
+            <SidebarProvider>
+              <OverlaysProvider>
+                <ManagedAgentSessionProvider
+                  agentId={AGENT}
+                  resourceId={RESOURCE}
+                  threadId={THREAD}
+                  baseUrl={TEST_BASE_URL}
+                >
+                  <SessionView emptyState={<p>No messages yet</p>} />
+                </ManagedAgentSessionProvider>
+              </OverlaysProvider>
+            </SidebarProvider>
+          </SessionHostContext.Provider>,
+        );
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).not.toContain('"model"');
+        expect(defaultsReads).toBe(0);
       });
 
       it('pins the thread to its pack model when the thinking level resets before the thread has loaded', async () => {

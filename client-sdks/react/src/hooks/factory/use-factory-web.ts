@@ -62,7 +62,7 @@ export function useDefaultModelQuery({ enabled = true }: { enabled?: boolean } =
 export interface PersonalModelDefaults {
   data: PersonalModelDefaultsResponse | undefined;
   error: Error | undefined;
-  /** Resolves with the defaults, reading them if they haven't loaded; rejects when they can't be read. */
+  /** Resolves with the defaults, reading them if they haven't loaded or the last read failed; rejects when they can't be read. */
   load: () => Promise<PersonalModelDefaultsResponse>;
 }
 
@@ -71,7 +71,13 @@ export function usePersonalModelDefaults(): PersonalModelDefaults {
   const web = useFactoryWeb();
   const queryClient = useQueryClient();
   const { data, error } = useDefaultModelQuery();
-  const load = useCallback(() => queryClient.ensureQueryData(defaultModelQueryOptions(web)), [queryClient, web]);
+  const load = useCallback(() => {
+    const options = defaultModelQueryOptions(web);
+    // A failed read keeps the defaults it read before; read again rather than hand back stale ones.
+    return queryClient.getQueryState(options.queryKey)?.status === 'error'
+      ? queryClient.fetchQuery(options)
+      : queryClient.ensureQueryData(options);
+  }, [queryClient, web]);
   return { data, error: error ?? undefined, load };
 }
 

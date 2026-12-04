@@ -5,6 +5,7 @@ import type {
   BoardPhasesResponse,
   FactoryDecisionPage,
   InstalledBoardInfo,
+  PersonalModelDefaultsResponse,
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
@@ -165,7 +166,12 @@ function serveCard(served: WireCard) {
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
     http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      HttpResponse.json({
+        modelId: null,
+        thinkingLevel: null,
+        modelPacks: [],
+        defaultModelPackId: null,
+      } satisfies PersonalModelDefaultsResponse),
     ),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({ threads: [], total: 0, page: 0, perPage: 100, hasMore: false }),
