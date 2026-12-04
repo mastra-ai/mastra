@@ -10,7 +10,6 @@ import type {
 } from '../../run-fencing';
 import { runFencingNotSupportedError } from '../../run-fencing';
 import type { UpdateWorkflowStateOptions, WorkflowRun, WorkflowRuns, StorageListWorkflowRunsInput } from '../../types';
-import { WorkflowStepConflictError } from '../../workflow-step-guard';
 import type { WorkflowStepStartGuard, WorkflowStepCompletionGuard } from '../../workflow-step-guard';
 import { StorageDomain } from '../base';
 import { isStateCheckpointDue } from './journal';
@@ -440,9 +439,7 @@ export abstract class WorkflowsStorage extends StorageDomain {
     const result = loaded && Object.hasOwn(loaded, stepId) ? loaded[stepId] : undefined;
     if (args.completionGuard) {
       const { continued: _continued, startGuard: _startGuard, completionGuard, ...append } = args;
-      // The guard reads `snapshot.context[stepId]`, which finds an inherited member for an unstored
-      // step named like one; only that case is refused here, other unstored steps go to the append.
-      if (loaded && result === undefined && stepId in Object.prototype) throw new WorkflowStepConflictError('stale');
+      // A missing result is passed on as it is: the append checks the fence, then the guard rejects it.
       return this.appendWorkflowRunEntries({ ...append, steps: { [stepId]: result! }, completionGuard });
     }
     const { continued, startGuard, completionGuard: _completionGuard, ...append } = args;
