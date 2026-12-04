@@ -16,6 +16,7 @@ import {
   checkKnowledgeSchemaName,
   createKnowledgeUlid,
   KNOWLEDGE_SCHEMA_NAME,
+  KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
   knowledgeSequenceTypeFilter,
@@ -23,6 +24,7 @@ import {
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
+  MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
@@ -270,8 +272,9 @@ async function itemWriteSchema(host: KnowledgePageToolHost, sequence: KnowledgeS
 
 const typesSchema = {
   type: 'array',
-  items: { type: 'string', minLength: 1 },
+  items: { type: 'string', pattern: KNOWLEDGE_SEQUENCE_ITEM_TYPE.source },
   minItems: 1,
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   description: 'Only items of these types, e.g. ["deploy"]. With `untyped`, untyped items as well.',
 } satisfies JSONSchema7;
 const untypedSchema = {

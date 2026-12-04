@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
+import { MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { KnowledgeImporter } from '../importers/define';
@@ -335,7 +336,16 @@ describe('Knowledge semantic search over sequence items', () => {
     ]);
     expect(itemTexts(await search({ types: ['ticket'] }))).toEqual(['Customer wants money back']);
     expect(itemTexts(await search({ untyped: true }))).toEqual(['Refund approved']);
-    await expect(search({ types: ['Not A Key'] })).rejects.toThrow(/item type keys/);
+    // Type keys and the filter size are in the input schema, so input validation refuses them first.
+    expect(await search({ types: ['Not A Key'] })).toMatchObject({
+      error: true,
+      message: expect.stringMatching(/types\.0: must match pattern/),
+    });
+    const tooMany = Array.from({ length: MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER + 1 }, (_, i) => `t${i}`);
+    expect(await search({ types: tooMany })).toMatchObject({
+      error: true,
+      message: expect.stringMatching(/types: must NOT have more than 20 items/),
+    });
     expect(warnings.filter(w => w.includes('semantic search failed'))).toEqual([]);
   });
 
@@ -562,9 +572,10 @@ describe('Knowledge semantic search over sequence items', () => {
     it('embeds a flush of items in one batch after commit, and searches them by meaning', async () => {
       const batches: number[] = [];
       const base = conceptEmbedder(embedder);
+      let visibleAtEmbed: number | undefined;
       knowledge = new Knowledge({
         storage,
-        scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': {} },
+        scopes: { ...knowledgeMemoryScopes(), 'docs:$orgId': { access: [{ principal: 'self', role: 'viewer' }] } },
         tools: true,
         vector,
         embedder: {
@@ -572,6 +583,13 @@ describe('Knowledge semantic search over sequence items', () => {
           maxEmbeddingsPerCall: 100,
           doEmbed: async (input: { values: string[] }) => {
             batches.push(input.values.length);
+            // The item batch embeds after commit: the rows are already readable outside the flush.
+            if (input.values.length > 1) {
+              const sequenceId = await channelId();
+              visibleAtEmbed = sequenceId
+                ? (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.length
+                : 0;
+            }
             return (base as any).doEmbed(input);
           },
         } as never,
@@ -597,6 +615,7 @@ describe('Knowledge semantic search over sequence items', () => {
       // The channel page embeds on its own; its three items embed in one call.
       expect(batches.filter(n => n > 1)).toEqual([3]);
       expect(batches.filter(n => n === 1).length).toBeLessThanOrEqual(2);
+      expect(visibleAtEmbed).toBe(3);
 
       const items = (await store.sequences!.listItems({ sequenceId: (await channelId())!, read: 'all', limit: 10 }))
         .items;
@@ -606,6 +625,12 @@ describe('Knowledge semantic search over sequence items', () => {
           .filter(id => id.startsWith('item:'))
           .sort(),
       ).toEqual(items.map(item => `item:${item.sequenceId}/${item.id}`).sort());
+
+      // A reader of the importer's target finds an imported item by meaning, with no shared word.
+      const reader = as(['docs:acme', 'resource:u-acme']);
+      expect(itemTexts(await reader('knowledge_search', { query: 'reimbursement' }))[0]).toBe(
+        'Customer wants money back',
+      );
 
       // A second flush that removes one item drops its vector after commit.
       const removeOps = [{ op: 'removeSequenceItem' as const, sequence: 'general', externalId: 'm2' }];
