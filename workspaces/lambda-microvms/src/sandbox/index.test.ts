@@ -810,6 +810,24 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\n');
   });
 
+  it('does not send a write with expectedMtime to a new VM once it may have reached the ended one', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1 });
+    await sandbox.start();
+    const f = path.join(tmp, 'guarded.txt');
+    await sandbox.filesystem.writeFile(f, 'mine');
+    const { modifiedAt } = await sandbox.filesystem.stat(f);
+    aws.vm('mvm-1').unreachable = true;
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    vi.spyOn(sandbox.filesystem, 'stat').mockResolvedValueOnce({ modifiedAt } as never);
+    aws.failNext('GetMicrovm', awsError('ResourceNotFoundException'));
+    await expect(sandbox.filesystem.writeFile(f, 'later', { expectedMtime: modifiedAt })).rejects.toMatchObject({
+      name: 'MicrovmGoneError',
+      requestMaybeDelivered: true,
+    });
+    expect(count('RunMicrovm')).toBe(1);
+  });
+
   it('refuses a write with expectedMtime when the stat fails for any reason but a missing file', async () => {
     const sandbox = make();
     await sandbox.start();

@@ -619,7 +619,8 @@ async function moveNoReplace(src, dest) {
   if ((await fs.promises.lstat(src)).isDirectory()) {
     // The destination is claimed first (mkdir fails with EEXIST, atomically), so the copy never merges into a
     // directory another writer made meanwhile; it is removed again if the copy fails.
-    await fs.promises.mkdir(dest);
+    // Claimed private, then given the source's mode once the copy is in: never wider than the source meanwhile.
+    await fs.promises.mkdir(dest, { mode: 0o700 });
     try {
       // Entry by entry into the claimed directory (fs.cp refuses a destination directory that exists).
       for (const name of await fs.promises.readdir(src)) {
@@ -629,6 +630,7 @@ async function moveNoReplace(src, dest) {
           errorOnExist: true,
         });
       }
+      await fs.promises.chmod(dest, (await fs.promises.stat(src)).mode & 0o7777);
     } catch (e) {
       await fs.promises.rm(dest, { recursive: true, force: true });
       throw e;
@@ -798,7 +800,8 @@ export async function grepFiles(b, limits = LIMITS) {
   const skipNodeModules = b.skipNodeModules !== false;
   const results = [];
   let total = 0;
-  let size = 0;
+  // The answer's own framing (`{"results":[...],"truncated":true}`) is reserved up front.
+  let size = Buffer.byteLength(JSON.stringify({ results: [], truncated: true }));
   let truncated = false;
   const ctx = Math.max(0, Number(b.contextLines ?? 0) | 0);
   const full = () => total >= maxTotal || size >= limits.grepAnswerBytes;
@@ -826,8 +829,12 @@ export async function grepFiles(b, limits = LIMITS) {
         text: lines[i],
         ...(ctx ? { before: lines.slice(Math.max(0, i - ctx), i), after: lines.slice(i + 1, i + 1 + ctx) } : {}),
       };
-      // UTF-8 bytes, as the answer is sent (a CJK line is three per character), with the comma between matches.
-      const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
+      // UTF-8 bytes, as the answer is sent (a CJK line is three per character), with the comma between matches; the
+      // first match of a file also carries the file's own entry (its path and framing).
+      const bytes =
+        Buffer.byteLength(JSON.stringify(match)) +
+        1 +
+        (matches.length ? 0 : Buffer.byteLength(JSON.stringify({ path: rel, matches: [] })) + 1);
       if (size + bytes > limits.grepAnswerBytes) {
         truncated = true;
         size = limits.grepAnswerBytes;
@@ -1080,6 +1087,8 @@ export async function handleApi(req, res) {
 const ANSWERS_KEPT = 256;
 const ANSWER_BYTES = 16 << 10;
 const answers = new Map();
+/** Settled answers by request id, oldest first: the ones eviction may drop. */
+const settled = new Map();
 async function answerOnce(req, res) {
   const rid = req.method !== 'GET' ? req.headers['x-mastra-request-id'] : undefined;
   if (typeof rid !== 'string' || !rid || rid.length > 128) return handleApi(req, res);
@@ -1092,8 +1101,19 @@ async function answerOnce(req, res) {
     }
   }
   let settle;
-  answers.set(rid, new Promise(r => (settle = r)));
-  while (answers.size > ANSWERS_KEPT) answers.delete(answers.keys().next().value);
+  const answer = new Promise(r => (settle = r));
+  answers.set(rid, answer);
+  // Only settled answers are evicted: a request still running stays, so its repeat waits for it rather than run again.
+  void answer.then(() => {
+    settled.delete(rid);
+    settled.set(rid, answer);
+    for (const [old, kept] of settled) {
+      if (settled.size <= ANSWERS_KEPT) break;
+      settled.delete(old);
+      // Only that answer: the id may have started again since (an answer too large to keep is not kept).
+      if (answers.get(old) === kept) answers.delete(old);
+    }
+  });
   let status = 200;
   const writeHead = res.writeHead.bind(res);
   const end = res.end.bind(res);

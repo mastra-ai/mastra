@@ -187,7 +187,8 @@ export class Endpoint {
       silentSince.set(id, { since: now });
       return e;
     }
-    if (now - (silence.runningAt ?? silence.since) < this.unresponsive.afterMs) return e;
+    const runningAt = silence.runningAt;
+    if (now - (runningAt ?? silence.since) < this.unresponsive.afterMs) return e;
     let state: string;
     try {
       state = await this.state();
@@ -200,8 +201,9 @@ export class Endpoint {
       if (silentSince.get(id) === silence) silentSince.delete(id);
       return e;
     }
-    // An answer came while GetMicrovm was in flight: that silence is over, so it ends nothing.
-    if (silentSince.get(id) !== silence) return e;
+    // An answer came while GetMicrovm was in flight: that silence is over, so it ends nothing. Nor does a check that
+    // another request's check overtook (it started the running interval meanwhile): that interval has just begun.
+    if (silentSince.get(id) !== silence || silence.runningAt !== runningAt) return e;
     // Seen running for the first time in this silence: it must now stay silent for the whole limit again.
     if (silence.runningAt === undefined) {
       silence.runningAt = now;

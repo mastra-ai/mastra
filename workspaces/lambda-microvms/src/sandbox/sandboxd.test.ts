@@ -187,6 +187,15 @@ describe('sandboxd grep', () => {
     expect(Buffer.byteLength(JSON.stringify(r.results))).toBeLessThan(151_000);
   });
 
+  it("counts each file's path and the answer's framing toward the limit", async () => {
+    const deep = path.join(tmp, 'd'.repeat(200), 'e'.repeat(200));
+    fs.mkdirSync(deep, { recursive: true });
+    for (let i = 0; i < 200; i++) fs.writeFileSync(path.join(deep, `${'f'.repeat(200)}-${i}.txt`), 'x\n');
+    const r = await grep({ pattern: '^x$', path: tmp, caseSensitive: true }, { ...LIMITS, grepAnswerBytes: 20_000 });
+    expect(r.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(r))).toBeLessThanOrEqual(20_000);
+  });
+
   it("answers a file root with the file's own name", async () => {
     const r = await grep({ pattern: 'find', path: path.join(tmp, 'sub', 'a.txt'), caseSensitive: true });
     expect(r.results).toEqual([{ path: 'a.txt', matches: [{ line: 2, column: 3, text: 'xx find me\r' }] }]);
@@ -397,8 +406,11 @@ describe('sandboxd over HTTP', () => {
         method: 'POST',
         body: JSON.stringify({ op: 'move', src: path.join(tmp, 'a'), dest: path.join(tmp, dest), overwrite: false }),
       });
+    fs.chmodSync(path.join(tmp, 'a'), 0o700);
     expect((await move('b')).status).toBe(200);
     expect(fs.readFileSync(path.join(tmp, 'b', 'f.txt'), 'utf8')).toBe('a');
+    // The moved directory keeps its own mode, not the umask's.
+    expect(fs.statSync(path.join(tmp, 'b')).mode & 0o777).toBe(0o700);
     expect(fs.existsSync(path.join(tmp, 'a'))).toBe(false);
   });
 

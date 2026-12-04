@@ -227,7 +227,9 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
           timeoutMs: this.writeTimeout(content),
         }),
       false,
-      mode === 'create',
+      // Not sent to a new VM either when the caller guards against newer versions: the check ran once, before the
+      // first attempt, and a second write could overwrite a version another writer made since.
+      mode === 'create' || options?.expectedMtime !== undefined,
     );
   }
 

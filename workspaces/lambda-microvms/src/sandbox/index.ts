@@ -536,7 +536,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * VM, or found it resumed since the last apply, is sent only after.
    */
   async #checkVolumes(endpoint: Endpoint): Promise<void> {
-    while (this.#volumesDue) {
+    // Ends once `endpoint` is no longer the VM in use (replaced, or stopped): its volumes are no one's concern then.
+    while (this.#volumesDue && this.#current(endpoint)) {
       const under = this.#checking;
       // A check for a VM since replaced: its outcome says nothing about this one, so it is waited out, not joined.
       if (under && under.endpoint !== endpoint) {
@@ -545,7 +546,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       }
       if (!under) {
         const done: Promise<void> = (async () => {
-          while (this.#volumesDue) await this.#applyVolumes(endpoint);
+          while (this.#volumesDue && this.#current(endpoint)) await this.#applyVolumes(endpoint);
         })().finally(() => {
           if (this.#checking?.done === done) this.#checking = undefined;
         });
@@ -602,7 +603,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * mounted again, so the call never reaches the VM's own directory where the mount should be.
    */
   async #checkMounts(): Promise<void> {
-    if (this.#mountOp.getStore()) return;
+    // A start mounts them itself once it is running (they are pending again by then): checking here, inside the start's
+    // own requests, would wait on that start.
+    if (this.#mountOp.getStore() || this.status === 'starting') return;
     const mounted = [...this.mounts.entries].filter(([, e]) => e.state === 'mounted').map(([path]) => path);
     if (!mounted.length && !this.#mountsCheck) return;
     this.#mountsCheck ??= this.#mountOp
