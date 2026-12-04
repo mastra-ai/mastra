@@ -214,6 +214,7 @@ import { setupCompletionPersistenceScenario } from './setup-completion-persisten
 import { setupCustomPackCompletionScenario } from './setup-custom-pack-completion.js';
 import { setupLoginRefreshScenario } from './setup-login-refresh.js';
 import { setupNestedModelSelectorScenario } from './setup-nested-model-selector.js';
+import { shellBoxStreamingScrollbackScenario } from './shell-box-streaming-scrollback.js';
 import { shellDescriptionScenario } from './shell-description.js';
 import { shellGroupedScenario } from './shell-grouped.js';
 import { shellPassthroughConfiguredSettingsScenario } from './shell-passthrough-configured-settings.js';
@@ -464,6 +465,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'legacy-settings-no-prompt': legacySettingsNoPromptScenario,
   'legacy-settings-upgrade': legacySettingsUpgradeScenario,
   'preview-lines-settings': previewLinesSettingsScenario,
+  'shell-box-streaming-scrollback': shellBoxStreamingScrollbackScenario,
   'shell-description': shellDescriptionScenario,
   'shell-grouped': shellGroupedScenario,
   'web-search-provider-settings': webSearchProviderSettingsScenario,
