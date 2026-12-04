@@ -87,7 +87,7 @@ export function SidebarReveal({ children, className, onClick }: SidebarRevealPro
         tabIndex={-1}
         onClick={onClick}
         className={cn(
-          'fixed inset-y-0 left-0 w-(--sidebar-reveal-width) bg-sidebar pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
+          'absolute inset-y-0 left-0 w-(--sidebar-reveal-width) bg-sidebar pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
           className,
         )}
       >
@@ -99,7 +99,7 @@ export function SidebarReveal({ children, className, onClick }: SidebarRevealPro
         aria-label="Close navigation menu"
         data-sidebar-reveal-layer="scrim"
         onClick={() => setOpenMobile(false)}
-        className={cn('fixed inset-0 z-2 bg-fill', focusRingInset)}
+        className={cn('absolute inset-0 z-2 bg-fill', focusRingInset)}
       />
       <span tabIndex={0} className="sr-only" onFocus={() => focusFirstIn(panelRef.current)} />
     </div>

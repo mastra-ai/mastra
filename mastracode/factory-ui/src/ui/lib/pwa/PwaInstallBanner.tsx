@@ -29,11 +29,7 @@ export function PwaInstallBanner() {
   return (
     <>
       {canInstall && (
-        <div
-          role="region"
-          aria-label="Install app"
-          className="border-border bg-card shrink-0 border-b pt-[env(safe-area-inset-top)] lg:hidden"
-        >
+        <div role="region" aria-label="Install app" className="border-border bg-card shrink-0 border-b lg:hidden">
           <div className="flex items-center gap-3 px-4 py-3">
             <img src="/pwa-192.png" alt="" className="size-10 shrink-0 rounded-lg" />
             <div className="min-w-0 flex-1">

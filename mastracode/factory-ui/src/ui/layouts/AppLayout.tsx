@@ -35,20 +35,17 @@ function AppFrame() {
  * Application frame rendered once at the router level: sidebar + page card
  * around the routed page. Pages render only their body (see `PageLayout`).
  * Mounted under `FactoryLayout` so the sidebar only ever sees a valid factory.
- * The mobile PWA install banner takes the top row so it never covers the page, and the
- * mobile sidebar opens below it.
+ * Banners take the rows above the app shell, so neither the page nor the mobile sidebar covers them.
+ * `viewport-fit=cover` lets the app run under the notch: the frame clears it once, for whichever row is on top.
  */
 export function AppLayout() {
   const problem = useServerStatus().data?.problems[0];
 
   return (
-    <div className="bg-sidebar flex h-dvh flex-col">
+    <div className="bg-sidebar flex h-dvh flex-col pt-[env(safe-area-inset-top)]">
       {problem ? <ServerProblemBanner problem={problem} /> : null}
       <PwaInstallBanner />
-      {/* Layout containment makes this box the containing block of the mobile sidebar's fixed layers, so the
-          sidebar opens below the banners instead of over them. Under a banner the notch is already cleared,
-          so the sidebar drops its own safe-area padding. */}
-      <div className="min-h-0 flex-1 [contain:layout] [&:not(:first-child)_[data-sidebar-reveal-layer=panel]]:pt-0">
+      <div className="min-h-0 flex-1">
         <Sidebar.Provider storageKey="mastracode-web" collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
           <SidebarShortcuts />
           <OverlaysProvider>
