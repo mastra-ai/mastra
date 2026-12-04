@@ -21,7 +21,13 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
-import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import {
+  refreshKnowledgeLinksTo,
+  resolveKnowledgeBodyKeyRefs,
+  syncKnowledgePageBodyLinks,
+  updateKnowledgeLinks,
+} from './links';
+import type { KnowledgeWrittenBodyLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -1269,7 +1275,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         body: {
           type: 'string',
           description:
-            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines.',
+            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
+            'Link other pages with [[ref]], using the ref a read or search gave. A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`.',
         },
         range: {
           type: 'object',
@@ -1298,8 +1305,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      let links: KnowledgeWrittenBodyLinks | undefined;
+      const linkBody = async (body: string | undefined, scopeId: string, parentId: string) => {
+        if (body === undefined) return body;
+        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, { body, scopeId, parentId });
+        return links.body;
+      };
       const done = async (page: KnowledgePage) => ({
         page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+        ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
+        ...(links?.unresolved.length ? { unresolvedLinks: links.unresolved } : {}),
       });
 
       if (args.op === 'write') {
@@ -1322,7 +1337,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
             description: args.description,
-            body: writtenBody(args, page, maxTokensOf(host), canRead),
+            body: await linkBody(
+              writtenBody(args, page, maxTokensOf(host), canRead),
+              page.scopeId,
+              page.isScope ? page.id : (page.parentId ?? page.scopeId),
+            ),
             provenance,
           });
           await embed(host, index => index.indexPage(updated), pageEmbedFailed(storage, updated));
@@ -1344,7 +1363,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           key: args.key,
           name: args.name,
           description: args.description,
-          body: args.body,
+          body: await linkBody(args.body, scope.id, parent.id),
           provenance,
         });
         await embed(host, index => index.indexPage(created), pageEmbedFailed(storage, created));

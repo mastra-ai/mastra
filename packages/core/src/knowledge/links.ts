@@ -1,4 +1,9 @@
-import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeStorage } from '../storage/domains/knowledge';
+import type {
+  KnowledgePage,
+  KnowledgePageBodyLink,
+  KnowledgeReadScope,
+  KnowledgeStorage,
+} from '../storage/domains/knowledge';
 import {
   KnowledgeUnsupportedCapabilityError,
   knowledgeLinkRefKey,
@@ -394,6 +399,101 @@ export async function reindexKnowledgeLinks(storage: KnowledgeStorage): Promise<
     cursor = nextCursor;
   } while (cursor);
   return count;
+}
+
+/** A body `[[ref]]` written by a tool, after {@link resolveKnowledgeBodyKeyRefs}. */
+export interface KnowledgeWrittenBodyLinks {
+  /** The body with each rewritten ref replaced by its full ref. */
+  body: string;
+  /** Bare keys rewritten to the one nearby page they name. */
+  rewritten: Array<{ ref: string; to: string }>;
+  /** Refs that still name no page; `candidates` are the full refs of nearby pages with that key. */
+  unresolved: Array<{ ref: string; candidates: string[] }>;
+}
+
+/**
+ * Turns body `[[key]]`s the link index can't resolve into the full ref of the one page they name
+ * near the written page. Agents often link a page by its key (`[[observational-memory]]`) while
+ * the index reads a bare ref as a name; such a link stays unresolved, or is ambiguous when other
+ * scopes hold pages with that name. For each such ref, nearest ancestor first (`parentId` up to its
+ * scope), this looks for readable pages keyed `ref` directly under the ancestor or one level
+ * below it, and stops at the first ancestor with a match: one match is rewritten to its
+ * `scope#key/key` ref, several leave the ref as written and come back as candidates. Only pages
+ * `read` can see are considered, so a rewrite never reveals a page the writer can't read.
+ */
+export async function resolveKnowledgeBodyKeyRefs(
+  storage: KnowledgeStorage,
+  read: KnowledgeReadScope,
+  input: { body: string; scopeId: string; parentId: string },
+): Promise<KnowledgeWrittenBodyLinks> {
+  const refs = [...knowledgeBodyLinkRefs(input.body).keys()];
+  if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
+  const resolved = await new BodyLinkResolver(storage).resolve(refs, input.scopeId);
+  const missing = refs.filter(ref => resolved.get(ref) === null);
+  if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
+
+  const keys = missing.filter(ref => !/[/#%]/.test(ref));
+  const matches = new Map<string, string[]>();
+  if (keys.length) {
+    // Nearest first, ending at the scope page; an unkeyed ancestor has no path, so the walk stops there.
+    const chain = await storage.getPageParents({ parentId: input.parentId, read });
+    const scope = chain.at(-1);
+    const ancestors: Array<{ page: KnowledgePage; path: string[] }> = [];
+    if (scope?.isScope && scope.address) {
+      for (let i = 0; i < chain.length; i++) {
+        const above = chain.slice(i, -1);
+        if (above.some(page => !page.key)) continue;
+        ancestors.push({ page: chain[i]!, path: above.map(page => page.key!).reverse() });
+      }
+    }
+    let pending = keys;
+    for (const { page, path } of ancestors) {
+      if (!pending.length) break;
+      const { pages: children } = await storage.listChildPages({
+        parentId: page.id,
+        read,
+        limit: MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+      });
+      const folders = [path, ...children.filter(child => child.key).map(child => [...path, child.key!])];
+      const lookups = pending.flatMap(ref => folders.map(folder => ({ ref, path: [...folder, ref] })));
+      const found = storage.getPagesByPaths
+        ? await storage.getPagesByPaths({ scopeId: scope!.id, paths: lookups.map(l => l.path), read })
+        : await Promise.all(lookups.map(l => storage.getPageByPath({ scopeId: scope!.id, path: l.path, read })));
+      const hits = new Map<string, Set<string>>();
+      lookups.forEach((lookup, i) => {
+        const hit = found[i];
+        if (!hit || hit.deletedAt) return;
+        if (!hits.has(lookup.ref)) hits.set(lookup.ref, new Set());
+        hits.get(lookup.ref)!.add(`${scope!.address}#${lookup.path.join('/')}`);
+      });
+      for (const [ref, full] of hits) matches.set(ref, [...full]);
+      pending = pending.filter(ref => !hits.has(ref));
+    }
+  }
+
+  const rewritten: KnowledgeWrittenBodyLinks['rewritten'] = [];
+  const unresolved: KnowledgeWrittenBodyLinks['unresolved'] = [];
+  for (const ref of missing) {
+    const candidates = matches.get(ref) ?? [];
+    if (candidates.length === 1) rewritten.push({ ref, to: candidates[0]! });
+    else unresolved.push({ ref, candidates });
+  }
+  if (!rewritten.length) return { body: input.body, rewritten, unresolved };
+
+  const target = new Map(rewritten.map(({ ref, to }) => [ref, to]));
+  // Blank code with same-length spaces so match offsets still index the original body.
+  const prose = input.body
+    .replace(FENCED_CODE, match => ' '.repeat(match.length))
+    .replace(INLINE_CODE, match => ' '.repeat(match.length));
+  let body = '';
+  let at = 0;
+  for (const match of prose.matchAll(WIKILINK)) {
+    const to = target.get(match[1]!.trim());
+    if (!to) continue;
+    body += `${input.body.slice(at, match.index)}[[${to}]]`;
+    at = match.index! + match[0].length;
+  }
+  return { body: body + input.body.slice(at), rewritten, unresolved };
 }
 
 /**
