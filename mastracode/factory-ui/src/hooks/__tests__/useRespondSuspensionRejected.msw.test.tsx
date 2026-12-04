@@ -28,7 +28,7 @@ describe('useRespondAgentControllerSuspensionMutation', () => {
 
     await act(async () => {
       await result.current
-        .mutateAsync({ toolCallId: 'call-1', resumeData: { action: 'approved' } as never })
+        .mutateAsync({ toolCallId: 'call-1', resumeData: { action: 'approved' } })
         .catch(() => undefined);
     });
 

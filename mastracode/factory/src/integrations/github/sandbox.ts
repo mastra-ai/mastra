@@ -642,6 +642,7 @@ export async function syncEnvironmentRepository(
       '-C',
       workdir,
       'config',
+      '--replace-all',
       'credential.helper',
       githubCredentialHelper(options.tokenEnvName),
     ]);
@@ -830,7 +831,14 @@ async function checkoutSessionBranchImpl(
   if (authUsername) {
     await execute(sandbox, 'git', ['-C', workdir, 'config', '--unset-all', credentialKey]);
   } else {
-    const configured = await execute(sandbox, 'git', ['-C', workdir, 'config', credentialKey, GH_CREDENTIAL_HELPER]);
+    const configured = await execute(sandbox, 'git', [
+      '-C',
+      workdir,
+      'config',
+      '--replace-all',
+      credentialKey,
+      GH_CREDENTIAL_HELPER,
+    ]);
     if (configured.exitCode !== 0) throw classifyGitFailure(configured, 'pull-failed');
   }
 

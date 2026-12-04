@@ -2,11 +2,10 @@ import type { TripwireMetadata } from '@mastra/react';
 import { useState } from 'react';
 import { Badge } from '@/ds/components/Badge';
 import { Code } from '@/ds/components/Code';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateClockwise } from '@/ds/icons/central/IconArrowRotateClockwise';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { IconShield2 } from '@/ds/icons/central/IconShield2';
 import { IconTag } from '@/ds/icons/central/IconTag';
 
@@ -31,14 +30,11 @@ export const TripwireNotice = ({ reason, tripwire }: TripwireNoticeProps) => {
           <div className="flex flex-col gap-3">
             <button
               type="button"
+              aria-expanded={isExpanded}
               onClick={() => setIsExpanded(!isExpanded)}
               className="flex w-fit items-center gap-1.5 opacity-70 transition-opacity hover:opacity-100"
             >
-              {isExpanded ? (
-                <IconChevronDownMedium className="size-icon-sm" />
-              ) : (
-                <IconChevronRightMedium className="size-icon-sm" />
-              )}
+              <DisclosureChevron direction="right" className="size-icon-sm" />
               <Txt as="span" variant="caption">
                 Details
               </Txt>

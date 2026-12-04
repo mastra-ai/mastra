@@ -499,6 +499,18 @@ const invalidMerge = (text: string) =>
     text,
   });
 
+/** Same id and text as the error core storage adapters throw from their observational-memory methods. */
+const observationalMemoryNotSupportedError = (adapter: string) =>
+  new MastraError({
+    id: 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED',
+    domain: ErrorDomain.STORAGE,
+    category: ErrorCategory.USER,
+    text:
+      `Observational memory is enabled, but the storage adapter ${adapter} does not support it. ` +
+      'Use a storage adapter that supports observational memory, or disable observational memory.',
+    details: { adapter },
+  });
+
 type ProcessorGraphEntry = { type: string; step?: unknown; steps?: ProcessorGraphEntry[] };
 
 /**
@@ -590,8 +602,22 @@ export class Memory extends MastraMemory {
     await this.pendingVectorCleanup;
   }
 
-  /** The shared ObservationalMemory engine. Lazily created on first access. */
+  /**
+   * The shared ObservationalMemory engine. Lazily created on first access.
+   * Resolves to `null` when the memory store does not support observational memory, so
+   * callers outside an agent run (routes, recall, cloning) return empty results.
+   */
   get omEngine(): Promise<ObservationalMemory | null> {
+    return this.getOMEngineForProcessor().then(engine =>
+      engine?.getStorage().supportsObservationalMemory ? engine : null,
+    );
+  }
+
+  /**
+   * The engine the observational-memory processor runs on. Not gated on store support:
+   * `createOMProcessor()` throws for an unsupported store instead of history being dropped silently.
+   */
+  private getOMEngineForProcessor(): Promise<ObservationalMemory | null> {
     if (!this._omEngine) {
       this._omEngine = this._initOMEngine().then(engine => {
         this._omEngineInstance = engine;
@@ -2369,7 +2395,7 @@ ${workingMemory}`;
     if (!omConfig) return null;
 
     const memoryStore = await this.storage.getStore('memory');
-    if (!memoryStore || !memoryStore.supportsObservationalMemory) return null;
+    if (!memoryStore) return null;
 
     const coreSupportsOM = coreFeatures.has('observationalMemory');
     if (!coreSupportsOM) {
@@ -4140,9 +4166,12 @@ Notes:
 
     // The error phase only calls `processAPIError`, which the runner skips for workflows,
     // so an OM step inside an error workflow cannot stand in for Memory's OM here.
+    // On an unsupported store the input and output phases already refuse the run, unless explicit
+    // processors replace the config one there; the error phase then has no processor to fall back on.
     const om = await this.createOMProcessor(
       configuredProcessors.filter(p => !isProcessorWorkflow(p)),
       context,
+      { skipUnsupportedStore: true },
     );
     if (om) {
       processors.push(om as unknown as ErrorProcessor);
@@ -4153,12 +4182,13 @@ Notes:
 
   /**
    * Creates an ObservationalMemory processor wrapping the shared engine.
-   * Returns null if OM is not configured, not supported, or already present
-   * in the user's configured processors.
+   * Returns null if OM is not configured or already present in the user's configured processors.
+   * Throws when the memory store does not support observational memory, or returns null with `skipUnsupportedStore`.
    */
   private async createOMProcessor(
     configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow | ErrorProcessorOrWorkflow)[] = [],
     context?: RequestContext,
+    { skipUnsupportedStore = false }: { skipUnsupportedStore?: boolean } = {},
   ): Promise<InputProcessor | null> {
     // The user's OM processor wins wherever they placed it, including inside a processor workflow.
     if (hasConfiguredProcessorId(configuredProcessors, 'observational-memory')) return null;
@@ -4184,8 +4214,15 @@ Notes:
     const effectiveConfig = normalizeObservationalMemoryConfig(threadConfig.observationalMemory);
     if (!effectiveConfig) return null;
 
-    const engine = await this.omEngine;
+    const engine = await this.getOMEngineForProcessor();
     if (!engine) return null;
+
+    // Refuse to build a processor that could never observe, so the agent run fails before the model is called.
+    const omStorage = engine.getStorage();
+    if (!omStorage.supportsObservationalMemory) {
+      if (skipUnsupportedStore) return null;
+      throw observationalMemoryNotSupportedError(omStorage.constructor.name);
+    }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
     return new ObservationalMemoryProcessor(engine, this, {

@@ -546,6 +546,10 @@ describe('ToolSearchProcessor', () => {
       expect(loadResult.success).toBe(true);
       expect(loadResult.toolName).toBe('weather');
       expect(loadResult.message).toContain('loaded successfully');
+      // The tool is offered at the next step of the same run, so the message must
+      // not suggest waiting for the user's next message (issue #30217).
+      expect(loadResult.message).toContain('You can call it now');
+      expect(loadResult.message).not.toContain('next turn');
     });
 
     it('should return error for non-existent tool', async () => {
@@ -774,6 +778,8 @@ describe('ToolSearchProcessor', () => {
       expect(loadResult.loaded).toEqual(['calendar']);
       expect(loadResult.alreadyLoaded).toEqual(['weather']);
       expect(loadResult.loadedCount).toBe(1);
+      expect(loadResult.message).toContain('call them now');
+      expect(loadResult.message).not.toContain('next turn');
     });
 
     it('should return success=true when all requested tools are already loaded', async () => {
@@ -1237,7 +1243,7 @@ describe('ToolSearchProcessor', () => {
       const loadResult = await result1.tools?.load_tool!.execute?.({ toolName: 'weather_forecast' }, undefined);
       expect(loadResult.success).toBe(true);
 
-      // Step 3: Tool is available on next turn
+      // Step 3: The loaded tool is available in the same run, at the next step.
       const args2 = createMockArgs(threadId);
       const result2 = await processor.processInputStep(args2);
       expect(result2.tools?.weather_forecast).toBeDefined();
@@ -1652,6 +1658,8 @@ describe('ToolSearchProcessor', () => {
 
       expect(searchResult.results.length).toBeGreaterThan(0);
       expect(searchResult.message).toContain('loaded');
+      expect(searchResult.message).toContain('Call them now');
+      expect(searchResult.message).not.toContain('next turn');
 
       // After searching, the matched tools should be active on the next step.
       const next = await processor.processInputStep(createMockArgs('thread-1'));
@@ -1744,6 +1752,31 @@ describe('ToolSearchProcessor', () => {
         const next = await processor.processInputStep(createMockArgs('thread-auto'));
         expect(next.tools?.weather_forecast).toBeDefined();
       }
+    });
+  });
+
+  describe('system instruction wording', () => {
+    it('tells the model in autoLoad mode to call the matched tools directly, with no "next turn" delay', async () => {
+      const processor = new ToolSearchProcessor({
+        tools: { weather: createMockTool('weather', 'Get weather') },
+        search: { autoLoad: true },
+      });
+
+      const instruction = await collectSystemText(processor, createMockArgs('thread-instructions'));
+
+      expect(instruction).toContain('call the tool directly');
+      expect(instruction).not.toContain('next turn');
+    });
+
+    it('never promises a "next turn" delay in default mode either', async () => {
+      const processor = new ToolSearchProcessor({
+        tools: { weather: createMockTool('weather', 'Get weather') },
+      });
+
+      const instruction = await collectSystemText(processor, createMockArgs('thread-instructions'));
+
+      expect(instruction).toContain('search_tools');
+      expect(instruction).not.toContain('next turn');
     });
   });
 
@@ -1900,6 +1933,44 @@ describe('ToolSearchProcessor', () => {
       expect(result.tools?.weather).toBeDefined();
       expect(text).not.toContain('search_tools');
       expect(text).not.toContain('load_tool');
+    });
+  });
+
+  // Loaded tools are offered at the next step of the same run, so no model-facing
+  // text may tell the model to wait for its "next turn" (issue #30217).
+  describe('system instruction wording', () => {
+    const tools = () => ({
+      weather: createMockTool('weather', 'Get weather'),
+      calendar: createMockTool('calendar', 'Manage calendar'),
+    });
+
+    it('tells the model in autoLoad mode to call the matched tools directly, with no "next turn" delay', async () => {
+      const processor = new ToolSearchProcessor({ tools: tools(), search: { autoLoad: true }, injectCatalog: true });
+
+      const text = await collectSystemText(processor, createMockArgs('thread-1'));
+
+      expect(text).toContain('call the tool directly');
+      expect(text).toContain('can be called now');
+      expect(text).not.toContain('next turn');
+    });
+
+    it('describes search_tools in autoLoad mode as making tools callable now', async () => {
+      const processor = new ToolSearchProcessor({ tools: tools(), search: { autoLoad: true } });
+
+      const result = await processor.processInputStep(createMockArgs('thread-1'));
+      const description = result.tools?.search_tools?.description;
+
+      expect(description).toContain('can be called now');
+      expect(description).not.toContain('next turn');
+    });
+
+    it('never promises a "next turn" in default mode', async () => {
+      const processor = new ToolSearchProcessor({ tools: tools(), injectCatalog: true });
+
+      const text = await collectSystemText(processor, createMockArgs('thread-1'));
+
+      expect(text).toContain('search_tools');
+      expect(text).not.toContain('next turn');
     });
   });
 

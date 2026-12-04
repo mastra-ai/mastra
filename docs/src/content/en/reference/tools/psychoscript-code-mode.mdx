@@ -1,0 +1,317 @@
+---
+title: "Reference: PsychoscriptCodeModeProcessor | Tools and MCP"
+description: "API reference for @mastra/psychoscript: PsychoscriptCodeModeProcessor, createPsychoscriptTool(), options, program globals, result, progress events, and errors."
+packages:
+  - "@mastra/psychoscript"
+---
+
+# PsychoscriptCodeModeProcessor
+
+`@mastra/psychoscript` adds an `execute` tool that runs a model-written JavaScript program on [psychoscript](https://psychoscript.com). `PsychoscriptCodeModeProcessor` adds the tool over the tools each step resolved. `createPsychoscriptTool()` builds it over a fixed set of tools. Both take the same [options](#options). See [Code mode on psychoscript](/docs/agents/psychoscript-code-mode) for setup and behavior.
+
+## Installation
+
+```bash npm2yarn
+npm install @mastra/psychoscript
+```
+
+Requires Node.js 22.13 or later.
+
+## Usage example
+
+`getOrder` and `refund` are the order tools defined in [Code mode on psychoscript](/docs/agents/psychoscript-code-mode#add-it-to-an-agent).
+
+```typescript title="src/mastra/agents/support.ts"
+import { Agent } from '@mastra/core/agent'
+import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript'
+import { getOrder, refund } from '../tools/orders'
+
+export const support = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: 'You help customers with their orders.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  tools: { getOrder, refund },
+  inputProcessors: [new PsychoscriptCodeModeProcessor()],
+})
+```
+
+## `new PsychoscriptCodeModeProcessor(options)`
+
+An input processor. On every step it adds the `execute` tool and a system prompt paragraph, from [`createInstructions()`](#exports), that tells the model its other tools are callable in code.
+
+- The program can call every tool of the step that runs on the host and has an `execute` function. Provider-defined tools and `execute` itself are left out.
+- When the step sets `activeTools`, the program can call only those tools. If `activeTools` doesn't include `execute`, the processor adds nothing.
+- The checkpoint saves the names of the tools the program could call when it started, and a resumed program keeps to them. A program whose checkpoint expired starts over with the step's current tools.
+- When the step has no callable tools, the processor adds nothing.
+
+`options` is [`PsychoscriptCodeModeOptions`](#options). The constructor throws a `RangeError` for an invalid limit and an `Error` on Node.js older than 22.
+
+## `createPsychoscriptTool(options)`
+
+Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `options.id`. It throws the same errors as the processor constructor. It doesn't add system prompt instructions.
+
+`options` is `PsychoscriptToolOptions`: [`PsychoscriptCodeModeOptions`](#options) plus `tools`.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'tools',
+    type: 'Record<string, unknown>',
+    description:
+      'The tools the program can call, keyed by the name it calls them by. Accepts Mastra tools from `createTool()`, AI SDK tools, and tools already converted by an agent. Provider-defined tools and tools without an `execute` function are skipped.',
+  },
+]}
+/>
+
+## Options
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: "The tool's id and the name the model calls it by.",
+    isOptional: true,
+    defaultValue: "'execute'",
+  },
+  {
+    name: 'description',
+    type: 'string',
+    description: 'Replaces the tool description the model sees.',
+    isOptional: true,
+  },
+  {
+    name: 'timeoutMs',
+    type: 'number',
+    description:
+      "Active-time budget for one program, in milliseconds. Counts the time the program runs, including time it waits on nested tools, added up across resumes. Time paused on an approval or a nested suspend, and time between a crash and recovery, doesn't count. Unset by default.",
+    isOptional: true,
+  },
+  {
+    name: 'maxCalls',
+    type: 'number',
+    description: 'Most nested tool calls one program can start. The first call over it fails the whole program.',
+    isOptional: true,
+    defaultValue: '1000',
+  },
+  {
+    name: 'maxConcurrentCalls',
+    type: 'number',
+    description: 'Most nested tool calls running at once. The rest wait in order.',
+    isOptional: true,
+    defaultValue: '16',
+  },
+  {
+    name: 'maxResultBytes',
+    type: 'number',
+    description: 'Largest nested tool result, in JSON bytes. A larger one fails the whole program. Unset by default.',
+    isOptional: true,
+  },
+  {
+    name: 'maxOutputBytes',
+    type: 'number',
+    description: 'Largest program return value kept in the result, in JSON bytes. A larger one is truncated.',
+    isOptional: true,
+    defaultValue: '64000',
+  },
+  {
+    name: 'maxLogBytes',
+    type: 'number',
+    description: 'Most bytes of console output kept.',
+    isOptional: true,
+    defaultValue: '16000',
+  },
+  {
+    name: 'maxLogLines',
+    type: 'number',
+    description: 'Most console lines kept.',
+    isOptional: true,
+    defaultValue: '200',
+  },
+  {
+    name: 'maxEventValueBytes',
+    type: 'number',
+    description:
+      "Largest `input`, `output`, or log `message` in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted, and a log line isn't streamed, though the result's `logs` still keep it.",
+    isOptional: true,
+    defaultValue: '4096',
+  },
+  {
+    name: 'maxToolCallsBytes',
+    type: 'number',
+    description:
+      'Total JSON bytes of `toolCalls` in the final result, which memory stores. Rows over the budget lose their input and output first, then are left out and counted in `toolCallsOmitted`.',
+    isOptional: true,
+    defaultValue: '64000',
+  },
+  {
+    name: 'cache',
+    type: 'MastraServerCache',
+    description:
+      "Where checkpoints live. Defaults to the Mastra instance's server cache, or to a cache local to the package when the tool runs without Mastra. Resuming after a restart or on another instance needs a persistent cache such as Redis, Valkey, or Convex.",
+    isOptional: true,
+  },
+  {
+    name: 'checkpointOnMutation',
+    type: 'boolean',
+    description:
+      "Checkpoint right after a nested call finishes, unless the tool's MCP annotations (`mcp.annotations`) set `readOnlyHint: true` or `idempotentHint: true`. A tool without annotations counts as mutating. Calls that finish while a checkpoint is being taken share the next one.",
+    isOptional: true,
+    defaultValue: 'true',
+  },
+  {
+    name: 'checkpointIntervalMs',
+    type: 'number',
+    description:
+      'Checkpoint at least this often while nested calls keep finishing, in milliseconds. Covers read-only calls, and is also how long a failed checkpoint waits before the next attempt.',
+    isOptional: true,
+    defaultValue: '5000',
+  },
+  {
+    name: 'runningCheckpointTtlMs',
+    type: 'number',
+    description: 'How long a checkpoint of a running program is kept, in milliseconds.',
+    isOptional: true,
+    defaultValue: '3600000 (1 hour)',
+  },
+  {
+    name: 'suspendedCheckpointTtlMs',
+    type: 'number',
+    description: 'How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds.',
+    isOptional: true,
+    defaultValue: '604800000 (7 days)',
+  },
+  {
+    name: 'maxCheckpointBytes',
+    type: 'number',
+    description:
+      'Largest psychoscript snapshot, in bytes. A larger periodic checkpoint is skipped, and a larger suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.',
+    isOptional: true,
+    defaultValue: '16000000',
+  },
+]}
+/>
+
+Counts and durations must be positive integers. `maxResultBytes`, `maxOutputBytes`, `maxLogBytes`, `maxLogLines`, `maxEventValueBytes`, and `maxToolCallsBytes` also accept `0`. An invalid value throws a `RangeError` at construction.
+
+## Program globals
+
+| Global | Description |
+| - | - |
+| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's output, or what its `toModelOutput` returns when it defines one. A `json` or `text` value is unwrapped, and an `error-text` or `error-json` value is thrown. |
+| `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings, and `output` is `unknown` for a tool with `toModelOutput`. Throws for an unknown name. |
+| `search(query, limit?)` | Returns `{ name, description }[]` for tools matching the keywords, best first. `limit` defaults to 10, at most 50. |
+| `console` | `log`, `info`, `debug`, `warn`, and `error` write to `logs`. `warn` and `error` lines start with `[warn]` and `[error]`. |
+
+A nested call's `toolCallId` is its `key` in `toolCalls`.
+
+## Result
+
+`PsychoscriptCodeModeResult` is what memory stores and clients receive in `tool-result`. The model receives it without `toolCalls` and `toolCallsOmitted`.
+
+```typescript
+interface PsychoscriptCodeModeResult {
+  success: boolean
+  result?: unknown
+  logs?: string[]
+  error?: { message: string; name?: string; line?: number }
+  toolCalls?: CodeModeToolCall[]
+  toolCallsOmitted?: number
+}
+
+interface CodeModeToolCall {
+  key: string
+  tool: string
+  status: 'success' | 'error' | 'suspended'
+  input?: unknown
+  output?: unknown
+  error?: { message: string; name?: string }
+  durationMs?: number
+}
+```
+
+- `success` is `false` when the program throws, times out, exceeds a limit, or is aborted. `error.name` is then the psychoscript error kind (for example `TimeoutExceeded`), `AbortError`, `CheckpointError`, or `PsychoscriptLimitError`. psychoscript's suggestions for the error follow the message on separate lines.
+- A program wrapped in a single markdown code fence runs without the fence.
+- `result` is truncated to `maxOutputBytes`.
+- `toolCalls` lists nested calls in start order with the tool's raw output. A call still running when the program ended has `status: 'error'` and an `error.name` of `TimeoutError`, `AbortError`, or `Interrupted`.
+- `toolCallsOmitted` is absent when no row was left out.
+
+## Progress events
+
+While a program runs, the tool writes `CodeModeProgressEvent` values through the call's writer. Clients receive each as a `tool-output` chunk of the `execute` call.
+
+```typescript
+type CodeModeProgressEvent =
+  | {
+      type: 'code-mode-call'
+      key: string
+      tool: string
+      status: 'running'
+      input?: unknown
+      startedAt: number
+    }
+  | {
+      type: 'code-mode-call'
+      key: string
+      tool: string
+      status: 'success' | 'error' | 'suspended'
+      output?: unknown
+      error?: { message: string; name?: string }
+      durationMs: number
+    }
+  | { type: 'code-mode-log'; message: string }
+```
+
+`key` is unique per nested call within the run, and the second event for a key updates the same row. Before the tool pauses for a nested approval or suspend, it writes a `suspended` event for that call. A resumed run replays the events of calls that finished before the pause.
+
+## Suspend payload
+
+When a nested tool calls `suspend()`, `execute` suspends with a `CodeModeSuspendPayload`, which arrives as `suspendPayload` of the `tool-call-suspended` chunk. For a nested approval, core replaces the payload with its own approval record.
+
+```typescript
+interface CodeModeSuspendPayload {
+  type: 'code-mode-suspended'
+  checkpoint: string
+  call: { key: string; tool: string }
+  suspendPayload?: unknown
+  resumeSchema?: Record<string, unknown>
+  toolCalls?: CodeModeToolCall[]
+  toolCallsOmitted?: number
+}
+```
+
+- `checkpoint` is the cache key the resumed call continues from.
+- `call` is the nested call that suspended.
+- `suspendPayload` is what the nested tool passed to `suspend()`, capped at `maxEventValueBytes`.
+- `resumeSchema` is the JSON Schema of the resume data the nested tool expects. Absent for tools without a resume schema.
+- `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`. The payload can reach the model, so the output of a tool with `toModelOutput` is what that function returns.
+
+Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `execute` call's `toolCallId`.
+
+## Errors
+
+| Error | When |
+| - | - |
+| `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or when resume data arrives for a call with no checkpoint: the checkpoint expired, or `autoResumeSuspendedTools` called the tool again under a new id. Also the result's `error.name` when the program can't be checkpointed to suspend. |
+| `PsychoscriptLimitError` | A program exceeds `maxCalls` or `maxResultBytes`. The result has `success: false` and this error, even when the program caught it. The class has `option` and `value`. |
+
+## Exports
+
+| Export | Description |
+| - | - |
+| `PsychoscriptCodeModeProcessor` | The input processor. |
+| `createPsychoscriptTool()` | Builds the `execute` tool over a fixed set of tools. |
+| `createInstructions(toolId)` | Returns the system prompt paragraph the processor adds. |
+| `toModelOutput()` | Removes `toolCalls` and `toolCallsOmitted` from a result. The tool uses it for what the model sees. |
+| `DEFAULT_TOOL_ID` | `'execute'` |
+| `TRUNCATION_MARKER` | The text that ends a truncated value. |
+| `CheckpointError`, `PsychoscriptLimitError` | See [Errors](#errors). |
+
+Types: `PsychoscriptCodeModeOptions`, `PsychoscriptCodeModeProcessorOptions`, `PsychoscriptToolOptions`, `PsychoscriptCodeModeResult`, `CodeModeToolCall`, `CodeModeCallError`, `CodeModeProgressEvent`, `CodeModeCallStartEvent`, `CodeModeCallEndEvent`, `CodeModeLogEvent`, and `CodeModeSuspendPayload`.
+
+## Related
+
+- [Code mode on psychoscript](/docs/agents/psychoscript-code-mode)
+- [Code mode](/docs/agents/code-mode)
+- [Human-in-the-loop](/docs/agents/human-in-the-loop)
