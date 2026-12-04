@@ -1,5 +1,19 @@
 # mastra
 
+## 1.42.0-alpha.2
+
+### Patch Changes
+
+- Added word search examples to `mastra api trace query --help` and `mastra api span query --help`. On Mastra Platform, use the `hasAllTokens` predicate to find spans by the words in their input, output, or error. The help marks these examples as Mastra Platform only, because self-hosted servers reject word search: ([#32417](https://github.com/mastra-ai/mastra/pull/32417))
+
+  ```bash
+  mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'
+  ```
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/deployer@1.88.0-alpha.2
+
 ## 1.42.0-alpha.1
 
 ### Minor Changes
