@@ -3263,12 +3263,12 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       },
     });
 
-    it('refuses invalid sequence text in a mixed flush and keeps valid siblings', async () => {
+    it('refuses NUL sequence text in a mixed flush and keeps valid siblings', async () => {
       const { run, sequencePage } = sequenceSetup();
       const receipt = await run([
         channel(),
         message('before', { body: 'before' }),
-        message('bad', { title: 'x'.repeat(301) }),
+        message('bad', { body: 'a\u0000b' }),
         message('after', { body: 'after' }),
       ]);
       expect(receipt).toMatchObject({
