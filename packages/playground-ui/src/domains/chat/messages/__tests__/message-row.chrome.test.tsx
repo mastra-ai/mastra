@@ -11,14 +11,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageRow } from '../message-row';
 import { DatasetSaveProvider } from '@/domains/chat';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
-import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
 
 const mcpEmptyHandlers = [
   http.get(`${BASE_URL}/api/mcp/v0/servers`, () => HttpResponse.json({ servers: [], totalCount: 0 })),
-  http.get(`${BASE_URL}/api/datasets`, () => HttpResponse.json(buildListDatasetsResponse([]))),
 ];
 
 beforeEach(() => {
@@ -49,7 +47,7 @@ const Providers = ({ children, datasetEnabled }: { children: ReactNode; datasetE
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
           {datasetEnabled ? (
-            <DatasetSaveProvider enabled threadId="thread-1" agentId="agent-1">
+            <DatasetSaveProvider renderPicker={() => null} isListedDataset={() => false} onSaveItem={async () => {}}>
               {inner}
             </DatasetSaveProvider>
           ) : (

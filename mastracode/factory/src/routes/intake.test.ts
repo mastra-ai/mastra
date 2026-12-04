@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Intake } from '../capabilities/intake.js';
+import { PlatformAlertsIntegration } from '../integrations/platform/alerts/integration.js';
 import { PlatformGithubIntegration } from '../integrations/platform/github/integration.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -59,6 +60,7 @@ function buildApp(
   user: { workosId: string; organizationId?: string } | null,
   intakeIntegrations = integrations,
   onSourcesSelected?: IntakeRoutesDeps['onSourcesSelected'],
+  auth = fakeRouteAuth(),
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -68,7 +70,7 @@ function buildApp(
   mountApiRoutes(
     app as any,
     new IntakeRoutes({
-      auth: fakeRouteAuth(),
+      auth,
       audit,
       intake: seed.intake,
       projects: seed.projects,
@@ -199,6 +201,8 @@ describe('intake configuration', () => {
           factoryProjectId: project.id,
           labels: null,
           createdAt: expect.any(String),
+          // Linear bindings need no admin, so nothing records approval.
+          approvedAt: null,
         },
       ];
       expect(response.status).toBe(200);
@@ -281,6 +285,99 @@ describe('intake configuration', () => {
 
       expect(response.status).toBe(404);
       expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+    });
+  });
+
+  describe("bindings that change the project's boards", () => {
+    const alerts: Pick<Intake, 'listSources' | 'listItems' | 'bindingRequiresAdmin'> = {
+      bindingRequiresAdmin: true,
+      listSources: vi.fn(async () => [{ id: 'org1', name: 'Mastra Alerts', type: 'organization' }]),
+      listItems: vi.fn(async () => ({ items: [], nextCursor: null })),
+    };
+    const withAlerts = [...integrations, { id: 'mastra-alerts', intake: alerts }];
+    const admin = { workosId: 'admin', organizationId: 'org1' };
+    const adminAuth = () => fakeRouteAuth({ isOrganizationAdmin: async (_org, userId) => userId === admin.workosId });
+    const put = (user: typeof orgUser, body: unknown) =>
+      buildApp(user, withAlerts, undefined, adminAuth()).request('/web/intake/bindings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('lets only an organization admin bind a project', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'mastra-alerts', sourceId: 'org1', factoryProjectId: project.id };
+
+      const refused = await put(orgUser, binding);
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
+      expect(await seed.intake.listBindings({ orgId: 'org1' })).toEqual([]);
+      expect(auditEvents).toEqual([]);
+      // A member still binds sources that leave the boards alone.
+      expect(
+        (await put(orgUser, { integrationId: 'linear', sourceId: 'team-1', factoryProjectId: project.id })).status,
+      ).toBe(200);
+
+      expect((await put(admin, binding)).status).toBe(200);
+      expect((await seed.intake.listBindings({ orgId: 'org1' })).map(b => b.integrationId).sort()).toEqual([
+        'linear',
+        'mastra-alerts',
+      ]);
+    });
+
+    it('reports a stored binding no admin saved as unapproved, and approves it when an admin saves it', async () => {
+      const project = await seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name: 'app' } });
+      const binding = { integrationId: 'mastra-alerts', sourceId: 'org1', factoryProjectId: project.id };
+      // Saved by a member before bindings needed an admin.
+      await seed.intake.setBinding({ orgId: 'org1', userId: orgUser.workosId, ...binding });
+      const approvedAt = async () => (await seed.intake.listBindings({ orgId: 'org1' }))[0]?.approvedAt ?? null;
+      expect(await approvedAt()).toBeNull();
+
+      expect((await put(orgUser, binding)).status).toBe(403);
+      expect(await approvedAt()).toBeNull();
+
+      const approved = await put(admin, binding);
+      expect(approved.status).toBe(200);
+      const body = (await approved.json()) as { bindings: Array<{ integrationId: string; approvedAt: string | null }> };
+      expect(body.bindings.find(b => b.integrationId === 'mastra-alerts')?.approvedAt).toEqual(expect.any(String));
+      expect(await approvedAt()).toBeInstanceOf(Date);
+    });
+
+    it('keeps one Mastra Alerts binding per factory when each takes its own labels', async () => {
+      const platformAlerts = new PlatformAlertsIntegration({
+        connect: { baseUrl: 'https://api.example', accessToken: 'sk_org' },
+      });
+      const app = buildApp(
+        admin,
+        [...integrations, { id: platformAlerts.id, intake: platformAlerts.intake }],
+        undefined,
+        adminAuth(),
+      );
+      const putAlerts = (body: unknown) =>
+        app.request('/web/intake/bindings', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      const create = (name: string) => seed.projects.create({ orgId: 'org1', userId: 'u1', input: { name } });
+      const [api, web] = [await create('api'), await create('web')];
+      const source = { integrationId: platformAlerts.id, sourceId: 'alerts' };
+      expect((await putAlerts({ ...source, factoryProjectId: api.id, labels: ['api'] })).status).toBe(200);
+      expect((await putAlerts({ ...source, factoryProjectId: web.id, labels: ['web'] })).status).toBe(200);
+
+      const { bindings } = (await (await app.request('/web/intake/bindings')).json()) as {
+        bindings: Array<{ integrationId: string; factoryProjectId: string; labels: string[] | null }>;
+      };
+      expect(
+        bindings
+          .filter(b => b.integrationId === platformAlerts.id)
+          .map(({ factoryProjectId, labels }) => ({ factoryProjectId, labels })),
+      ).toEqual(
+        expect.arrayContaining([
+          { factoryProjectId: api.id, labels: ['api'] },
+          { factoryProjectId: web.id, labels: ['web'] },
+        ]),
+      );
     });
   });
 

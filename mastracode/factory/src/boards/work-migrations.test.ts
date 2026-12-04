@@ -13,6 +13,7 @@ import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
 import {
+  BOARD_MIGRATIONS,
   WORK_PHASE_DESCRIPTIONS_MIGRATION,
   WORK_PHASE_RUNNERS_MIGRATION,
   workSeedWithSelfReview,
@@ -147,7 +148,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const registry = await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
-    // The runners, then the phase descriptions: one write each.
+    // The runners, the outcomes the phases' sessions report, then the phase descriptions: one write each.
     expect(row).toMatchObject({ revision: 3, updatedBy: 'factory' });
     for (const stored of row.phases) {
       expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seedPhase(stored.key)) });
@@ -253,11 +254,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
   it('changes nothing the second time, neither the row nor its revision nor the version', async () => {
     const { boards, scope } = await setup();
-    await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION, WORK_PHASE_DESCRIPTIONS_MIGRATION]);
+    await firstLoad(boards, scope);
     const row = await boards.get(scope, 'work');
     const version = await boards.readVersion(scope);
 
-    expect(await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION])).toEqual([]);
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
     await firstLoad(boards, scope);
 
     expect(await boards.get(scope, 'work')).toEqual(row);
@@ -267,15 +268,16 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
   it('never touches a row a person set back to the old values after the migration ran', async () => {
     const { boards, scope } = await setup();
-    await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION, WORK_PHASE_DESCRIPTIONS_MIGRATION]);
+    await firstLoad(boards, scope);
     const { key: _key, ...reverted } = OLD_WORK;
     await boards.replace(scope, 'work', reverted, { expectedRevision: 3, actor: 'user-1' });
 
-    expect(await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION])).toEqual([]);
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
     await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
     expect(row).toMatchObject({ revision: 4, updatedBy: 'user-1' });
+    expect((await phase(boards, scope, 'planning')).outcomes).toBeNull();
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
   });
 

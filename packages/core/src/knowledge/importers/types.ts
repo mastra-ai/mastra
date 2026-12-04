@@ -20,6 +20,15 @@ export interface KnowledgeImportDeclaration {
   parent?: string | null;
   /** Where the item waits while `parent` hasn't arrived: a holding item's `sourceId`. */
   fallbackParent?: string;
+  /**
+   * Where the item sits under the binding's target, as key segments: `['agents', 'tools']` puts it
+   * at `<target>/agents/tools`, and its last segment is its page key. The host makes any missing
+   * segment above it as an empty page, and the item that later sends that path takes the page over.
+   * Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
+   * refuse it.
+   * @experimental
+   */
+  path?: string[];
 }
 
 /**
@@ -65,6 +74,8 @@ export interface KnowledgeImportCounts {
   moved: number;
   removed: number;
   stubbed: number;
+  /** Upserts skipped because someone merged the item's page into another page. */
+  merged: number;
   refused: number;
 }
 
@@ -78,6 +89,16 @@ export interface KnowledgeImporterFlushReceipt extends Omit<KnowledgeImportCount
    * allows; each does one bounded slice. Stored with the receipt, so a replay returns the same value.
    */
   pending?: boolean;
+  /**
+   * How many pages that link to pages this run changed still wait for their links to be re-resolved,
+   * when some do. A flush re-resolves up to 1,000; the host chains another run while any are left.
+   */
+  linksPending?: number;
+  /**
+   * Why the host saved this flush op by op instead of in one batch, when it did. Diagnostics only:
+   * the end state is the same either way. The run's counts add `fallbacks: 1` for each such flush.
+   */
+  fallback?: string;
 }
 
 /** One numbered batch from the runner. All or nothing. */
@@ -108,6 +129,8 @@ export type KnowledgeImporterErrorCode =
   | 'credential_missing'
   | 'importer_missing_from_deploy'
   | 'importer_error'
+  /** An op, or a state saved with `ctx.state.set`, is bigger than the host takes in one flush. */
+  | 'flush_too_large'
   /** Hard deadline reached; the cursor stays behind what didn't land. */
   | 'stopped'
   /** Recorded by a host that ended the run: its runner stopped renewing the lease. */

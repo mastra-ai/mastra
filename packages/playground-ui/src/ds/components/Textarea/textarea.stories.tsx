@@ -4,7 +4,7 @@ import { Textarea } from './textarea';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Textarea> = {
-  title: 'Elements/Textarea',
+  title: 'Design System/Elements/Textarea',
   component: Textarea,
   parameters: {
     layout: 'centered',

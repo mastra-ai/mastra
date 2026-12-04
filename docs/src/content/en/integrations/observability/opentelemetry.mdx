@@ -13,13 +13,13 @@ Mastra supports OpenTelemetry (OTEL) through an exporter for sending traces and 
 
 ## Exporter
 
-The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Agnost AI, Dash0, Datadog, Laminar, Latitude, MLflow, New Relic, Sazabi, Sentry, SigNoz, telemetry.dev, and Traceloop.
+The OpenTelemetry exporter sends your traces and logs using standardized [OpenTelemetry Semantic Conventions for GenAI](https://opentelemetry.io/docs/specs/semconv/gen-ai/). Traces stay compatible with platforms such as Agnost AI, Dash0, Datadog, evalship, Laminar, Latitude, MLflow, New Relic, Sazabi, Sentry, SigNoz, telemetry.dev, and Traceloop.
 
 ### Installation
 
 Each provider requires specific protocol packages. Install the base exporter plus the protocol package for your provider:
 
-#### For HTTP/Protobuf providers (Agnost AI, Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz, telemetry.dev)
+#### For HTTP/Protobuf providers (Agnost AI, evalship, Laminar, Latitude, MLflow, New Relic, Sentry, SigNoz, telemetry.dev)
 
 ```bash npm2yarn
 npm install @mastra/otel-exporter@latest @opentelemetry/exporter-trace-otlp-proto
@@ -216,6 +216,31 @@ The explicit imports of `@grpc/grpc-js` and `@opentelemetry/exporter-trace-otlp-
 For Datadog-specific features like automatic span type mapping, LLM span categorization, and simplified setup without gRPC configuration, consider using the dedicated [`@mastra/datadog`](/integrations/observability/datadog) exporter instead. It provides optimized integration with Datadog's APM platform.
 
 :::
+
+#### evalship
+
+[evalship](https://evalship.com) checks the model calls your agents make in production and flags the ones that went wrong. It ingests OTLP/HTTP protobuf traces. Use the `custom` provider with your repository's production key:
+
+```bash title=".env"
+EVALSHIP_PRODUCTION_KEY=your-production-key
+```
+
+```typescript title="src/mastra/index.ts"
+new OtelExporter({
+  provider: {
+    custom: {
+      endpoint: 'https://evalship.com/api/v1/otlp/v1/traces',
+      protocol: 'http/protobuf',
+      headers: {
+        Authorization: `Bearer ${process.env.EVALSHIP_PRODUCTION_KEY}`,
+      },
+    },
+  },
+  signals: { logs: false },
+})
+```
+
+evalship names each model call after its agent. It reads the session and user from the memory thread and resource, or from `threadId` and `userId` in `tracingOptions.metadata`. It stores traces only, so `signals: { logs: false }` skips the log export. See [evalship's Mastra guide](https://evalship.com/docs/monitor#already-tracing-with-mastra) for the full setup.
 
 #### Laminar
 
@@ -474,7 +499,7 @@ new OtelExporter({
   provider: {
     custom: {
       endpoint: 'https://your-collector.example.com/v1/traces',
-      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc'
+      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc' | 'zipkin'
       headers: {
         'x-api-key': process.env.API_KEY,
       },
@@ -491,6 +516,8 @@ The exporter sends two OpenTelemetry signals:
 - Logs: Mastra log events, exported via `BatchLogRecordProcessor`. Logs that carry `traceId` and `spanId` are correlated with traces using both the OTEL log record's native trace context and `mastra.traceId` / `mastra.spanId` attributes, so backends like Datadog, Grafana, and Honeycomb can join logs to traces automatically.
 
 Both signals are enabled by default and share the same provider configuration. The log endpoint is derived from the trace endpoint by replacing the `/v1/traces` suffix with `/v1/logs`.
+
+With `protocol: 'zipkin'`, only traces are exported. Zipkin has no OTLP log support. The exporter disables log export and logs a warning. To export logs, use `http/json`, `http/protobuf`, or `grpc`.
 
 To disable a signal, set the `signals` option:
 

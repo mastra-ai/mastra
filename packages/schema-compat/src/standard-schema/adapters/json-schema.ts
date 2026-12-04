@@ -1,10 +1,12 @@
+// A package self-reference, kept out of the bundle, so `package.json` export conditions pick the
+// implementation: Ajv by default, an interpreter on Cloudflare Workers (`workerd`).
+import { assertSupported, compile } from '@mastra/schema-compat/validation-runtime';
 import type { StandardSchemaV1, StandardJSONSchemaV1 } from '@standard-schema/spec';
-import { Ajv } from 'ajv';
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
+import type { Ajv } from 'ajv';
 import type { JSONSchema7 } from 'json-schema';
 import traverse from 'json-schema-traverse';
 import type { StandardSchemaWithJSON, StandardSchemaWithJSONProps } from '../standard-schema.types';
+import type { CompiledSchema } from './validation-runtime.types';
 
 /**
  * Vendor name for JSON Schema wrapped schemas.
@@ -22,6 +24,9 @@ export interface JsonSchemaAdapterOptions {
 
   /**
    * Ajv options to customize validation behavior.
+   *
+   * Not supported on Cloudflare Workers, where Ajv cannot compile schemas: validation fails with an
+   * error that says so.
    * @see https://ajv.js.org/options.html
    */
   ajvOptions?: ConstructorParameters<typeof Ajv>[0];
@@ -61,12 +66,12 @@ export interface JsonSchemaAdapterOptions {
 export class JsonSchemaWrapper<Input = unknown, Output = Input> implements StandardSchemaWithJSON<Input, Output> {
   readonly #schema: JSONSchema7;
   readonly #options: JsonSchemaAdapterOptions;
-  #ajvValidateCache: ReturnType<Ajv['compile']> | null = null;
-  #ajvInstance: Ajv | null = null;
+  #compiled: CompiledSchema | null = null;
 
   readonly '~standard': StandardSchemaWithJSONProps<Input, Output>;
 
   constructor(schema: JSONSchema7, options: JsonSchemaAdapterOptions = {}) {
+    assertSupported(options.ajvOptions);
     this.#schema = schema;
     this.#options = options;
 
@@ -90,11 +95,11 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
    */
   #validate(value: unknown): StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>> {
     try {
-      const validateFn = this.#getAjvValidator();
+      const validateFn = this.#getCompiled().validate;
       const result = validateFn(value);
 
       // Handle async validators (when schema uses $async: true)
-      if ((validateFn as any).$async) {
+      if (validateFn.$async) {
         return (result as Promise<void>)
           .then(() => ({ value: value as Output }))
           .catch(err => {
@@ -202,32 +207,12 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
   }
 
   /**
-   * Gets or creates an Ajv validator for the schema.
+   * Gets or compiles the validator for the schema.
    * The validator is cached for performance.
    */
-  #getAjvValidator(): ReturnType<Ajv['compile']> {
-    if (!this.#ajvValidateCache) {
-      const is2020 = typeof this.#schema.$schema === 'string' && this.#schema.$schema.includes('2020-12');
-      const AjvClass = is2020 ? Ajv2020 : Ajv;
-      const ajv: Ajv = new AjvClass({
-        allErrors: true,
-        strict: false,
-        ...this.#options.ajvOptions,
-      });
-
-      // Ajv ignores `format` (email, uri, date-time, ...) unless the formats are registered,
-      // so an invalid value passes validation and Ajv warns about the unknown format.
-      addFormats(ajv);
-
-      // addFormats overwrites same-named formats, so reapply the caller's definitions on top.
-      for (const [name, format] of Object.entries(this.#options.ajvOptions?.formats ?? {})) {
-        if (format !== undefined) ajv.addFormat(name, format);
-      }
-
-      this.#ajvInstance = ajv;
-      this.#ajvValidateCache = ajv.compile(this.#schema);
-    }
-    return this.#ajvValidateCache;
+  #getCompiled(): CompiledSchema {
+    this.#compiled ??= compile(this.#schema, this.#options.ajvOptions);
+    return this.#compiled;
   }
 
   /**
@@ -240,11 +225,11 @@ export class JsonSchemaWrapper<Input = unknown, Output = Input> implements Stand
   /**
    * Returns the Ajv instance used for validation.
    * Useful for advanced use cases like adding custom formats or keywords.
+   *
+   * @throws On Cloudflare Workers, where Ajv cannot compile schemas and is not used.
    */
   getAjv(): Ajv {
-    // Ensure the validator is created (which creates the Ajv instance)
-    this.#getAjvValidator();
-    return this.#ajvInstance!;
+    return this.#getCompiled().getAjv();
   }
 }
 

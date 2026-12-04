@@ -4,9 +4,12 @@ import { reconcileChatBoundarySpacers } from '../chat-boundary-reconciliation.js
 import { isChatBoundarySpacer } from '../components/chat-boundary-spacer.js';
 
 import { DEFAULT_RENDER_COALESCE_MS } from '../render-scheduler.js';
+import { clearPendingTools } from '../state.js';
 import type { TUIState } from '../state.js';
+import { handleGenericSuspension } from './suspension-prompt.js';
 import {
   clearToolInputParsers,
+  handleCodeModeSuspended,
   handleCommandExit,
   handleToolEnd,
   handleToolInputDelta,
@@ -503,5 +506,197 @@ describe('inline tool approval', () => {
     const output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
     expect(output).toContain('Allow mcp_search?');
     expect(output).toContain('query: release notes');
+  });
+});
+
+describe('paused Code Mode calls', () => {
+  const code = "await tools['mastra_linear.save_comment']({ issueId: 'COR-1683', body: 'Done' });";
+
+  it('shows finished calls and the suspended one from the suspend payload, until the result arrives', () => {
+    const ctx = createToolHandlerContext();
+    handleToolStart(ctx, 'exec-1', 'execute', { code });
+    handleCodeModeSuspended(ctx, 'exec-1', {
+      type: 'code-mode-suspended',
+      checkpoint: 'cp-1',
+      call: { key: 'call-2', tool: 'deploy' },
+      suspendPayload: { reason: 'confirm' },
+      toolCalls: [
+        { key: 'call-1', tool: 'mastra_linear.get_issue', status: 'success', input: { id: 'COR-1' }, durationMs: 9 },
+      ],
+      toolCallsOmitted: 4,
+    });
+
+    let output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).toMatch(/✓ mastra_linear\.get_issue \[id=COR-1\]\s+9ms/);
+    expect(output).toMatch(/◷ deploy\s+suspended/);
+    expect(output).toContain('… 4 more calls not recorded');
+    expect(output.indexOf('get_issue')).toBeLessThan(output.indexOf('◷ deploy'));
+
+    handleToolEnd(ctx, 'exec-1', { success: true, result: 'shipped', toolCalls: [] }, false);
+    output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).toContain('→ shipped');
+    expect(output).not.toContain('◷ deploy');
+  });
+
+  it('answers a nested suspend and draws the resumed result on the same row', async () => {
+    const ctx = createToolHandlerContext();
+    Object.assign(ctx.state.session as any, {
+      respondToToolSuspension: vi.fn(async () => {}),
+      subscribe: vi.fn(() => () => {}),
+    });
+    Object.assign(ctx.state as any, { pendingInlineQuestions: [], activeInlineQuestion: undefined });
+    const payload = {
+      type: 'code-mode-suspended',
+      checkpoint: 'cp',
+      call: { key: 'call-2', tool: 'askHuman' },
+      suspendPayload: { question: 'Pick a color' },
+      resumeSchema: { type: 'object', properties: { color: { type: 'string' } }, required: ['color'] },
+      toolCalls: [{ key: 'call-1', tool: 'getItem', status: 'success', durationMs: 3 }],
+    };
+    handleToolStart(ctx, 'exec-7', 'execute', { code });
+    handleCodeModeSuspended(ctx, 'exec-7', payload);
+    const answered = handleGenericSuspension(ctx, 'exec-7', 'execute', payload);
+    expect(stripAnsi(ctx.state.chatContainer.render(100).join('\n'))).toContain('askHuman is waiting for input');
+
+    for (const char of 'teal') ctx.state.activeInlineQuestion!.handleInput(char);
+    ctx.state.activeInlineQuestion!.handleInput('\r');
+    await answered;
+    expect(ctx.state.session.respondToToolSuspension).toHaveBeenCalledWith({
+      toolCallId: 'exec-7',
+      resumeData: { color: 'teal' },
+    });
+
+    // The parked run's end forgets pending rows before the resumed call finishes.
+    clearPendingTools(ctx.state);
+    handleToolEnd(ctx, 'exec-7', { success: true, result: { color: 'teal' }, toolCalls: [] }, false);
+    const output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).toContain('→ {"color":"teal"}');
+    expect(output).not.toContain('◷ askHuman');
+  });
+
+  it('finds a resumed row for its next suspension, approval and result', async () => {
+    const ctx = createToolHandlerContext();
+    Object.assign(ctx.state.session as any, {
+      respondToToolSuspension: vi.fn(async () => {}),
+      respondToToolApproval: vi.fn(),
+      subscribe: vi.fn(() => () => {}),
+    });
+    Object.assign(ctx.state as any, { pendingInlineQuestions: [], activeInlineQuestion: undefined });
+    const suspendOn = (key: string, tool: string) => ({
+      type: 'code-mode-suspended',
+      checkpoint: 'cp',
+      call: { key, tool },
+      resumeSchema: { type: 'object', properties: { ok: { type: 'string' } } },
+      toolCalls: [],
+    });
+    const screen = () => stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+
+    handleToolStart(ctx, 'exec-8', 'execute', { code });
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k1', 'first_wait'));
+    const first = handleGenericSuspension(ctx, 'exec-8', 'execute', suspendOn('k1', 'first_wait'));
+    ctx.state.activeInlineQuestion!.handleInput('\r');
+    await first;
+    await vi.waitFor(() => expect(ctx.state.activeInlineQuestion).toBeUndefined());
+    // The parked run ends, then the resumed run suspends again on another nested call.
+    clearPendingTools(ctx.state);
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k2', 'second_wait'));
+    expect(screen()).toMatch(/◷ second_wait\s+suspended/);
+
+    const second = handleGenericSuspension(ctx, 'exec-8', 'execute', suspendOn('k2', 'second_wait'));
+    ctx.state.activeInlineQuestion!.handleInput('\r');
+    await second;
+    await vi.waitFor(() => expect(ctx.state.activeInlineQuestion).toBeUndefined());
+    clearPendingTools(ctx.state);
+
+    // A nested approval in the next resumed run reaches the same row.
+    handleToolApprovalRequired(ctx, 'exec-8', 'save', { id: 1 });
+    expect(screen()).toMatch(/◷ save \[id=1\]\s+awaiting approval/);
+    ctx.state.activeInlineApproval!.handleInput('y');
+
+    // A background placeholder is not the end of the call: the row stays reachable.
+    ctx.state.options.backgroundToolsEnabled = true;
+    handleToolEnd(ctx, 'exec-8', 'Waiting', false, {
+      mastra: { backgroundTask: { taskId: 'bg-1', status: 'running' } },
+    });
+    ctx.state.pendingTools.delete('exec-8');
+    handleToolEnd(ctx, 'exec-8', { success: true, result: 'done', toolCalls: [] }, false);
+    expect(screen()).toContain('→ done');
+
+    // Once ended, later events for the id no longer reach the row.
+    handleCodeModeSuspended(ctx, 'exec-8', suspendOn('k3', 'late_wait'));
+    expect(screen()).not.toContain('late_wait');
+  });
+
+  it('ignores suspend payloads that are not Code Mode suspensions', () => {
+    const ctx = createToolHandlerContext();
+    handleToolStart(ctx, 'exec-2', 'execute', { code });
+    const before = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    handleCodeModeSuspended(ctx, 'exec-2', { question: 'Continue?' });
+    expect(stripAnsi(ctx.state.chatContainer.render(100).join('\n'))).toBe(before);
+  });
+
+  it('shows the nested tool waiting for approval on the Code Mode row', () => {
+    const ctx = createToolHandlerContext();
+    (ctx.state.session as any).respondToToolApproval = vi.fn();
+    handleToolStart(ctx, 'exec-3', 'execute', { code });
+    handleToolApprovalRequired(ctx, 'exec-3', 'mastra_linear.save_comment', { issueId: 'COR-1683', body: 'Done' });
+
+    const output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).toMatch(/◷ mastra_linear\.save_comment \[issueId=COR-1683, body=Done\]\s+awaiting approval/);
+    expect(output).toContain('Allow mastra_linear.save_comment?');
+  });
+
+  it.each([
+    ['approve', 'y'],
+    ['always allow', 'a'],
+    ['yolo', 'Y'],
+    ['decline', 'n'],
+  ])('stops showing the nested tool as awaiting approval once answered (%s)', (_label, key) => {
+    const ctx = createToolHandlerContext();
+    (ctx.state.session as any).respondToToolApproval = vi.fn();
+    (ctx.state.session as any).state = { set: vi.fn(async () => {}) };
+    handleToolStart(ctx, 'exec-5', 'execute', { code });
+    handleToolApprovalRequired(ctx, 'exec-5', 'mastra_linear.save_comment', { issueId: 'COR-1683', body: 'Done' });
+    expect(stripAnsi(ctx.state.chatContainer.render(100).join('\n'))).toContain('awaiting approval');
+
+    ctx.state.activeInlineApproval!.handleInput(key);
+    expect((ctx.state.session as any).respondToToolApproval).toHaveBeenCalled();
+    let output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).not.toContain('awaiting approval');
+    expect(output).not.toContain('Allow mastra_linear.save_comment?');
+
+    // The approved call continues and finishes normally.
+    handleToolEnd(ctx, 'exec-5', { success: true, result: 'commented', toolCalls: [] }, false);
+    output = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
+    expect(output).toContain('→ commented');
+  });
+
+  it('treats an approval with the same tool name but other args as nested', () => {
+    const ctx = createToolHandlerContext();
+    (ctx.state.session as any).respondToToolApproval = vi.fn();
+    handleToolStart(ctx, 'exec-6', 'execute', { code });
+    handleToolApprovalRequired(ctx, 'exec-6', 'execute', { code: 'return 1;' });
+    expect(stripAnsi(ctx.state.chatContainer.render(100).join('\n'))).toMatch(
+      /◷ execute \[code=return 1;\]\s+awaiting approval/,
+    );
+  });
+
+  it('leaves approvals of other tools alone', () => {
+    const ctx = createToolHandlerContext();
+    (ctx.state.session as any).respondToToolApproval = vi.fn();
+    handleToolStart(ctx, 'wrap-1', 'execute_command', { command: 'run-wrapper' });
+    const component = ctx.state.pendingTools.get('wrap-1')!;
+    const setPause = vi.spyOn(component as any, 'setCodeModePause');
+    handleToolApprovalRequired(ctx, 'wrap-1', 'write_file', { path: 'src/auth.ts' });
+    ctx.state.activeInlineApproval!.handleInput('y');
+    expect(setPause).not.toHaveBeenCalled();
+  });
+
+  it('adds no waiting row when the Code Mode call itself needs approval', () => {
+    const ctx = createToolHandlerContext();
+    (ctx.state.session as any).respondToToolApproval = vi.fn();
+    handleToolStart(ctx, 'exec-4', 'execute', { code });
+    handleToolApprovalRequired(ctx, 'exec-4', 'execute', { code });
+    expect(stripAnsi(ctx.state.chatContainer.render(100).join('\n'))).not.toContain('awaiting approval');
   });
 });

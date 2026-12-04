@@ -37,8 +37,14 @@ import { PUBSUB_SYMBOL } from '../../workflows/constants';
 import { MASTRA_DURABLE_EXECUTIONS_KEY } from '../request-context-snapshot';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-ownership';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
+import { DurableStepIds } from './constants';
 import { ExecutionOwnershipGuard } from './execution-ownership-guard';
-import { executionTransport, withExecutionStreamProducer } from './execution-stream-publisher';
+import {
+  executionLost,
+  executionTransport,
+  lostCheckOf,
+  withExecutionStreamProducer,
+} from './execution-stream-publisher';
 import { currentRunFenceScope, runInRunFenceScope } from './run-fence-scope';
 import { getRunRegistryEntry } from './run-registry';
 
@@ -271,8 +277,53 @@ export interface DurableExecutionClaim {
   /** The existing thread lease to renew with this run's claim. */
   threadId?: string;
   resourceId?: string;
+  /**
+   * The thread stream the process that took this claim registered for its output. It travels with the claim for
+   * processes that handle the run's deliveries but hold no record of the stream, which only the registering process
+   * has.
+   */
+  threadStream?: ClaimThreadStream;
 }
 
+/**
+ * The thread stream a claim's execution writes to. `mode: 'produced'` means every process that publishes the run's
+ * output also writes it to the thread stream, and the registering process relays nothing; a stream without a mode
+ * is relayed by the process that registered it. A produced stream also names its thread, because processes that
+ * execute the run may hold no record of it, and the claim's own `threadId` is set only where workers renew the lease.
+ */
+export interface ClaimThreadStream {
+  streamId: string;
+  mode?: 'produced';
+  threadId?: string;
+  resourceId?: string;
+}
+
+/** The thread a produced stream writes to, or `undefined` for a relayed stream or one that names no thread. */
+export function producedThreadStream(
+  claim: Pick<DurableExecutionClaim, 'threadStream'> | undefined,
+): (ClaimThreadStream & { mode: 'produced'; threadId: string }) | undefined {
+  const stream = claim?.threadStream;
+  if (stream?.mode !== 'produced' || stream.threadId === undefined) return undefined;
+  return stream as ClaimThreadStream & { mode: 'produced'; threadId: string };
+}
+
+/** Keep only the well-formed fields of a thread stream read from a claim that may have crossed a process as JSON. */
+function readClaimThreadStream(value: unknown): ClaimThreadStream | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { streamId, mode, threadId, resourceId } = value as Partial<ClaimThreadStream>;
+  if (typeof streamId !== 'string') return undefined;
+  return {
+    streamId,
+    ...(mode === 'produced' ? { mode } : {}),
+    ...(typeof threadId === 'string' ? { threadId } : {}),
+    ...(typeof resourceId === 'string' ? { resourceId } : {}),
+  };
+}
+
+/**
+ * The claim `requestContext` carries for `runId`, keeping only well-formed fields: the context may have crossed a
+ * process boundary as JSON, so a field of the wrong shape is dropped rather than trusted.
+ */
 export function getExecutionClaim(
   requestContext: RequestContext | undefined,
   runId: string,
@@ -281,14 +332,16 @@ export function getExecutionClaim(
   if (!executions || typeof executions !== 'object') return undefined;
   const claim = (executions as Record<string, unknown>)[runId];
   if (!claim || typeof claim !== 'object') return undefined;
-  const { executionId, generation, memoryFenced, agentId, threadId, resourceId } =
+  const { executionId, generation, memoryFenced, agentId, threadId, resourceId, threadStream } =
     claim as Partial<DurableExecutionClaim>;
   if (typeof executionId !== 'string') return undefined;
+  const stream = readClaimThreadStream(threadStream);
   return {
     executionId,
     ...(typeof agentId === 'string' ? { agentId } : {}),
     ...(typeof threadId === 'string' ? { threadId } : {}),
     ...(typeof resourceId === 'string' ? { resourceId } : {}),
+    ...(stream ? { threadStream: stream } : {}),
     ...(typeof generation === 'number' ? { generation } : {}),
     ...(memoryFenced === true ? { memoryFenced } : {}),
   };
@@ -859,30 +912,107 @@ export class ExecutionFence implements RunFenceScope {
     if (!claim.agentId) return undefined;
     const executionBackend = await resolveRemoteBackend(mastra, claim.agentId, runId, claim);
     if (!executionBackend) return undefined;
-    // Called only after run ownership was renewed for this claim. For a generation-fenced claim that renewal already
-    // excludes any successor, so the thread lease cannot have been handed on: a missing lease lapsed (e.g. Redis
-    // restarted) and is taken back unless someone else holds it, and a lease backend refusing every client (so
-    // nobody else can acquire from it either) does not fence the execution. Any other backend error still does.
-    const holdsThreadLease = async (threadId: string): Promise<boolean> => {
-      const lease = [mastra.pubsub, runId, threadId, claim.resourceId, claim.generation, claim.executionId] as const;
-      if (claim.generation === undefined) return agentThreadStreamRuntime.renewDurableThreadLease(...lease);
+    const details = { agentId: claim.agentId, runId, executionId: claim.executionId };
+    const threadId = claim.threadId;
+    const lease = threadId
+      ? ([mastra.pubsub, runId, threadId, claim.resourceId, claim.generation, claim.executionId] as const)
+      : undefined;
+    let heartbeatRenewal: Promise<void> | undefined;
+    let participant: ExecutionFence | undefined;
+    const verifyCurrent = async () => {
+      await executionBackend.verify(claim, details);
+      if (participant?.isLost()) throw new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, details);
+    };
+    const checkThread = async (threadLease: NonNullable<typeof lease>, heartbeatWorker?: ExecutionFence) => {
+      const stopped = () => heartbeatWorker && (!heartbeatWorker.#heartbeat || heartbeatWorker.isLost());
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const check = async () => {
+        let renewed: boolean;
+        try {
+          renewed = await agentThreadStreamRuntime.renewDurableThreadLease(...threadLease);
+        } catch (error) {
+          if (agentThreadStreamRuntime.isThreadLeaseBackendUnavailableToAll(mastra.pubsub, error)) return true;
+          throw error;
+        }
+        if (renewed) return true;
+        if (timedOut || stopped()) return undefined;
+        await verifyCurrent();
+        if (timedOut || stopped()) return undefined;
+        let acquired: boolean;
+        try {
+          acquired = await agentThreadStreamRuntime.reclaimDurableThreadLease(...threadLease);
+        } catch (error) {
+          if (agentThreadStreamRuntime.isThreadLeaseBackendUnavailableToAll(mastra.pubsub, error)) return true;
+          throw error;
+        }
+        if (acquired) {
+          try {
+            await verifyCurrent();
+          } catch (error) {
+            // Even a late grant must not leave an old generation holding the thread.
+            if (error instanceof DurableExecutionFenceError && error.id === EXECUTION_SUPERSEDED_ERROR_ID) {
+              void (async () => {
+                const store = await mastra.getStorage()?.getStore('workflows');
+                const snapshot = await store?.loadWorkflowSnapshot({
+                  workflowName: DurableStepIds.AGENTIC_LOOP,
+                  runId,
+                });
+                // A suspension releases the execution claim but retains its thread lease.
+                const parked = snapshot?.status === 'suspended' || snapshot?.status === 'waiting';
+                if (!parked || (await executionBackend.isSuperseded(claim))) {
+                  await agentThreadStreamRuntime.releaseDurableThreadLease(...threadLease);
+                }
+              })().catch(() => {});
+            }
+            throw error;
+          }
+        } else if (heartbeatWorker) {
+          if (timedOut || stopped()) return undefined;
+          // A failed reclaim alone does not identify a different run.
+          const [pubsub, , threadId, resourceId] = threadLease;
+          if (
+            !(await agentThreadStreamRuntime.isDurableThreadLeaseHeldByAnotherRun(pubsub, runId, threadId, resourceId))
+          ) {
+            return undefined;
+          }
+        }
+        return acquired;
+      };
       try {
-        return (
-          (await agentThreadStreamRuntime.renewDurableThreadLease(...lease)) ||
-          (await agentThreadStreamRuntime.reclaimDurableThreadLease(...lease))
-        );
-      } catch (error) {
-        if (!agentThreadStreamRuntime.isThreadLeaseBackendUnavailableToAll(mastra.pubsub, error)) throw error;
-        mastra
-          .getLogger()
-          ?.warn(`[DurableAgent] run ${runId}: thread lease backend unavailable, relying on run ownership`, {
-            error,
-          });
-        return true;
+        return await Promise.race([
+          check(),
+          new Promise<undefined>(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve(undefined);
+            }, EXECUTION_LEASE_RENEW_INTERVAL_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
       }
     };
     const backend: OwnershipBackend = {
       ...executionBackend,
+      verify: async () => {
+        await verifyCurrent();
+        if (!lease || claim.generation === undefined) return;
+        for (;;) {
+          const held = await checkThread(lease);
+          await verifyCurrent();
+          if (held === true) return;
+          if (held === false) {
+            // Another run owns the thread. Release only this claim so the API's ownership watch reports an error.
+            void ExecutionFence.releaseSharedClaim(mastra, runId, claim, 'abandoned').catch(() => {});
+            throw new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, details);
+          }
+          // Silence is not a takeover. Keep storage renewal independent and retry before admitting work.
+          await sleep(VERIFY_RETRY_DELAY_MS);
+          await verifyCurrent();
+        }
+      },
       renew: async current => {
         const result = await executionBackend.renew(current);
         if (!result.renewed) {
@@ -895,18 +1025,28 @@ export class ExecutionFence implements RunFenceScope {
           }
           return result;
         }
-        if (claim.threadId && !(await holdsThreadLease(claim.threadId))) {
-          throw new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, {
-            agentId: claim.agentId!,
-            runId,
-            executionId: claim.executionId,
-          });
+        if (lease) {
+          if (claim.generation === undefined) {
+            if (!(await agentThreadStreamRuntime.renewDurableThreadLease(...lease))) {
+              throw new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, details);
+            }
+          } else if (participant && !heartbeatRenewal) {
+            // Use the same bounded reclaim as work admission without delaying the storage heartbeat.
+            const worker = participant;
+            heartbeatRenewal = checkThread(lease, worker)
+              .then(async held => {
+                if (held !== false || !worker.#heartbeat || worker.isLost()) return;
+                worker.#markLost(new DurableExecutionFenceError(EXECUTION_UNVERIFIED_ERROR_ID, details));
+                await ExecutionFence.releaseSharedClaim(mastra, runId, claim, 'abandoned');
+              })
+              .catch(() => {})
+              .finally(() => (heartbeatRenewal = undefined));
+          }
         }
         return result;
       },
     };
     const startedAt = Date.now();
-    const details = { agentId: claim.agentId, runId, executionId: claim.executionId };
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -940,14 +1080,14 @@ export class ExecutionFence implements RunFenceScope {
     } finally {
       if (deadline) clearTimeout(deadline);
     }
-    const fence = new ExecutionFence({
+    const fence = (participant = new ExecutionFence({
       ...details,
       backend,
       generation: claim.generation,
       workflowsStore: await mastra.getStorage()?.getStore('workflows'),
       leaseExpiresAt: startedAt + EXECUTION_LEASE_TTL_MS,
       logger: mastra.getLogger(),
-    });
+    }));
     if (claim.memoryFenced) await fence.coverMemory(await mastra.getStorage()?.getStore('memory'));
     if (backend.expires) fence.#startHeartbeat();
     return fence;
@@ -1497,6 +1637,11 @@ export function fencePubSub(pubsub: PubSub, fence: Pick<ExecutionFence, 'isLost'
         const transport: PubSub | undefined = Reflect.get(target, executionTransport);
         return transport ? fencePubSub(transport, fence) : undefined;
       }
+      // A producer that rewraps this bus reads it, so its thread writes stop once this fence, or one below it, is lost.
+      if (property === executionLost) {
+        const inner = lostCheckOf(target);
+        return () => fence.isLost() || inner?.() === true;
+      }
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
       if (property === 'publish') {
@@ -1737,11 +1882,21 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
     execute: async (params: any) => {
       // The iteration workflow's init data carries the durable run's ids;
       // `params.runId` belongs to the nested workflow run and may differ.
-      const initData = params.getInitData?.() as { runId?: string; agentId?: string } | undefined;
+      const initData = params.getInitData?.() as
+        | { runId?: string; agentId?: string; threadTripwire?: boolean }
+        | undefined;
       const runId = initData?.runId;
       const agentId = initData?.agentId;
       const claim = runId && getExecutionClaim(params.requestContext, runId);
       if (!runId || !agentId || !claim) return execute(params);
+      // The iteration state says whether an earlier iteration already wrote a tripwire part, and the step's input says
+      // whether an earlier step of this iteration did (the mapping output carries what the model step and the tool
+      // calls reported). A step that writes one now reports it on its output, so the loop's later steps, which may
+      // run in other processes, write nothing more.
+      const closedBefore =
+        initData?.threadTripwire === true ||
+        (params.inputData as { threadTripwire?: boolean } | undefined)?.threadTripwire === true;
+      const threadState = { closed: closedBefore };
       const guard = createOwnershipGuard({ runId, agentId, mastra: params.mastra }, claim);
       const scope = params.mastra?.__createRunScope(runId) ?? createRunScope();
       const key = createRunScopeKey<ExecutionOwnershipGuard>('durable-step-ownership');
@@ -1767,6 +1922,8 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
                     agentId,
                     mastra: params.mastra,
                     claim,
+                    threadState,
+                    isLost: () => guard.isLost(),
                   }),
               },
               writer: {
@@ -1813,6 +1970,11 @@ export function withExecutionFence<TStep extends FenceableStep>(step: TStep): TS
           ),
         );
         await checkUnlessAborted(guard, signal());
+        // Carried on from the input too, so a step between the one that wrote the tripwire and the loop's next
+        // iteration keeps the thread closed for the steps after it.
+        if (threadState.closed && output && typeof output === 'object' && !Array.isArray(output)) {
+          (output as { threadTripwire?: boolean }).threadTripwire = true;
+        }
         return output;
       } catch (error) {
         guard.throwIfLost();

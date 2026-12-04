@@ -139,6 +139,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       supportsTransactions: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
+      serializedWriteTransactions: true,
     } as const;
   }
 
@@ -257,6 +259,65 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     return this.#pages.getPage(input);
   }
 
+  override getPageParents(
+    input: Parameters<KnowledgeStorage['getPageParents']>[0],
+  ): ReturnType<KnowledgeStorage['getPageParents']> {
+    return this.#pages.getPageParents(input);
+  }
+
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pages.getPageChains(input);
+  }
+
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pages.getPagesByPaths(input);
+  }
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pages.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pages.listPinsByTier(input);
+  }
+
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pages.getLastChildPositions(input);
+  }
+
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pages.findPagesByNames(input);
+  }
+
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pages.getPageSubtrees(input);
+  }
+
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pages.listNotesByPages(input);
+  }
+
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pages.applyPageWrites(input);
+  }
+
   override getPageByPath(
     input: Parameters<KnowledgePageStore['getPageByPath']>[0],
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
@@ -335,6 +396,11 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageBodyLinkSources']>[0],
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
+  }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
   }
 
   override countPageLinks(

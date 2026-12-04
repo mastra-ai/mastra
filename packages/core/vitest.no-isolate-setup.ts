@@ -40,4 +40,6 @@ afterAll(async () => {
   threadRuntime.agentThreadStreamRuntime.resetForTests();
   // Lease checks registered through a test's own pubsub, which resetForTests doesn't reach.
   leaseFences.__resetRunLeaseFencesForTests();
-});
+  // When no earlier file in the worker loaded the agent runtime (a dist run selecting one storage
+  // test), these imports are cold and can take longer than the default 10 s hook timeout.
+}, 60_000);

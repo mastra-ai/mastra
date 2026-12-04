@@ -12,9 +12,12 @@ import {
   createKnowledgeImportersStorageTests,
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
+  createKnowledgeHeldScopeTests,
+  createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
   createKnowledgeTransactionTests,
+  createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
@@ -56,9 +59,16 @@ describe('Knowledge Core compatibility', () => {
 
 createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+createKnowledgePersonaScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
+createKnowledgeUnicodeCaseSearchTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 
 describe('through transaction views', () => {
   createKnowledgePageStoreTests(() =>
+    knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
+  );
+  createKnowledgeUnicodeCaseSearchTests(() =>
     knowledgeStoreThroughTransactions(new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' })),
   );
 });

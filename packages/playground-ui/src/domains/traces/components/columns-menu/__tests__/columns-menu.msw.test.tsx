@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse, GetTraceQueryFieldsResponse } from '@mastra/client-js';
+import { useTraceColumnsSupport } from '@mastra/react/hooks/traces';
+import type { UseTraceColumnsSupportArgs } from '@mastra/react/hooks/traces';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
@@ -7,8 +9,9 @@ import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TRACE_COLUMN_PREFERENCES, TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
-import { ColumnsMenu } from '../columns-menu';
-import type { ColumnsMenuProps } from '../columns-menu';
+import { UNSUPPORTED_USAGE_REASON } from '../../traces-explorer/traces-explorer-support';
+import type { TracesMetricsSupport } from '../../traces-explorer/traces-explorer-support';
+import { ColumnsMenu, ColumnsMenuSkeleton } from '../columns-menu';
 import {
   allCapabilities,
   discoveryUnsupportedError,
@@ -24,7 +27,7 @@ import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 const onChange = vi.fn<(next: TraceColumnPreferences) => void>();
 const onFieldsRequest = vi.fn<(body: unknown) => void>();
 
-const METRICS_SUPPORTED = { supported: true, isLoading: false };
+const METRICS_SUPPORTED = { supported: true };
 
 type HandlerOptions = {
   capabilities?: GetObservabilityCapabilitiesResponse;
@@ -50,24 +53,36 @@ const setHandlers = ({
   );
 };
 
-/** A host that owns the selection, like the explorers do. */
-function Host(props: Partial<ColumnsMenuProps>) {
-  const [value, setValue] = useState<TraceColumnPreferences>(DEFAULT_TRACE_COLUMN_PREFERENCES);
+type HostProps = Partial<UseTraceColumnsSupportArgs> & {
+  value?: TraceColumnPreferences;
+  /** Whether the store reports token and cost metrics; the usage columns are disabled unless it says so. */
+  metricsSupport?: TracesMetricsSupport;
+};
+
+/**
+ * A host like the explorers: it owns the selection, loads what the store offers through the Mastra
+ * client, and holds the picker's place with its skeleton until it knows.
+ */
+function Host({ value: initialValue = DEFAULT_TRACE_COLUMN_PREFERENCES, scope = 'traces', ...args }: HostProps) {
+  const [value, setValue] = useState<TraceColumnPreferences>(initialValue);
+  const { metricsSupport, ...supportArgs } = { metricsSupport: METRICS_SUPPORTED, ...args };
+  const support = useTraceColumnsSupport({ scope, ...supportArgs });
+  if (support.isLoading) return <ColumnsMenuSkeleton />;
+  const usageDisabledReason = metricsSupport?.supported ? undefined : UNSUPPORTED_USAGE_REASON;
   return (
     <ColumnsMenu
-      scope="traces"
+      scope={scope}
       value={value}
+      support={{ ...support.data, usageDisabledReason }}
       onChange={next => {
         onChange(next);
         setValue(next);
       }}
-      metricsSupport={METRICS_SUPPORTED}
-      {...props}
     />
   );
 }
 
-const renderMenu = (props: Partial<ColumnsMenuProps> = {}) => renderWithProviders(<Host {...props} />);
+const renderMenu = (props: HostProps = {}) => renderWithProviders(<Host {...props} />);
 
 const columnsButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Columns' });
 
@@ -413,7 +428,7 @@ describe('ColumnsMenu', () => {
   describe('usage columns', () => {
     it('disables them and says why when the store has no metrics', async () => {
       setHandlers();
-      renderMenu({ metricsSupport: { supported: false, isLoading: false } });
+      renderMenu({ metricsSupport: { supported: false } });
 
       await openMenuWhenReady();
 
@@ -422,15 +437,6 @@ describe('ColumnsMenu', () => {
       expect(screen.getByRole('note').textContent).toBe(
         'This observability store does not support token and cost metrics.',
       );
-    });
-
-    it('says support is being checked while metrics support loads', async () => {
-      setHandlers();
-      renderMenu({ metricsSupport: { supported: false, isLoading: true } });
-
-      await openMenuWhenReady();
-
-      expect(await screen.findByText('Checking whether this storage supports usage data.')).toBeTruthy();
     });
 
     it('treats usage as unsupported when the host does not say', async () => {

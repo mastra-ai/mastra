@@ -30,6 +30,7 @@ import { envSuggestionsAction } from './commands/env/deploy-suggestions.js';
 import { registerEnvCommands } from './commands/env/index.js';
 import { buildExperimentWorker } from './commands/experiment/build';
 import { COMPONENTS, LLMProvider } from './commands/init/utils';
+import { defineProjectRenameCommand, projectRenameAction } from './commands/project/rename.js';
 import { serverDeployAction } from './commands/server/deploy';
 import { serverSuggestionsAction } from './commands/server/deploy-suggestions';
 import { envListAction, envSetAction, envUnsetAction, envImportAction, envPullAction } from './commands/server/env';
@@ -334,6 +335,10 @@ const studioProjects = studioCommand
   .action(wrapAction(listProjectsAction));
 
 studioProjects.command('create').description('Create a new project').action(wrapAction(createProjectAction));
+
+const projectCommand = program.command('project').description('Manage your Mastra platform project');
+
+defineProjectRenameCommand(projectCommand).action(wrapAction(projectRenameAction));
 
 program
   .command('migrate')

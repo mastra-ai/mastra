@@ -7,7 +7,7 @@ import { Txt } from './Txt';
 import { TextRoles } from '@/ds/tokens/fonts';
 
 const meta: Meta<typeof Txt> = {
-  title: 'Elements/Txt',
+  title: 'Design System/Elements/Txt',
   component: Txt,
   parameters: {
     layout: 'centered',

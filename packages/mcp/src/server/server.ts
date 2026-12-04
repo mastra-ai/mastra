@@ -17,7 +17,12 @@ import type {
 } from '@mastra/core/mcp';
 import { EntityType, SpanType, getOrCreateSpan } from '@mastra/core/observability';
 import type { Span, TracingContext } from '@mastra/core/observability';
-import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
+import {
+  MASTRA_AUTH_TOKEN_KEY,
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+} from '@mastra/core/request-context';
 import { isStandardSchemaWithJSON, standardSchemaToJSONSchema, toStandardSchema } from '@mastra/core/schema';
 import type { StandardSchemaWithJSON } from '@mastra/core/schema';
 import { createTool, getValidationIssuePaths, isValidationError, validateToolInput } from '@mastra/core/tools';
@@ -54,6 +59,7 @@ import type {
   BlobResourceContents,
   CallToolResult,
   ClientCapabilities,
+  CompleteResult,
   HandlerResultTypeMap,
   Implementation,
   InputRequiredResult,
@@ -69,9 +75,10 @@ import type {
   Tool as MCPTool,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/server';
+import { SKILLS_EXTENSION_ID } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import type { StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 
+import type { StdioServerHandle } from '@modelcontextprotocol/server/stdio';
 import { DEFAULT_EVENTS_HEARTBEAT_INTERVAL_MS, EVENTS_EXTENSION_ID } from '../shared/events';
 import { JSON_SCHEMA_2020_12, toJsonSchema2020 } from '../shared/json-schema-dialect';
 import { withMastraToolStrictMeta } from '../shared/mastra-tool-meta';
@@ -98,6 +105,21 @@ import {
   toToolExecutionContext,
 } from './request';
 import type { ContinuationEnvelope } from './request';
+import {
+  SERVER_CARD_PATH_SUFFIX,
+  createServerCard,
+  defaultServerCardName,
+  isServerCardName,
+  isServerCardWebsiteUrl,
+  renderServerCard,
+  serverCardProtocolVersions,
+  toServerCardEndpointUrl,
+  toServerCardText,
+  validateServerCardOptions,
+} from './server-card';
+import type { MCPServerCardOptions, ServerCard } from './server-card';
+import { registerSkillHandlers, servesDirectories, skillFileContents, skillSourceFor } from './skills';
+import type { MCPServerSkills, SkillSource } from './skills';
 import { BackgroundTaskMCPTaskStore } from './tasks/background-store';
 import { resolveTasksConfig, SelectingMCPTaskStore } from './tasks/config';
 import type { MCPServerTasksOptions, ResolvedTasksConfig, ResolvedToolTaskMode } from './tasks/config';
@@ -130,6 +152,7 @@ import type {
   AppResources,
   MCPAuthInfoToUserMapper,
   MCPServerCacheHints,
+  MCPServerCompletion,
   MCPServerHTTPRequestOptions,
   MCPServerPrompts,
   MCPServerRequest,
@@ -137,9 +160,35 @@ import type {
   MCPServerResources,
   MCPServerToolResultOptions,
 } from './types';
-import { matchesUriTemplate } from './uri-template';
+import { matchesUriTemplate, uriTemplateVariables } from './uri-template';
 
 const UI_EXTENSION_ID = 'io.modelcontextprotocol/ui';
+
+/** The spec caps a completion response at 100 values. */
+const MAX_COMPLETION_VALUES = 100;
+
+const EMPTY_COMPLETION: CompleteResult = { completion: { values: [], hasMore: false } };
+
+/**
+ * Bounds a callback's completion to the spec: at most 100 string values, with `hasMore` set when
+ * values were dropped or the total reports more matches than were sent.
+ */
+function completionResult(completion: MCPServerCompletion): CompleteResult {
+  const values: unknown = completion?.values;
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
+    throw new Error('Completion callback must return { values: string[] }');
+  }
+  const sent = values.slice(0, MAX_COMPLETION_VALUES);
+  const truncated = values.length > sent.length;
+  const total = completion.total ?? (truncated ? values.length : undefined);
+  return {
+    completion: {
+      values: sent,
+      ...(total !== undefined ? { total } : {}),
+      hasMore: truncated || completion.hasMore === true || (total !== undefined && total > sent.length),
+    },
+  };
+}
 
 /**
  * Prefix of the `Mcp-Session-Id` handed to a 2025-era client that declared the UI extension at
@@ -272,7 +321,23 @@ export interface MCPServerConfig extends CoreMCPServerConfig {
    * `toModelOutput` (`modelOutput`), and rewrite it before it is sent (`transform`).
    */
   toolResult?: MCPServerToolResultOptions;
+  /**
+   * Agent Skills served over the MCP Skills extension (SEP-2640): `skills/list`, `skills/get`,
+   * `resources/directory/read`, and each file as a `skill://` resource.
+   */
+  skills?: MCPServerSkills;
+  /**
+   * Serve an MCP Server Card (SEP-2127) at `GET <httpPath>/server-card` from `startHTTP`: public metadata that lets
+   * clients and registries discover the server before connecting. `true` derives every field from this server;
+   * an object overrides some of them. Off by default. `getServerCard()` builds the card either way.
+   *
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  serverCard?: boolean | MCPServerCardOptions;
 }
+
+/** Skill sources by `skills` config, so servers built per request from one config hash its files once. */
+const skillSources = new WeakMap<MCPServerSkills, SkillSource>();
 
 export interface MCPServerHTTPOptions {
   url: URL;
@@ -380,6 +445,7 @@ export class MCPServer extends MCPServerBase {
   private readonly appResourceList: Resource[] = [];
   private readonly appResourceHtml = new Map<string, string>();
   private readonly appsRequireClientSupport: boolean;
+  private readonly skillsConfig?: MCPServerSkills;
   /** 2025-era instances serving a request that carries an apps session id (see `withAppsSession`). */
   private readonly legacyAppClients = new WeakSet<Server>();
   private readonly jsonSchemaValidator?: jsonSchemaValidator;
@@ -394,6 +460,7 @@ export class MCPServer extends MCPServerBase {
   private readonly webhooks?: WebhookDispatcher;
   private readonly legacy: 'reject' | 'stateless';
   private readonly maxRequestBodySize?: number;
+  private readonly serverCardOptions?: MCPServerCardOptions;
   private readonly toolResultOptions: MCPServerToolResultOptions;
   private readonly tasks: ResolvedTasksConfig;
   /** Where tasks are kept: `tasks.store`, or the store picked on first use. */
@@ -418,10 +485,17 @@ export class MCPServer extends MCPServerBase {
     this.resourceOptions = config.resources;
     this.loadAppResources(config.appResources);
     this.appsRequireClientSupport = config.appsRequireClientSupport ?? false;
+    this.skillsConfig = config.skills;
+    // Creating the source checks the config (such as `pageSize`) now; the catalog itself is built on first use.
+    if (this.skillsConfig) this.skillSource();
     this.requestStateCodec = this.createRequestStateCodec(config.requestState);
     this.eventsOptions = config.eventsOptions ?? {};
     this.legacy = config.legacy ?? 'reject';
     this.maxRequestBodySize = config.maxRequestBodySize;
+    if (config.serverCard) {
+      this.serverCardOptions = config.serverCard === true ? {} : config.serverCard;
+      validateServerCardOptions(this.serverCardOptions);
+    }
     this.toolResultOptions = config.toolResult ?? {};
     this.tasks = resolveTasksConfig(config.tasks, {
       tools: Object.keys(config.tools ?? {}),
@@ -523,18 +597,38 @@ export class MCPServer extends MCPServerBase {
           description: `Ask agent '${agent.name}' a question. Agent description: ${description}`,
           inputSchema: {
             type: 'object' as const,
-            properties: { message: { type: 'string', description: 'The question or input for the agent.' } },
+            properties: {
+              message: { type: 'string', description: 'The question or input for the agent.' },
+              threadId: {
+                type: 'string',
+                description:
+                  'Continue an existing conversation. Omit to start one when a resourceId is known and the agent has memory; a call with neither resourceId nor threadId stays stateless.',
+              },
+              resourceId: {
+                type: 'string',
+                description: 'The resource (typically the end user) the conversation belongs to.',
+              },
+            },
             required: ['message'],
             additionalProperties: false,
           },
           mcp: { toolType: 'agent' },
           execute: async (inputData, context) => {
-            const { message } = inputData as { message: string };
-            return agent.generate(message, {
+            const { message, threadId, resourceId } = inputData as {
+              message: string;
+              threadId?: string;
+              resourceId?: string;
+            };
+            const memory = this.agentMemoryIdentity(context?.requestContext, threadId, resourceId);
+            const result = await agent.generate(message, {
               requestContext: context?.requestContext,
               tracingContext: context?.tracingContext,
               abortSignal: context?.abortSignal,
+              memory,
             });
+            // The thread the run actually used, so a rebuilt conversation reads back the same one.
+            const usedThread = result.messages.find(entry => entry.threadId)?.threadId ?? memory?.thread;
+            return usedThread ? { ...result, threadId: usedThread } : result;
           },
         }),
       );
@@ -577,6 +671,31 @@ export class MCPServer extends MCPServerBase {
 
     this.logger.info(`${Object.keys(converted).length} tools registered`);
     return converted;
+  }
+
+  /**
+   * The memory identity for one generated agent tool call.
+   *
+   * Reserved request-context ids win over the caller's arguments, matching core: the deployment's
+   * auth sets them from the authenticated identity, so a request body cannot route memory to another
+   * user's thread. The ids only select a conversation, they are not authentication, and core still
+   * checks the thread belongs to the resource.
+   *
+   * No identity at all keeps the call stateless, as it always was. A resource with no thread mints
+   * one, which the result returns so the caller can continue it. A thread with no resource is passed
+   * through so core rejects it, rather than silently dropping the caller's request for memory.
+   */
+  private agentMemoryIdentity(
+    requestContext: RequestContext | undefined,
+    threadId: string | undefined,
+    resourceId: string | undefined,
+  ): { thread: string; resource?: string } | undefined {
+    const trustedThread = requestContext?.get(MASTRA_THREAD_ID_KEY);
+    const trustedResource = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
+    const thread = typeof trustedThread === 'string' && trustedThread ? trustedThread : threadId;
+    const resource = typeof trustedResource === 'string' && trustedResource ? trustedResource : resourceId;
+    if (!thread && !resource) return undefined;
+    return { thread: thread ?? randomUUID(), ...(resource ? { resource } : {}) };
   }
 
   /**
@@ -760,12 +879,19 @@ export class MCPServer extends MCPServerBase {
       // itself is gated per request by the caller's `_meta` log-level opt-in.
       logging: {},
     };
-    if (this.resourceOptions || this.appResourceList.length > 0) {
+    if (this.resourceOptions || this.skillsConfig || this.appResourceList.length > 0) {
       capabilities.resources = { subscribe: true, listChanged: true };
     }
+    if (this.skillsConfig) {
+      capabilities.extensions = {
+        ...capabilities.extensions,
+        [SKILLS_EXTENSION_ID]: { directoryRead: servesDirectories(this.skillsConfig) },
+      };
+    }
     if (this.promptOptions) capabilities.prompts = { listChanged: true };
+    if (this.promptOptions?.complete || this.resourceOptions?.complete) capabilities.completions = {};
     if (this.appResourceList.length > 0 || this.hasUiMetadata()) {
-      capabilities.extensions = { [UI_EXTENSION_ID]: {} };
+      capabilities.extensions = { ...capabilities.extensions, [UI_EXTENSION_ID]: {} };
     }
     if (this.eventRegistry.size > 0) {
       capabilities.extensions = { ...capabilities.extensions, [EVENTS_EXTENSION_ID]: this.eventsCapability() };
@@ -782,7 +908,7 @@ export class MCPServer extends MCPServerBase {
     const { [UI_EXTENSION_ID]: _ui, ...otherExtensions } = extensions ?? {};
     return {
       ...rest,
-      ...(this.resourceOptions && resources ? { resources } : {}),
+      ...((this.resourceOptions || this.skillsConfig) && resources ? { resources } : {}),
       ...(Object.keys(otherExtensions).length > 0 ? { extensions: otherExtensions } : {}),
     };
   }
@@ -831,6 +957,15 @@ export class MCPServer extends MCPServerBase {
     this.registerToolHandlers(server);
     this.registerResourceHandlers(server);
     this.registerPromptHandlers(server);
+    this.registerCompletionHandler(server);
+    if (this.skillsConfig) {
+      registerSkillHandlers(server, {
+        config: this.skillsConfig,
+        source: this.skillSource(),
+        trace: (instance, method, params, ctx, fn) =>
+          this.traceCustomRequest(instance, method, params, ctx, () => fn()),
+      });
+    }
     if (this.eventRegistry.size > 0) {
       registerEventHandlers(server, {
         registry: this.eventRegistry,
@@ -2100,19 +2235,31 @@ export class MCPServer extends MCPServerBase {
     };
   }
 
+  /** The `skills` source, shared by every server built from the same config. */
+  private skillSource(): SkillSource {
+    const config = this.skillsConfig!;
+    let source = skillSources.get(config);
+    if (!source) {
+      source = skillSourceFor(config, message => this.logger.warn(message));
+      skillSources.set(config, source);
+    }
+    return source;
+  }
+
   private registerResourceHandlers(server: Server): void {
     const options = this.resourceOptions;
     const hasAppResources = this.appResourceList.length > 0;
-    if (!options && !hasAppResources) return;
+    const hasSkills = this.skillsConfig !== undefined;
+    if (!options && !hasAppResources && !hasSkills) return;
 
     // Without app access a server holding only apps answers as one without resources.
     const appResourcesFor = (ctx: ServerContext): Resource[] => {
       if (this.servesApps(server, ctx)) return this.appResourceList;
-      if (!options) throw new ProtocolError(ProtocolErrorCode.MethodNotFound, 'Method not found');
+      if (!options && !hasSkills) throw new ProtocolError(ProtocolErrorCode.MethodNotFound, 'Method not found');
       return [];
     };
 
-    const listResources = async (ctx: ServerContext, requestContext: RequestContext): Promise<Resource[]> => [
+    const ownResources = async (ctx: ServerContext, requestContext: RequestContext): Promise<Resource[]> => [
       ...appResourcesFor(ctx),
       ...((await options?.listResources({
         extra: toToolExecutionContext(ctx, this.name).extra,
@@ -2120,14 +2267,28 @@ export class MCPServer extends MCPServerBase {
       })) ?? []),
     ];
 
+    // Skills that can't be listed leave the other resources listed; the skills methods report the failure.
+    const skillResources = async (ctx: ServerContext): Promise<Resource[]> => {
+      if (!hasSkills) return [];
+      try {
+        return (await this.skillSource().listResources?.(ctx)) ?? [];
+      } catch (error) {
+        this.logger.warn(
+          `Skills left out of resources/list: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return [];
+      }
+    };
+
     // A listed resource wins; otherwise the URI may expand one of the caller's own
-    // templates, so a read stays scoped to what that caller was advertised.
+    // templates, so a read stays scoped to what that caller was advertised. Skill files
+    // are read through the skills source, so lookup doesn't depend on listing them.
     const findResource = async (
       uri: string,
       ctx: ServerContext,
       requestContext: RequestContext,
     ): Promise<Resource | undefined> => {
-      const listed = (await listResources(ctx, requestContext)).find(r => r.uri === uri);
+      const listed = (await ownResources(ctx, requestContext)).find(r => r.uri === uri);
       if (listed || !options?.resourceTemplates) return listed;
       const templates = await options.resourceTemplates({
         extra: toToolExecutionContext(ctx, this.name).extra,
@@ -2140,11 +2301,23 @@ export class MCPServer extends MCPServerBase {
     // Providers are re-evaluated with the current request every time; resource
     // lists are scoped per caller and never cached on the shared server.
     this.setTracedHandler(server, 'resources/list', async (_request, ctx, trace) => ({
-      resources: await listResources(ctx, trace.requestContext),
+      resources: [
+        ...appResourcesFor(ctx),
+        ...(await skillResources(ctx)),
+        ...((await options?.listResources({
+          extra: toToolExecutionContext(ctx, this.name).extra,
+          requestContext: trace.requestContext,
+        })) ?? []),
+      ],
     }));
 
     this.setTracedHandler(server, 'resources/read', async (request, ctx, trace) => {
       const uri = request.params.uri;
+      // File-backed skills are all `skill://`; a custom source may serve its own scheme.
+      if (hasSkills && (uri.startsWith('skill://') || 'source' in this.skillsConfig!)) {
+        const file = await this.skillSource().read(uri, ctx);
+        if (file) return { contents: [skillFileContents(uri, file)] };
+      }
       const resource = await findResource(uri, ctx, trace.requestContext);
       if (!resource) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource not found: ${uri}`);
 
@@ -2255,6 +2428,56 @@ export class MCPServer extends MCPServerBase {
       }
       if (messages === undefined) throw new Error(`Prompt "${name}" returned no messages`);
       return { description: prompt.description, messages };
+    });
+  }
+
+  /**
+   * Serves `completion/complete` when `prompts.complete` or `resources.complete` is set. A ref must
+   * name a prompt or template the caller is listed, and the argument one it declares, so callbacks
+   * never see names the caller couldn't have discovered.
+   */
+  private registerCompletionHandler(server: Server): void {
+    const prompts = this.promptOptions;
+    const resources = this.resourceOptions;
+    if (!prompts?.complete && !resources?.complete) return;
+
+    this.setTracedHandler(server, 'completion/complete', async (request, ctx, trace) => {
+      const { ref, argument, context } = request.params;
+      const extra = toToolExecutionContext(ctx, this.name).extra;
+      const requestContext = trace.requestContext;
+      const completionRequest = { argument, context, extra, requestContext };
+
+      if (ref.type === 'ref/prompt') {
+        const listed = prompts ? await prompts.listPrompts({ extra, requestContext }) : [];
+        const prompt = listed.find(p => p.name === ref.name);
+        if (!prompt) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Prompt "${ref.name}" not found`);
+        if (!prompt.arguments?.some(arg => arg.name === argument.name)) {
+          throw new ProtocolError(
+            ProtocolErrorCode.InvalidParams,
+            `Prompt "${ref.name}" has no argument "${argument.name}"`,
+          );
+        }
+        if (!prompts!.complete) return EMPTY_COMPLETION;
+        return completionResult(await prompts!.complete({ name: ref.name, ...completionRequest }));
+      }
+
+      const templates = resources?.resourceTemplates
+        ? await resources.resourceTemplates({ extra, requestContext })
+        : [];
+      // The spec allows a template or a concrete URI; callbacks always receive the template.
+      const template =
+        templates.find(t => t.uriTemplate === ref.uri) ??
+        templates.find(t => matchesUriTemplate(t.uriTemplate, ref.uri));
+      if (!template)
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Resource template not found: ${ref.uri}`);
+      if (!uriTemplateVariables(template.uriTemplate).includes(argument.name)) {
+        throw new ProtocolError(
+          ProtocolErrorCode.InvalidParams,
+          `Resource template ${template.uriTemplate} has no variable "${argument.name}"`,
+        );
+      }
+      if (!resources!.complete) return EMPTY_COMPLETION;
+      return completionResult(await resources!.complete({ uri: template.uriTemplate, ...completionRequest }));
     });
   }
 
@@ -2416,6 +2639,14 @@ export class MCPServer extends MCPServerBase {
    * `legacy: 'stateless'` is configured.
    */
   async startHTTP({ url, httpPath, req, res, options }: MCPServerHTTPOptions): Promise<void> {
+    if (this.serverCardOptions && url.pathname === `${httpPath}${SERVER_CARD_PATH_SUFFIX}`) {
+      try {
+        await this.writeServerCard(`${url.origin}${httpPath}`, req, res);
+      } catch (error) {
+        this.respondHTTPError(error, res);
+      }
+      return;
+    }
     if (url.pathname !== httpPath) {
       res.writeHead(404);
       res.end();
@@ -2436,23 +2667,73 @@ export class MCPServer extends MCPServerBase {
       const parsedBody = (req as http.IncomingMessage & { body?: unknown }).body;
       await this.getNodeHandler()(req, res, parsedBody);
     } catch (error) {
-      const mastraError = new MastraError(
-        {
-          id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
-          domain: ErrorDomain.MCP,
-          category: ErrorCategory.USER,
-          text: 'Failed to handle MCP request',
-        },
-        error,
-      );
-      this.logger.trackException(mastraError);
-      if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }),
-        );
-      }
+      this.respondHTTPError(error, res);
     }
+  }
+
+  private respondHTTPError(error: unknown, res: http.ServerResponse<http.IncomingMessage>): void {
+    const mastraError = new MastraError(
+      {
+        id: 'MCP_SERVER_HTTP_CONNECTION_FAILED',
+        domain: ErrorDomain.MCP,
+        category: ErrorCategory.USER,
+        text: 'Failed to handle MCP request',
+      },
+      error,
+    );
+    this.logger.trackException(mastraError);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null }));
+    }
+  }
+
+  /**
+   * Builds this server's MCP Server Card (SEP-2127) for its Streamable HTTP endpoint, applying the `serverCard`
+   * overrides. Use it to serve the card from your own host; `startHTTP` serves it when `serverCard` is set.
+   *
+   * @param url Public URL of the Streamable HTTP endpoint. `serverCard.url` takes precedence.
+   * @experimental The Server Card extension is experimental; its shape may change.
+   */
+  getServerCard({ url }: { url: string }): ServerCard {
+    const overrides = this.serverCardOptions ?? {};
+    const requested = overrides.url ?? url;
+    const endpoint = toServerCardEndpointUrl(requested) ?? requested;
+    const repository =
+      overrides.repository ??
+      (this.repository && { url: this.repository.url, source: this.repository.source, id: this.repository.id });
+    return createServerCard({
+      name: overrides.name ?? (isServerCardName(this.name) ? this.name : defaultServerCardName(endpoint, this.id)),
+      version: this.version,
+      description:
+        overrides.description ?? toServerCardText(this.description, `${this.name} MCP server`) ?? 'MCP server',
+      title: overrides.title ?? toServerCardText(this.title, this.name),
+      // The server's own `websiteUrl` isn't validated, so a card leaves out one the schema would reject.
+      websiteUrl:
+        overrides.websiteUrl ??
+        (this.websiteUrl && isServerCardWebsiteUrl(this.websiteUrl) ? this.websiteUrl : undefined),
+      repository,
+      icons: overrides.icons ?? this.icons,
+      remotes: [
+        { type: 'streamable-http', url: endpoint, supportedProtocolVersions: serverCardProtocolVersions(this.legacy) },
+      ],
+    });
+  }
+
+  private async writeServerCard(
+    url: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse<http.IncomingMessage>,
+  ): Promise<void> {
+    const ifNoneMatch = req.headers['if-none-match'];
+    // A card derived from the request URL may differ per Host, so shared caches revalidate it instead of reusing it.
+    const result = await renderServerCard(
+      this.getServerCard({ url }),
+      { method: req.method ?? 'GET', ifNoneMatch: Array.isArray(ifNoneMatch) ? ifNoneMatch.join(',') : ifNoneMatch },
+      { cacheControl: this.serverCardOptions?.url ? undefined : 'no-cache' },
+    );
+    res.writeHead(result.status, result.headers);
+    res.end(result.body);
   }
 
   async close(): Promise<void> {

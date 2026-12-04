@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
+import type { SpanTab } from '../../types';
 import type { TraceNavigation } from '../trace-navigation';
 import { TraceNavigationScope } from '../trace-navigation-scope';
 import { getTraceRootSpan } from '../trace-thread-context';
@@ -10,9 +11,13 @@ import type { TracePanelContextValue, TracePanelSpan, TraceSpanView } from './tr
 export interface TracePanelRootProps {
   /** Keep the panel mounted and pass `undefined` to close it, so the drawer animates out. */
   traceId?: string;
-  /** The trace's spans (light records are enough), as the host loaded them. */
-  spans: TracePanelSpan[] | undefined;
-  isLoading?: boolean;
+  /**
+   * The trace's spans (light records are enough), as the host loaded them; omitted while it loads them,
+   * when it fills the slots that draw them with their skeletons (`TracePanel.SummarySkeleton`,
+   * `TracePanel.SideSkeleton`, `TracePanel.SpansSkeleton`). The root stays mounted meanwhile, so the open
+   * span, the search and the columns are kept.
+   */
+  spans?: TracePanelSpan[];
   /**
    * Span treated as the displayed root of the tree: required for a branch, whose anchor has a parent
    * outside `spans`. Omitted, the span without a parent is the root.
@@ -24,10 +29,19 @@ export interface TracePanelRootProps {
    */
   entityType?: string | null;
   /**
-   * The span the host asks to open (e.g. from the URL). Kept until the spans load, then dropped through
-   * `onSpanSelect(undefined)` when the trace has no such span.
+   * Controlled open span, as the host holds it (e.g. in the URL), `null` for none; the root keeps its own
+   * when omitted. The panel never drops it on its own: a span the spans do not hold (yet) stays open, and
+   * the span detail says whether it exists.
    */
   selectedSpanId?: string | null;
+  /**
+   * Keep `TracePanel.Body`'s span column open with no span selected, for a `span` slot that has something
+   * of its own to show then (e.g. the host's Messages tab beside the span's details). Size the drawer as
+   * for an open span: the body then needs room for both the main and span columns. Where the body is too
+   * narrow to fit the kept column at its minimum width beside the others, it stays closed until a span opens.
+   */
+  keepSpan?: boolean;
+  /** Reports the span to open, or `undefined` to close it; a host that controls `selectedSpanId` passes it back. */
   onSpanSelect?: (spanId: string | undefined) => void;
   /** Controlled span search query; the root keeps its own when omitted. */
   searchQuery?: string;
@@ -35,6 +49,9 @@ export interface TracePanelRootProps {
   /** Controlled span layout (tree or timeline); starts on the tree when omitted. */
   spanView?: TraceSpanView;
   onSpanViewChange?: (view: TraceSpanView) => void;
+  /** Controlled tab of the open span (`TracePanel.SpanDetail`); the span detail keeps its own when omitted. */
+  spanTab?: SpanTab;
+  onSpanTabChange?: (tab: SpanTab) => void;
   /** Controlled side column view; `TracePanel.Side` falls back to its first view when this trace has no such view. */
   sideView?: string;
   onSideViewChange?: (view: string) => void;
@@ -49,6 +66,13 @@ export interface TracePanelRootProps {
   children?: ReactNode;
 }
 
+/** A host that passes `selectedSpanId` (`null` for none) holds the open span; otherwise the root's own one is open. */
+function resolveSelectedSpanId(controlled: string | null | undefined, own: string | undefined): string | undefined {
+  if (controlled === undefined) return own;
+  if (controlled === null) return undefined;
+  return controlled;
+}
+
 /**
  * The state the parts of a trace panel share: the trace and its spans, the open span, the search, the
  * span layout, the side view and the scoring dialog. It renders no markup of its own (`TracePanel.Frame`
@@ -58,40 +82,24 @@ export interface TracePanelRootProps {
 export function TracePanelRoot({
   traceId,
   spans,
-  isLoading = false,
   anchorSpanId,
   entityType,
-  selectedSpanId: requestedSpanId,
+  selectedSpanId,
+  keepSpan = false,
   onSpanSelect,
   searchQuery,
   onSearchQueryChange,
   spanView: controlledSpanView,
   onSpanViewChange,
+  spanTab,
+  onSpanTabChange,
   sideView: controlledSideView,
   onSideViewChange,
   onClose,
   navigation,
   children,
 }: TracePanelRootProps) {
-  const [selectedSpanId, setSelectedSpanId] = useState<string | undefined>(requestedSpanId ?? undefined);
-  // Sync the open span when the host asks for another one or the trace data changes.
-  useEffect(() => {
-    // No span requested: clear immediately.
-    if (!requestedSpanId) {
-      setSelectedSpanId(undefined);
-      onSpanSelect?.(undefined);
-      return;
-    }
-    // Span requested: wait for trace data before deciding so an in-flight fetch doesn't wipe a
-    // URL-provided selection. Hosts that default their spans to `[]` while loading only say so through `isLoading`.
-    if (isLoading || !spans) return;
-
-    const found = spans.find(span => span.spanId === requestedSpanId);
-    setSelectedSpanId(found ? requestedSpanId : undefined);
-    onSpanSelect?.(found ? requestedSpanId : undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestedSpanId, spans, isLoading]);
-
+  const [ownSelectedSpanId, setOwnSelectedSpanId] = useState<string>();
   const [ownQuery, setOwnQuery] = useState('');
   const [ownSpanView, setOwnSpanView] = useState<TraceSpanView>('tree');
   const [ownSideView, setOwnSideView] = useState<string>();
@@ -103,13 +111,13 @@ export function TracePanelRoot({
   const value: TracePanelContextValue = {
     traceId: traceId ?? '',
     spans,
-    isLoading,
     anchorSpanId,
     rootSpan,
     layoutKey,
-    selectedSpanId,
+    selectedSpanId: resolveSelectedSpanId(selectedSpanId, ownSelectedSpanId),
+    keepSpan,
     selectSpan: spanId => {
-      setSelectedSpanId(spanId);
+      setOwnSelectedSpanId(spanId);
       onSpanSelect?.(spanId);
     },
     query: searchQuery ?? ownQuery,
@@ -122,6 +130,8 @@ export function TracePanelRoot({
       setOwnSpanView(view);
       onSpanViewChange?.(view);
     },
+    spanTab,
+    onSpanTabChange,
     sideView: controlledSideView ?? ownSideView,
     setSideView: view => {
       setOwnSideView(view);
