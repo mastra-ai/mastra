@@ -2095,12 +2095,12 @@ export class MemoryPG extends MemoryStorage {
         for (const threadIdToCheck of threadIds) {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
-        if (sendsFlightsTogether(t)) {
-          const writes = [...this.#messageUpserts(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+        if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
+          const writes = [this.#messageUpsert(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
           await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
         } else {
-          // Statements built ahead only pay off when they travel together: one at a time, each batch is
-          // built when it is sent and the threads' updatedAt is taken after the upserts, as before.
+          // Building ahead pays off only for one batch travelling together; several would all be held at
+          // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
           await this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
         }
       }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
@@ -2153,15 +2153,6 @@ export class MemoryPG extends MemoryStorage {
     for (const { query, values } of this.#threadTouches(threadIds)) {
       await t.none(query, values);
     }
-  }
-
-  /** Every upsert batch of a message save, each under the bind parameter limit, in the order they are sent. */
-  #messageUpserts(tableName: string, messagesToSave: MastraDBMessage[]): SqlStatement[] {
-    const statements: SqlStatement[] = [];
-    for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
-      statements.push(this.#messageUpsert(tableName, messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT)));
-    }
-    return statements;
   }
 
   /** The upsert of one batch of messages. */
