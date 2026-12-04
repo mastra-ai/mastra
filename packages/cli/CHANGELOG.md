@@ -1,5 +1,80 @@
 # mastra
 
+## 1.42.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/deployer@1.88.0-alpha.4
+
+## 1.42.0-alpha.3
+
+### Patch Changes
+
+- Fixed `mastra env` and `mastra db` failing with "No organizations found." when using `MASTRA_API_TOKEN`. When `MASTRA_ORG_ID` is set, the CLI now uses it directly without listing organizations, so it works with tokens that cannot list them. The org ID is shown in place of the org name in this case. ([#32471](https://github.com/mastra-ai/mastra/pull/32471))
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/deployer@1.88.0-alpha.3
+
+## 1.42.0-alpha.2
+
+### Patch Changes
+
+- Added word search examples to `mastra api trace query --help` and `mastra api span query --help`. On Mastra Platform, use the `hasAllTokens` predicate to find spans by the words in their input, output, or error. The help marks these examples as Mastra Platform only, because self-hosted servers reject word search: ([#32417](https://github.com/mastra-ai/mastra/pull/32417))
+
+  ```bash
+  mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'
+  ```
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/deployer@1.88.0-alpha.2
+
+## 1.42.0-alpha.1
+
+### Minor Changes
+
+- Added `mastra project rename` to rename your Mastra platform project. Deploys no longer rename a project, so changing `projectName` in `.mastra-project.json` has no effect on the platform. `mastra deploy`, `mastra server deploy` and `mastra studio deploy` now warn when that local name differs from the platform name, and point you to the new command. ([#32152](https://github.com/mastra-ai/mastra/pull/32152))
+
+  `--project` on `mastra project rename` and the `mastra env` commands now matches a project by ID, then slug, then name, and asks for the ID or slug when more than one project has that name, instead of picking one.
+
+  ```bash
+  # Rename the project linked in .mastra-project.json. Its slug and URLs stay the same.
+  mastra project rename my-new-name
+
+  # Or name the project to rename
+  mastra project rename my-new-name --project my-app
+  ```
+
+- Every model picker in Studio is now the one the chat uses: one field for provider and model, the Mastra Gateway listed first as recommended, and a notice when the picked model can't run yet, with a guide to set it up. That covers new experiments, LLM judge scorers, the Review queue's Analyze dialog, an agent's model and its observational memory models in the agent editor, and the model list on an agent's page. ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+  New LLM judge scorers and the Analyze dialog start on a Mastra Gateway model, so they run without provider keys: `mastra/openai/gpt-5-mini`, or `mastra/openai/gpt-6-luna` when the Gateway doesn't list it. An admin's default model still wins, and a model you pick is never replaced.
+
+### Patch Changes
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`e3334db`](https://github.com/mastra-ai/mastra/commit/e3334dbc60bb9c255289722f8a945956be91e1f8)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/deployer@1.88.0-alpha.1
+
 ## 1.41.1-alpha.0
 
 ### Patch Changes

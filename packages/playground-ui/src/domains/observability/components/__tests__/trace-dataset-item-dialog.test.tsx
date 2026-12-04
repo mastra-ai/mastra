@@ -7,8 +7,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { TraceDatasetItemDialog } from '../trace-dataset-item-dialog';
-import type { TraceDatasetItemDialogProps } from '../trace-dataset-item-dialog';
+import { traceAsDatasetItemValues } from '../trace-as-dataset-item';
+import type { TraceAsDatasetItemArgs } from '../trace-as-dataset-item';
 import {
   datasetItem,
   datasetsList,
@@ -17,6 +17,7 @@ import {
   trajectoryWithToolCalls,
 } from './fixtures/add-trace-mocks';
 import { createAgentRunInput, createTraceDetails } from './fixtures/trace-as-item';
+import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/__tests__/studio-add-dataset-item-dialog';
 import { server } from '@/test/msw-server';
 
 const BASE_URL = 'http://localhost:4111';
@@ -51,6 +52,23 @@ function setupHandlers() {
   return { posted };
 }
 
+type TraceDatasetItemDialogProps = TraceAsDatasetItemArgs & { isOpen: boolean; onClose: () => void };
+
+/** A trace saved as a dataset item, as a host composes it: the trace's values prefill the host's add-item dialog. */
+function TraceDatasetItemDialog({ isOpen, onClose, ...trace }: TraceDatasetItemDialogProps) {
+  const { initialValues, source } = traceAsDatasetItemValues(trace);
+  return (
+    <StudioAddDatasetItemDialog
+      {...initialValues}
+      source={source}
+      open={isOpen}
+      onOpenChange={open => {
+        if (!open) onClose();
+      }}
+    />
+  );
+}
+
 type TraceData = Pick<TraceDatasetItemDialogProps, 'rootSpan' | 'trajectory'> & { isOpen?: boolean };
 
 const traceData = (input: unknown, output: unknown, trajectory: Trajectory): TraceData => ({
@@ -81,9 +99,12 @@ const isOn = (name: string) => screen.getByRole('switch', { name }).getAttribute
 const next = () => fireEvent.click(screen.getByRole('button', { name: 'Next' }));
 
 const pickDataset = async (name: string) => {
-  // The form opens once the trajectory has loaded; the picker enables once datasets are listed.
-  const picker = await screen.findByRole('combobox', { name: 'Dataset' });
-  await waitFor(() => expect(picker.getAttribute('data-disabled')).toBeNull());
+  // The form opens once the trajectory has loaded; the host swaps its skeleton picker for the picker once
+  // datasets are listed.
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'Dataset' }).getAttribute('data-disabled')).toBeNull(),
+  );
+  const picker = screen.getByRole('combobox', { name: 'Dataset' });
   fireEvent.click(picker);
   const option = await screen.findByRole('option', { name });
   // Base UI only commits a pick on a real press: pointerdown followed by click.

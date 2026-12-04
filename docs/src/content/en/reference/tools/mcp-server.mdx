@@ -75,9 +75,9 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
   {
     name: 'id',
     type: 'string',
-    isOptional: false,
+    isOptional: true,
     description:
-      'Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById().',
+      "Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById(). When omitted, Mastra uses the server's registration key. Without a key, including `addMCPServer(server)` with no key argument, the server keeps a generated UUID that changes when the server is recreated. Set `id` or register under a key if you need a stable ID.",
   },
   {
     name: 'name',

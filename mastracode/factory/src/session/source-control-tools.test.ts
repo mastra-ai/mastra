@@ -194,6 +194,46 @@ describe('createSourceControlTools', () => {
     });
   });
 
+  it.each(['card-creator', 'user-1', 'unlinked'])(
+    'derives creator %s from the persisted card for creation and guidance',
+    async creator => {
+      const seed = await createFactoryStorageForTests();
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
+      await seed.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: creator,
+        factoryProjectId: project.id,
+        workItem: { input: { board: 'work', title: 'A card', stages: ['execute'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: 'project-1',
+        kickoffKey: 'creator-test',
+        kickoffMessage: null,
+      });
+      const setup = await fixture();
+      const linkedLogins = vi.fn(async () => (creator === 'unlinked' ? [] : ['ada']));
+      const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins: linkedLogins };
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'github', storage: setup.storage, versionControl }],
+        audit: setup.audit,
+        workItems: seed.workItems,
+      });
+      expect(linkedLogins).toHaveBeenCalledWith([creator]);
+      expect(tools.source_control_create_change_request!.description.includes('--assignee ada')).toBe(
+        creator !== 'unlinked',
+      );
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: 'user-1',
+          additionalAssigneeUserIds: [creator],
+        }),
+      );
+    },
+  );
+
   it('creates a change request only for the active persisted session target', async () => {
     const setup = await fixture();
     const tools = await createSourceControlTools({
@@ -232,11 +272,20 @@ describe('createSourceControlTools', () => {
       const setup = await fixture();
       const context = requestContext();
       context.set('mastra__factorySlackSender', { userId: senderId, orgId: 'org-1' });
+      const getPullRequestAssigneeLogins = vi.fn(async () => ['grace']);
       const tools = await createSourceControlTools({
         requestContext: context,
-        providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+        providers: [
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, getPullRequestAssigneeLogins },
+          },
+        ],
         audit: setup.audit,
       });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith([senderId]);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee grace');
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({

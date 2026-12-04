@@ -38,7 +38,7 @@ import { IconShield } from '@/ds/icons/central/IconShield';
 import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Command> = {
-  title: 'Composite/Command',
+  title: 'Design System/Composite/Command',
   component: Command,
   parameters: {
     layout: 'centered',

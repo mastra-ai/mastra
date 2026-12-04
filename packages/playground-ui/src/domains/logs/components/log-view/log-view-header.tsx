@@ -28,10 +28,10 @@ export function LogViewRefresh({ onRefresh, refreshing }: LogViewRefreshProps) {
       size="icon-sm"
       variant="ghost"
       onClick={onRefresh}
-      disabled={refreshing}
+      loading={refreshing}
       aria-label="Refresh logs"
     >
-      <IconArrowRotateClockwise className={refreshing ? 'animate-spin' : undefined} />
+      <IconArrowRotateClockwise />
     </Button>
   );
 }

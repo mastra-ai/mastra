@@ -4,6 +4,7 @@ import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { ScoreDataPanel } from '@mastra/playground-ui/domains/scores';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { StudioScoreAsItemDialog } from './studio-score-as-item-dialog';
 import type { ScoresColumnsState } from '@/domains/scores/hooks/use-scores-columns';
 
 type ScoresListProps = {
@@ -164,7 +165,13 @@ export function ScoresList({
         </ScoresDataList>
       </div>
 
-      <ScoreDataPanel score={selectedScore} onClose={handleClose} onPrevious={handlePrevious} onNext={handleNext} />
+      <ScoreDataPanel
+        score={selectedScore}
+        onClose={handleClose}
+        onPrevious={handlePrevious}
+        onNext={handleNext}
+        renderDatasetDialog={dialog => <StudioScoreAsItemDialog {...dialog} />}
+      />
     </>
   );
 }

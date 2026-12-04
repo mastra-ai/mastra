@@ -45,7 +45,6 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
-import { pullRequestAssigneeUserId } from '../../../session/pull-request-assignees.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -619,6 +618,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -1233,18 +1233,6 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       pullRequestUrl,
       'auto-gh-pr-create',
       this as unknown as GithubIntegration,
-      async target => {
-        if (toolContext.toolName !== 'execute_command') return;
-        await this.#assignPullRequest(
-          {
-            connection: { type: 'app-installation', installationId: Number(target.installation.externalId) },
-            sourceId: target.repository.slug,
-          },
-          target.number,
-          pullRequestAssigneeUserId(requestContext),
-          pullRequestUrl,
-        );
-      },
     );
   }
 
@@ -1577,49 +1565,59 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const assignees = await this.#assignPullRequest(
       input,
       result.number,
-      input.assigneeUserId ?? input.actingUserId,
+      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      ),
       created.url,
     );
     if (assignees) created.assignees = assignees;
     return created;
   }
 
+  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+    const logins = new Map<string, string>();
+    for (const userId of new Set(userIds)) {
+      const user = await this.#fetchUserConnection(userId);
+      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    }
+    return [...logins.values()];
+  }
+
   async #assignPullRequest(
     input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
     number: number,
-    userId: string | undefined,
+    userIds: string[],
     url: string,
   ) {
-    if (userId && input.connection.type === 'app-installation') {
-      try {
-        const user = await this.#fetchUserConnection(userId);
-        const login = user.githubUsername;
-        if (user.connected && login) {
-          const { owner, repo } = splitRepository(input.sourceId);
-          const { token } = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-            { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
-          const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-          const { data } = await octokit.issues.addAssignees({
-            owner,
-            repo,
-            issue_number: number,
-            assignees: [login],
-          });
-          if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url, login });
-          } else {
-            return data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
-          }
+    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    try {
+      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      if (logins.length === 0) return;
+      const { owner, repo } = splitRepository(input.sourceId);
+      const { token } = await this.#client.request<{ token: string }>(
+        'POST',
+        `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
+        { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
+      );
+      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
+      const { data } = await octokit.issues.addAssignees({
+        owner,
+        repo,
+        issue_number: number,
+        assignees: logins,
+      });
+      const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
+      for (const login of logins) {
+        if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
+          logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
         }
-      } catch (error) {
-        logPlatformWarn('Failed to assign the PR opener', {
-          url,
-          error: error instanceof Error ? error.message : String(error),
-        });
       }
+      return assigned;
+    } catch (error) {
+      logPlatformWarn('Failed to assign PR participants', {
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 

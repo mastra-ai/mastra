@@ -115,37 +115,40 @@ export function getRunAgentScopes(requestContext: { get(key: string): unknown } 
   return [...(scopes as string[])];
 }
 
-/**
- * Re-marks `mastra__scopes` on a context Core rebuilt from its own persisted run state (durable
- * snapshots, durable step input). The mark does not survive JSON, and these scopes already passed
- * resolution when the run started.
- */
-export function restoreRunAgentScopes(requestContext: RequestContext<any>): void {
-  const scopes = requestContext.get(MASTRA_SCOPES_KEY);
-  if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string')) {
-    setRunAgentScopes(requestContext, scopes);
-  }
+export const CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT = Symbol('captureDurableToolRequestContext');
+
+export interface DurableRunScopeGrant {
+  version: 1;
+  scopes: string[];
 }
 
-/**
- * Re-marks `mastra__scopes` on a run context a step received as JSON (an evented step's event) while
- * it still equals the scopes the run saved when it started. The event carries the context from one
- * step to the next, so scopes a processor or tool wrote or deleted stay unmarked and give the run
- * nothing, as they do on a run whose steps share one context.
- */
-export function restoreSavedRunAgentScopes(
-  requestContext: RequestContext<any>,
-  savedEntries: Record<string, unknown> | undefined,
-): void {
-  const scopes = requestContext.get(MASTRA_SCOPES_KEY);
-  const saved = savedEntries?.[MASTRA_SCOPES_KEY];
-  if (
-    Array.isArray(scopes) &&
-    Array.isArray(saved) &&
-    scopes.length === saved.length &&
-    scopes.every((scope, index) => scope === saved[index])
-  ) {
-    restoreRunAgentScopes(requestContext);
+/** Only Core's durable state, never a raw request context entry, can restore trust. */
+export function readDurableRunScopeGrant(grant: unknown): string[] {
+  if (!grant || typeof grant !== 'object' || !('version' in grant) || grant.version !== 1) return [];
+  const scopes = 'scopes' in grant ? grant.scopes : undefined;
+  return Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string') ? scopes : [];
+}
+
+export function intersectDurableRunScopeGrants(ceiling: unknown, ...checkpoints: unknown[]): DurableRunScopeGrant {
+  let scopes = readDurableRunScopeGrant(ceiling);
+  for (const checkpoint of checkpoints) {
+    const held = new Set(readDurableRunScopeGrant(checkpoint));
+    scopes = scopes.filter(scope => held.has(scope));
+  }
+  return { version: 1, scopes };
+}
+
+export function narrowDurableRunScopeGrant(grant: unknown, requestContext: RequestContext<any>): DurableRunScopeGrant {
+  const allowed = new Set(readDurableRunScopeGrant(grant));
+  return { version: 1, scopes: getRunAgentScopes(requestContext).filter(scope => allowed.has(scope)) };
+}
+
+export function restoreRunAgentScopes(requestContext: RequestContext<any>, grant: unknown, live = false): void {
+  const scopes = live ? narrowDurableRunScopeGrant(grant, requestContext).scopes : readDurableRunScopeGrant(grant);
+  if (scopes.length) {
+    if (!live || scopes.length !== getRunAgentScopes(requestContext).length) setRunAgentScopes(requestContext, scopes);
+  } else if (requestContext.get(MASTRA_SCOPES_KEY) !== undefined) {
+    requestContext.delete(MASTRA_SCOPES_KEY);
   }
 }
 

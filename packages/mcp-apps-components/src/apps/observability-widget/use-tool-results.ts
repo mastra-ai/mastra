@@ -1,5 +1,5 @@
-import { emptyAnswer, requestKey, toDashboardResult } from '@mastra/playground-ui/domains/dashboards';
-import type { DashboardAnswer, DashboardRequest } from '@mastra/playground-ui/domains/dashboards';
+import { emptyAnswer, requestKey, toDashboardResult } from '@mastra/react/hooks/dashboards';
+import type { DashboardAnswer, DashboardRequest } from '@mastra/react/hooks/dashboards';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { useQueries } from '@tanstack/react-query';
 import { z } from 'zod';

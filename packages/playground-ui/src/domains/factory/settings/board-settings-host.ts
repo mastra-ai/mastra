@@ -22,13 +22,6 @@ export interface BoardSettingsSkills {
   canEdit?: boolean;
 }
 
-/** What blocks leaving a board's settings with unsaved edits. */
-export interface BoardSettingsLeaveGuard {
-  blocked: boolean;
-  stay: () => void;
-  leave: () => void;
-}
-
 /**
  * Where the board settings link to and what they read from the app around them. Settings never touch a router or
  * the app's integrations: each host app (Factory, Platform) supplies this.
@@ -68,11 +61,6 @@ export interface BoardSettingsHost {
   skills: BoardSettingsSkills | undefined;
   /** Values `source.repository` takes for the project's items. */
   sourceSuggestions: SourceOption[];
-  /**
-   * Holds navigation away from this board's settings while `changed()` is true. Leaving for routing counts as leaving.
-   * A hook: called once per render of the canvas.
-   */
-  useLeaveGuard: (boardId: string, changed: () => boolean) => BoardSettingsLeaveGuard;
 }
 
 export const BoardSettingsHostContext = createContext<BoardSettingsHost | null>(null);

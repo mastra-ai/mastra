@@ -8,6 +8,7 @@ import type {
 import { planSpanAggregate, spanAggregateRequestSchema } from '@mastra/core/storage';
 import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
 import type { SavedViewsSource } from '@mastra/react/hooks/observability';
+import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -98,7 +99,7 @@ const renderBodyAtUrl = (initial: string, savedViews?: SavedViewsSource) => {
 
 /** The spans body next to a readout of the traces page's saved columns, which live under their own key. */
 function BodyWithTracesColumns() {
-  const traces = useTraceColumnPreferences();
+  const traces = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
   return (
     <>
       <StudioSpansExplorer selection={undefined} onSelectionChange={() => {}} renderPanel={() => null} />

@@ -1,12 +1,14 @@
-import { useMastraGatewayCreditsQuery } from '@mastra/react/hooks/factory';
+import type { MastraGatewayCredits } from '@mastra/client-js';
 
 import { ASK_ADMIN_FOR_CREDITS } from '../../session/thread/chat/services/mastra-gateway-credits';
 import { Notice } from '@/ds/components/Notice';
 
-/** Credits are bought on Mastra in a new tab; the balance is read again when the user comes back. */
-export function MastraGatewayCreditsNotice() {
-  const { data: credits } = useMastraGatewayCreditsQuery();
-  if (!credits || credits.unlimited || credits.remaining !== 0) return null;
+/**
+ * Warns when Mastra Gateway has no credits left. Credits are bought on Mastra in a new tab, so the host reads the
+ * balance again when the user comes back (`useMastraGatewayCreditsQuery` does).
+ */
+export function MastraGatewayCreditsNotice({ credits }: { credits: MastraGatewayCredits }) {
+  if (credits.unlimited || credits.remaining !== 0) return null;
   return (
     <Notice
       variant="warning"

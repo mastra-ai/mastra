@@ -1,0 +1,90 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true,
+        "toolCallId": "call_code_mode_approval"
+      },
+      "response": {
+        "content": "Nested approval declined."
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true,
+        "toolCallId": "call_code_mode_suspend"
+      },
+      "response": {
+        "content": "Code Mode program resumed."
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "hasToolResult": true,
+        "toolCallId": "call_plain_suspend"
+      },
+      "response": {
+        "content": "Plain tool resumed."
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the Code Mode program that needs approval.",
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_code_mode_approval",
+            "name": "e2e_run_code",
+            "arguments": {
+              "code": "// approve-me\nawait tools['mastra_linear.save_comment']({ issueId: 'COR-1683', body: 'Done' });"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the Code Mode program that suspends."
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_code_mode_suspend",
+            "name": "e2e_run_code",
+            "arguments": {
+              "code": "const issue = await tools['mastra_linear.get_issue']({ id: 'COR-1683' });\nawait tools['deploy']({ env: 'prod' });"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Run the plain suspending tool."
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_plain_suspend",
+            "name": "e2e_confirm_deploy",
+            "arguments": { "env": "prod" }
+          }
+        ]
+      }
+    }
+  ]
+}

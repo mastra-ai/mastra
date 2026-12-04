@@ -1,25 +1,25 @@
 import type { WorkItem } from '@mastra/client-js';
+import type { ReactNode } from 'react';
 
-import { CardDescription as SharedCardDescription } from '../session';
-import { useCardPanelHost } from './card-panel-host';
-import type { CardPanelRepository } from './card-panel-host';
+import { CardDescriptionError, SourceDescriptionLoading, CardDescription as SharedCardDescription } from '../session';
 
+/**
+ * The card's description: the body the host read from the card's source, then the card's own.
+ * The host draws `CardPanelDescription.Skeleton` while it reads the source, and passes
+ * `<CardPanelDescription.Error />` as `note` when it couldn't.
+ */
 export function CardPanelDescription({
   item,
-  repository,
-  repositoryFailed,
+  source,
+  note,
 }: {
   item: WorkItem;
-  repository: CardPanelRepository | undefined;
-  repositoryFailed: boolean;
+  /** The body read from the card's source; absent for sources with none to read. */
+  source?: string | null;
+  note?: ReactNode;
 }) {
-  const query = useCardPanelHost().useSourceDescription(item, repository);
-  return (
-    <SharedCardDescription
-      source={query?.data?.description ?? undefined}
-      own={item.description}
-      loading={query?.isLoading}
-      failed={query !== undefined && (query.isError || (repositoryFailed && query.data === undefined))}
-    />
-  );
+  return <SharedCardDescription source={source} own={item.description} note={note} />;
 }
+
+CardPanelDescription.Skeleton = SourceDescriptionLoading;
+CardPanelDescription.Error = CardDescriptionError;
