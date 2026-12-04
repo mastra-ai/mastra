@@ -27,7 +27,6 @@ import { Mastra } from '@mastra/core/mastra';
 import { defaultNotificationDeliveryDecision, readNotificationRoutingRequirement } from '@mastra/core/notifications';
 import {
   AgentsMDInjector,
-  AnthropicCacheProcessor,
   createBackgroundWorkSignalProcessor,
   CyberRefusalHandler,
   isBadRequestError,
@@ -133,7 +132,7 @@ import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
-import { ANTHROPIC_PROMPT_CACHE_TTL } from './providers/anthropic-prompt-cache.js';
+import { anthropicCacheProcessors } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -1614,9 +1613,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         return false;
       };
       // A route that can't be read here fails the model's own resolution too; keep the marks native routes need.
-      const cacheProcessors = (await onGatewayChatRoute().catch(() => false))
-        ? []
-        : [new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL })];
+      const cacheProcessors = (await onGatewayChatRoute().catch(() => false)) ? [] : anthropicCacheProcessors();
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
