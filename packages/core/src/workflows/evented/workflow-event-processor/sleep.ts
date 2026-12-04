@@ -97,6 +97,8 @@ export async function processWorkflowSleep(
     requestContext,
     actor,
     perStep,
+    state,
+    outputOptions,
     guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
@@ -104,10 +106,12 @@ export async function processWorkflowSleep(
     stepExecutor,
     runStorage,
     step,
+    onPublishError,
   }: {
     pubsub: PubSub;
     stepExecutor: StepExecutor;
     runStorage: RunStorage;
+    onPublishError: (error: unknown) => void;
     step: Extract<StepFlowEntry, { type: 'sleep' }>;
   },
 ) {
@@ -158,58 +162,33 @@ export async function processWorkflowSleep(
     actor,
   });
 
-  setLongTimeout(async () => {
-    if (emitStepEvents) {
-      await pubsub.publish(`workflow.events.v2.${runId}`, {
-        type: 'watch',
+  setLongTimeout(() => {
+    const output = prevResult.status === 'success' ? prevResult.output : undefined;
+    void pubsub
+      .publish('workflows', {
+        type: 'workflow.step.end',
         runId,
         data: {
-          type: 'workflow-step-result',
-          payload: {
-            id: step.id,
-            status: 'success',
-            payload: prevResult.status === 'success' ? prevResult.output : undefined,
-            output: prevResult.status === 'success' ? prevResult.output : undefined,
-            startedAt,
-            endedAt: Date.now(),
-          },
+          workflowId,
+          runId,
+          executionPath,
+          resumeSteps,
+          timeTravel,
+          restart,
+          stepResults,
+          prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
+          resumeData,
+          parentWorkflow,
+          activeStepsPath,
+          requestContext,
+          actor,
+          perStep,
+          state,
+          outputOptions,
+          guardedOnlySnapshotId,
         },
-      });
-
-      await pubsub.publish(`workflow.events.v2.${runId}`, {
-        type: 'watch',
-        runId,
-        data: {
-          type: 'workflow-step-finish',
-          payload: {
-            id: step.id,
-            metadata: {},
-          },
-        },
-      });
-    }
-
-    await pubsub.publish('workflows', {
-      type: 'workflow.step.run',
-      runId,
-      data: {
-        workflowId,
-        runId,
-        executionPath: executionPath.slice(0, -1).concat([executionPath[executionPath.length - 1]! + 1]),
-        resumeSteps,
-        timeTravel,
-        restart,
-        stepResults,
-        prevResult,
-        resumeData,
-        parentWorkflow,
-        activeStepsPath,
-        requestContext,
-        actor,
-        perStep,
-        guardedOnlySnapshotId,
-      },
-    });
+      })
+      .catch(onPublishError);
   }, duration);
 }
 
@@ -230,6 +209,8 @@ export async function processWorkflowSleepUntil(
     requestContext,
     actor,
     perStep,
+    state,
+    outputOptions,
     guardedOnlySnapshotId,
   }: ProcessorArgs,
   {
@@ -237,10 +218,12 @@ export async function processWorkflowSleepUntil(
     stepExecutor,
     runStorage,
     step,
+    onPublishError,
   }: {
     pubsub: PubSub;
     stepExecutor: StepExecutor;
     runStorage: RunStorage;
+    onPublishError: (error: unknown) => void;
     step: Extract<StepFlowEntry, { type: 'sleepUntil' }>;
   },
 ) {
@@ -292,57 +275,32 @@ export async function processWorkflowSleepUntil(
     });
   }
 
-  setLongTimeout(async () => {
-    if (emitStepEvents) {
-      await pubsub.publish(`workflow.events.v2.${runId}`, {
-        type: 'watch',
+  setLongTimeout(() => {
+    const output = prevResult.status === 'success' ? prevResult.output : undefined;
+    void pubsub
+      .publish('workflows', {
+        type: 'workflow.step.end',
         runId,
         data: {
-          type: 'workflow-step-result',
-          payload: {
-            id: step.id,
-            status: 'success',
-            payload: prevResult.status === 'success' ? prevResult.output : undefined,
-            output: prevResult.status === 'success' ? prevResult.output : undefined,
-            startedAt,
-            endedAt: Date.now(),
-          },
+          workflowId,
+          runId,
+          executionPath,
+          resumeSteps,
+          timeTravel,
+          restart,
+          stepResults,
+          prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
+          resumeData,
+          parentWorkflow,
+          activeStepsPath,
+          requestContext,
+          actor,
+          perStep,
+          state,
+          outputOptions,
+          guardedOnlySnapshotId,
         },
-      });
-
-      await pubsub.publish(`workflow.events.v2.${runId}`, {
-        type: 'watch',
-        runId,
-        data: {
-          type: 'workflow-step-finish',
-          payload: {
-            id: step.id,
-            metadata: {},
-          },
-        },
-      });
-    }
-
-    await pubsub.publish('workflows', {
-      type: 'workflow.step.run',
-      runId,
-      data: {
-        workflowId,
-        runId,
-        executionPath: executionPath.slice(0, -1).concat([executionPath[executionPath.length - 1]! + 1]),
-        resumeSteps,
-        timeTravel,
-        restart,
-        stepResults,
-        prevResult,
-        resumeData,
-        parentWorkflow,
-        activeStepsPath,
-        requestContext,
-        actor,
-        perStep,
-        guardedOnlySnapshotId,
-      },
-    });
+      })
+      .catch(onPublishError);
   }, duration);
 }
