@@ -21,7 +21,13 @@ import {
   WORKSPACE_TOOLS,
 } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createFakeLambdaMicrovms, FAKE_IMAGE_ARN, hookUrl, launchSandboxd } from '../testing/fake-lambda-microvms';
+import {
+  awsError,
+  createFakeLambdaMicrovms,
+  FAKE_IMAGE_ARN,
+  hookUrl,
+  launchSandboxd,
+} from '../testing/fake-lambda-microvms';
 import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/fake-lambda-microvms';
 import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
 import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
@@ -742,6 +748,83 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(aws.vm('mvm-1').state).toBe('RUNNING');
     expect(count('TerminateMicrovm')).toBe(0);
   }, 20_000);
+
+  it('counts only time the VM runs as silence: a suspend between two unanswered requests does not end it', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1_500 });
+    await sandbox.start();
+    aws.stopAnswering('mvm-1');
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    // Suspended for longer than the limit, then resumed by the next request, which again gets no answer.
+    await aws.suspendFromOutside('mvm-1');
+    await new Promise(r => setTimeout(r, 1_700));
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    expect(count('TerminateMicrovm')).toBe(0);
+    aws.vm('mvm-1').unreachable = false;
+    await sandbox.processes.list();
+    expect(sandbox.microvmId).toBe('mvm-1');
+  }, 20_000);
+
+  it('does not send an append again, to this VM or a new one, once it may have reached sandboxd', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1 });
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // The VM stops answering (the silence starts), then a connection is cut mid-append and AWS says the VM ended:
+    // sandboxd may have written the bytes before it did.
+    aws.vm('mvm-1').unreachable = true;
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    aws.failNext('GetMicrovm', awsError('ResourceNotFoundException'));
+    await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({
+      name: 'MicrovmGoneError',
+      requestMaybeDelivered: true,
+    });
+    expect(count('RunMicrovm')).toBe(1);
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\n');
+  });
+
+  it('refuses a write with expectedMtime when the stat fails for any reason but a missing file', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const f = path.join(tmp, 'guarded.txt');
+    await sandbox.filesystem.writeFile(f, 'mine');
+    vi.spyOn(sandbox.filesystem, 'stat').mockRejectedValueOnce(new Error('connection reset'));
+    await expect(sandbox.filesystem.writeFile(f, 'theirs', { expectedMtime: new Date(0) })).rejects.toThrow(
+      'connection reset',
+    );
+    expect(fs.readFileSync(f, 'utf8')).toBe('mine');
+    // A file that isn't there yet has nothing to be stale against.
+    await sandbox.filesystem.writeFile(path.join(tmp, 'new.txt'), 'x', { expectedMtime: new Date(0) });
+  });
+
+  it('ends a launched VM when recording it fails, rather than leave it running unrecorded', async () => {
+    const failing: MicrovmRegistry = {
+      get: id => registry.get(id),
+      put: async () => {
+        throw new Error('database unavailable');
+      },
+      delete: (id, vm) => registry.delete(id, vm),
+    };
+    await expect(make({ registry: failing }).start()).rejects.toThrow('database unavailable');
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+  });
+
+  it('carries on with a VM whose suspend failed, its handles still reading', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
+    aws.failNext('SuspendMicrovm', awsError('ServiceException'));
+    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+    expect(sandbox.microvmId).toBe('mvm-1');
+    const r = await h.wait();
+    expect(r).toMatchObject({ exitCode: 0 });
+    expect(r.stdout).toBe('done\n');
+  });
+
+  it('runs commands in / without a workingDirectory, where the filesystem resolves relative paths', async () => {
+    const sandbox = make({ workingDirectory: undefined });
+    expect((await sandbox.executeCommand!('pwd')).stdout).toBe('/\n');
+  });
 
   it('terminates and forgets on destroy, ending the handles on that VM', async () => {
     const sandbox = make();

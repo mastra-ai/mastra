@@ -165,6 +165,10 @@ export class S3FilesVolumes {
         );
       }
       if (paths.has(x.mountPath)) throw new VolumeMountError(`Two volumes are mounted at ${x.mountPath}`);
+      // One inside another would be hidden by it (or hide it), depending on the order they are mounted in.
+      const nested = [...paths].find(p => x.mountPath.startsWith(`${p}/`) || p.startsWith(`${x.mountPath}/`));
+      if (nested)
+        throw new VolumeMountError(`Volumes at ${nested} and ${x.mountPath} overlap: one is inside the other`);
       paths.add(x.mountPath);
     }
     return v;

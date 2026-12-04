@@ -68,6 +68,7 @@ import type {
   SandboxStartResult,
   WriteFilesOptions,
 } from '@mastra/core/workspace';
+import { shellQuote } from '../utils/shell-quote';
 import { abortable, DEFAULT_UNRESPONSIVE_MS, Endpoint, MicrovmGoneError, SandboxdError, sleep } from './endpoint';
 import { LambdaMicrovmFilesystem } from './filesystem';
 import { mountAzure, mountGCS, mountS3, MountToolMissingError, isMountPointCommand } from './mounts';
@@ -630,11 +631,16 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * calls that start work (a spawn, a file operation), never for one already under way: a process the end cut stays
    * cut. Each call gets its own one retry, so calls in flight together when the VM ends are all retried.
    */
-  async retryOnDead<T>(fn: (endpoint: Endpoint) => Promise<T>): Promise<T> {
+  async retryOnDead<T>(
+    fn: (endpoint: Endpoint) => Promise<T>,
+    {
+      onceOnly = false,
+    }: { /** The call must not run twice: not retried when the VM may have taken it first. */ onceOnly?: boolean } = {},
+  ): Promise<T> {
     try {
       return await fn(await this.endpoint());
     } catch (e) {
-      if (!(e instanceof MicrovmGoneError)) throw e;
+      if (!(e instanceof MicrovmGoneError) || (onceOnly && e.requestMaybeDelivered)) throw e;
       return fn(await this.endpoint());
     }
   }
@@ -731,7 +737,16 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (!r.microvmId || !r.endpoint) throw new Error('RunMicrovm returned no MicroVM id or endpoint');
     const record: MicrovmRecord = { microvmId: r.microvmId, endpoint: r.endpoint };
     // Another process started one for this id at the same moment: end this one, use that one.
-    if (!(await this.registry.put(this.id, record))) return this.yieldTo(r.microvmId, signal);
+    let recordedOurs: boolean;
+    try {
+      recordedOurs = await this.registry.put(this.id, record);
+    } catch (e) {
+      // Not known to be recorded: end the VM, so it can't run on unseen, and forget it only if it was recorded.
+      await this.terminate(r.microvmId).catch(() => {});
+      await this.registry.delete(this.id, r.microvmId).catch(() => {});
+      throw e;
+    }
+    if (!recordedOurs) return this.yieldTo(r.microvmId, signal);
     const endpoint = this.endpointFor(record);
     try {
       await this.untilAnswering(endpoint, signal);
@@ -877,11 +892,25 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * `suspendedDurationSeconds` and the VM's lifetime allow. Process handles stop polling until then.
    */
   override async stop(): Promise<void> {
-    const record = this._endpoint?.target ?? (await this.registry.get(this.id));
+    const endpoint = this._endpoint;
+    const record = endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;
     this.processes.pauseReaders();
     if (!record) return;
-    await this.suspend(record.microvmId);
+    try {
+      await this.suspend(record.microvmId);
+    } catch (e) {
+      // Still running after a suspend that failed: the sandbox carries on with it, and its handles read on.
+      const state = await this.describe(record.microvmId).then(
+        d => d.state,
+        () => undefined,
+      );
+      if (state === 'RUNNING') {
+        this._endpoint ??= endpoint;
+        this.processes.resumeReaders();
+      }
+      throw e;
+    }
   }
 
   /** End the VM and forget it. Process handles on it end (137). */
@@ -980,7 +1009,13 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       return { success: true, mountPath };
     } else if (existing === 'mismatched') {
       this.logger.debug(`Config mismatch or stale mount at ${mountPath}, unmounting to re-mount...`);
-      await this.unmountOn(ctx, mountPath);
+      try {
+        await this.unmountOn(ctx, mountPath);
+      } catch (error) {
+        // The old mount is still there: mounting over it would hide it, not replace it.
+        this.mounts.set(mountPath, { filesystem, state: 'error', config, error: String(error) });
+        return { success: false, mountPath, error: String(error) };
+      }
     }
 
     this.mounts.set(mountPath, { filesystem, state: 'mounting', config });
@@ -1052,7 +1087,17 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       `fusermount -u "${mountPath}" 2>/dev/null || umount "${mountPath}" 2>/dev/null || umount -l "${mountPath}"`,
       { timeoutMs: 30_000 },
     );
-    if (result.exitCode !== 0) this.logger.debug(`Unmount warning: ${result.stderr || result.stdout}`);
+    if (result.exitCode !== 0) {
+      this.logger.debug(`Unmount warning: ${result.stderr || result.stdout}`);
+      // Every attempt failed. One that is no longer mounted counts as done; one still mounted keeps its marker (and
+      // the caller its entry), so a later unmount or reconcile finds it again.
+      const still = await ctx.run(`grep -Fq -- ${shellQuote(` ${mountPath} `)} /proc/mounts`);
+      if (still.exitCode === 0) {
+        throw new Error(
+          `Could not unmount ${mountPath}: ${(result.stderr || result.stdout).trim() || 'unmount failed'}`,
+        );
+      }
+    }
     await ctx.run(`rm -f "${MARKER_DIR}/${this.mounts.markerFilename(mountPath)}"`);
     // Remove the directory only if empty (rmdir fails on a non-empty one).
     await ctx.run(`rmdir "${mountPath}" 2>/dev/null || true`);
@@ -1091,7 +1136,13 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     for (const stalePath of currentMounts.filter(path => !expectedMountPaths.includes(path))) {
       if (managedMountPaths.has(stalePath)) {
         this.logger.debug(`Found stale managed FUSE mount at ${stalePath}, unmounting...`);
-        await this.unmountOn(ctx, stalePath);
+        try {
+          await this.unmountOn(ctx, stalePath);
+        } catch (error) {
+          // Its marker stays, so the next reconcile tries again.
+          this.logger.warn(`Could not unmount stale FUSE mount at ${stalePath}`, error);
+          continue;
+        }
         this.mounts.delete(stalePath);
       } else {
         this.logger.debug(`Found external FUSE mount at ${stalePath}, leaving untouched`);

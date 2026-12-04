@@ -267,19 +267,25 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
       throw new RangeError(`timeout must be a number of ms, 0 (no limit) or more; got ${timeoutMs}`);
     }
-    // A VM that ended before the spawn reached it is replaced and the spawn sent once more (nothing ran yet).
-    const { started, endpoint } = await this.sandbox.retryOnDead(async e => ({
-      endpoint: e,
-      started: await e.json<{ id: string; pid: string }>('/v1/processes', {
-        json: {
-          command,
-          cwd: options.cwd ?? this.sandbox.workingDirectory,
-          env,
-          stdin: options.stdinMode ?? 'pipe',
-          timeoutMs,
-        },
+    // A VM that ended before the spawn reached it is replaced and the spawn sent once more (nothing ran yet). One that
+    // may have reached sandboxd (cut mid-flight) is never sent again: the command could run twice.
+    const { started, endpoint } = await this.sandbox.retryOnDead(
+      async e => ({
+        endpoint: e,
+        started: await e.json<{ id: string; pid: string }>('/v1/processes', {
+          json: {
+            command,
+            // `/` without a workingDirectory, where the filesystem resolves relative paths too.
+            cwd: options.cwd ?? this.sandbox.workingDirectory ?? '/',
+            env,
+            stdin: options.stdinMode ?? 'pipe',
+            timeoutMs,
+          },
+          replay: false,
+        }),
       }),
-    }));
+      { onceOnly: true },
+    );
     const handle = new LambdaMicrovmProcessHandle(started.pid, started.id, endpoint, options.stdinMode, options);
     handle.command = options.originalInvocation
       ? [options.originalInvocation.command, ...options.originalInvocation.args].join(' ')

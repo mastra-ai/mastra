@@ -81,6 +81,12 @@ export class MicrovmGoneError extends SandboxError {
     });
     this.name = 'MicrovmGoneError';
   }
+
+  /**
+   * Set when the VM was found ended after a request to it was cut mid-flight: sandboxd may have acted on that request
+   * before the VM ended, so a request that must not run twice (an append, a spawn) is not sent to the next VM.
+   */
+  requestMaybeDelivered = false;
 }
 
 /**
@@ -122,6 +128,18 @@ export interface RequestOptions {
    * VM that its owner suspended, so it waits on AWS's state instead (LambdaMicrovmProcessHandle).
    */
   resume?: boolean;
+  /**
+   * False for a request that must not reach sandboxd twice (a spawn, an append). One cut mid-flight is then not sent
+   * again, even when the VM turns out suspended: the suspend may have come after sandboxd took it. Its error says so
+   * (MicrovmGoneError.requestMaybeDelivered) when the VM turns out ended.
+   */
+  replay?: boolean;
+}
+
+/** `e`, marked as following a request that may have reached sandboxd when it says the VM ended. */
+function maybeDelivered(e: unknown): unknown {
+  if (e instanceof MicrovmGoneError) e.requestMaybeDelivered = true;
+  return e;
 }
 
 const errorName = (e: unknown): string | undefined => (e as { name?: string } | undefined)?.name;
@@ -155,22 +173,31 @@ export class Endpoint {
    * while AWS reports it RUNNING. Returns what the request throws: `e`, or the MicrovmGoneError of the ended VM.
    */
   private async unanswered(e: unknown): Promise<unknown> {
+    if (!this.unresponsive) return e;
     const id = this.target.microvmId;
     const now = Date.now();
     const since = silentSince.get(id);
+    // The first silence starts the clock without asking AWS (a paused process reader calls nothing). A resume this
+    // process makes clears it (#resume), so time suspended before the resume never counts.
     if (since === undefined) {
       silentSince.set(id, now);
       return e;
     }
-    if (!this.unresponsive || now - since < this.unresponsive.afterMs) return e;
+    if (now - since < this.unresponsive.afterMs) return e;
     let state: string;
     try {
       state = await this.state();
     } catch (err) {
       return err instanceof MicrovmGoneError ? err : e;
     }
-    // Suspended or starting: not answering is what it should do; the caller resumes it or waits for it.
-    if (state !== 'RUNNING') return e;
+    // Suspended or starting: not answering is what it should do; the caller resumes it or waits for it. Only time the
+    // VM runs counts, so the silence starts again at the next request that finds it running and gets no answer.
+    if (state !== 'RUNNING') {
+      if (silentSince.get(id) === since) silentSince.delete(id);
+      return e;
+    }
+    // An answer came while GetMicrovm was in flight: that silence is over, so it ends nothing.
+    if (silentSince.get(id) !== since) return e;
     try {
       await this.unresponsive.end(now - since);
     } catch {
@@ -225,10 +252,14 @@ export class Endpoint {
    * is waited out the same way.
    */
   async resumeIfSuspended(signal?: AbortSignal): Promise<boolean> {
+    // A caller that already gave up starts no resume nobody would wait for.
+    signal?.throwIfAborted();
     const id = this.target.microvmId;
     let shared = resuming.get(id);
     if (!shared) {
       shared = this.#resume().finally(() => resuming.delete(id));
+      // Every caller that joins sees its failure; this keeps one whose callers all gave up from going unhandled.
+      shared.catch(() => {});
       resuming.set(id, shared);
     }
     return abortable(shared, signal);
@@ -239,7 +270,11 @@ export class Endpoint {
     let resumed = false;
     for (;;) {
       const state = await this.state();
-      if (state === 'RUNNING') return resumed;
+      if (state === 'RUNNING') {
+        // Silence before the resume says nothing about the VM now.
+        if (resumed) silentSince.delete(this.target.microvmId);
+        return resumed;
+      }
       if (state === 'SUSPENDING') {
         // Resumed once it is suspended.
         resumed = false;
@@ -301,15 +336,17 @@ export class Endpoint {
         clearTimeout(timer);
         // The caller gave up: that says nothing about the VM.
         if (opts.signal?.aborted) throw e;
-        if (errorName(e) === 'TimeoutError' || resumed || opts.resume === false) throw await this.unanswered(e);
-        // Sent again only when the VM was suspended, so it never got it: a request that may have reached a running VM
-        // (a spawn, an append) is not repeated.
+        if (errorName(e) === 'TimeoutError' || resumed || opts.resume === false || opts.replay === false) {
+          throw maybeDelivered(await this.unanswered(e));
+        }
+        // Sent again only when the VM is found suspended. A suspend can also cut a request sandboxd already took, so a
+        // request that must not run twice (a spawn, an append) is never sent again here (`replay: false`, above).
         resumed = true;
-        if (await this.resumeIfSuspended(opts.signal)) {
+        if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
           await this.onResumed?.();
           continue;
         }
-        throw await this.unanswered(e);
+        throw maybeDelivered(await this.unanswered(e));
       }
       const fromSandboxd = await isSandboxdAnswer(res);
       if (fromSandboxd) silentSince.delete(this.target.microvmId);

@@ -408,7 +408,7 @@ const SECRET_NAME =
 const SECRET_VALUE = `("[^"]*"|'[^']*'|[^\\s'"&;|]+)`;
 const SECRETS = [
   [/(:\/\/)[^/\s@'"]+@/g, '$1[redacted]@'],
-  [/((?:^|\s)(?:-u|--user)\s+)[^\s:'"]+:[^\s'"]+/g, '$1[redacted]'],
+  [/((?:^|\s)(?:-u\s*|--user(?:\s+|=)))(?:"[^"]*:[^"]*"|'[^']*:[^']*'|[^\s:'"]+:[^\s'"]+)/g, '$1[redacted]'],
   [
     /([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|sig|signature|token|access_token|key|api_key)=)[^&\s'"]+/gi,
     '$1[redacted]',
@@ -588,7 +588,7 @@ async function fsOp(b) {
             force: b.overwrite === true,
             errorOnExist: !b.overwrite,
           });
-        else {
+        else if (b.overwrite) {
           try {
             await fs.promises.rename(src, dest);
           } catch (e) {
@@ -596,12 +596,32 @@ async function fsOp(b) {
             await fs.promises.cp(src, dest, { recursive: true, force: true });
             await fs.promises.rm(src, { recursive: true });
           }
-        }
+        } else await moveNoReplace(src, dest);
         return { ok: true };
       });
     default:
       throw new HttpError(400, `unknown op ${String(b.op)}`);
   }
+}
+
+/**
+ * A move that never replaces what is at `dest`, even a file another writer created after the caller's check: rename(2)
+ * would replace it. A file is hard-linked (link(2) fails with EEXIST, atomically) or, where links don't work (another
+ * file system, a FUSE mount), copied with COPYFILE_EXCL; a directory is copied without replacing anything in it, as
+ * Mastra's local filesystem moves one. The source is removed only once the destination is in place.
+ */
+async function moveNoReplace(src, dest) {
+  if ((await fs.promises.lstat(src)).isDirectory()) {
+    await fs.promises.cp(src, dest, { recursive: true, force: false, errorOnExist: true });
+  } else {
+    try {
+      await fs.promises.link(src, dest);
+    } catch (e) {
+      if (e.code === 'EEXIST' || e.code === 'ENOENT') throw e;
+      await fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+    }
+  }
+  await fs.promises.rm(src, { recursive: true });
 }
 
 async function writeFile(req, url) {
@@ -975,10 +995,19 @@ export async function handleApi(req, res) {
     if (area === 'fs') {
       if (id === 'file' && m === 'GET') {
         const p = abs(url.searchParams.get('path'));
-        const st = await fsCall(() => fs.promises.stat(p));
-        if (st.isDirectory()) throw new HttpError(400, 'is a directory', 'EISDIR');
-        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(st.size) });
-        return void (await pipeline(fs.createReadStream(p), res).catch(() => res.destroy()));
+        // One open file for the size and the bytes: a write that replaces the path meanwhile (a new inode) changes
+        // neither. The body is the file's first `size` bytes; one truncated in place ends the body short (an error).
+        const fh = await fsCall(() => fs.promises.open(p, 'r'));
+        try {
+          const st = await fh.stat();
+          if (st.isDirectory()) throw new HttpError(400, 'is a directory', 'EISDIR');
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(st.size) });
+          if (st.size === 0) return void res.end();
+          const body = fh.createReadStream({ start: 0, end: st.size - 1, autoClose: false });
+          return void (await pipeline(body, res).catch(() => res.destroy()));
+        } finally {
+          await fh.close().catch(() => {});
+        }
       }
       if (id === 'file' && m === 'PUT') return send(res, 200, await writeFile(req, url));
       if (id === 'op' && m === 'POST') return send(res, 200, await fsOp(await jsonBody(req)));

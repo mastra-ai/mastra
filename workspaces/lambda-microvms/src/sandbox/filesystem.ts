@@ -153,9 +153,9 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
   }
 
   /** One sandboxd call (retried once on a new VM when the VM had ended), with its errors as Mastra's filesystem errors. */
-  private async call<T>(p: string, fn: (e: Endpoint) => Promise<T>, dirOp = false): Promise<T> {
+  private async call<T>(p: string, fn: (e: Endpoint) => Promise<T>, dirOp = false, onceOnly = false): Promise<T> {
     try {
-      return await this.#sandbox.retryOnDead(fn);
+      return await this.#sandbox.retryOnDead(fn, { onceOnly });
     } catch (e) {
       if (!(e instanceof SandboxdError)) throw e;
       switch (e.code) {
@@ -202,7 +202,11 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
   async writeFile(p: string, content: FileContent, options?: WriteOptions): Promise<void> {
     const at = this.abs(p);
     if (options?.expectedMtime) {
-      const now = await this.stat(at).catch(() => undefined);
+      // Only a missing file skips the check (nothing to be stale against): any other failure stops the write.
+      const now = await this.stat(at).catch((e: unknown) => {
+        if (e instanceof FileNotFoundError) return undefined;
+        throw e;
+      });
       if (now && now.modifiedAt.getTime() !== options.expectedMtime.getTime()) {
         throw new StaleFileError(at, options.expectedMtime, now.modifiedAt);
       }
@@ -220,13 +224,20 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
 
   async appendFile(p: string, content: FileContent): Promise<void> {
     const at = this.abs(p);
-    await this.call(at, e =>
-      e.json('/v1/fs/file', {
-        method: 'PUT',
-        query: { path: at, mode: 'append', mkdir: 1 },
-        raw: content,
-        timeoutMs: this.writeTimeout(content),
-      }),
+    // An append is not repeatable: one that may have reached sandboxd is never sent again, to this VM or the next
+    // (a volume or a mount outlives the VM, and would get the bytes twice). Its error goes to the caller instead.
+    await this.call(
+      at,
+      e =>
+        e.json('/v1/fs/file', {
+          method: 'PUT',
+          query: { path: at, mode: 'append', mkdir: 1 },
+          raw: content,
+          timeoutMs: this.writeTimeout(content),
+          replay: false,
+        }),
+      false,
+      true,
     );
   }
 

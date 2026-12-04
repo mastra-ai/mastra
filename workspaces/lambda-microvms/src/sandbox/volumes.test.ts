@@ -206,11 +206,22 @@ describe('S3FilesVolumes', () => {
     await expect(volumes([workspace, { ...datasets, mountPath: '/mnt/workspace' }]).apply(vm.run)).rejects.toThrow(
       /Two volumes/,
     );
+    // Either order: the parent would hide the child, or the child mount the parent's directory.
+    for (const pair of [
+      [{ ...datasets, mountPath: '/mnt/workspace/cache' }, workspace],
+      [workspace, { ...datasets, mountPath: '/mnt/workspace/cache' }],
+    ]) {
+      await expect(volumes(pair).apply(vm.run)).rejects.toThrow(/overlap/);
+    }
     // Not normalized: never equal to the kernel's mount table, so it would be mounted again at every apply.
     for (const mountPath of ['/mnt/workspace/', '/mnt//workspace', '/mnt/./workspace']) {
       await expect(volumes([{ ...workspace, mountPath }]).apply(vm.run)).rejects.toThrow(/Invalid mount path/);
     }
     expect(vm.runs).toEqual([]);
+    // A shared prefix that isn't a parent is fine.
+    await expect(
+      volumes([workspace, { ...datasets, mountPath: '/mnt/workspace-2' }]).apply(vm.run),
+    ).resolves.toBeDefined();
   });
 
   it('renews credentials before they could lapse while the VM idles', async () => {

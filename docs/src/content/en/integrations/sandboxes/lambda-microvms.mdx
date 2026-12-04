@@ -314,7 +314,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'workingDirectory',
     type: 'string',
     description:
-      "Default directory for commands when no per-command `cwd` is given, and the directory the sandbox's `filesystem` resolves relative paths in. The directory must exist in the image.",
+      "Default directory for commands when no per-command `cwd` is given, and the directory the sandbox's `filesystem` resolves relative paths in. Without it, both use `/`. The directory must exist in the image.",
     isOptional: true,
   },
   {

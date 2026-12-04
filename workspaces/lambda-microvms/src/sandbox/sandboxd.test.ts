@@ -62,6 +62,10 @@ describe('commandForLog', () => {
       [`curl -H "authorization: Basic dXNlcjpwYXNz" x`, `curl -H "authorization: Basic [redacted]" x`],
       [`curl -H "Authorization: token ghp_abcdefghijklmnopqrst0123" x`, `curl -H "Authorization: token [redacted]" x`],
       [`curl -u me:hunter2 https://x`, `curl -u [redacted] https://x`],
+      [`curl -u 'me:hunter 2' https://x`, `curl -u [redacted] https://x`],
+      [`curl -u "me:hunter2" https://x`, `curl -u [redacted] https://x`],
+      [`curl --user=me:hunter2 https://x`, `curl --user=[redacted] https://x`],
+      [`curl -ume:hunter2 https://x`, `curl -u[redacted] https://x`],
       [`tool --password hunter2 --verbose`, `tool --password [redacted] --verbose`],
       [
         `aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG`,

@@ -87,7 +87,7 @@ A VM lives at most 8 hours, suspended time included. When AWS ends it, its proce
 | `id`               | generated                                                      | Logical sandbox id. The same id finds the same VM.                                       |
 | `storage`          | this process's memory                                          | The app's Mastra storage, where the sandbox records its VM.                              |
 | `region`, `client` | AWS SDK defaults                                               | Where and how to call Lambda MicroVMs.                                                   |
-| `workingDirectory` | none                                                           | Where commands run and relative paths resolve. Must exist in the image.                  |
+| `workingDirectory` | `/`                                                            | Where commands run and relative paths resolve. Must exist in the image.                  |
 | `timeout`          | 5 minutes                                                      | Default command time limit. At the limit `sandboxd` ends everything the command started. |
 | `idlePolicy`       | suspend after 300 s idle, keep while suspended, no auto-resume | Sent with every `RunMicrovm`.                                                            |
 | `executionRoleArn` | none                                                           | IAM role the VM runs with. Without it, commands have no AWS credentials.                 |
