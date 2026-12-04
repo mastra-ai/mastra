@@ -308,7 +308,15 @@ export async function publishProducedRunEnd(
       if (!write) return;
       const errorPart =
         event.type === 'workflow.fail' ? failurePartOf(event.runId, failure, claim.generation) : undefined;
-      if (options.writeFailure && errorPart) await writeProducedThreadParts(write, errorPart);
+      if (options.writeFailure && errorPart) {
+        // A refused error part must not cost the stream its end, which carries the failure too, as on the settle path.
+        await writeProducedThreadParts(write, errorPart).catch(error =>
+          mastra.getLogger()?.warn('Failed to write the failure of a durable run to its thread', {
+            runId: event.runId,
+            error,
+          }),
+        );
+      }
       let agent: Pick<Agent<any, any, any, any>, 'getMemory'> | undefined;
       try {
         agent = mastra.getAgentById(claim.agentId!);

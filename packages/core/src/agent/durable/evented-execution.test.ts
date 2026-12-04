@@ -2766,10 +2766,58 @@ describe('publishProducedRunEnd', () => {
     return reads;
   }
 
-  it('goes on to write the end of a produced run that ended, even a failure followers must not retry', async () => {
-    expect(await readsOfMastra(terminal('workflow.end', produced))).not.toEqual([]);
+  /**
+   * The thread events `publishProducedRunEnd` publishes for `event`, through a Mastra whose bus is the thread's.
+   * @param refuseParts - The bus refuses every `stream-part`, as a broker that rejects a publish does
+   */
+  async function threadEventsOfEnd(event: Event, options: { writeFailure?: boolean } = {}, refuseParts = false) {
+    const pubsub = new EventEmitterPubSub();
+    const events: any[] = [];
+    await pubsub.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (published: Event) =>
+      events.push(published.data),
+    );
+    const publish = pubsub.publish.bind(pubsub);
+    pubsub.publish = async (topic, published, publishOptions) => {
+      if (refuseParts && (published.data as { type?: string } | undefined)?.type === 'stream-part') {
+        throw new Error('the broker refused the part');
+      }
+      return publish(topic, published, publishOptions);
+    };
+    const mastra = {
+      pubsub,
+      getAgentById: () => ({ getPubSub: () => undefined }),
+      getLogger: () => undefined,
+      getStorage: () => undefined,
+    };
+    await publishProducedRunEnd(mastra as never, event, options);
+    await pubsub.flush();
+    return events;
+  }
+
+  it('ends the stream of a produced run that ended', async () => {
+    expect(await threadEventsOfEnd(terminal('workflow.end', produced))).toEqual([
+      expect.objectContaining({ type: 'run-completed', runId, streamId: 'stream-1', status: 'success' }),
+    ]);
+  });
+
+  // A failure that rejects the caller's stream still ends the thread stream; settle publishes its error, not this.
+  it('ends the stream of a run stopped by its stop condition as failed, with no error part', async () => {
     const rejected = { status: 'failed', error: { message: 'stopped', code: DURABLE_STOP_WHEN_ERROR_ID } };
-    expect(await readsOfMastra(terminal('workflow.fail', produced, rejected))).not.toEqual([]);
+    const events = await threadEventsOfEnd(terminal('workflow.fail', produced, rejected));
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
+  });
+
+  // Without run fencing the worker writes the failure part itself; a refused part leaves the stream its end.
+  it('still ends the stream when the failure part it writes is refused', async () => {
+    const failed = { status: 'failed', error: { message: 'boom' } };
+    const events = await threadEventsOfEnd(terminal('workflow.fail', produced, failed), { writeFailure: true }, true);
+    expect(events.filter(event => event.type === 'stream-part')).toEqual([]);
+    expect(events.filter(event => event.type === 'run-completed')).toEqual([
+      expect.objectContaining({ streamId: 'stream-1', status: 'failed' }),
+    ]);
   });
 
   it.each([
