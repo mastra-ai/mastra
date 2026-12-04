@@ -541,7 +541,7 @@ At every start and resume, before `onStart` runs, the sandbox mounts each volume
 `volumeCredentials` takes fixed credentials or a credential provider, as any AWS SDK client does. The sandbox writes them to a profile in root's AWS credentials file, passed to the mount helper on stdin rather than on a command line. It renews credentials from a provider before they expire, early enough that they're still valid after the longest idle suspend: the mount reads the profile again each time it reconnects. A live mount picks up renewed credentials without remounting. Without `volumeCredentials`, the mount helper uses the VM's execution role (`executionRoleArn`), which then needs the permissions below.
 
 :::warning
-Commands in the VM run as root, so the agent can read these credentials, as it can use the execution role's. Give either one only the S3 Files permissions below, and no access the agent shouldn't have.
+Anything in the VM can read `volumeCredentials`, the agent's commands included, as it can use the execution role's credentials. The MicroVM is the security boundary, and a separate user inside it wouldn't isolate them. Pass short-lived credentials, such as those from `fromTemporaryCredentials`, for a role that has only the S3 Files permissions below, on that one file system or access point.
 :::
 
 The VM has no network path into the file system's VPC, so it mounts through S3 Files' regional endpoints over port 443 (see [Mounting with S3 Files Endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-networking.html)). The image needs:
