@@ -47,7 +47,6 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 env:
   # Where packages are published. Installs go through mastra-npm-virtual.
   GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
-  GCP_WORKLOAD_IDENTITY_PROVIDER: projects/842775450421/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
   GCP_SERVICE_ACCOUNT: npm-publisher@mastra-cloud.iam.gserviceaccount.com
 
 jobs:
@@ -245,7 +244,9 @@ jobs:
         id: gcp
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
+          # A secret only to keep the project number out of the repo.
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
           token_format: access_token
           create_credentials_file: false
