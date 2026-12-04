@@ -614,15 +614,15 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
- * The Metrics page as a dashboard: four charts in two rows (usage and health first), then the
- * breakdown of who caused them. Org and project pages share it; scope-tagged parts pick per page.
+ * The Metrics page as a dashboard: the breakdown of who did what first, then four charts in two rows
+ * (usage and health). Org and project pages share it; scope-tagged parts pick per page.
  * It is frozen: copy it (`structuredClone(METRICS_DASHBOARD)`) before customising.
  */
 export const METRICS_DASHBOARD: DashboardDefinition = deepFreeze({
   schemaVersion: 1,
   rows: [
+    { widgets: [breakdownWidget] },
     { widgets: [tokenUsageWidget, agentRunsWidget] },
     { widgets: [latencyWidget, distinctIdsWidget] },
-    { widgets: [breakdownWidget] },
   ],
 });

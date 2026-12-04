@@ -386,6 +386,11 @@ export interface ThreadDataStore {
   setMetadata(input: { threadId: string; key: string; value: unknown }): Promise<void>;
   /** Delete a value from a thread's metadata. */
   deleteMetadata(input: { threadId: string; key: string }): Promise<void>;
+  /**
+   * Write several values into a thread's metadata in one write, queued behind the thread's other
+   * metadata writes. An `undefined` value deletes its key. Rejects when storage rejects.
+   */
+  setMetadataValues(input: { threadId: string; values: Record<string, unknown> }): Promise<void>;
   /** Whether the host has thread storage configured. When false, lifecycle persistence is a no-op. */
   hasStorage(): boolean;
   /** Persist a new or updated thread row. No-op when storage is unavailable. */
@@ -908,6 +913,16 @@ export class SessionThread {
     await this.#store.setMetadata({ threadId, key, value });
   }
 
+  /**
+   * Persist several settings to a specific thread in one write: they all land or none do.
+   * An `undefined` value deletes its setting. Unlike {@link setSettingOn}, rejects when storage
+   * rejects, for a caller that must not report success on a lost write.
+   */
+  async setSettingsOn({ threadId, settings }: { threadId: string; settings: Record<string, unknown> }): Promise<void> {
+    if (!this.#store) return;
+    await this.#store.setMetadataValues({ threadId, values: settings });
+  }
+
   /** Delete a setting (metadata value) for the active thread. */
   async deleteSetting({ key }: { key: string }): Promise<void> {
     if (!this.#store || this.#threadId === null) return;
@@ -1038,7 +1053,7 @@ export class SessionThread {
    * for example with `respondToPersistedToolApproval`.
    */
   detachFromCurrent(): void {
-    this.#owner.abort({ localOnly: true, keepParked: true });
+    void this.#owner.abort({ localOnly: true, keepParked: true });
     this.cleanupSubscription();
   }
 
@@ -1370,7 +1385,7 @@ export class SessionThread {
     if (isDeletingCurrentThread) {
       // The run ends with its thread: stop it and give it a bounded wait to end while the row exists, so a run that
       // ends in time has saved before the delete.
-      session.abort();
+      void session.abort();
       await session.abortSettled({ untilIdle: true });
     }
 
@@ -4947,8 +4962,13 @@ export class Session<TState = unknown> {
    * orphaned), aborts the live subscription, and marks the run as aborting; this
    * additionally clears the display-state mirror of those suspensions and
    * notifies subscribers so stale suspension UI doesn't linger.
+   *
+   * Those effects happen before this returns. The returned promise resolves once
+   * the abort has stored the denial of any parked tool calls and torn down the
+   * run (bounded by the abort grace); await it before reading the thread if you
+   * need the stored state. It never rejects.
    */
-  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): void {
+  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): Promise<void> {
     const hadPendingSuspensions = this.displayState.get().pendingSuspensions.size > 0;
     this.displayState.clearPendingSuspensions();
     this.abortRun(options);
@@ -4958,6 +4978,7 @@ export class Session<TState = unknown> {
     if (hadPendingSuspensions) {
       this.emit({ type: 'display_state_changed', displayState: this.displayState.get() });
     }
+    return this.abortSettled();
   }
 
   /**
@@ -5214,18 +5235,21 @@ export class Session<TState = unknown> {
       if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return;
       throw error;
     }
+    // The policy state is thread-scoped. If the session moved while storage was
+    // queried, a fresh queued recheck will evaluate the new active thread.
+    if (this.thread.getId() !== threadId) return;
     for (const run of runs) {
       for (const call of run.toolCalls) {
         const { toolCallId, toolName } = call;
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
+        if (this.thread.getId() !== threadId) return;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         // A stored approval waits for the user's answer or a saved rule.
         if (policy === 'allow' && !this.#savedRulesAllow(toolName)) continue;
         handled.add(key);
-        this.#answeredParkedApprovals.add(key);
         const identity = {
           toolCallId,
           runId: run.runId,
@@ -5233,8 +5257,13 @@ export class Session<TState = unknown> {
           resourceId: this.identity.getResourceId(),
           requestContext: this.#parkedApprovalsRequestContext,
         };
-        if (policy === 'allow') await this.approveToolCall(identity);
-        else await this.declineToolCall(identity);
+        try {
+          if (policy === 'allow') await this.approveToolCall(identity);
+          else await this.declineToolCall(identity);
+          this.#answeredParkedApprovals.add(key);
+        } catch (error) {
+          console.error('Re-checking a parked tool approval against the current policy failed:', error);
+        }
       }
     }
   }
@@ -5428,6 +5457,11 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      /**
+       * @internal The request context the session's FGA check authorizes this signal with,
+       * when it differs from the context the run gets. Defaults to `requestContext`.
+       */
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       /**
        * When true, the returned `accepted` promise awaits the agent's real
@@ -5508,7 +5542,7 @@ export class Session<TState = unknown> {
     );
     const signal = submittedWhileWorking ? asInterjection(submitted) : submitted;
     const accepted = Promise.resolve().then(async () => {
-      await this.machinery.authorizeExecute?.(requestContextInput);
+      await this.machinery.authorizeExecute?.(options?.authorizationRequestContext ?? requestContextInput);
       const threadId = await this.thread.ensureId({ requestContext: requestContextInput });
 
       const agent = this.machinery.getAgent();
@@ -5817,6 +5851,7 @@ export class Session<TState = unknown> {
     tracingContext,
     tracingOptions,
     requestContext: requestContextInput,
+    authorizationRequestContext,
     untilIdle,
     author,
     scopes,
@@ -5826,6 +5861,11 @@ export class Session<TState = unknown> {
     tracingContext?: TracingContext;
     tracingOptions?: TracingOptions;
     requestContext?: RequestContext;
+    /**
+     * @internal The request context the session's FGA check authorizes this message with,
+     * when it differs from the context the run gets. Defaults to `requestContext`.
+     */
+    authorizationRequestContext?: RequestContext;
     untilIdle?: boolean | { maxIdleMs?: number };
     author?: MessageAuthor;
     scopes?: string[];
@@ -5846,6 +5886,7 @@ export class Session<TState = unknown> {
           tracingContext,
           tracingOptions,
           requestContext: requestContextInput,
+          authorizationRequestContext,
           untilIdle,
           author,
           scopes,
@@ -5864,6 +5905,7 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
@@ -5884,7 +5926,7 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true },
+        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
@@ -6073,7 +6115,7 @@ export class Session<TState = unknown> {
     /** Scopes for the run the steering message starts; see `sendMessage`. */
     scopes?: string[];
   }): Promise<void> {
-    this.abort();
+    void this.abort();
     await this.sendMessage({ content, files, requestContext, author, ...(scopes?.length ? { scopes } : {}) });
   }
 

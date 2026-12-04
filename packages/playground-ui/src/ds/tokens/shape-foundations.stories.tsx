@@ -5,7 +5,7 @@ import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './fo
 import { Sizes } from './sizes';
 
 const meta: Meta = {
-  title: 'Foundations/Shape',
+  title: 'Design System/Foundations/Shape',
   parameters: {
     layout: 'fullscreen',
     docs: {

@@ -6,7 +6,7 @@ import { IconUser } from '@/ds/icons/central/IconUser';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 
 const meta: Meta<typeof KeyValueList> = {
-  title: 'Elements/KeyValueList',
+  title: 'Design System/Elements/KeyValueList',
   component: KeyValueList,
   parameters: {
     layout: 'centered',

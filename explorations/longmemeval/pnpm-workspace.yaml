@@ -1,0 +1,11 @@
+# Marks explorations/longmemeval as its own pnpm root so `pnpm install` here
+# produces a standalone lockfile and the benchmark never joins the monorepo
+# workspace. Monorepo packages are consumed through `link:` dependencies, so
+# run `pnpm install` at the monorepo root and build them first:
+# `pnpm turbo build --filter @mastra/core --filter @mastra/memory --filter @mastra/rag --filter @mastra/libsql --filter @mastra/fastembed`
+packages:
+  - '.'
+enableGlobalVirtualStore: true
+# esbuild works without its install script; listing it avoids ERR_PNPM_IGNORED_BUILDS.
+allowBuilds:
+  esbuild: false

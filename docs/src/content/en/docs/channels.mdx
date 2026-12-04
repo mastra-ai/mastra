@@ -170,7 +170,7 @@ Set `toolDisplay: 'text'` on an adapter to render tool calls as plain text inste
 
 ### Custom action handling
 
-Use `handlers.onAction` to handle button clicks and select changes from cards you post yourself. The handler is called with the Chat SDK action event and the default handler, plus the same `ctx` the other channel handlers receive. Values you set on `ctx.requestContext` before delegating carry through to the resumed tool call. The default handler processes the built-in Approve and Deny buttons and ignores every other action ID, so call it for events you don't handle to keep tool approval working:
+Use `handlers.onAction` to handle button clicks and select changes from cards you post yourself. The handler is called with the Chat SDK action event and the default handler, plus the same `ctx` the other channel handlers receive. Values you set on `ctx.requestContext` before delegating carry through to the resumed tool call. The default handler processes the built-in Approve and Deny buttons and the Continue button (`CONTINUE_RUN_ACTION_ID`), and ignores every other action ID, so call it for events you don't handle to keep tool approval and run continuation working:
 
 ```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
 channels: {
@@ -282,6 +282,22 @@ Messages that come in over a channel carry a `platform` attribute (for example `
 
 Replies on those runs go through the same adapter path as replies to a message. Mastra remembers the last person who wrote in the thread, so adapters that need a recipient, like Slack's native streaming, work the same way.
 
+### Subscribe to threads the bot started
+
+A thread the bot opened itself, such as a scheduled digest, has no Mastra thread until someone mentions the bot in it. Call `subscribeThread()` after posting to create that mapping and subscribe to the thread, so replies reach the agent without a mention. An existing mapping is reused and keeps its original owner.
+
+```typescript
+const channels = agent.getChannels()!
+const sent = await channels.sdk!.channel('slack:C123ABC').post('Daily digest is ready.')
+
+await channels.subscribeThread({
+  thread: channels.sdk!.thread(sent.threadId),
+  resourceId: 'digest-bot',
+})
+```
+
+`resourceId` owns the Mastra thread if a new one is created. Pass `threadId` to choose its ID, otherwise Mastra generates one.
+
 ## Multi-user awareness
 
 In group conversations, Mastra prefixes each message with the sender's name and platform ID so the agent can distinguish between speakers:
@@ -347,6 +363,31 @@ channels: {
   },
 },
 ```
+
+To let people continue a stopped run from the chat, return a card with a `CONTINUE_RUN_ACTION_ID` button from `formatError`. Pressing the button sends `Continue.` to the agent from the person who pressed it, through `onSubscribedMessage`, the same way a reply in the thread would:
+
+```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
+import { CONTINUE_RUN_ACTION_ID } from '@mastra/core/channels'
+import { Actions, Button, Card, CardText } from 'chat'
+
+channels: {
+  adapters: {
+    slack: {
+      adapter: createSlackAdapter(),
+      formatError: error =>
+        Card({
+          title: 'Run stopped',
+          children: [
+            CardText(error.message),
+            Actions([Button({ id: CONTINUE_RUN_ACTION_ID, label: 'Continue' })]),
+          ],
+        }),
+    },
+  },
+},
+```
+
+The button does nothing when `onSubscribedMessage` or `onAction` is set to `false`.
 
 Platform retries sometimes deliver an event more than once. Adapters use channel state for deduplication, which [storage](/docs/storage) can preserve across restarts. Because this protection is best effort, custom-handler side effects should be idempotent so duplicate delivery can't repeat work such as ticket creation.
 
@@ -466,11 +507,13 @@ The default in-memory pub/sub can't cross instance boundaries, so on serverless 
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
 
-Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances:
+Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
 import { yourAgent } from './agents/your-agent'
 
 export const mastra = new Mastra({
@@ -479,10 +522,14 @@ export const mastra = new Mastra({
     url: process.env.REDIS_URL,
     keyPrefix: 'mastra:my-app',
   }),
+  cache: new RedisServerCache(
+    { client: new Redis(process.env.REDIS_URL!) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
-Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
+Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache. Vercel's managed Redis integration and Upstash Redis both work well. For more on when a distributed pub/sub is needed, see the [PubSub guide](/docs/server/pubsub) and the [`RedisStreamsPubSub` reference](/reference/pubsub/redis-streams).
 
 ## Other adapters
 

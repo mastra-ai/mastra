@@ -311,7 +311,7 @@ export default defineMastraCodePlugin({
   );
 }
 
-function writePluginPackageLink(pluginDir: string): void {
+export function writePluginPackageLink(pluginDir: string): void {
   const nodeModulesDir = join(pluginDir, 'node_modules');
   mkdirSync(nodeModulesDir, { recursive: true });
   try {
@@ -323,7 +323,7 @@ function writePluginPackageLink(pluginDir: string): void {
   }
 }
 
-function writePluginRegistry(
+export function writePluginRegistry(
   projectDir: string,
   pluginDir: string,
   enabled = true,

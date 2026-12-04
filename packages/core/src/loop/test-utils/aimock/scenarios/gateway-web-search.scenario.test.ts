@@ -127,6 +127,46 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     });
   }
 
+  // Technical: the agent resolved webSearchTool to the model provider's native tool before the
+  // request reached the gateway, and threw for every provider without one, although the gateway
+  // runs its own web search for any tool-calling model.
+  for (const model of [
+    'mastra/deepseek/deepseek-v4-flash-latest',
+    'mastra/~deepseek/deepseek-flash-latest',
+    'mastra/~openai/gpt-sol-latest',
+  ]) {
+    it(`an agent with webSearchTool on ${model} asks the gateway for its web search`, async () => {
+      const { text, errors } = await runWithTools(gatewayModel(model), { web_search: webSearchTool });
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentBodies[0]?.model).toBe(model.slice('mastra/'.length));
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
+  // Technical: a model built by MastraGateway.resolveLanguageModel and passed to the agent directly
+  // reports `openrouter` as its provider, so webSearchTool could not tell it was on the gateway.
+  for (const [providerId, modelId] of [
+    ['deepseek', 'deepseek-v4-flash-latest'],
+    ['openai', 'gpt-6.1-sol'],
+  ] as const) {
+    it(`an agent with webSearchTool on a ${providerId} model from MastraGateway.resolveLanguageModel asks the gateway for its web search`, async () => {
+      const model = () =>
+        new MastraGateway({ apiKey: 'test-key', baseUrl: getMock().url }).resolveLanguageModel({
+          providerId,
+          modelId,
+          apiKey: 'test-key',
+        });
+      const { text, errors } = await runWithTools(model, { web_search: webSearchTool });
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentBodies[0]?.model).toBe(`${providerId}/${modelId}`);
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
   it('web search is swapped without disturbing function tools or an explicit gateway search tool', async () => {
     const lookup = createTool({
       id: 'lookup',
@@ -174,6 +214,17 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     });
   }
 
+  it('an agent with webSearchTool on a gateway model behind a host gateway asks the gateway for its web search', async () => {
+    const { text, errors } = await runWithTools(
+      hostGatewayModel('mastracode/mastra/deepseek/deepseek-v4-flash-latest'),
+      { web_search: webSearchTool },
+    );
+
+    expect(errors).toBe('');
+    expect(text).toBe('Mostly clear, 4°C.');
+    expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+  });
+
   it('a generate call to a gateway model behind a host gateway sends the gateway web search', async () => {
     getMock().on({}, { content: 'Mostly clear, 4°C.' });
 
@@ -193,6 +244,22 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     expect(text).toBe('Mostly clear, 4°C.');
     expect(sentToolTypes()).toEqual(['web_search_20250305']);
   });
+
+  // Durable preparation logs a tool conversion error and runs the turn without any tools, so on
+  // those engines the model answers as if web search were never configured.
+  const itFailsOnDurablePreparation = engine === 'normal' || engine === 'fs' ? it : it.fails;
+
+  itFailsOnDurablePreparation(
+    'an agent with webSearchTool on a model that is not on the gateway and has no native web search fails with a message naming the supported providers',
+    async () => {
+      await expect(
+        runWithTools(hostGatewayModel('mastracode/deepseek/deepseek-chat'), { web_search: webSearchTool }),
+      ).rejects.toThrow(
+        'The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models. Could not infer a supported provider from "deepseek".',
+      );
+      expect(sentBodies).toHaveLength(0);
+    },
+  );
 
   it('the OAuth Anthropic route keeps the native Anthropic web search', async () => {
     // This route calls the Anthropic Messages API, which runs the native tool itself.

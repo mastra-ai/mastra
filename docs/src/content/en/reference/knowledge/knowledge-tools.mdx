@@ -58,13 +58,12 @@ A read of a page that doesn't exist lists up to three close matches by `ref`.
 
 Searches the pages and notes the run can read.
 
-The query is split into words, and quote marks are ignored. Each word matches case-insensitively as part of any word, so `refund` matches `refunds`. A page matches when its name, description or body contains at least one of the words. A note matches when its own text does.
+The query is split into words, and quote marks are ignored. Each word matches case-insensitively as part of any word, so `refund` matches `refunds`. A page matches when its name, description or body contains at least one of the words. A note matches when its own text does. A search uses the first 16 distinct words. A word longer than 128 characters fails the search with a `KnowledgeInvalidSearchError` instead of being dropped or cut.
 
 Keyword results are ranked in this order:
 
 1. Pages whose name contains the whole query.
-1. Other pages, by how many query words they contain, then by where the words are (name over description, description over body), then most recently updated.
-1. Notes, by how many query words they contain, then newest.
+1. Other pages and notes together, in one list. Each query word counts more the fewer readable pages and notes contain it. A result's score is the sum of the counts of the words it contains. So two common words can outrank one rare word. Ties go to more query words matched, then where the words are (name over description, description over body; a note counts as body), then most recently updated, then pages before notes, then ID.
 
 Access checks and `scope` filter results before ranking. `limit` applies after it. With `vector` and `embedder` on the Knowledge instance, keyword and semantic results are merged by rank, so this order no longer holds.
 

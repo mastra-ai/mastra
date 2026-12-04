@@ -2,13 +2,12 @@
 import '@/test/inert-resize-observer';
 import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
@@ -61,18 +60,8 @@ const awaitingApproval: MastraDBMessage = {
   },
 };
 
-function useStaticQuery<T>(key: string, data: T) {
-  return useQuery({ queryKey: ['test-host', key], queryFn: () => data });
-}
-
 const data: SessionHostData = {
-  useProject: () => useStaticQuery('project', undefined),
-  useProjects: () => useStaticQuery('projects', []),
-  useProjectSettings: () => useStaticQuery('settings', undefined),
-  useViewer: () => useStaticQuery('viewer', { authEnabled: false }),
-  useUserSession: () =>
-    useQuery({ queryKey: ['test-host', 'session'], queryFn: () => Promise.reject(new Error('none')), enabled: false }),
-  useSessionList: () => useStaticQuery('sessions', { workspaces: [], userSessions: [] }),
+  viewer: { authEnabled: false },
   createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),
@@ -615,5 +604,66 @@ describe('ManagedAgentSessionProvider', () => {
 
     await user.click(screen.getByRole('button', { name: /clear/i }));
     await waitFor(() => expect(screen.queryByText('1/5')).toBeNull());
+  });
+
+  describe('the browser time zone', () => {
+    const stubBrowserTimeZone = (timeZone: string) => {
+      const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+        function (this: Intl.DateTimeFormat) {
+          return { ...real.call(this), timeZone };
+        },
+      );
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('sends the browser time zone as a message attribute', async () => {
+      stubBrowserTimeZone('Asia/Tokyo');
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      renderSession();
+      await thread.ready();
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.type(composer, 'When should we meet?{Enter}');
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
+        message: { attributes: { timeZone: 'Asia/Tokyo' } },
+      });
+    });
+
+    it('queues a follow-up with the browser time zone as a message attribute', async () => {
+      stubBrowserTimeZone('Asia/Tokyo');
+      let queued: unknown;
+      server.use(
+        http.post(`${AGENT_URL}/queue-message`, async ({ request }) => {
+          queued = await request.json();
+          return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
+        }),
+      );
+      function FollowUp() {
+        const { followUp } = useChatSessionActions();
+        return <button onClick={() => void followUp?.('And after lunch?')}>Queue</button>;
+      }
+      const thread = serveThread([]);
+      renderSession(<FollowUp />);
+      await thread.ready();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Queue' }));
+
+      await waitFor(() => expect(queued).toBeDefined());
+      expect(queued).toMatchObject({
+        message: { contents: 'And after lunch?', attributes: { timeZone: 'Asia/Tokyo' } },
+        resourceId: RESOURCE,
+        threadId: THREAD,
+      });
+    });
   });
 });

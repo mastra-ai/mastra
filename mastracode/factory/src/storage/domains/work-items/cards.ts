@@ -21,6 +21,7 @@ import {
   FACTORY_WORK_ITEM_SPLIT_LOCKS_SCHEMA,
   FACTORY_BOARD_ITEM_TOMBSTONES_SCHEMA,
   WORK_ITEMS_SCHEMA,
+  isOriginSource,
 } from './work-item-schema.js';
 import type { BoardItemDbRecord, WorkItemDbRecord, WorkItemSourceDbRecord } from './work-item-schema.js';
 
@@ -81,11 +82,6 @@ function externalSourceOf(source: WorkItemSourceDbRecord | undefined): ExternalW
   };
 }
 
-/** A source row written before `role` existed is its work item's only source, so it is the origin. */
-function isOriginSource(source: WorkItemSourceDbRecord): boolean {
-  return source.role !== 'attached';
-}
-
 /** The origin source first, then attached ones, each keeping the order they were read in. */
 function originFirst(sources: WorkItemSourceDbRecord[]): WorkItemSourceDbRecord[] {
   return [...sources.filter(isOriginSource), ...sources.filter(source => !isOriginSource(source))];
@@ -98,7 +94,7 @@ function joinCard(
   reviewInUse = false,
 ): WorkItemDbRow {
   if (!work) throw new Error(`Board item ${board.id} has no work item ${board.work_item_id}.`);
-  const source = sources.find(isOriginSource) ?? sources[0];
+  const source = sources.find(isOriginSource);
   return readLegacyReviewRow(
     {
       work_item: work,
@@ -390,7 +386,7 @@ export class Cards {
       }
       if (patch.metadata !== undefined || patch.external_source !== undefined) {
         const next = splitCardRows({ ...current, ...patch }, { workItemId: row.work_item_id }).source;
-        const previous = current.work_item_sources?.[0];
+        const previous = current.work_item_sources?.find(isOriginSource);
         if (next && previous) {
           const before = splitCardRows(current, { workItemId: row.work_item_id }).source;
           const changed = Object.fromEntries(
@@ -446,7 +442,7 @@ export class Cards {
       }
       // A legacy Review row read as Work stores its Work placement on its first real write.
       if (
-        isLegacyReviewPlacement(row.board, joined.work_item_sources?.[0]?.source_type) &&
+        isLegacyReviewPlacement(row.board, joined.work_item_sources?.find(isOriginSource)?.source_type) &&
         joined.board !== LEGACY_REVIEW_BOARD
       ) {
         Object.assign(columns, normalizeLegacyReviewColumns(row, columns));
@@ -510,7 +506,7 @@ export class Cards {
         updated_at: source.now,
         changed_at: nextChangedAt(row),
         ...(cardMetadata ? { metadata: cardMetadata(row.metadata ?? {}) } : {}),
-        ...(isLegacyReviewPlacement(row.board, joined.work_item_sources?.[0]?.source_type) &&
+        ...(isLegacyReviewPlacement(row.board, joined.work_item_sources?.find(isOriginSource)?.source_type) &&
         joined.board !== LEGACY_REVIEW_BOARD
           ? normalizeLegacyReviewColumns(row, {})
           : {}),

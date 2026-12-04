@@ -23,6 +23,7 @@ import {
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
+  MODEL_PACK_ID_PATTERN,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -201,8 +202,6 @@ export const intakeRouteInputSchema = z
     on: intakeRouteFields.on.optional(),
     /** Restores a route read with `pullRequestOpenedMovesOnly` as it was: moving cards on `pull_request.opened`, filing none. */
     pullRequestOpenedMovesOnly: z.literal(true).optional(),
-    /** Restores a route read with `outsiderPullRequestsGated` as it was: its card moves skipping outside authors' pull requests. */
-    outsiderPullRequestsGated: z.literal(true).optional(),
   })
   .strict();
 /** Changes the named fields; send the `revision` you read so a concurrent edit is not overwritten. */
@@ -213,12 +212,6 @@ export const intakeRoutePatchSchema = z
     when: intakeRouteFields.when.optional(),
     target: intakeRouteFields.target.optional(),
     on: intakeRouteFields.on.optional(),
-    /**
-     * `false` lets outside authors' pull requests match an older rule's card moves, like every rule
-     * written since rules decided them. No other edit changes it, so an edit and its Undo can't
-     * quietly widen the rule.
-     */
-    outsiderPullRequestsGated: z.literal(false).optional(),
     expectedRevision: boardRevisionSchema,
   })
   .strict()
@@ -262,12 +255,6 @@ const intakeRouteSchema = z.object({
    * files no pull request, through every edit. Add a route to file pull requests.
    */
   pullRequestOpenedMovesOnly: z.literal(true).optional(),
-  /**
-   * True on a route stored before card-move rules decided outsiders' pull requests: its card moves
-   * skip an outside author's pull request unless its conditions test `pullRequest.trusted`. Edits
-   * keep it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated: z.literal(true).optional(),
   /** Send it back as `expectedRevision` when editing or deleting. */
   revision: z.number().int(),
   createdBy: z.string(),
@@ -599,8 +586,6 @@ const intakeTestResponseSchema = z.object({
 });
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
-
-const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const modelPackSchema = z
   .object({
