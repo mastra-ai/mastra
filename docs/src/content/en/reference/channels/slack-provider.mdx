@@ -185,7 +185,7 @@ await slack.configure({
     type: "ChannelConfig['tools']",
     isOptional: true,
     description:
-      'Whether the agent gets the channel tools (`add_reaction`, `remove_reaction`). The agent adds them automatically; agent tools with the same name take precedence. Set to `false` to turn them off.',
+      'Whether the agent gets the channel tools (`add_reaction`, `remove_reaction`). The agent adds them automatically to runs in a channel conversation: runs started by an inbound message, and runs on a memory thread linked to a channel, such as a schedule or a woken thread. Other runs do not get them. Agent tools with the same name, after tool-name formatting, take precedence. Set to `false` to turn them off.',
   },
   {
     name: 'state',

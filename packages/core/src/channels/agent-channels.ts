@@ -2448,6 +2448,24 @@ export class AgentChannels {
     return { channel: channelContext, render };
   }
 
+  /**
+   * Whether a memory thread has persisted channel coordinates for one of these
+   * adapters. Reads storage only, so it doesn't wait for channel initialization.
+   * @internal
+   */
+  async __isChannelThread(threadId: string): Promise<boolean> {
+    const memoryStore = await this.getMastra()?.getStorage()?.getStore('memory');
+    const thread = await memoryStore?.getThreadById({ threadId });
+    const platform = thread?.metadata?.channel_platform;
+    const externalThreadId = thread?.metadata?.channel_externalThreadId;
+    return (
+      typeof platform === 'string' &&
+      !!this.adapters[platform] &&
+      typeof externalThreadId === 'string' &&
+      externalThreadId.length > 0
+    );
+  }
+
   private async loadChannelThread(
     threadId: string,
   ): Promise<{ render: ChatChannelRenderContext; sender: LastSender | undefined } | null> {

@@ -88,6 +88,7 @@ import { normalizeMessageHistoryConfig } from '../memory/message-history-config'
 import { getMemoryRunState } from '../memory/run-state';
 import { checkThreadFGA } from '../memory/thread-fga';
 import type { MemoryConfig, MemoryConfigInternal } from '../memory/types';
+import { parseMemoryRequestContext } from '../memory/types';
 import type { NotificationDeliveryPolicyInput } from '../notifications/delivery-policy';
 import { resolveDeliveryFailureUpdate, resolveNotificationDeliveryDecision } from '../notifications/delivery-policy';
 import { applyNotificationRoutingRequirement } from '../notifications/routing';
@@ -5664,6 +5665,12 @@ export class Agent<
       return convertedChannelTools;
     }
 
+    // Only runs in a channel conversation can use them: one started by an inbound
+    // message, or one on a memory thread with persisted channel coordinates.
+    if (!(await this.#isChannelBackedRun(requestContext, threadId))) {
+      return convertedChannelTools;
+    }
+
     const observabilityContext = resolveObservabilityContext(rest);
     const memory = await this.getMemory({ requestContext });
     const model = await getModel();
@@ -5698,6 +5705,18 @@ export class Agent<
     }
 
     return convertedChannelTools;
+  }
+
+  async #isChannelBackedRun(requestContext: RequestContext, threadId?: string): Promise<boolean> {
+    const channel = requestContext.get('channel') as { platform?: string; threadId?: string } | undefined;
+    if (channel?.platform && channel.threadId) return true;
+    const memoryThreadId = threadId ?? parseMemoryRequestContext(requestContext)?.thread?.id;
+    if (!memoryThreadId || !this.#agentChannels) return false;
+    try {
+      return await this.#agentChannels.__isChannelThread(memoryThreadId);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -8371,9 +8390,7 @@ export class Agent<
         }),
       );
 
-      // Channel tools come first so user-defined tools with the same name win.
-      const requestResolvedTools = {
-        ...channelTools,
+      const explicitTools = {
         ...assignedTools,
         ...memoryTools,
         ...toolsetTools,
@@ -8384,6 +8401,15 @@ export class Agent<
         ...knowledgeTools,
         ...skillTools,
         ...browserTools,
+      };
+      // Channel tools are defaults: an agent tool whose name formats to the same
+      // name replaces one instead of colliding with it in formatTools().
+      const explicitNames = new Set(Object.keys(explicitTools).map(name => formatToolName(name)));
+      const requestResolvedTools = {
+        ...Object.fromEntries(
+          Object.entries(channelTools).filter(([name]) => !explicitNames.has(formatToolName(name))),
+        ),
+        ...explicitTools,
       };
 
       const inputProcessorLoadedTools = await traced('input-processors', () =>

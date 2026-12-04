@@ -602,7 +602,7 @@ describe('reaction guidance reaches the model only with the reaction tool', () =
     agent.setChannels(channels);
 
     const requestContext = new RequestContext();
-    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set('channel', { platform: 'slack', threadId: 'slack:C1:1', isDM: false });
     const result = await agent.stream('hey team', { requestContext });
     await result.consumeStream();
 
