@@ -1266,6 +1266,37 @@ describe('a redelivered root terminal of a produced run', () => {
   }, 60_000);
 });
 
+describe('the thread lease at the end of a produced run with the starting process alive', () => {
+  // The starting process reads the run's end before the worker settles it, and both name the run's lease owner. Its
+  // release of the thread waits for the worker's, which comes after the run's end, so it frees no lease the worker
+  // still renews for its last step.
+  it('the starting process releases the thread only after the worker ended the run', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    await reader.done;
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    const end = c.published.findIndex(event => event.type === 'run-completed' && event.process === 'worker');
+    await waitFor(() =>
+      expect(
+        c.published.some(
+          event => event.type === 'lease-release' && event.data.key.includes(c.threadId) && event.process === 'worker',
+        ),
+      ).toBe(true),
+    );
+    const early = c.published
+      .slice(0, end)
+      .filter(event => event.type === 'lease-release' && event.data.key.includes(c.threadId));
+    expect(early.map(event => event.process)).toEqual([]);
+  }, 60_000);
+});
+
 describe('work queued behind a produced run with the starting process alive', () => {
   // The process that ended the run publishes its end while the starting process may still read the run. Until the
   // local record ends, the thread stays active there, and a message queued behind the run waits for that end.
