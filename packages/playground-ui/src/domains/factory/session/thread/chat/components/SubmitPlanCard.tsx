@@ -19,6 +19,7 @@ import {
   PlanTitle,
 } from '@/ds/components/ai/plan';
 import { Button } from '@/ds/components/Button';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 
 /**
@@ -144,9 +145,11 @@ export function SubmitPlanCardSkeleton({ input, output }: Pick<TranscriptSubmitP
           {path ? <PlanPath>{path}</PlanPath> : null}
         </PlanIntro>
         <PlanMain>
-          <Txt variant="caption" tone="muted" aria-label="Loading plan" className="my-2">
-            Loading plan…
-          </Txt>
+          <div role="status" aria-label="Loading plan" className="my-2 flex flex-col">
+            <SkeletonText line="text-body-sm" className="w-3/4" />
+            <SkeletonText line="text-body-sm" className="w-full" />
+            <SkeletonText line="text-body-sm" className="w-2/3" />
+          </div>
         </PlanMain>
       </PlanBody>
     </Plan>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -51,9 +52,15 @@ export function NotRoutedCard({
         <Txt as="h2" variant="card-title-strong" tone="ink">
           Not routed
         </Txt>
-        <Txt as="span" variant="caption" tone="muted" className="min-w-0 flex-1 truncate">
-          {notRoutedSummary({ pending, error, hasMore }, count)}
-        </Txt>
+        {pending ? (
+          <span role="status" aria-label="Loading items not routed" className="min-w-0 flex-1">
+            <SkeletonText line="text-caption" className="h-3 w-40 max-w-full" />
+          </span>
+        ) : (
+          <Txt as="span" variant="caption" tone="muted" className="min-w-0 flex-1 truncate">
+            {notRoutedSummary({ error, hasMore }, count)}
+          </Txt>
+        )}
         {listed && (
           <Button
             size="icon-sm"
@@ -88,8 +95,7 @@ export function NotRoutedCard({
 }
 
 /** The header's one-line count of what is waiting. */
-function notRoutedSummary(query: { pending: boolean; error: boolean; hasMore: boolean }, count: number): string {
-  if (query.pending) return 'Loading…';
+function notRoutedSummary(query: { error: boolean; hasMore: boolean }, count: number): string {
   if (query.error) return 'Items not routed didn’t load.';
   if (query.hasMore) return count > 0 ? `${count}+ waiting` : 'More waiting';
   if (count === 0) return 'Every new issue and pull request found a board.';

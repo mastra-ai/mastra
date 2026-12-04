@@ -96,7 +96,7 @@ export interface BoardCanvasProps {
  * each, and a side panel for a phase, or the host's panel for a rule or a test. The board's edits share one draft and
  * save together; rules save from their panel.
  */
-function BoardCanvasRoot({
+export function BoardCanvasRoot({
   factoryId,
   boardId,
   phaseKey,
@@ -343,7 +343,7 @@ function BoardCanvasRoot({
 }
 
 /** The canvas while the board, the catalog and the rules load: its tabs, header and phases as placeholders. */
-function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
+export function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
   return (
     <CanvasFrame
       label="Board settings"
@@ -356,7 +356,7 @@ function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
 }
 
 /** The canvas for a board the project doesn't have installed, keeping its tabs in place. */
-function BoardCanvasUnavailable({ boardId }: { boardId: string }) {
+export function BoardCanvasUnavailable({ boardId }: { boardId: string }) {
   return (
     <BoardCanvasStatus boardId={boardId}>
       <EmptyState
@@ -374,7 +374,7 @@ export interface BoardCanvasErrorProps {
 }
 
 /** The canvas when the board can't load, keeping its tabs in place so switching views never drops them. */
-function BoardCanvasError({ boardId, children }: BoardCanvasErrorProps) {
+export function BoardCanvasError({ boardId, children }: BoardCanvasErrorProps) {
   return <BoardCanvasStatus boardId={boardId}>{children}</BoardCanvasStatus>;
 }
 
@@ -387,9 +387,3 @@ function BoardCanvasStatus({ boardId, children }: { boardId: string; children: R
     />
   );
 }
-
-export const BoardCanvas = Object.assign(BoardCanvasRoot, {
-  Skeleton: BoardCanvasSkeleton,
-  Unavailable: BoardCanvasUnavailable,
-  Error: BoardCanvasError,
-});

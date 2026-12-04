@@ -13,7 +13,10 @@ export function PersonalModelPacks() {
   const catalogQuery = useScopeModelCatalogQuery('user');
   const { mutateAsync: savePacks } = useSetPersonalModelPacks();
 
-  if (defaultsQuery.isPending) return <ModelPackListSkeleton label="Loading your model packs" />;
+  // The catalog names the start model and each pack's models: the list waits for it, so it settles once.
+  if (defaultsQuery.isPending || catalogQuery.isPending) {
+    return <ModelPackListSkeleton label="Loading your model packs" />;
+  }
   if (defaultsQuery.error) {
     return (
       <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">

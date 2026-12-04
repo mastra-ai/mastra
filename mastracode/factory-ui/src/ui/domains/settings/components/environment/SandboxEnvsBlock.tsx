@@ -3,7 +3,7 @@ import {
   AddSandboxEnvButton as AddSandboxEnvButtonView,
   SandboxEnvList,
 } from '@mastra/playground-ui/components/SandboxEnvList';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { SettingsContainer, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
 import { useSandboxEnvMutations, useSandboxEnvsQuery } from '../../../../../hooks/useSandboxEnvs';
 import { relativeTime } from '@mastra/playground-ui/domains/factory';
@@ -30,7 +30,14 @@ export function SandboxEnvsBlock({ factoryId }: { factoryId: string }) {
     const message = envsQuery.error instanceof Error ? envsQuery.error.message : 'Failed to load environment variables';
     return <Notice variant="destructive">{message}</Notice>;
   }
-  if (!envsQuery.data) return <Skeleton className="h-16 w-full" />;
+  // The list's card with one row, the size of its empty state, until the variables load.
+  if (!envsQuery.data) {
+    return (
+      <SettingsContainer>
+        <SettingsSkeleton label="Loading environment variables" rows={1} />
+      </SettingsContainer>
+    );
+  }
 
   return (
     <SandboxEnvList

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import type { SettingsScope } from '../preferences/settings-scope';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
+import { ControlSkeleton } from './control-skeleton';
 import { useFactorySettingsSlice } from './factory-settings-host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -271,9 +272,10 @@ function ToolsDisclosure({
     <Collapsible>
       <SettingsItem media={media} title={name} description={description}>
         {status === 'pending' ? (
-          <Txt as="span" variant="meta" tone="muted">
-            Loading tools…
-          </Txt>
+          // The tool count's button, in place.
+          <span role="status" aria-label="Loading tools">
+            <ControlSkeleton className="w-20" />
+          </span>
         ) : status === 'error' ? null : tools.length === 0 ? (
           <Txt as="span" variant="meta" tone="muted">
             No tools

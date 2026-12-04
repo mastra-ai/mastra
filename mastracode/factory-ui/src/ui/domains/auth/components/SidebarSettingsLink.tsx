@@ -1,6 +1,5 @@
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Link, useParams } from 'react-router';
 
@@ -20,20 +19,12 @@ export function SidebarSettingsLink() {
 
   if (!factoryId) return null;
 
+  // In the footer's list, so the skeleton's own list sits in a row of it.
   if (auth.isLoading) {
     return (
-      <Sidebar.NavLink
-        role="status"
-        aria-label="Checking sign-in"
-        render={
-          <div aria-hidden className="pointer-events-none">
-            <Skeleton className="size-icon-md shrink-0 rounded-full" />
-            <Sidebar.NavLabel>
-              <SkeletonText line="text-label" className="h-3 w-24 max-w-full" />
-            </Sidebar.NavLabel>
-          </div>
-        }
-      />
+      <li>
+        <Sidebar.NavSkeleton label="Checking sign-in" rows={1} />
+      </li>
     );
   }
 

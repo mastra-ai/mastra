@@ -21,7 +21,7 @@ import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/t
 import { FactoryBoardLanding } from './domains/factory/components/FactoryBoardLanding';
 import { boardConfigPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
 import { NEW_SKILL_PAGE, newSkillPath, settingsSectionPath, skillPath } from './domains/settings/settingsSections';
-import { AuthPendingSkeleton, RootGuards } from './domains/auth/components/RootGuards';
+import { RootGuards } from './domains/auth/components/RootGuards';
 import { CustomBoardPage, WorkBoardPage } from './pages/BoardPage';
 
 import { useFactoriesQuery } from '../hooks/useFactories';
@@ -29,7 +29,8 @@ import { useServerFeatures } from '../hooks/useServerFeatures';
 import { FactoryLayout } from './domains/workspaces/components/FactoryLayout';
 import { AppLayout } from './layouts/AppLayout';
 import { AppPageLoader } from './layouts/AppPageLoader';
-import { lazyPage } from './layouts/PageSuspense';
+import { FactoryBootShell } from './layouts/FactoryBootShell';
+import { lazyPage, ScreenLoader } from './layouts/PageSuspense';
 import type { LazyPageComponent } from './layouts/PageSuspense';
 import { AppRouteErrorPage, RouteErrorPage } from './layouts/RouteErrorPage';
 import {
@@ -124,12 +125,9 @@ const SlackConnectionPage = lazyPage(
 const RulesPage = lazyPage(() => import('./pages/RulesPage').then(module => module.RulesPage), <AppPageLoader />);
 const OnboardingPage = lazyPage(
   () => import('./pages/OnboardingPage').then(module => module.OnboardingPage),
-  <AuthPendingSkeleton label="Loading page" />,
+  <ScreenLoader />,
 );
-const SignInPage = lazyPage(
-  () => import('./pages/SignInPage').then(module => module.SignInPage),
-  <AuthPendingSkeleton label="Loading page" />,
-);
+const SignInPage = lazyPage(() => import('./pages/SignInPage').then(module => module.SignInPage), <ScreenLoader />);
 
 function RootLanding() {
   const { data: factories, isPending } = useFactoriesQuery();
@@ -278,7 +276,7 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
       children: [
         {
           // Pathless, so `RootGuards` renders and sends the sign-in check before these loaders settle.
-          hydrateFallbackElement: <AuthPendingSkeleton />,
+          hydrateFallbackElement: <FactoryBootShell />,
           ...loadOnEntry(prefetchFactories),
           children: [
             { index: true, element: <RootLanding /> },

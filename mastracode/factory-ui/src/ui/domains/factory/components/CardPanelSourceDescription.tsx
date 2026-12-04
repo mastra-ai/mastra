@@ -1,5 +1,5 @@
 import type { WorkItem } from '@mastra/client-js';
-import { CardPanelDescription } from '@mastra/playground-ui/domains/factory';
+import { CardPanelDescription, CardPanelDescriptionSkeleton } from '@mastra/playground-ui/domains/factory';
 import type { CardPanelRepository } from '@mastra/playground-ui/domains/factory';
 
 import { useFactoryQuery } from '../../../../hooks/useFactories';
@@ -22,7 +22,7 @@ export function CardPanelSourceDescription({
   const repositories = useFactoryQuery(factoryId).data?.repositories ?? [];
   const projectRepositoryId = cardProjectRepositoryId(repositories, item, repository?.projectRepositoryId);
   const query = useSourceDescription(item, projectRepositoryId, factoryId);
-  if (query?.isLoading) return <CardPanelDescription.Skeleton />;
+  if (query?.isLoading) return <CardPanelDescriptionSkeleton />;
   const failed = query !== undefined && (query.isError || (repositoryFailed && query.data === undefined));
   return (
     <CardPanelDescription

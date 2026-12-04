@@ -22,4 +22,7 @@ export function CardPanelDescription({
 }
 
 CardPanelDescription.Skeleton = SourceDescriptionLoading;
+
+/** `CardPanelDescription` while the host reads the source. */
+export const CardPanelDescriptionSkeleton = SourceDescriptionLoading;
 CardPanelDescription.Error = CardDescriptionError;

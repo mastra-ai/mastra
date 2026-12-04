@@ -17,7 +17,7 @@ export interface TestPanelProps {
 }
 
 /** "Where would this go?" for one item: which board takes it and what every rule answered. Nothing is filed. */
-function TestPanelRoot({ boardId, subject, result, boards, onEditRule, onClose }: TestPanelProps) {
+export function TestPanelRoot({ boardId, subject, result, boards, onEditRule, onClose }: TestPanelProps) {
   return (
     <IntakeTestPanel
       subject={subject}
@@ -31,7 +31,7 @@ function TestPanelRoot({ boardId, subject, result, boards, onEditRule, onClose }
 }
 
 /** The test panel while the test runs; a blank subject says there is nothing to test. */
-function TestPanelSkeleton({ subject, onClose }: { subject: string; onClose: () => void }) {
+export function TestPanelSkeleton({ subject, onClose }: { subject: string; onClose: () => void }) {
   return <IntakeTestPanel subject={subject} error={undefined} result={undefined} onClose={onClose} />;
 }
 
@@ -43,11 +43,6 @@ export interface TestPanelErrorProps {
 }
 
 /** The test panel when the test failed. */
-function TestPanelError({ subject, error, onClose }: TestPanelErrorProps) {
+export function TestPanelError({ subject, error, onClose }: TestPanelErrorProps) {
   return <IntakeTestPanel subject={subject} error={error.message} result={undefined} onClose={onClose} />;
 }
-
-export const TestPanel = Object.assign(TestPanelRoot, {
-  Skeleton: TestPanelSkeleton,
-  Error: TestPanelError,
-});

@@ -15,7 +15,6 @@ import {
 } from '@/ds/components/Drawer';
 import { Metadata } from '@/ds/components/Metadata';
 import { SearchInput } from '@/ds/components/SearchInput';
-import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
@@ -126,12 +125,9 @@ function SourceItemSummary({
 
 function SavingStatus({ label }: { label: string }) {
   return (
-    <span className="flex items-center gap-2">
-      <Spinner size="sm" aria-label={`Saving ${label} selection`} />
-      <Txt as="span" variant="caption" tone="muted" aria-hidden>
-        Saving…
-      </Txt>
-    </span>
+    <Txt as="span" variant="caption" tone="muted" role="status" aria-label={`Saving ${label} selection`}>
+      Saving…
+    </Txt>
   );
 }
 

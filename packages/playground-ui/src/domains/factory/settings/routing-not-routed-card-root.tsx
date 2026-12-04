@@ -37,7 +37,7 @@ export interface RoutingNotRoutedCardProps {
  * The end of the intake order: where a new issue or pull request lands when no board's rules take it, with the recent
  * ones listed under it. Route again files one after its rules or labels change.
  */
-function RoutingNotRoutedCardRoot({
+export function RoutingNotRoutedCardRoot({
   pages,
   boards,
   hasMore,
@@ -113,19 +113,14 @@ function NotRoutedPlaceholder({ failed }: { failed: boolean }) {
 }
 
 /** The Not routed card while its first page loads. */
-function RoutingNotRoutedCardSkeleton() {
+export function RoutingNotRoutedCardSkeleton() {
   return <NotRoutedPlaceholder failed={false} />;
 }
 
 /** The Not routed card when its items didn't load. */
-function RoutingNotRoutedCardError() {
+export function RoutingNotRoutedCardError() {
   return <NotRoutedPlaceholder failed />;
 }
-
-export const RoutingNotRoutedCard = Object.assign(RoutingNotRoutedCardRoot, {
-  Skeleton: RoutingNotRoutedCardSkeleton,
-  Error: RoutingNotRoutedCardError,
-});
 
 /** Splits `github:acme/app#1` into the provider, for its mark, and the rest, to show. */
 function sourceParts(sourceKey: string | null | undefined): { provider?: IntakeProvider; source?: string } {

@@ -1,6 +1,5 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 import { ModelCombobox } from '../../settings/components/ModelCombobox';
@@ -20,14 +19,10 @@ export function FactoryDefaultModelForm({ scope, lane }: FactoryDefaultModelForm
 
   if (catalog.isPending)
     return (
-      <div role="status" aria-label="Loading models">
-        <div aria-hidden>
-          <Field>
-            <FieldLabel>{label}</FieldLabel>
-            <Skeleton className="h-control-md w-full rounded-full" />
-          </Field>
-        </div>
-      </div>
+      <Field>
+        <FieldLabel>{label}</FieldLabel>
+        <ModelCombobox models={[]} value="" onValueChange={() => undefined} isLoading />
+      </Field>
     );
   if (catalog.catalogError || catalog.models.length === 0) {
     return (

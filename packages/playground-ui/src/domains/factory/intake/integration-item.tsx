@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react';
 import { SettingsIntegrationIcon } from './integration-icon';
 import { Metadata } from '@/ds/components/Metadata';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { SettingsItem, SettingsItemIcon } from '@/ds/new/settings';
 
 import type { SettingsItemProps } from '@/ds/new/settings';
@@ -45,5 +46,17 @@ function IntegrationError({ description, error }: { description: ReactNode; erro
       {description != null && <Metadata.Item>{description}</Metadata.Item>}
       <Metadata.Item className="text-destructive-foreground">{error}</Metadata.Item>
     </Metadata>
+  );
+}
+
+/**
+ * A connection's row while its status loads: the integration's logo and name are known, so they show; its action
+ * holds its place.
+ */
+export function IntegrationItemSkeleton({ provider, name }: { provider: IntegrationProvider; name: string }) {
+  return (
+    <IntegrationItem role="status" aria-label={`Loading ${name} connection`} provider={provider} name={name}>
+      <Skeleton aria-hidden className="h-control-sm w-24 rounded-full" />
+    </IntegrationItem>
   );
 }

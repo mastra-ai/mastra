@@ -7,6 +7,7 @@ import { IconCircleDashed } from '@mastra/playground-ui/icons/central/IconCircle
 import { IconClock } from '@mastra/playground-ui/icons/central/IconClock';
 import { IconKanbanView } from '@mastra/playground-ui/icons/central/IconKanbanView';
 import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
+import { useLastKnown } from '@mastra/playground-ui/hooks/use-last-known';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { useParams } from 'react-router';
@@ -44,6 +45,8 @@ import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedi
 import { IconArrowsUpDown } from '@mastra/playground-ui/icons/central/IconArrowsUpDown';
 
 const NO_EXTRA_ROWS: Readonly<Record<string, number>> = {};
+
+const isBoolean = (stored: unknown): stored is boolean => typeof stored === 'boolean';
 
 export function SessionsSection() {
   const { factoryId, sessionId: routeSessionId } = useParams<{ factoryId: string; sessionId: string }>();
@@ -125,8 +128,15 @@ export function SessionsSection() {
   const loaded = rowsRead.isSuccess;
   const loadFailed = rowsRead.isError;
   const hasRepositories = (factory.data?.repositories.length ?? 0) > 0;
-  const nothingToList = loaded && !hasRepositories && response?.total === 0 && !loadFailed;
-  if (!factoryId || nothingToList) return null;
+  // A Factory without repositories lists sessions only once it has some. Until the rows say so, the section shows
+  // as it did last time, so the nav doesn't move when they arrive; a first visit holds one row's place.
+  const shown = useLastKnown(
+    `factory:${factoryId}:nav:sessionsShown`,
+    hasRepositories || loadFailed ? true : loaded && response ? response.total > 0 : undefined,
+    isBoolean,
+  );
+  if (!factoryId || shown === false) return null;
+  if (shown === undefined) return <Sidebar.NavSkeleton label="Loading sessions" rows={1} />;
 
   const emptyMessage = rowsRead.data
     ? emptyListMessage({ total: rowsRead.data.total, matching: rowsRead.data.matching, groupCount: groups.length })

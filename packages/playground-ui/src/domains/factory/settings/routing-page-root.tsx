@@ -31,13 +31,18 @@ import {
 } from '..';
 import type { BoardStats, CanvasFocus, RuleEvent } from '..';
 
+import { ARRIVAL_EVENTS } from './arrival-events';
+import { LaneIcon } from './lane-icon';
 import { orderLines } from './order-lines';
 import { RoutingOrderRuleList } from './routing-order-rule-list';
 import { RoutingRerouteNotice } from './routing-reroute-notice';
 import { RoutingSourcesColumn } from './routing-sources-column';
 import { useOrderDraft } from './use-order-draft';
 import { Notice } from '@/ds/components/Notice';
+import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
+import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
+import { cn } from '@/lib/utils';
 
 export interface RoutingPageProps {
   boardId: string;
@@ -49,6 +54,8 @@ export interface RoutingPageProps {
   rules: IntakeRouteListResponse | undefined;
   /** What the saved rules filed in the last 30 days; absent, no counts show. */
   dryRun?: IntakeDryRunResponse;
+  /** `dryRun` is still loading: the sources hold their counts' places. */
+  dryRunPending?: boolean;
   /** What the rules skipped in the last 30 days; absent, no rule shows skips. */
   skipped?: IntakeSkippedResponse;
   /** The cards the current rules would now file elsewhere; absent, nothing offers to move them. */
@@ -67,12 +74,13 @@ export interface RoutingPageProps {
  * A board's routing: where new issues and pull requests come from, the order boards are asked in with each board's
  * rules for them, and what no board took. Mount it with a `key` per project: an unsaved order belongs to one.
  */
-function RoutingPageRoot({
+export function RoutingPageRoot({
   boardId,
   order,
   boards,
   rules,
   dryRun,
+  dryRunPending = false,
   skipped,
   reroute,
   notRouted,
@@ -98,6 +106,7 @@ function RoutingPageRoot({
       boardId={boardId}
       focusPanel={focusPanel}
       filed={filedByEvent}
+      filedPending={dryRunPending}
       routeList={order.evaluator === 'route-list'}
       unsaved={
         order.canEdit &&
@@ -186,6 +195,7 @@ function RoutingLayout({
   boardId,
   focusPanel,
   filed,
+  filedPending,
   routeList,
   unsaved,
   children,
@@ -194,6 +204,8 @@ function RoutingLayout({
   focusPanel: ReactNode;
   /** Cards filed per trigger in the last 30 days; absent, the sources show no counts. */
   filed?: ReadonlyMap<RuleEvent, number>;
+  /** The counts are still loading. */
+  filedPending?: boolean;
   routeList: boolean;
   /** The unsaved order's bar. */
   unsaved?: ReactNode;
@@ -219,7 +231,7 @@ function RoutingLayout({
       }
     >
       <div className="relative mx-auto flex w-max items-start gap-16 max-sm:w-full max-sm:flex-col max-sm:gap-10">
-        <RoutingSourcesColumn filed={filed} routeList={routeList} />
+        <RoutingSourcesColumn filed={filed} filedPending={filedPending} routeList={routeList} />
 
         <section
           id={INTAKE_ORDER_ANCHOR}
@@ -237,8 +249,11 @@ function RoutingLayout({
   );
 }
 
-/** The routing page while the intake order and the rules load, with what no board took under it. */
-function RoutingPageSkeleton({
+/**
+ * The routing page while the intake order and the rules load: one order card in place, linked to what no board took
+ * under it, and the sources holding their counts' places.
+ */
+export function RoutingPageSkeleton({
   boardId,
   notRouted,
   focusPanel,
@@ -248,16 +263,45 @@ function RoutingPageSkeleton({
   focusPanel?: ReactNode;
 }) {
   return (
-    <RoutingLayout boardId={boardId} focusPanel={focusPanel} routeList={false}>
+    <RoutingLayout boardId={boardId} focusPanel={focusPanel} filedPending routeList={false}>
       <div data-link-order className="flex flex-col">
+        <OrderBoardCardSkeleton />
+        <StackLink />
         {notRouted}
       </div>
     </RoutingLayout>
   );
 }
 
+/** An order card while the order loads: its frame, header and one row per arrival trigger. */
+function OrderBoardCardSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading intake order"
+      className={cn(raisedSurfaceStyle, 'flex flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3')}
+    >
+      <div aria-hidden className="flex min-h-5.5 items-center gap-2">
+        <Skeleton className="size-4 shrink-0 rounded-lg" />
+        <SkeletonText line="text-card-title-strong" className="w-24" />
+        <span className="flex-1" />
+        <SkeletonText line="text-caption" className="h-3 w-14" />
+      </div>
+      <hr aria-hidden className="border-border" />
+      <ul aria-hidden className="flex flex-col gap-0.5">
+        {ARRIVAL_EVENTS.map(event => (
+          <li key={event} className="flex h-5.5 items-center gap-1.5">
+            <LaneIcon event={event} />
+            <SkeletonText line="text-caption" className="h-3 w-44" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** The routing page when the intake order didn't load, with what no board took under it. */
-function RoutingPageError({
+export function RoutingPageError({
   boardId,
   notRouted,
   focusPanel,
@@ -275,11 +319,6 @@ function RoutingPageError({
     </RoutingLayout>
   );
 }
-
-export const RoutingPage = Object.assign(RoutingPageRoot, {
-  Skeleton: RoutingPageSkeleton,
-  Error: RoutingPageError,
-});
 
 /** How the board fared in the dry run; undefined until it has run or when the board isn't in it. */
 function boardStats(dryRun: IntakeDryRunResponse | undefined, boardKey: string): BoardStats | undefined {

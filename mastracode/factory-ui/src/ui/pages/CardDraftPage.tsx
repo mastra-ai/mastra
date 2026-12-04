@@ -1,6 +1,6 @@
 import { buttonVariants } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { CardDraftView } from '@mastra/playground-ui/domains/factory/card-session';
+import { CardDraftView, CardDraftViewSkeleton } from '@mastra/playground-ui/domains/factory/card-session';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { useCardControls, useDraftCard, useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 import { useState } from 'react';
@@ -52,10 +52,10 @@ export function CardDraftPage({ workItemId }: { workItemId: string }) {
         />
       );
     }
-    if (!factory) return <CardDraftView.Skeleton />;
+    if (!factory) return <CardDraftViewSkeleton />;
   }
   const viewItem = routedWorkItemId ? item : (item ?? shownItem);
-  if (!viewItem) return <CardDraftView.Skeleton />;
+  if (!viewItem) return <CardDraftViewSkeleton />;
 
   return (
     <CardDraftView

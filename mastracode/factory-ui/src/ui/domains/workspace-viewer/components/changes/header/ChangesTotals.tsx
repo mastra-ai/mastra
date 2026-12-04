@@ -1,5 +1,3 @@
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
-
 import type { WorkspaceChangesScope } from '@internal/factory-contract';
 import { useWorkspacePatches } from '@mastra/react/hooks/factory';
 import { ChangeCounts } from '../ChangeCounts';
@@ -15,10 +13,6 @@ export function ChangesTotals({ workspacePath, scope, visible }: ChangesTotalsPr
 
   if (patches.isLoading) return null;
   const totals = patches.error ? undefined : patches.data;
-  return (
-    <>
-      {totals?.changes.length ? <ChangeCounts additions={totals.additions} deletions={totals.deletions} /> : null}
-      {patches.isFetching ? <Spinner size="sm" /> : null}
-    </>
-  );
+  // A refresh keeps the last counts on screen until the new ones land.
+  return totals?.changes.length ? <ChangeCounts additions={totals.additions} deletions={totals.deletions} /> : null;
 }

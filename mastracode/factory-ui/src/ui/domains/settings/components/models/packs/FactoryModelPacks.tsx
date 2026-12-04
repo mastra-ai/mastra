@@ -8,6 +8,7 @@ import {
   useFactoryProjectQuery,
   useSetFactoryModelPacksMutation,
 } from '../../../../../../hooks/useFactoryDefaultModel';
+import { ModelPackListSkeleton } from '@mastra/playground-ui/domains/factory';
 import { SharedCredentialNotice } from '../../SharedCredentialNotice';
 import { ModelPackList } from './ModelPackList';
 
@@ -26,12 +27,17 @@ export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
   const { mutateAsync: savePacks } = useSetFactoryModelPacksMutation(factoryId);
 
   // A failed refresh keeps the cached packs and any edit open in them; the routing section reports it once.
-  if (!projectQuery.data) {
-    return projectQuery.error ? (
+  if (!projectQuery.data && projectQuery.error) {
+    return (
       <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
         {projectQuery.error.message}
       </Txt>
-    ) : null;
+    );
+  }
+  // The catalog names the start model and each pack's models, and admin access decides the actions: the list waits
+  // for both, so it settles once.
+  if (!projectQuery.data || catalogQuery.isPending || isAdminQuery.isPending) {
+    return <ModelPackListSkeleton label="Loading Factory model packs" />;
   }
 
   const packSet: ModelPackSet = {

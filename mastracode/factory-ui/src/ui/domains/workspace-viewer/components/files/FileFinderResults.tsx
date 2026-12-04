@@ -1,5 +1,5 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { Skeleton, SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { FileTreeRowsSkeleton } from '@mastra/playground-ui/domains/factory';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { ReactNode } from 'react';
@@ -48,14 +48,7 @@ const resultRowClass = 'flex h-7 w-full min-w-0 shrink-0 items-center gap-1.5 ro
 export function FileFinderResults({ workspacePath, finder, changes }: FileFinderResultsProps) {
   const { index, found, active, setActive } = finder;
   if (index.isLoading || (index.isFetching && found.total === 0)) {
-    return (
-      <SkeletonRows label="Indexing files" rows={8} className="gap-0 p-1.5">
-        <div aria-hidden className={resultRowClass}>
-          <Skeleton className="size-icon-sm shrink-0 rounded-sm" />
-          <Skeleton className="h-3 w-1/2" />
-        </div>
-      </SkeletonRows>
-    );
+    return <FileTreeRowsSkeleton label="Indexing files" />;
   }
   if (index.error) {
     return (

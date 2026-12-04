@@ -13,7 +13,9 @@ import { useSidebarHeaderSlots } from '../../domains/chat/components/useSidebarH
 import { captureInstallPrompt, takeCapturedInstallPrompt } from '../../lib/pwa/installPromptCapture';
 import { AppLayout } from '../AppLayout';
 import { AppPageLoader } from '../AppPageLoader';
+import { FactoryBootShell } from '../FactoryBootShell';
 import { lazyPage } from '../PageSuspense';
+import { createAppRoutes } from '../../router';
 
 const FACTORY_ID = 'fp-1';
 
@@ -401,5 +403,37 @@ describe('AppLayout', () => {
     const banner = await screen.findByRole('region', { name: 'Install app' });
     await userEvent.click(within(banner).getByRole('button', { name: 'Install' }));
     expect(event.prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('boots into the shell, not a full-screen loader: sidebar frame and nav skeletons while sign-in is checked', async () => {
+    stubFactory();
+    let answer = () => {};
+    const answered = new Promise<void>(resolve => {
+      answer = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/auth/me`, async () => {
+        await answered;
+        return HttpResponse.json({ authenticated: true, authEnabled: true, user: { userId: 'user-1' } });
+      }),
+    );
+    const router = createMemoryRouter(createAppRoutes(), { initialEntries: [`/factories/${FACTORY_ID}/slots`] });
+    renderWithProviders(<RouterProvider router={router} />);
+
+    const bootSidebar = await screen.findByRole('complementary', { name: 'Sidebar' });
+    expect(within(bootSidebar).getByRole('status', { name: 'Loading Factory' })).toBeInTheDocument();
+    expect(within(bootSidebar).getByText('Boards')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="main-card"]')).toBeInTheDocument();
+
+    answer();
+    expect(await screen.findByRole('complementary', { name: 'Main sidebar' })).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Sidebar' })).not.toBeInTheDocument();
+  });
+
+  it('boots with the sidebar the app will open with, so a collapsed sidebar stays collapsed', () => {
+    window.localStorage.setItem('mastracode-web:sidebar:state', 'collapsed');
+    renderWithProviders(<FactoryBootShell />);
+
+    expect(sidebarIsCollapsed()).toBe(true);
   });
 });

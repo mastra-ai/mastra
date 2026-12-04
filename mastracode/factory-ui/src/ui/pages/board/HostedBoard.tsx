@@ -1,8 +1,10 @@
 import type { InstalledBoardInfo, InstalledPhaseInfo } from '@mastra/client-js';
 import {
   BoardContent,
+  BoardContentSkeleton,
   BoardItemsSkeleton,
   BoardPhaseSetupPanel,
+  BoardPhaseSetupPanelSkeleton,
   BoardStageCardsError,
   useBoardRequest,
 } from '@mastra/playground-ui/domains/factory';
@@ -32,7 +34,7 @@ export function HostedBoard({ factory, definition }: { factory: FactoryProject; 
   const phaseSetup = (phase: InstalledPhaseInfo) => {
     const values = setup.forPhase(phase);
     if (setup.intakeRoutes.isPending)
-      return <BoardPhaseSetupPanel.Skeleton definition={definition} phase={phase} values={values} />;
+      return <BoardPhaseSetupPanelSkeleton definition={definition} phase={phase} values={values} />;
     if (setup.intakeRoutes.isError)
       return <BoardPhaseSetupPanel.Error definition={definition} phase={phase} values={values} />;
     return (
@@ -48,7 +50,7 @@ export function HostedBoard({ factory, definition }: { factory: FactoryProject; 
   if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
   if (!data) {
     return (
-      <BoardContent.Skeleton
+      <BoardContentSkeleton
         factoryProjectId={factoryProjectId}
         definition={definition}
         request={request}

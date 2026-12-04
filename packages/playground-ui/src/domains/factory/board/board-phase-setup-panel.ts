@@ -18,3 +18,5 @@ export const BoardPhaseSetupPanel = Object.assign(BoardPhaseSetupPanelRoot, {
   Skeleton: BoardPhaseSetupPanelSkeleton,
   Error: BoardPhaseSetupPanelError,
 });
+
+export { BoardPhaseSetupPanelSkeleton };

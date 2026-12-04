@@ -1,7 +1,8 @@
-import { useBoardCatalog, useCanEditBoards } from '@mastra/react/hooks/factory';
+import { useBoardCatalog, useIntakeRoutesQuery } from '@mastra/react/hooks/factory';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Sidebar } from '@mastra/playground-ui/components/Sidebar';
 import { FactoryBoardsNav, orderedBoards } from '@mastra/playground-ui/domains/factory';
+import { useLastKnown } from '@mastra/playground-ui/hooks/use-last-known';
 import type { ComponentType, ReactNode } from 'react';
 import { NavLink, useLocation, useParams, useResolvedPath } from 'react-router';
 
@@ -14,14 +15,18 @@ import { HrefLink } from '../../../ui/HrefLink';
 import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
 import { IconSettingsSliderHor } from '@mastra/playground-ui/icons/central/IconSettingsSliderHor';
 
+const isBoolean = (stored: unknown): stored is boolean => typeof stored === 'boolean';
+
 export function FactorySection() {
   const { factoryId } = useParams<{ factoryId: string }>();
   const features = useServerFeatures();
   const catalog = useBoardCatalog(factoryId);
   const overlays = useOverlays();
   const { pathname } = useLocation();
-  // Only organization admins may add a board; the server refuses everyone else.
-  const canAddBoard = useCanEditBoards(factoryId);
+  // Only organization admins may add a board; the server refuses everyone else. On a reload New board shows as it
+  // did last time, so the nav doesn't move when the answer arrives; a first visit holds its place with a skeleton.
+  const intakeRoutes = useIntakeRoutesQuery(factoryId);
+  const canAddBoard = useLastKnown(`factory:${factoryId}:nav:canCreateBoard`, intakeRoutes.data?.canEdit, isBoolean);
 
   if (!factoryId) return null;
   const isActive = (href: string) => {
@@ -53,6 +58,7 @@ export function FactorySection() {
         retrying={catalog.isFetching}
         isActive={isActive}
         newBoardHref={canAddBoard ? newBoardPath(factoryId) : undefined}
+        newBoardPending={canAddBoard === undefined && intakeRoutes.isPending}
         onNavigate={() => overlays.close('sidebar')}
         LinkComponent={HrefLink}
         headerAction={

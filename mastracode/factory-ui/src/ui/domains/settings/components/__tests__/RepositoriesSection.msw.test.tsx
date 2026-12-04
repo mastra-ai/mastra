@@ -480,7 +480,10 @@ describe('Repositories settings', () => {
     );
 
     renderRepositoriesSettings();
-    expect(await screen.findByRole('status', { name: 'Loading repository configuration' })).toBeInTheDocument();
+    // The factory lists no repositories, so the card is its empty row at once: no rows to hold while the
+    // configuration loads.
+    expect(await screen.findByText('No repositories')).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading repository configuration' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Add repository' }));
     expect(await screen.findByRole('button', { name: /Add .*factory-gitlab-control/ })).toBeInTheDocument();

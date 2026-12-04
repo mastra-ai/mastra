@@ -99,7 +99,7 @@ export function CardDraftView({
 }
 
 /** Shown while the host reads the card. */
-function CardDraftViewSkeleton() {
+export function CardDraftViewSkeleton() {
   return (
     <div className={draftPageClass} aria-busy="true">
       <Skeleton aria-label="Loading card" className="h-8 w-2/3" />

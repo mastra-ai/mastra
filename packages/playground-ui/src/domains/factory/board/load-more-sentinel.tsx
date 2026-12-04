@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button } from '@/ds/components/Button';
-import { Spinner } from '@/ds/components/Spinner';
 import { useInView } from '@/hooks/use-in-view';
 
 interface LoadMoreSentinelProps {
@@ -12,7 +11,7 @@ interface LoadMoreSentinelProps {
   loaded: number;
   /** Accessible label, e.g. "Load more issues". */
   label: string;
-  /** Optional list-shaped placeholder for surfaces where a spinner would shift the layout. Pass null to hide it. */
+  /** A list-shaped placeholder for the page while it loads; without one, the button shows it loading. Pass null to hide it. */
   loadingIndicator?: ReactNode;
 }
 
@@ -65,17 +64,12 @@ export function LoadMoreSentinel({ hasNextPage, onLoadMore, loaded, label, loadi
 
   return (
     <div ref={setRef} className="py-2">
-      {reading ? (
-        loadingIndicator === undefined ? (
-          <div className="flex justify-center">
-            <Spinner size="sm" aria-label="Loading more" />
-          </div>
-        ) : (
-          loadingIndicator
-        )
+      {reading && loadingIndicator !== undefined ? (
+        loadingIndicator
       ) : (
+        // Without a list-shaped placeholder, the button shows the page loading.
         <div className="flex justify-center">
-          <Button variant="ghost" size="sm" onClick={loadMore}>
+          <Button variant="ghost" size="sm" onClick={loadMore} loading={reading}>
             {label}
           </Button>
         </div>

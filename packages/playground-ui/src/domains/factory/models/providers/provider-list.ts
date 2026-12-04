@@ -11,4 +11,7 @@ export const ProviderList = Object.assign(ProviderListRoot, {
   Error: ProviderListError,
 });
 export { IncludedGatewayRow } from './provider-list-root';
+export { providerListRowCount } from './provider-connections';
+export { ProviderListSkeleton } from './provider-list-skeleton';
+export { ProviderListError } from './provider-list-error';
 export type { ProviderListCustomEndpoints, ProviderListProps } from './provider-list-root';

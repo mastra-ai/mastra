@@ -131,7 +131,10 @@ describe('Source control connections', () => {
     async ({ status, retryable }) => {
       server.use(http.get(GITLAB_STATUS_URL, () => HttpResponse.json({ error: 'unavailable' }, { status })));
       renderSourceControl();
-      await within(sourceControl()).findByText('GitLab');
+      // The row shows GitLab's name while its status loads; wait for the answer.
+      await waitFor(() =>
+        expect(within(sourceControl()).queryByRole('status', { name: 'Loading GitLab connection' })).toBeNull(),
+      );
       const row = rowOf('GitLab');
       const retry = within(row).queryByRole('button', { name: 'Retry' });
       if (!retryable) {

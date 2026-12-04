@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { Badge } from '@/ds/components/Badge';
 import { ScrollArea } from '@/ds/components/ScrollArea';
-import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
@@ -57,7 +56,6 @@ export function CardStatus({ status, compact = false }: { status: BoardCardStatu
         aria-live="polite"
         className="flex shrink-0 items-center gap-1.5"
       >
-        <Spinner size="sm" aria-hidden className="size-3" />
         {status.label}
       </Txt>
     );

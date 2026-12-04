@@ -1,6 +1,6 @@
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { SettingsContainer, SettingsItem, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
@@ -40,7 +40,9 @@ export function DebugSection() {
             showToast={false}
           />
         ) : (
-          query.isPending && <Skeleton className="size-control-sm rounded-full" />
+          query.isPending && (
+            <CopyButton content="" tooltip="Copy versions" variant="ghost" size="icon-sm" showToast={false} disabled />
+          )
         )
       }
     >

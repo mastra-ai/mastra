@@ -21,6 +21,8 @@ export type FactoryBoardsNavProps = {
   isActive?: (href: string) => boolean;
   /** Shown only to people who may add a board. */
   newBoardHref?: string;
+  /** Whether the viewer may add a board isn't known yet: a skeleton row holds New board's place. */
+  newBoardPending?: boolean;
   /** Beside the Boards header, e.g. board settings. */
   headerAction?: ReactNode;
   /** Revealed beside a board on hover or focus. */
@@ -42,6 +44,7 @@ export function FactoryBoardsNav({
   retrying,
   isActive,
   newBoardHref,
+  newBoardPending = false,
   headerAction,
   boardAction,
   onNavigate,
@@ -84,6 +87,11 @@ export function FactoryBoardsNav({
               }
             />
           ))
+        )}
+        {!newBoardHref && newBoardPending && (
+          <li>
+            <Sidebar.NavSkeleton label="Loading board actions" rows={1} />
+          </li>
         )}
         {newBoardHref && (
           <Sidebar.NavLink

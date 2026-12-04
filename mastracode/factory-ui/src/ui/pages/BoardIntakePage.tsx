@@ -1,4 +1,4 @@
-import { useBoardRoutingScreen } from '@mastra/react/hooks/factory';
+import { useBoardRoutingScreen, useIntakeDryRunQuery } from '@mastra/react/hooks/factory';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import {
   readCanvasFocus,
@@ -31,6 +31,8 @@ export function BoardIntakePage() {
 function BoardRouting({ factoryId, boardId }: { factoryId: string; boardId: string }) {
   const host = useBoardSettingsHost();
   const screen = useBoardRoutingScreen(factoryId);
+  // The 30-day counts load on their own; the sources hold their places until they answer.
+  const dryRunPending = useIntakeDryRunQuery(factoryId).isPending;
   const focus = readCanvasFocus(host.searchParams);
   const go = (next?: CanvasFocus) => host.navigate(host.routingHref(boardId, { focus: next }));
 
@@ -57,6 +59,7 @@ function BoardRouting({ factoryId, boardId }: { factoryId: string; boardId: stri
       key={factoryId}
       boardId={boardId}
       {...screen.data}
+      dryRunPending={dryRunPending}
       {...screen.actions}
       notRouted={notRouted}
       focusPanel={focusPanel}

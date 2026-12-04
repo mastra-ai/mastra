@@ -1,5 +1,5 @@
 import { Metadata } from '@mastra/playground-ui/components/Metadata';
-import { Skeleton, SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { OnboardingRepositoryRowsSkeleton } from '@mastra/playground-ui/domains/factory';
 import { RadioGroup, RadioGroupItem } from '@mastra/playground-ui/components/RadioGroup';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
@@ -39,18 +39,7 @@ export function OnboardingRepositoryRows({
   onSelectRepository: (repository: SourceControlRepository) => void;
   onPreviewRepository?: (repository: SourceControlRepository | undefined) => void;
 }) {
-  if (pending)
-    return (
-      <SkeletonRows label={`Loading ${host} repositories`} rows={3} className="gap-0.5">
-        <div aria-hidden className={REPOSITORY_ROW}>
-          <Skeleton className="size-4 shrink-0 rounded-full" />
-          <span className="min-w-0 flex-1">
-            <SkeletonText line="text-caption" className="w-40" />
-            <SkeletonText line="text-meta" className="mt-0.5 w-20" />
-          </span>
-        </div>
-      </SkeletonRows>
-    );
+  if (pending) return <OnboardingRepositoryRowsSkeleton label={`Loading ${host} repositories`} />;
   const visible = visibleRepositories(repositories, host, search);
   if (visible.length === 0) {
     return (

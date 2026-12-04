@@ -26,7 +26,7 @@ export interface RulePanelProps extends RuleTrials {
 }
 
 /** One rule in the side panel: what it listens for, which items it takes, where it sends them, and where it stands. */
-function RulePanelRoot({
+export function RulePanelRoot({
   boardId,
   focus,
   backTo,
@@ -73,7 +73,7 @@ function RulePanelRoot({
 }
 
 /** The rule panel while the rules and the boards load. */
-function RulePanelSkeleton({ onClose }: { onClose: () => void }) {
+export function RulePanelSkeleton({ onClose }: { onClose: () => void }) {
   return <RulePanelMessage text="Loading the rule…" onClose={onClose} />;
 }
 
@@ -84,11 +84,6 @@ export interface RulePanelErrorProps {
 }
 
 /** The rule panel when the rules or the boards didn't load. */
-function RulePanelError({ error, onClose }: RulePanelErrorProps) {
+export function RulePanelError({ error, onClose }: RulePanelErrorProps) {
   return <RulePanelMessage text={error.message} error onClose={onClose} />;
 }
-
-export const RulePanel = Object.assign(RulePanelRoot, {
-  Skeleton: RulePanelSkeleton,
-  Error: RulePanelError,
-});

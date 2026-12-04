@@ -4,13 +4,16 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { ReactNode } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 
+import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { LoadErrorState } from '../../../ui/LoadErrorState';
+import { ConnectRepositoryEmptyState } from './ConnectRepositoryEmptyState';
 import { useSidebarHeaderSlots } from '../../chat/components/useSidebarHeaderSlots';
 import { BoardLoadingSkeleton, boardLayoutFromParams, orderedBoards } from '@mastra/playground-ui/domains/factory';
 import { rememberedBoardPath } from '../services/boardViews';
 
 export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefined }) {
   const catalog = useBoardCatalog(factoryId);
+  const factory = useFactoryQuery(factoryId).data;
   const [params] = useSearchParams();
   const first = catalog.isSuccess ? orderedBoards(catalog.data)[0] : undefined;
   if (first && factoryId) return <Navigate to={rememberedBoardPath(factoryId, first.id)} replace />;
@@ -18,7 +21,12 @@ export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefin
   return (
     <BoardLandingLayout>
       {catalog.isPending ? (
-        <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />
+        // The board this lands on asks for a repository first when the factory has none: show that now, not a board.
+        factory && factoryId && factory.repositories.length === 0 ? (
+          <ConnectRepositoryEmptyState factoryId={factoryId} />
+        ) : (
+          <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />
+        )
       ) : catalog.isError ? (
         <LoadErrorState
           title="Couldn’t load boards"

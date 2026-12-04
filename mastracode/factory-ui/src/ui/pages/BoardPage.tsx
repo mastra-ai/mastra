@@ -49,6 +49,8 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
   const catalog = useBoardCatalog(factory.id);
   const [params] = useSearchParams();
   if (catalog.isPending) {
+    // Without a repository an installed board asks for one: show that now, not a board that won't come.
+    if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
     return <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />;
   }
   if (catalog.isError) {

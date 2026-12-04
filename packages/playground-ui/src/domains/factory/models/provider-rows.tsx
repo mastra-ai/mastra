@@ -16,22 +16,30 @@ export function ProviderRows(props: Omit<ComponentProps<'ul'>, 'className'>) {
   return <ul {...props} className="divide-y divide-border" />;
 }
 
-export function ProviderRowsSkeleton({ description }: { description?: string }) {
+/**
+ * The providers while they load. `rows` is how many the list is expected to hold (the last count seen, say); none
+ * holds the place of its "No providers yet." line.
+ */
+export function ProviderRowsSkeleton({ description, rows = 2 }: { description?: string; rows?: number }) {
   return (
     <div role="status" aria-label="Loading providers" className="flex flex-col gap-1">
       <ListHeading label="Providers" description={description} />
-      <ProviderRows aria-hidden>
-        {[0, 1].map(index => (
-          <li key={index} className={CONNECTED_ROW_CLASS}>
-            <Skeleton className="size-icon-md shrink-0 rounded-sm" />
-            <span className="flex min-w-0 flex-1">
-              <SkeletonText line="text-caption" className="w-32" />
-            </span>
-            <SkeletonText line="text-meta" className="w-16" />
-            <span className="size-control-sm shrink-0" />
-          </li>
-        ))}
-      </ProviderRows>
+      {rows === 0 ? (
+        <SkeletonText line="text-caption" className="w-28" />
+      ) : (
+        <ProviderRows aria-hidden>
+          {Array.from({ length: rows }, (_, index) => (
+            <li key={index} className={CONNECTED_ROW_CLASS}>
+              <Skeleton className="size-icon-md shrink-0 rounded-sm" />
+              <span className="flex min-w-0 flex-1">
+                <SkeletonText line="text-caption" className="w-32" />
+              </span>
+              <SkeletonText line="text-meta" className="w-16" />
+              <span className="size-control-sm shrink-0" />
+            </li>
+          ))}
+        </ProviderRows>
+      )}
     </div>
   );
 }

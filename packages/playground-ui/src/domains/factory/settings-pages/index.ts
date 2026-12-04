@@ -12,3 +12,4 @@ export * from './intake-section';
 export * from './intake-source-listing';
 export * from './repositories-section';
 export * from './manage-factory-section';
+export * from './control-skeleton';

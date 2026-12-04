@@ -1,5 +1,11 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { MODEL_DEFAULTS_ANCHORS, ModelRoutingView, ProviderList } from '@mastra/playground-ui/domains/factory';
+import {
+  MODEL_DEFAULTS_ANCHORS,
+  ModelRoutingView,
+  ModelRoutingViewError,
+  ModelRoutingViewSkeleton,
+  ProviderListSkeleton,
+} from '@mastra/playground-ui/domains/factory';
 import { useState } from 'react';
 import { useLocation } from 'react-router';
 
@@ -35,9 +41,9 @@ function FactoryModelRouting({ factoryId }: { factoryId: string }) {
   const hash = useLocation().hash.slice(1);
   const openedDefaults = (['personal', 'factory'] as const).find(d => MODEL_DEFAULTS_ANCHORS[d] === hash);
 
-  if (projectQuery.isPending) return <ModelRoutingView.Skeleton providers={<ProviderList.Skeleton />} />;
+  if (projectQuery.isPending) return <ModelRoutingViewSkeleton providers={<ProviderListSkeleton rows={1} />} />;
   if (!projectQuery.data) {
-    return <ModelRoutingView.Error error={projectQuery.error} onRetry={() => void projectQuery.refetch()} />;
+    return <ModelRoutingViewError error={projectQuery.error} onRetry={() => void projectQuery.refetch()} />;
   }
 
   return (

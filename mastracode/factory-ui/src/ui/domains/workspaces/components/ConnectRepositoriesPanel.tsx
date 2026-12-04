@@ -1,13 +1,11 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { RepositoryRowsSkeleton } from '@mastra/playground-ui/domains/factory';
 import {
   SettingsContainer,
   SettingsEmptyRow,
-  SettingsItem,
   SettingsListHeader,
   SettingsNoticeRow,
-  SettingsSkeleton,
 } from '@mastra/playground-ui/new/settings';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
 import { useRef, useState } from 'react';
@@ -60,26 +58,8 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
             {repositoryCount === 1 ? '1 repository' : `${repositoryCount} repositories`}
           </SettingsListHeader>
         )}
-        {environmentQuery.isPending && (
-          <SettingsSkeleton
-            label="Loading repository configuration"
-            rows={2}
-            placeholder={
-              <SettingsItem
-                aria-hidden
-                media={
-                  <>
-                    <span className="size-control-sm shrink-0" />
-                    <Skeleton className="size-avatar-md shrink-0 rounded-lg" />
-                  </>
-                }
-                title={<SkeletonText line="text-label" className="w-32" />}
-              >
-                <Skeleton className="h-control-sm w-20 rounded-full" />
-              </SettingsItem>
-            }
-          />
-        )}
+        {/* One row per linked repository, which the factory already lists; none, the empty row says so alone. */}
+        {environmentQuery.isPending && repositoryCount > 0 && <RepositoryRowsSkeleton rows={repositoryCount} />}
         {environmentQuery.isError && (
           <SettingsNoticeRow>
             <Notice

@@ -12,7 +12,7 @@ export interface IntakeSourceLane {
   event: string;
   label: string;
   icon: ReactNode;
-  /** Cards filed from it in the last 30 days; undefined while the counts load. */
+  /** Cards filed from it in the last 30 days; undefined while the counts load or when they didn't. */
   filed: number | undefined;
   /** The connected sources that send it, each with its mark. */
   sources: readonly { key: string; name: string; icon: ReactNode }[];
@@ -27,6 +27,7 @@ export function SourcesColumn({
   pending,
   error,
   routeList,
+  countsPending = false,
   intakeHref,
   LinkComponent: Link,
 }: {
@@ -37,6 +38,8 @@ export function SourcesColumn({
   error: boolean;
   /** Intake still runs the old route list, so the order decides nothing yet. */
   routeList: boolean;
+  /** The 30-day counts are still loading: each lane holds its count's place. */
+  countsPending?: boolean;
   /** The project's Work Intake settings. */
   intakeHref: string;
   LinkComponent: LinkComponent;
@@ -69,10 +72,12 @@ export function SourcesColumn({
               <Txt as="span" variant="card-title-strong" tone="ink" className="flex-1">
                 {lane.label}
               </Txt>
-              {lane.filed !== undefined && (
+              {lane.filed !== undefined ? (
                 <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
                   {lane.filed}
                 </Txt>
+              ) : (
+                countsPending && <SkeletonText line="text-caption" className="h-3 w-4" />
               )}
             </div>
             <div className="flex items-center gap-3">
