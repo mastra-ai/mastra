@@ -17,3 +17,5 @@ import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 - **Keyboard shortcuts.** `?` opens the shortcuts dialog wherever `OverlaysProvider` is mounted. Pass `globalSearch` to list the search shortcut, only on hosts that mount global search.
 - **Session state.** `/settings` no longer prints `Factory: (none)` for a session that has no factory.
 - **Tailwind 4.3 or later.** The `tailwindcss` peer is now `^4.3.0`. Components use the `scrollbar-thumb-*` and `scrollbar-track-*` utilities that Tailwind added in 4.3.0, and a host on an older Tailwind silently drops those styles.
+- **Long agent details wrap again.** Provider names, subagents, tools and workflows in the agent list used `overflow-wrap-anywhere`, which isn't a Tailwind class and produced no CSS. They now use `wrap-anywhere`, so long names break instead of overflowing.
+- **Styling docs.** The README now says when to use `style.css`: only in an app that doesn't run Tailwind. An app with its own Tailwind v4 build imports `components.css` and `sources.css` instead, because loading both duplicates utilities and lets base classes override responsive variants.
