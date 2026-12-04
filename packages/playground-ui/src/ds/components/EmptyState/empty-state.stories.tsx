@@ -1,7 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
 import { Button } from '../Button';
+import { EmptyStateArt } from '../EmptyStateArt';
 import { EmptyStateIllustration } from './empty-state-illustration';
 import { EmptyState } from './EmptyState';
+import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 
 const meta: Meta<typeof EmptyState> = {
@@ -180,4 +183,48 @@ export const ErrorIllustrations: Story = {
       />
     </div>
   ),
+};
+
+const SETUP_STEPS = [
+  'Creating storage buckets…',
+  'Attaching them to each environment…',
+  'Mounting the file system…',
+  'Almost ready…',
+];
+
+function SetupScreen({ startRunning = false }: { startRunning?: boolean }) {
+  const [running, setRunning] = useState(startRunning);
+  return (
+    <div className="h-screen">
+      <EmptyState
+        variant="fill"
+        layout="split"
+        iconSlot={<EmptyStateArt name="filesystems" state={running ? 'working' : 'idle'} />}
+        titleSlot={running ? 'Setting up workspaces' : 'Give every environment a file system'}
+        descriptionSlot="Persistent file storage your agents, tools and workflows read and write."
+        actionSlot={
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="primary" onClick={() => setRunning(true)}>
+              Set up workspaces
+            </Button>
+            <Button iconEnd={<IconArrowUpRight />}>Docs</Button>
+          </div>
+        }
+        statusSlot="Adds a storage bucket to each environment."
+        progress={running ? SETUP_STEPS : undefined}
+      />
+    </div>
+  );
+}
+
+/** Press the button: the controls fade out together and the setup's steps roll in their place, keeping the height. */
+export const SettingUp: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => <SetupScreen />,
+};
+
+/** While a setup runs. */
+export const SettingUpRunning: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => <SetupScreen startRunning />,
 };

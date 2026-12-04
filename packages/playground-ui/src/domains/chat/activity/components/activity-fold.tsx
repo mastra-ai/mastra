@@ -1,11 +1,9 @@
 import type { LucideIcon } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { ActivityCallState } from '../model/activity-members';
 import { callsOutcome, liveWords, outcomeText, settledWords, stretchPose, wordsName } from '../model/activity-words';
-import { useFadingEdge } from './use-fading-edge';
-import { useRollingWords } from './use-rolling-words';
 import { AgentIndicator, agentGlyph } from '@/ds/components/AgentIndicator';
 import type { AgentIndicatorState } from '@/ds/components/AgentIndicator';
 import {
@@ -20,7 +18,7 @@ import {
 } from '@/ds/components/ai/activity';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { Unwatched } from '@/ds/components/Arrival';
-import { Shimmer } from '@/ds/components/Shimmer';
+import { RollingText } from '@/ds/components/RollingText';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { cn } from '@/lib/utils';
@@ -85,11 +83,7 @@ export function ActivityFold({
   const outcomeLabel = live ? '' : outcomeText(outcome, calls.length);
   const spoken = [words.label, words.detail, words.duration, failed, outcomeLabel].join('\u0000');
   const pose = indicator ? stretchPose(calls, live) : undefined;
-  const box = useRef<HTMLSpanElement>(null);
-  const said = useRef<HTMLSpanElement>(null);
   const relative = useRelativePaths();
-  useFadingEdge(said, spoken);
-  useRollingWords(box, said, spoken, animates);
 
   return (
     <Activity
@@ -106,38 +100,42 @@ export function ActivityFold({
           <ActivityIcon className={cn(pose && '[&_svg]:size-icon-md')}>
             <FoldIcon pose={pose} animates={animates} live={live} fallback={words.icon} />
           </ActivityIcon>
-          <span ref={box} className="relative flex min-w-0">
-            <Shimmer ref={said} active={live} className="-my-1 flex min-w-0 items-center gap-2 overflow-hidden py-1">
-              <Unwatched>
-                <ActivityLabel className={cn(prominent && 'text-subheading', UNTRUNCATED)}>{words.label}</ActivityLabel>
-                {words.detail && (
-                  <ActivityDetail className={cn(prominent && 'text-body', UNTRUNCATED)}>{words.detail}</ActivityDetail>
-                )}
-                {words.duration && (
-                  <ActivityLabel className={cn(prominent && 'text-subheading', 'tabular-nums')}>
-                    {words.duration}
-                  </ActivityLabel>
-                )}
-                {failed && (
-                  <IconCrossMedium
-                    role="img"
-                    aria-label="Failed"
-                    className="size-icon-sm shrink-0 text-destructive-foreground"
-                  />
-                )}
-                {outcomeLabel && (
-                  <Txt
-                    as="span"
-                    variant="meta"
-                    tone="muted"
-                    className={cn('shrink-0 tabular-nums', prominent && 'text-body-sm')}
-                  >
-                    {outcomeLabel}
-                  </Txt>
-                )}
-              </Unwatched>
-            </Shimmer>
-          </span>
+          <RollingText
+            rollKey={spoken}
+            fade
+            animate={animates}
+            shimmer={live}
+            className="flex items-center gap-2 overflow-hidden"
+          >
+            <Unwatched>
+              <ActivityLabel className={cn(prominent && 'text-subheading', UNTRUNCATED)}>{words.label}</ActivityLabel>
+              {words.detail && (
+                <ActivityDetail className={cn(prominent && 'text-body', UNTRUNCATED)}>{words.detail}</ActivityDetail>
+              )}
+              {words.duration && (
+                <ActivityLabel className={cn(prominent && 'text-subheading', 'tabular-nums')}>
+                  {words.duration}
+                </ActivityLabel>
+              )}
+              {failed && (
+                <IconCrossMedium
+                  role="img"
+                  aria-label="Failed"
+                  className="size-icon-sm shrink-0 text-destructive-foreground"
+                />
+              )}
+              {outcomeLabel && (
+                <Txt
+                  as="span"
+                  variant="meta"
+                  tone="muted"
+                  className={cn('shrink-0 tabular-nums', prominent && 'text-body-sm')}
+                >
+                  {outcomeLabel}
+                </Txt>
+              )}
+            </Unwatched>
+          </RollingText>
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>
