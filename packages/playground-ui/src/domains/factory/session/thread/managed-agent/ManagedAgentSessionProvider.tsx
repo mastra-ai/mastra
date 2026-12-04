@@ -239,15 +239,28 @@ export function ManagedAgentSessionProvider({
     },
     [threadId, saveModel],
   );
+  // The thread's model as saved, read before a send or a level change; a draft's lives here until its thread exists.
+  const savedModel = useCallback(
+    async (): Promise<ThreadModel> =>
+      threadId
+        ? readThreadModel(
+            (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) }))
+              .metadata ?? undefined,
+          )
+        : draftModel,
+    [threadId, queryClient, threadKey, loadThread, draftModel],
+  );
   // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
   // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
-  // The pack is resolved from the thread as saved, not as rendered: another tab may have picked one since.
+  // The pack is resolved from the thread as saved, not as rendered: another tab may have picked one since. A thread
+  // on a model of its own has no pack to resolve, so an outage of the person's defaults doesn't stop its level.
   const detachFromPack = useCallback(
     async (thinkingLevel: ThinkingLevelSetting | undefined) => {
-      const latestPacks = personalPacks(await loadPersonalDefaults());
+      const saved = await savedModel();
+      const latestPacks = personalPacks(saved.modelId ? undefined : await loadPersonalDefaults());
       return changeModel(current => ({ modelId: resolveThreadModel(current, latestPacks).modelId, thinkingLevel }));
     },
-    [loadPersonalDefaults, changeModel],
+    [savedModel, loadPersonalDefaults, changeModel],
   );
 
   const [omState, dispatchOm] = useReducer(runtimeReducer, initialChatRuntime);
@@ -282,11 +295,7 @@ export function ManagedAgentSessionProvider({
       draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       // A message sent before the thread or the person's defaults load still goes out on the thread's own model.
-      const sendStored = threadId
-        ? await queryClient
-            .ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) })
-            .then(thread => readThreadModel(thread.metadata ?? undefined))
-        : draftModel;
+      const sendStored = await savedModel();
       // A thread with its own model and level needs nothing from the person's defaults, so their outage doesn't stop it.
       const sendPersonal = sendStored.modelId && sendStored.thinkingLevel ? undefined : await loadPersonalDefaults();
       const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));

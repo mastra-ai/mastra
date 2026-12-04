@@ -2,13 +2,14 @@
 
 import { MastraClientError } from '@mastra/client-js';
 import type { KnowledgeExplorerTreeRequest } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
-import { useDocumentVisible, useFactory } from '@mastra/react/hooks/factory';
+import { useFactory } from '@mastra/react/hooks/factory';
 import { keepPreviousData, skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
+import { useDocumentVisible } from '../ui/lib/hooks/useDocumentVisible';
 import {
   fetchKnowledgeActivity,
   fetchKnowledgeGraph,

@@ -12,14 +12,23 @@ import { FeedEventsProvider } from '@mastra/react/hooks/factory';
 
 The same entry point also exports `streamFeedEvents`, which reads the typed events from `Factory.feedEvents()` and calls your handlers. A feed that falls silent fails through `Factory.feedEvents()`, and `FeedEventsProvider` opens a new one.
 
-It also exports `useDocumentVisible`, `useRecentlyVisible` and `HIDDEN_STREAM_GRACE_MS`, which a host's own long-lived streams can use to let go of a tab left hidden.
+Removed `MoveAnswer` and `parseMoveAnswer` from `@mastra/react/hooks/factory`. `Factory.feedEvents()` now reads `move` frames itself, and the answer's type is `FactoryMoveAnswer` from `@mastra/client-js`:
 
-A session's pull request subscriptions are read under one key, so the sidebar and the session page share a single request, and `FeedEventsProvider` refreshes every open one. The key now starts with `'pull-request-subscriptions'`, and `factoryWebKeys.pullRequestSubscriptionsAll()` matches every provider, session and thread. There is no separate sidebar key: read `pullRequestSubscriptionsQueryOptions` wherever the subscriptions show.
+```ts
+// Before
+import { parseMoveAnswer, type MoveAnswer } from '@mastra/react/hooks/factory';
+const answer: MoveAnswer | undefined = parseMoveAnswer(frame.data);
+
+// After
+import type { FactoryMoveAnswer } from '@mastra/client-js';
+// `{ type: 'move', answer }` events from `factory.feedEvents()` carry an already-read FactoryMoveAnswer.
+```
+
+`factoryWebKeys.pullRequestSubscriptions` keys now start with `'pull-request-subscriptions'`, and `factoryWebKeys.pullRequestSubscriptionsAll()` matches every provider, session and thread, so `FeedEventsProvider` refreshes every open read. Read `pullRequestSubscriptionsQueryOptions` wherever the subscriptions show, so a session in the sidebar and on its page shares one request.
 
 ```ts
 // Before
 factoryWebKeys.pullRequestSubscriptions('github', sessionId, threadId); // ['github', 'subscriptions', sessionId, threadId]
-factoryWebKeys.sidebarPullRequestSubscriptions('github', sessionId, threadId); // a second read of the same route
 
 // After
 factoryWebKeys.pullRequestSubscriptions('github', sessionId, threadId); // ['pull-request-subscriptions', 'github', sessionId, threadId]

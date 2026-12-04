@@ -11,7 +11,7 @@ import { renderHookWithProviders, TEST_BASE_URL } from '../../../../../../e2e/ui
 import { deriveConnectionStatus, useAgentControllerConnection } from '../useAgentControllerConnection';
 import { reconnectRefetchInterval } from '../../../../../hooks/useAgentControllerSessionSync';
 import { useSwitchAgentControllerThreadMutation } from '../../../../../hooks/useAgentControllerThreadMutations';
-import { HIDDEN_STREAM_GRACE_MS } from '@mastra/react/hooks/factory';
+import { HIDDEN_STREAM_GRACE_MS } from '../../../../lib/hooks/useDocumentVisible';
 
 const controllerId = 'code';
 // A Factory session: addressed by its own id, running under its Factory's shared resource.

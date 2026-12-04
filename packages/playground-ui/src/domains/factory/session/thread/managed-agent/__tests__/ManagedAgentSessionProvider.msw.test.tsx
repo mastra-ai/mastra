@@ -949,6 +949,36 @@ describe('ManagedAgentSessionProvider', () => {
         expect(sentBody(thread.requests)).toContain(`"model":"${SONNET}"`);
       });
 
+      it("changes the level of a thread pinned to its own model when the model defaults can't be read", async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () => new HttpResponse(null, { status: 500 })),
+        );
+        serveThreadModel({ modelId: SONNET, thinkingLevel: 'high' });
+        const patches: Array<{ metadata: Record<string, unknown> }> = [];
+        server.use(
+          http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+            const body = (await request.json()) as { metadata: Record<string, unknown> };
+            patches.push(body);
+            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+          }),
+        );
+        renderSession();
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, '/think low{Enter}');
+
+        await waitFor(() => expect(patches).toHaveLength(1));
+        expect(patches[0].metadata).toEqual({ sessionModel: { modelId: SONNET, thinkingLevel: 'low' } });
+        expect(screen.queryByText('Unable to load your model defaults. Try again.')).toBeNull();
+      });
+
       it("sends nothing on the defaults read before when the model defaults can't be read again", async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);

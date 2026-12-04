@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { listedRepository } from '../../../../e2e/ui/factory-projects';
 import { server } from '../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../e2e/ui/render';
-import { HIDDEN_STREAM_GRACE_MS } from '@mastra/react/hooks/factory';
+import { HIDDEN_STREAM_GRACE_MS } from '../../lib/hooks/useDocumentVisible';
 import { createAppRoutes } from '../../router';
 
 const FACTORY_ID = 'fp-1';
