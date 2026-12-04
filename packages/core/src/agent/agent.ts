@@ -153,7 +153,7 @@ import type { FullOutput, MastraModelOutput } from '../stream/base/output';
 import type { ToolCallChunk, DelegatedPauseIdentity, MastraStreamTransformOptions } from '../stream/types';
 import { createTool } from '../tools';
 import { isWebSearchTool, resolveWebSearchProviderTool } from '../tools/builtin/web-search';
-import { normalizeToolPayloadTransformPolicy } from '../tools/payload-transform';
+import { normalizeToolPayloadTransformPolicy, resolveRunToolPayloadTransform } from '../tools/payload-transform';
 import type { ToolToConvert } from '../tools/tool-builder/builder';
 import {
   isMastraTool,
@@ -9166,12 +9166,11 @@ export class Agent<
       llm,
     };
 
-    const toolPayloadTransform =
-      normalizeToolPayloadTransformPolicy(options.transform ?? (options as any).toolPayloadProjection) ??
-      this.#toolPayloadTransform ??
-      normalizeToolPayloadTransformPolicy(
-        this.#mastra?.getToolPayloadTransform?.() ?? (this.#mastra as any)?.getToolPayloadProjection?.(),
-      );
+    const toolPayloadTransform = resolveRunToolPayloadTransform({
+      options,
+      agentTransform: this.#toolPayloadTransform,
+      mastra: this.#mastra,
+    });
 
     const priorRunRecord = await this.#plainEngine().assertRunIdAvailable(this.#plainRunStreamBus(), {
       agentId: this.id,
