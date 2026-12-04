@@ -152,6 +152,22 @@ describe('IconPicker', () => {
     expect(delays.size).toBe(cells.length - 1);
   });
 
+  it('closes the colors by playing their opening backwards', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    const row = screen.getByRole('radiogroup', { name: 'Color' });
+    const search = screen.getByRole('searchbox', { name: 'Search icons' }).closest<HTMLElement>('[inert]');
+    const ends = [screen.getByRole('radio', { name: 'Neutral' }), screen.getByRole('radio', { name: 'Pink' })];
+    const delays = () => [...ends, row, search].map(part => part?.style.transitionDelay);
+
+    // Opening: the swatches grow out of the button at the right end, while the search leaves at once.
+    expect(delays()).toEqual(['160ms', '0ms', '0ms', '0ms']);
+
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+    // Closing: the far end leaves first, and the row and the search wait until the last swatch is gone.
+    expect(delays()).toEqual(['0ms', '160ms', '160ms', '160ms']);
+  });
+
   it('keeps a color for the next pick when no icon is set', async () => {
     const user = await open();
 

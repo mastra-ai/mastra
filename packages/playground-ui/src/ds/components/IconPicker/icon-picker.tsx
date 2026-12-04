@@ -28,6 +28,13 @@ const GRID_COLUMNS = 8;
 const SWAP_TRANSITION = 'transition-[opacity,filter,scale] duration-200 ease-out-custom motion-reduce:transition-none';
 const SWAPPED_OUT = 'pointer-events-none scale-95 opacity-0 blur-xs';
 const SWATCH_STAGGER_MS = 20;
+// Closing plays the opening backwards: the swatches leave first, then the row folds and the search returns.
+const SWATCHES_LEAVING_MS = (ICON_COLORS.length - 1) * SWATCH_STAGGER_MS;
+
+/** How long a swapped part waits: none to leave, until the swatches are gone to come back. */
+function swapDelay(colorsOpen: boolean) {
+  return { transitionDelay: colorsOpen ? '0ms' : `${SWATCHES_LEAVING_MS}ms` };
+}
 
 const COLOR_WAVE_STEP_MS = 18;
 const COLOR_WAVE_MS = 320;
@@ -170,12 +177,21 @@ export function IconPickerContent({ label = 'Choose an icon', children, classNam
   return (
     // `--radius-card` is the capsule search's radius plus `p-2`, and so is the cells' `rounded-xl` plus `p-2`.
     // Written as a variable because `card` is not in the radius tokens tailwind-merge reads, so `rounded-card` would lose to the default `rounded-xl`.
+    // Flush, so the scroll area reaches the corners and its padding scrolls with the icons.
     <PopoverContent
       align="start"
       aria-label={label}
-      className={cn('flex flex-col gap-3 rounded-(--radius-card) p-2', className)}
+      className={cn('scrollbar-inset-[var(--radius-card)] rounded-(--radius-card) p-0', className)}
     >
-      {children}
+      {/* No top fade: the sticky header draws its own, and the area's would fade the header too.
+          Clipped 1px inside the popover's rim, so the header's background cannot paint over it. */}
+      <ScrollArea
+        maxHeight="min(20.5rem, var(--available-height))"
+        mask={{ top: false }}
+        className="m-px rounded-[calc(var(--radius-card)-1px)]"
+      >
+        <div className="flex flex-col gap-2 px-2 pb-2">{children}</div>
+      </ScrollArea>
     </PopoverContent>
   );
 }
@@ -185,9 +201,23 @@ export interface IconPickerHeaderProps {
   className?: string;
 }
 
-/** Puts the search and the color button on one row. The colors open across the whole row. */
+/**
+ * Puts the search and the color button on one row, which stays at the top while the icons scroll under it.
+ * The colors open across the whole row.
+ */
 export function IconPickerHeader({ children, className }: IconPickerHeaderProps) {
-  return <div className={cn('relative grid grid-cols-[1fr_auto] items-center gap-x-2', className)}>{children}</div>;
+  return (
+    <div
+      className={cn(
+        'sticky top-0 z-10 bg-card pt-2 pb-1',
+        // Fades the icons out as they scroll under the row. At rest it lies over the gap above the grid.
+        'after:pointer-events-none after:absolute after:inset-x-0 after:top-full after:h-2 after:bg-linear-to-b after:from-card after:to-transparent',
+        className,
+      )}
+    >
+      <div className="relative grid grid-cols-[1fr_auto] items-center gap-x-2">{children}</div>
+    </div>
+  );
 }
 
 export interface IconPickerSearchProps {
@@ -201,7 +231,11 @@ export function IconPickerSearch({ label = 'Search icons', className }: IconPick
 
   return (
     // Blurs away while the colors take the row, and leaves the tab order until they fold back.
-    <div inert={colorsOpen} className={cn('min-w-0', SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}>
+    <div
+      inert={colorsOpen}
+      style={swapDelay(colorsOpen)}
+      className={cn('min-w-0', SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}
+    >
       <SearchInput
         label={label}
         placeholder={label}
@@ -259,6 +293,7 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
         aria-controls={rowId}
         inert={colorsOpen}
         onClick={open}
+        style={swapDelay(colorsOpen)}
         className={cn(SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}
       >
         <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
@@ -279,6 +314,7 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
           event.stopPropagation();
           close();
         }}
+        style={swapDelay(colorsOpen)}
         className={cn(
           'absolute inset-0 flex justify-between gap-0 rounded-full bg-fill-subtle transition-[clip-path,opacity] duration-200 ease-out-custom motion-reduce:transition-none',
           // Closed, the row is clipped to the swatch at its right end, so opening grows it out of the swatch.
@@ -296,9 +332,9 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
             aria-label={ICON_COLOR_STYLES[swatch].label}
             // A click (or Space) is a choice; arrow keys only move, so the row stays open for them.
             onClick={close}
-            // Swatches arrive one by one from the swatch outward, and leave together.
+            // Swatches arrive one by one from the swatch outward, and leave from the far end back into it.
             style={{
-              transitionDelay: colorsOpen ? `${(ICON_COLORS.length - 1 - index) * SWATCH_STAGGER_MS}ms` : '0ms',
+              transitionDelay: `${(colorsOpen ? ICON_COLORS.length - 1 - index : index) * SWATCH_STAGGER_MS}ms`,
             }}
             className={cn(
               'group flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-fill-hover',
@@ -386,52 +422,50 @@ export function IconPickerGrid({
   };
 
   return (
-    <ScrollArea maxHeight="17rem" className={className}>
-      <TooltipProvider delay={400}>
-        <ToolbarPrimitive.Root
-          aria-label={label}
-          loopFocus={false}
-          onKeyDownCapture={moveFocus}
-          className="grid gap-0.5"
-          style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
-        >
-          {withDefault ? (
+    <TooltipProvider delay={400}>
+      <ToolbarPrimitive.Root
+        aria-label={label}
+        loopFocus={false}
+        onKeyDownCapture={moveFocus}
+        className={cn('grid gap-0.5', className)}
+        style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
+      >
+        {withDefault ? (
+          <GridCell
+            ref={cellRef(0)}
+            label={defaultLabel}
+            pressed={!value}
+            onPick={clear}
+            // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
+            className={cn(
+              'border border-dashed border-border',
+              ICON_COLOR_STYLES.neutral.glyph,
+              !value && ICON_COLOR_STYLES.neutral.tile,
+            )}
+          >
+            {fallback}
+          </GridCell>
+        ) : null}
+        {names.map((name, index) => {
+          const { label: iconLabel, Glyph } = ICON_CATALOG[name];
+          const pressed = value?.name === name;
+          const cell = index + (withDefault ? 1 : 0);
+          return (
             <GridCell
-              ref={cellRef(0)}
-              label={defaultLabel}
-              pressed={!value}
-              onPick={clear}
-              // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
-              className={cn(
-                'border border-dashed border-border',
-                ICON_COLOR_STYLES.neutral.glyph,
-                !value && ICON_COLOR_STYLES.neutral.tile,
-              )}
+              key={name}
+              ref={cellRef(cell)}
+              colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
+              label={iconLabel}
+              pressed={pressed}
+              onPick={() => pickIcon(name)}
+              className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
             >
-              {fallback}
+              <Glyph />
             </GridCell>
-          ) : null}
-          {names.map((name, index) => {
-            const { label: iconLabel, Glyph } = ICON_CATALOG[name];
-            const pressed = value?.name === name;
-            const cell = index + (withDefault ? 1 : 0);
-            return (
-              <GridCell
-                key={name}
-                ref={cellRef(cell)}
-                colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
-                label={iconLabel}
-                pressed={pressed}
-                onPick={() => pickIcon(name)}
-                className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
-              >
-                <Glyph />
-              </GridCell>
-            );
-          })}
-        </ToolbarPrimitive.Root>
-      </TooltipProvider>
-    </ScrollArea>
+          );
+        })}
+      </ToolbarPrimitive.Root>
+    </TooltipProvider>
   );
 }
 
@@ -459,7 +493,8 @@ function GridCell({ ref, colorDelay = 0, label, pressed, onPick, className, chil
             style={{ transitionDelay: `${colorDelay}ms` }}
             className={cn(
               // Only `color` transitions, so the hover background stays instant despite the delay.
-              'flex aspect-square cursor-pointer items-center justify-center rounded-xl transition-[color] duration-200 ease-out-custom aria-[pressed=false]:hover:bg-fill-hover motion-reduce:transition-none',
+              // Scroll margins keep a focused cell clear of the sticky header and of the bottom padding.
+              'flex aspect-square cursor-pointer scroll-mt-11 scroll-mb-2 items-center justify-center rounded-xl transition-[color] duration-200 ease-out-custom aria-[pressed=false]:hover:bg-fill-hover motion-reduce:transition-none',
               iconSizeClasses.md,
               className,
               focusRingInset,
