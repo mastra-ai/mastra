@@ -15393,8 +15393,9 @@ export class Agent<
     const runBus = this.#mastra?.pubsub;
     const threadBus = this.getPubSub();
     // Workers renew and release the thread lease on Mastra's pubsub, so the thread must be registered on that same
-    // bus: an agent with a pubsub of its own may lease on another backend, and stays relayed.
-    return !!runBus && threadBus === runBus && reachesOtherProcesses(runBus);
+    // bus: an agent with a pubsub of its own may lease on another backend, and stays relayed. Compared unwrapped, as
+    // Mastra wraps the bus it is given, which an agent may also be given.
+    return !!runBus && !!threadBus && threadBus.__rawBus() === runBus.__rawBus() && reachesOtherProcesses(runBus);
   }
 
   async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
