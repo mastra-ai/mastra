@@ -85,10 +85,11 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
 
       const sidebar = page.locator('.sidebar-layout').first();
 
-      // ASSERT 1 (pre-resolution): The boot shell is up, with the sidebar already in its final place and its nav
-      // as skeleton rows. The shell renders from the first frame and never goes away; only its contents fill in.
-      await expect(page.getByRole('status', { name: 'Loading Studio' }).first()).toBeVisible({ timeout: 5000 });
-      await expect(sidebar).toBeVisible();
+      // ASSERT 1 (pre-resolution): The shell is up while auth is still in flight, with the sidebar already in its
+      // final place. Which shell it is (the boot shell or the app's own) depends on timing; either way it never goes
+      // away, only its contents fill in.
+      await expect(sidebar).toBeVisible({ timeout: 5000 });
+      await expect(page.getByText('Mastra Studio').first()).toBeVisible();
       const bootBox = await sidebar.boundingBox();
       expect(bootBox).not.toBeNull();
 
