@@ -544,13 +544,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
     schemaName?: string;
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
+    itemLinks?: { links: string; items: string };
   }) {
     this.#client = options.client;
     this.#schemaName = options.schemaName;
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
+    this.#itemLinks = options.itemLinks;
   }
+
+  /** The sequence item tables (unqualified), when sequences are on: item body links count as body links from their sequence page. */
+  readonly #itemLinks?: { links: string; items: string };
 
   get #pages() {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.pages);
@@ -2073,8 +2078,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
           : `(${from} = ANY(${idsParam}) OR ${to} = ANY(${idsParam}))`;
     const branches: string[] = [];
     if (wanted.has('body')) {
+      // One link per live item and target page, whatever its ref count, summed with the page body's.
+      const itemRows = this.#itemLinks
+        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL`
+        : '';
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM ${this.#links} l
+        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')}${itemRows}) l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL

@@ -11,7 +11,7 @@ import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
-import { PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
+import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
@@ -184,6 +184,9 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? { itemLinks: { links: PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks, items: PG_KNOWLEDGE_SEQUENCE_TABLES.items } }
+        : {}),
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({

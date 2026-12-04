@@ -29,7 +29,7 @@ import {
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgePinKinds,
 } from './pages';
-import { KNOWLEDGE_SEQUENCE_DDL, LibSQLKnowledgeSequences } from './sequences';
+import { KNOWLEDGE_SEQUENCE_DDL, LIBSQL_KNOWLEDGE_SEQUENCE_TABLES, LibSQLKnowledgeSequences } from './sequences';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -119,6 +119,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.items,
+            },
+          }
+        : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
       this.#importers = new LibSQLKnowledgeImporters({

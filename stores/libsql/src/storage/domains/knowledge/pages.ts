@@ -532,11 +532,19 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #transaction: PageTransaction;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PagePlaced;
+  /** The sequence item tables, when sequences are on: item body links count as body links from their sequence page. */
+  readonly #itemLinks?: { links: string; items: string };
 
-  constructor(config: { read: PageExecutor; transaction: PageTransaction; placed?: PagePlaced }) {
+  constructor(config: {
+    read: PageExecutor;
+    transaction: PageTransaction;
+    placed?: PagePlaced;
+    itemLinks?: { links: string; items: string };
+  }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
     this.#placed = config.placed;
+    this.#itemLinks = config.itemLinks;
   }
 
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
@@ -1925,6 +1933,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql}`,
       );
       args.push(...near.args);
+      if (this.#itemLinks) {
+        // One link per live item and target page, whatever its ref count.
+        const itemNear = touches('il.sequenceId', 'il.toPageId');
+        sources.push(
+          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${this.#itemLinks.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql}) il JOIN "${this.#itemLinks.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL`,
+        );
+        args.push(...itemNear.args);
+      }
     }
     if (wanted.has('note')) {
       const near = touches('n.pageId', 'm.pageId');

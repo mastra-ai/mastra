@@ -2123,5 +2123,209 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         );
       });
     });
+
+    describe('item body links', () => {
+      const link = (toPageId: string | null, ref: string, count = 1) => ({ ref, toPageId, count });
+      const sources = async (sequences: KnowledgeSequencesStorage, input: { refs?: string[]; toPageIds?: string[] }) =>
+        (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
+
+      async function linked() {
+        const base = await setup();
+        const { store, scope } = base;
+        const target = await store.createPage({ parentId: scope.id, name: 'Runbook', provenance: host });
+        const rota = await store.createPage({ parentId: scope.id, name: 'Rota', provenance: host });
+        return { ...base, target, rota };
+      }
+
+      it('writes body links with the item, keeps them when left out, clears them with an empty list', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, {
+          body: 'see [[Runbook]] and [[Missing]]',
+          links: [{ url: 'https://example.com/a', title: 'A' }],
+          bodyLinks: [link(target.id, 'runbook'), link(null, 'missing', 2)],
+        });
+        expect(first.status).toBe('created');
+        // The item's own title/url links are stored on their own, untouched by body links.
+        expect(first.item.links).toEqual([{ url: 'https://example.com/a', title: 'A' }]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+        expect(await sources(sequences, { refs: ['missing'] })).toEqual([[page.id, first.item.id]]);
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual([]);
+
+        // Body changed with no body links given: the rows stay.
+        const edited = await item('m1', 1, { body: 'edited, still [[Runbook]]', editedAt: at(2) });
+        expect(edited.status).toBe('updated');
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+
+        // A new list replaces every row.
+        await item('m1', 1, { body: 'now [[Rota]]', editedAt: at(3), bodyLinks: [link(rota.id, 'rota')] });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { refs: ['missing'] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, first.item.id]]);
+
+        await item('m1', 1, { body: 'no links', editedAt: at(4), bodyLinks: [] });
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([]);
+      });
+
+      it('writes no body links for an unchanged, ignored or refused item', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { body: 'b', editedAt: at(5), bodyLinks: [link(target.id, 'runbook')] });
+
+        const replay = await item('m1', 1, { body: 'b', editedAt: at(5), bodyLinks: [link(rota.id, 'rota')] });
+        expect(replay.status).toBe('unchanged');
+        const stale = await item('m1', 1, { body: 'older', editedAt: at(4), bodyLinks: [link(rota.id, 'rota')] });
+        expect(stale).toMatchObject({ status: 'ignored', reason: 'stale' });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            // No occurredAt on a timeline sequence: refused.
+            {
+              externalId: 'bad',
+              body: 'x',
+              writtenBy: importer,
+              resolvedSchema: null,
+              bodyLinks: [link(rota.id, 'rota')],
+            },
+          ],
+        });
+        expect(results[0]!.status).toBe('refused');
+
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+      });
+
+      it('writes the body links of the last input that wrote an item in one call', async () => {
+        const { sequences, page, target, rota } = await linked();
+        const put = (body: string, minute: number, bodyLinks?: ReturnType<typeof link>[]) => ({
+          externalId: 'm1',
+          occurredAt: at(1),
+          editedAt: at(minute),
+          body,
+          writtenBy: importer,
+          resolvedSchema: null,
+          ...(bodyLinks ? { bodyLinks } : {}),
+        });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [put('one', 1, [link(target.id, 'runbook')]), put('two', 2, [link(rota.id, 'rota')]), put('three', 3)],
+        });
+        expect(results.map(result => result.status)).toEqual(['created', 'updated', 'updated']);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, results[0]!.item.id]]);
+      });
+
+      it('replaces one item’s rows without a version bump', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { bodyLinks: [link(null, 'runbook')] });
+        await sequences.replaceItemLinks({
+          sequenceId: page.id,
+          itemId: first.item.id,
+          bodyLinks: [link(target.id, 'runbook')],
+        });
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+        const stored = await sequences.getItem({ sequenceId: page.id, id: first.item.id, read: 'all' });
+        expect(stored?.version).toBe(1);
+        await sequences.replaceItemLinks({ sequenceId: page.id, itemId: first.item.id, bodyLinks: [] });
+        expect(await sources(sequences, { toPageIds: [target.id, rota.id] })).toEqual([]);
+      });
+
+      it('lists linking items newest first, hiding removed items, unreadable sequences and self-links', async () => {
+        const { store, other: otherScope, sequences, page, item, target } = await linked();
+        const old = await item('old', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        const recent = await item('new', 5, { bodyLinks: [link(target.id, 'runbook', 2)] });
+        const gone = await item('gone', 3, { bodyLinks: [link(target.id, 'runbook')] });
+        await item('self', 4, { bodyLinks: [link(page.id, '#general')] });
+        await item('plain', 6);
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'gone', writtenBy: importer });
+
+        const ids = async (toPageId: string, read: typeof acme | 'all' = acme, limit = 10) =>
+          (await sequences.listLinkingItems({ toPageId, read, limit })).map(found => found.id);
+        expect(await ids(target.id)).toEqual([recent.item.id, old.item.id]);
+        expect(await ids(target.id, acme, 1)).toEqual([recent.item.id]);
+        expect(await ids(page.id)).toEqual([]);
+        expect(await ids('missing')).toEqual([]);
+        // The removed item keeps its rows until a purge; reads hide it.
+        expect(await sources(sequences, { toPageIds: [target.id] })).toContainEqual([page.id, gone.item.id]);
+
+        // A reader who can't read the sequence page sees no linking item.
+        const elsewhere = await store.createPage({ parentId: otherScope.id, name: '#other', provenance: host });
+        await sequences.markSequence({ pageId: elsewhere.id });
+        await sequences.upsertItem({
+          sequenceId: elsewhere.id,
+          externalId: 'x',
+          occurredAt: at(9),
+          body: 'x',
+          writtenBy: importer,
+          resolvedSchema: null,
+          bodyLinks: [link(target.id, 'runbook')],
+        });
+        expect(await ids(target.id)).toEqual([recent.item.id, old.item.id]);
+        expect(await ids(target.id, 'all')).toHaveLength(3);
+        for (const limit of [0, 1.5, 101]) {
+          await expect(sequences.listLinkingItems({ toPageId: target.id, read: acme, limit })).rejects.toBeInstanceOf(
+            RangeError,
+          );
+        }
+      });
+
+      it('counts item links as body edges from the sequence page, summed with its own body links', async () => {
+        const { store, sequences, page, item, target } = await linked();
+        const edge = async (read: typeof acme | 'all' = acme) =>
+          (await store.listPageLinks({ pageIds: [target.id], read, direction: 'in' })).map(found => [
+            found.fromPageId,
+            found.kind,
+            found.count,
+          ]);
+        await store.replacePageBodyLinks({ pageId: page.id, links: [link(target.id, 'runbook', 2)] });
+        for (const [externalId, minute] of [
+          ['a', 1],
+          ['b', 2],
+          ['c', 3],
+        ] as const) {
+          await item(externalId, minute, { bodyLinks: [link(target.id, 'runbook')] });
+        }
+        // One edge per (from, to, kind): the page body's 2 plus one per linking item.
+        expect(await edge()).toEqual([[page.id, 'body', 5]]);
+        expect(await store.countPageLinks({ pageIds: [page.id, target.id], read: acme })).toEqual({
+          [page.id]: { in: 0, out: 1 },
+          [target.id]: { in: 1, out: 0 },
+        });
+
+        // Removed items stop counting.
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: ['a', 'b', 'c'].map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        expect(await edge()).toEqual([[page.id, 'body', 2]]);
+
+        // Without the page-body ref, only the items count.
+        await item('d', 4, { bodyLinks: [link(target.id, 'runbook')] });
+        await store.replacePageBodyLinks({ pageId: page.id, links: [] });
+        expect(await edge()).toEqual([[page.id, 'body', 1]]);
+        expect(
+          await store.listPageLinks({ pageIds: [page.id], read: acme, direction: 'out', kinds: ['note'] }),
+        ).toEqual([]);
+
+        // Unresolved item links and self-links are no edges; a hidden sequence hides its item edges.
+        await item('e', 5, { bodyLinks: [link(null, 'nothing'), link(page.id, '#general')] });
+        expect(await store.listPageLinks({ pageIds: [page.id], read: acme, direction: 'out' })).toEqual([
+          { fromPageId: page.id, toPageId: target.id, kind: 'body', count: 1 },
+        ]);
+        expect(await edge({ addresses: ['org:other'], prefixes: [], children: [] })).toEqual([]);
+        const live = await store.getPage({ id: page.id, read: 'all' });
+        await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect(await edge('all')).toEqual([]);
+      });
+
+      it('purging a deleted sequence clears its item link rows', async () => {
+        const { store, sequences, page, item, target } = await linked();
+        await item('a', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toHaveLength(1);
+        await sequences.purgeItems({ sequenceId: page.id, deletedBefore: new Date(Date.now() + 60_000), limit: 10 });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+      });
+    });
   });
 }

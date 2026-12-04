@@ -112,6 +112,8 @@ export interface InMemoryKnowledgePagePlacement {
   /** After the page changed; `from` is its parent before. Never refuses. */
   /** `actor` records who moved `page` when that is not its last editor, e.g. a merge of its parent. */
   pagePlaced(page: KnowledgePage, from: string | null, actor?: string): void;
+  /** Body links of live sequence items, from their sequence page; ends unchecked. */
+  itemLinkEdges(): Array<{ fromPageId: string; toPageId: string; count: number }>;
 }
 
 export class InMemoryKnowledgePageStore implements KnowledgePageStore {
@@ -664,6 +666,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       for (const [pageId, links] of this.#bodyLinks) {
         for (const link of links) if (link.toPageId !== null) add(pageId, link.toPageId, 'body', link.count);
       }
+      for (const edge of this.placement?.itemLinkEdges() ?? []) add(edge.fromPageId, edge.toPageId, 'body', edge.count);
     }
     if (wanted.has('note')) {
       for (const note of this.#notes.values()) {
