@@ -317,7 +317,7 @@ describe.each([
       const loadSteps = workflows.loadWorkflowRunSteps.bind(workflows);
       const loadStep = workflows.loadWorkflowRunStep.bind(workflows);
       const loadState = workflows.loadWorkflowRunState.bind(workflows);
-      const legacy = <T,>(snapshot: T): T =>
+      const legacy = <T>(snapshot: T): T =>
         snapshot == null
           ? snapshot
           : JSON.parse(
@@ -368,6 +368,23 @@ describe.each([
     expect(await resumeOnFreshProcess(['org:a', 'resource:u1', 'thread:t1', 'team:core'])).toEqual([
       ['org:a', 'team:core'],
     ]);
+  });
+
+  it('resume on a fresh process keeps a grant cleared before approval empty', async () => {
+    expect(
+      await resumeOnFreshProcess(['org:a'], {
+        first: {
+          inputProcessors: [
+            {
+              id: 'clear-scope',
+              processInputStep: async ({ requestContext }) => {
+                requestContext?.delete(MASTRA_SCOPES_KEY);
+              },
+            },
+          ],
+        },
+      }),
+    ).toEqual([undefined]);
   });
 
   it('resume on a fresh process does not restore a legacy scope entry without a grant', async () => {

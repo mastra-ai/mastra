@@ -129,6 +129,15 @@ export function readDurableRunScopeGrant(grant: unknown): string[] {
   return Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string') ? scopes : [];
 }
 
+export function intersectDurableRunScopeGrants(ceiling: unknown, ...checkpoints: unknown[]): DurableRunScopeGrant {
+  let scopes = readDurableRunScopeGrant(ceiling);
+  for (const checkpoint of checkpoints) {
+    const held = new Set(readDurableRunScopeGrant(checkpoint));
+    scopes = scopes.filter(scope => held.has(scope));
+  }
+  return { version: 1, scopes };
+}
+
 export function narrowDurableRunScopeGrant(grant: unknown, requestContext: RequestContext<any>): DurableRunScopeGrant {
   const allowed = new Set(readDurableRunScopeGrant(grant));
   return { version: 1, scopes: getRunAgentScopes(requestContext).filter(scope => allowed.has(scope)) };

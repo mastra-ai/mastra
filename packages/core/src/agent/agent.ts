@@ -348,7 +348,7 @@ import { buildResumeSpanInput } from './resume-span-input';
 import { whenRunStepsSettle } from './run-lease-fence';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { SaveQueueManager } from './save-queue';
-import type { AgentScopesConfig, AgentScopesSnapshot, ResolvedAgentScopes } from './scopes';
+import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, ResolvedAgentScopes } from './scopes';
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
@@ -13652,6 +13652,7 @@ export class Agent<
     originalSpansEnded,
     openStepsOf,
     latestMessageListState,
+    checkpointScopeGrant,
   }: {
     runId: string;
     workflowInput: DurableAgenticWorkflowInput;
@@ -13664,11 +13665,12 @@ export class Agent<
     openStepsOf?: string[];
     /** The transcript as of the crash; `workflowInput` only has the one the run started with. */
     latestMessageListState?: unknown;
+    checkpointScopeGrant: DurableRunScopeGrant;
   }): Promise<RehydratedRecoveryState> {
     const requestContext: RequestContext = workflowInput.requestContextEntries
       ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
       : new RequestContext();
-    restoreRunAgentScopes(requestContext, workflowInput.state?.scopeGrant);
+    restoreRunAgentScopes(requestContext, checkpointScopeGrant);
 
     const messageListMemoryInfo = (
       workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
@@ -13987,6 +13989,7 @@ export class Agent<
     // The recovered run's deadline saves the turn as of the crash, until its first step snapshots it.
     this.#runInputs.set(executionFence, {
       ...workflowInput,
+      state: { ...workflowInput.state, scopeGrant: checkpointScopeGrant },
       messageListState:
         (latestMessageListState as DurableAgenticWorkflowInput['messageListState'] | undefined) ??
         workflowInput.messageListState,
@@ -14473,6 +14476,7 @@ export class Agent<
         originalSpansEnded: loaded.originalSpansEnded,
         openStepsOf: loaded.openStepsOf,
         latestMessageListState: await this.loadLatestMessageListState(workflowsStore, runId, loaded.snapshot),
+        checkpointScopeGrant: await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, loaded.snapshot),
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.coverMemory(executionFence, recoveryState.requestContext, true);
@@ -15844,8 +15848,9 @@ export class Agent<
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
-      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, workflowInput.state?.scopeGrant);
-      rehydratedScopes = readDurableRunScopeGrant(workflowInput.state?.scopeGrant);
+      const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
+      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, checkpointScopeGrant);
+      rehydratedScopes = readDurableRunScopeGrant(checkpointScopeGrant);
       // A resume can override the value the run started with, so the one persisted with its latest suspension comes first.
       coldRunAutoResume = findLatestSuspendedAutoResume(snapshot) ?? workflowInput.options?.autoResumeSuspendedTools;
       const memory = threadId

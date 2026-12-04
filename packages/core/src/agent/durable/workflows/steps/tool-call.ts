@@ -15,7 +15,6 @@ import {
   applyBackgroundToolResult,
 } from '../../../../loop/shared/steps/background-task-result-core';
 import { executeToolCall } from '../../../../loop/shared/steps/execute-tool-core';
-import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT, narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
 import {
   computeModelOutputProviderMetadata,
@@ -81,6 +80,12 @@ import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
+import {
+  CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT,
+  intersectDurableRunScopeGrants,
+  narrowDurableRunScopeGrant,
+  restoreRunAgentScopes,
+} from '../../../scopes';
 import { resolveDeclineReason } from '../../../tool-approval';
 import { TripWire } from '../../../trip-wire';
 import { ensureRemoteAbortListener, readRunDeadline } from '../../abort-transport';
@@ -511,17 +516,21 @@ export function createDurableToolCallStep() {
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
       const typedInput = inputData as DurableToolCallInput;
+      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
+      // A replay receives the original foreach input, not the tool's effective grant when it parked.
+      const scopeGrant = suspendData
+        ? intersectDurableRunScopeGrants(typedInput.scopeGrant, (suspendData as { scopeGrant?: unknown }).scopeGrant)
+        : typedInput.scopeGrant;
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
         params.runId,
         stepRequestContext,
       );
       const requestContext = liveContext ?? stepRequestContext;
-      restoreRunAgentScopes(requestContext, typedInput.scopeGrant, Boolean(liveContext));
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveContext));
       let toolRequestContext = requestContext;
-      const effectiveScopeGrant = () => narrowDurableRunScopeGrant(typedInput.scopeGrant, toolRequestContext);
-      const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
-      const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
+      const effectiveScopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, toolRequestContext);
 
       // Extract resumeData from tool call arguments (autoResumeSuspendedTools path)
       // When the LLM auto-resumes a suspended tool, it injects `resumeData` into the
@@ -810,7 +819,7 @@ export function createDurableToolCallStep() {
           runId,
           agentId: initData.agentId,
           agentVersionId: initData.agentVersionId,
-          state: { ...state, scopeGrant: typedInput.scopeGrant } as any,
+          state: { ...state, scopeGrant } as any,
           options: agentOptions,
           requestContextEntries: initData.requestContextEntries,
           requestContext,
@@ -1071,6 +1080,7 @@ export function createDurableToolCallStep() {
             initData.requestContextEntries,
             requestContext,
             getLiveRunRequestContext(registryEntry, runId, requestContext),
+            effectiveScopeGrant(),
           );
           const authorizeMemory = (permission: Parameters<typeof authorizeDurableMemory>[1]['permission']) =>
             authorizeDurableMemory(getDurableMemoryAuthorizationChecks(registryEntry), {
@@ -1135,6 +1145,7 @@ export function createDurableToolCallStep() {
         initData.requestContextEntries,
         requestContext,
         getLiveRunRequestContext(registryEntry, runId, requestContext),
+        effectiveScopeGrant(),
       );
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
@@ -1478,6 +1489,7 @@ export function createDurableToolCallStep() {
             toolCallId,
             toolName,
             args,
+            scopeGrant: effectiveScopeGrant(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -1776,7 +1788,7 @@ export function createDurableToolCallStep() {
         requestContext,
         [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {
           if (context !== requestContext) {
-            restoreRunAgentScopes(context, narrowDurableRunScopeGrant(typedInput.scopeGrant, requestContext));
+            restoreRunAgentScopes(context, narrowDurableRunScopeGrant(scopeGrant, requestContext));
           }
           toolRequestContext = context;
         },
@@ -1912,6 +1924,7 @@ export function createDurableToolCallStep() {
               // partitioned per tool call (resumeLabel = toolCallId), so the
               // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+              scopeGrant: effectiveScopeGrant(),
               ...runAutoResumeSuspendPayload(
                 segmentAutoResume(requestContext, runId),
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -1984,6 +1997,7 @@ export function createDurableToolCallStep() {
             // resume leg continues the delegate's suspended run instead of
             // restarting it (#20496; mirrors the approval branch above).
             ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+            scopeGrant: effectiveScopeGrant(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2300,7 +2314,7 @@ export function createDurableToolCallStep() {
                     initData.requestContextEntries,
                     requestContext,
                     getLiveRunRequestContext(registryEntry, runId, requestContext),
-                    typedInput.scopeGrant,
+                    scopeGrant,
                   ),
                 });
               }
