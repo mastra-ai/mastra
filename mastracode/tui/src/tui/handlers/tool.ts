@@ -23,8 +23,8 @@ import { ToolApprovalDialogComponent } from '../components/tool-approval-dialog.
 import type { ApprovalAction } from '../components/tool-approval-dialog.js';
 import { ToolExecutionComponentEnhanced } from '../components/tool-execution-enhanced.js';
 import type { ToolResult } from '../components/tool-execution-enhanced.js';
-import { closePromptChoices, openPromptChoices } from '../inline-prompt-choices.js';
 import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
+import { closePromptChoices, openPromptChoices } from '../inline-prompt-choices.js';
 import { DEFAULT_RENDER_COALESCE_MS, requestRender, flushRender } from '../render-scheduler.js';
 import { sanitizeAnsiForRendering } from '../sanitize-ansi.js';
 import { getMarkdownTheme } from '../theme.js';
