@@ -1735,6 +1735,35 @@ describe('Observer Agent Helpers', () => {
       expect(formatted).toContain('Here is my answer');
     });
 
+    it('leaves reasoning out when includeReasoning is false', () => {
+      const user = createTestMessage('Which revision of the drawing is current?', 'user');
+      const answer = createTestMessage('ignored', 'assistant');
+      answer.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: 'I need to think about this carefully' },
+          { type: 'text', text: 'Here is my answer' },
+        ],
+      };
+      const thinking = createTestMessage('ignored', 'assistant');
+      thinking.content = {
+        format: 2,
+        parts: [{ type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' }],
+      };
+
+      const formatted = formatMessagesForObserver([user, answer, thinking], { includeReasoning: false });
+      const history = buildObserverHistoryMessage([user, answer, thinking], { includeReasoning: false }) as any;
+      const historyText = history.content.map((part: any) => part.text ?? '').join('\n');
+
+      for (const text of [formatted, historyText]) {
+        expect(text).not.toContain('think about this carefully');
+        expect(text).not.toContain('revision block');
+        expect(text).not.toMatch(/^Reasoning\b/m);
+        expect(text).toContain('Here is my answer');
+        expect(text).toContain('Which revision of the drawing is current?');
+      }
+    });
+
     it('should skip obscured/encrypted reasoning parts', () => {
       const msg = createTestMessage('ignored', 'assistant');
       msg.content = {
@@ -3505,6 +3534,61 @@ describe('Observer Agent Helpers', () => {
         }),
       );
     });
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+
+        const om = new ObservationalMemory({
+          storage: createInMemoryStorage(),
+          observation: {
+            messageTokens: 1000,
+            bufferTokens: false,
+            model: 'test-model',
+            ...(observeReasoning === undefined ? {} : { observeReasoning }),
+          },
+          reflection: { observationTokens: 1000 },
+        });
+
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            return {
+              getFullOutput: async () => ({
+                text: '<observations>\n- user asked about the drawing\n</observations>',
+                usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+              }),
+            };
+          },
+        });
+
+        const user = createTestMessage('Which revision of the drawing is current?', 'user');
+        const assistant = createTestMessage('ignored', 'assistant');
+        assistant.content = {
+          format: 2,
+          parts: [
+            { type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' },
+            { type: 'text', text: 'Revision C is current.' },
+          ],
+        };
+
+        await om.observer.call(undefined, [user, assistant]);
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Revision C is current.');
+        if (sent) {
+          expect(promptText).toContain('Reasoning: I should open the drawing and read the revision block.');
+        } else {
+          expect(promptText).not.toContain('revision block');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
 
     it('auto mode resolves function-based observer model and drops attachments for text-only models', async () => {
       let capturedPrompt: any;
