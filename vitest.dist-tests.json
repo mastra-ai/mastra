@@ -20,6 +20,7 @@
   "packages/core/src/storage/trace-query-text-browser-entry.test.ts": "loads the built entry through the package exports",
   "packages/deployer/src/build/analyze.test.ts": "bundles against @mastra/core's dist",
   "packages/deployer/src/build/analyze.user-externals.test.ts": "bundles against @mastra/core's dist",
+  "packages/deployer/src/build/bundled-server-version.test.ts": "bundles the resolved @mastra/server dist and runs the portable output",
   "packages/deployer/src/validator/validate.test.ts": "runs the built validator loader",
   "packages/editor/src/providers/composio-output-validation.test.ts": "a third-party dependency imports @mastra/core's dist",
   "packages/mcp-apps-components/src/__tests__/greeting-app.test.ts": "imports the app HTML that the build generates from built @mastra/playground-ui",
