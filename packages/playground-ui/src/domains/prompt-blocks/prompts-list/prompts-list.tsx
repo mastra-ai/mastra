@@ -2,6 +2,7 @@ import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
 import { filterBySearch } from '@/lib/search/search-score';
@@ -11,10 +12,11 @@ export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
   isLoading: boolean;
   search?: string;
-  currentPage?: number;
-  hasMore?: boolean;
-  onNextPage?: () => void;
-  onPrevPage?: () => void;
+  /** The page shown, from 0. */
+  page?: number;
+  /** Pages in all; the pager shows when there is more than one. */
+  pageCount?: number;
+  onPageChange?: (page: number) => void;
   updatedSort?: DataListSort;
   onSortChange?: (sort: DataListSort, key: string) => void;
 }
@@ -25,10 +27,9 @@ export function PromptsList({
   promptBlocks,
   isLoading,
   search = '',
-  currentPage,
-  hasMore,
-  onNextPage,
-  onPrevPage,
+  page = 0,
+  pageCount = 0,
+  onPageChange,
   updatedSort,
   onSortChange,
 }: PromptsListProps) {
@@ -52,53 +53,53 @@ export function PromptsList({
   }
 
   return (
-    <DataList columns={COLUMNS} scrollRef={containerRef}>
-      <DataList.Top>
-        <DataList.TopCell>Name</DataList.TopCell>
-        <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCell className="text-center">Has Draft</DataList.TopCell>
-        <DataList.TopCell className="text-center">Is Published</DataList.TopCell>
-        {onSortChange ? (
-          <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
-            Updated
-          </DataList.SortableTopCell>
-        ) : (
-          <DataList.TopCell>Updated</DataList.TopCell>
-        )}
-      </DataList.Top>
+    <>
+      <DataList columns={COLUMNS} scrollRef={containerRef}>
+        <DataList.Top>
+          <DataList.TopCell>Name</DataList.TopCell>
+          <DataList.TopCell>Description</DataList.TopCell>
+          <DataList.TopCell className="text-center">Has Draft</DataList.TopCell>
+          <DataList.TopCell className="text-center">Is Published</DataList.TopCell>
+          {onSortChange ? (
+            <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
+              Updated
+            </DataList.SortableTopCell>
+          ) : (
+            <DataList.TopCell>Updated</DataList.TopCell>
+          )}
+        </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
+        {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
 
-      {filteredData.map((block, index) => {
-        const name = truncateString(block.name, 50);
-        const description = truncateString(block.description ?? '', 200);
+        {filteredData.map((block, index) => {
+          const name = truncateString(block.name, 50);
+          const description = truncateString(block.description ?? '', 200);
 
-        return (
-          <DataList.RowLink
-            key={block.id}
-            to={paths.cmsPromptBlockEditLink(block.id)}
-            LinkComponent={Link}
-            {...getRowProps(index)}
-          >
-            <DataList.NameCell>{name}</DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.TextCell className="text-center">
-              {(block.hasDraft || !block.activeVersionId) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-            </DataList.TextCell>
-            <DataList.TextCell className="text-center">
-              {block.activeVersionId && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-            </DataList.TextCell>
-            <DataList.DateCell timestamp={block.updatedAt} />
-          </DataList.RowLink>
-        );
-      })}
-
-      <DataList.Pagination
-        currentPage={currentPage}
-        hasMore={hasMore}
-        onNextPage={onNextPage}
-        onPrevPage={onPrevPage}
-      />
-    </DataList>
+          return (
+            <DataList.RowLink
+              key={block.id}
+              to={paths.cmsPromptBlockEditLink(block.id)}
+              LinkComponent={Link}
+              {...getRowProps(index)}
+            >
+              <DataList.NameCell>{name}</DataList.NameCell>
+              <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+              <DataList.TextCell className="text-center">
+                {(block.hasDraft || !block.activeVersionId) && (
+                  <IconCheckmark2Medium className="mx-auto size-icon-md" />
+                )}
+              </DataList.TextCell>
+              <DataList.TextCell className="text-center">
+                {block.activeVersionId && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
+              </DataList.TextCell>
+              <DataList.DateCell timestamp={block.updatedAt} />
+            </DataList.RowLink>
+          );
+        })}
+      </DataList>
+      {onPageChange && pageCount > 1 && (
+        <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
+      )}
+    </>
   );
 }

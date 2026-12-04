@@ -15,7 +15,6 @@ import {
 import { DataListGroup } from './data-list-group';
 import { DataListNextPageLoading } from './data-list-next-page-loading';
 import { DataListNoMatch } from './data-list-no-match';
-import { DataListPagination } from './data-list-pagination';
 import { DataListRoot } from './data-list-root';
 import { DataListRowButton } from './data-list-row-button';
 import { DataListRowLink } from './data-list-row-link';
@@ -67,5 +66,4 @@ export const DataList = Object.assign(DataListRoot, {
   SubHeading: DataListSubHeading,
   Spacer: DataListSpacer,
   NextPageLoading: DataListNextPageLoading,
-  Pagination: DataListPagination,
 });

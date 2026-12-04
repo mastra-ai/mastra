@@ -1,9 +1,9 @@
 import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 import { Fragment } from 'react';
 import { TraceScoresListViewEmpty } from './trace-scores-list-view-empty';
-import { DataList } from '@/ds/components/DataList';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 import { ScorersIcon } from '@/ds/icons/ScorersIcon';
@@ -20,7 +20,7 @@ export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }:
   if (scores.scores.length === 0) return <TraceScoresListViewEmpty />;
 
   const { pagination } = scores;
-  const currentPage = pagination.page ?? 0;
+  const pageCount = pagination.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
 
   return (
     <div className="grid gap-2">
@@ -29,12 +29,12 @@ export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }:
           <TraceScoreLine key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
         ))}
       </dl>
-      {(currentPage > 0 || pagination.hasMore) && (
-        <DataList.Pagination
-          currentPage={currentPage}
-          hasMore={pagination.hasMore}
-          onNextPage={() => onPageChange(currentPage + 1)}
-          onPrevPage={() => onPageChange(currentPage - 1)}
+      {pageCount > 1 && (
+        <TablePagination
+          aria-label="Score pages"
+          page={pagination.page ?? 0}
+          pageCount={pageCount}
+          onPageChange={onPageChange}
         />
       )}
     </div>

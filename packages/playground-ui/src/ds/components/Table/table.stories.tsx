@@ -915,6 +915,22 @@ export const InsetPaginationManyPages: Story = {
   },
 };
 
+export const InsetPaginationWithoutTotal: Story = {
+  parameters: {
+    layout: 'padded',
+    docs: {
+      description: {
+        story:
+          'Without a total, such as a cursor API, pass `hasMore` instead of `pageCount`: the same pager shows Prev and Next only, and Next stops where `hasMore` turns false.',
+      },
+    },
+  },
+  render: function WithoutTotal() {
+    const [page, setPage] = useState(1);
+    return <Table.Pagination aria-label="Event pages" page={page} hasMore={page < 4} onPageChange={setPage} />;
+  },
+};
+
 type CreditColumnId = 'type' | 'amount' | 'description' | 'status' | 'date' | 'balance';
 
 type CreditColumn = {

@@ -1,9 +1,9 @@
 import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 import { useState } from 'react';
 import { TraceScoresTabViewEmpty } from './trace-scores-tab-view-empty';
-import { DataList } from '@/ds/components/DataList';
 import { Metadata } from '@/ds/components/Metadata';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { getShortId } from '@/ds/components/Text';
 import { Txt } from '@/ds/components/Txt';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -97,15 +97,15 @@ function TraceScoresPagination({
   pagination?: ListScoresResponse['pagination'];
   onPageChange: (page: number) => void;
 }) {
-  const currentPage = pagination?.page ?? 0;
-  if (currentPage === 0 && !pagination?.hasMore) return null;
+  const pageCount = pagination?.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
+  if (!pagination || pageCount <= 1) return null;
 
   return (
-    <DataList.Pagination
-      currentPage={currentPage}
-      hasMore={pagination?.hasMore}
-      onNextPage={() => onPageChange(currentPage + 1)}
-      onPrevPage={() => onPageChange(currentPage - 1)}
+    <TablePagination
+      aria-label="Score pages"
+      page={pagination.page}
+      pageCount={pageCount}
+      onPageChange={onPageChange}
     />
   );
 }

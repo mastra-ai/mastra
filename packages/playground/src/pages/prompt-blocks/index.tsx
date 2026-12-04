@@ -44,14 +44,14 @@ export default function PromptBlocks() {
   });
 
   const promptBlocks = data?.promptBlocks ?? [];
-  const hasMore = data?.hasMore ?? false;
+  const pageCount = Math.ceil((data?.total ?? 0) / PROMPT_BLOCKS_PER_PAGE);
 
-  const handleNextPage = useCallback(() => {
-    if (!isPlaceholderData) setPage(p => p + 1);
-  }, [isPlaceholderData]);
-  const handlePrevPage = useCallback(() => {
-    if (!isPlaceholderData) setPage(p => Math.max(0, p - 1));
-  }, [isPlaceholderData]);
+  const handlePageChange = useCallback(
+    (next: number) => {
+      if (!isPlaceholderData) setPage(next);
+    },
+    [isPlaceholderData],
+  );
   const handleSearchChange = useCallback((value: string) => {
     setSearch(value);
     setPage(0);
@@ -130,10 +130,9 @@ export default function PromptBlocks() {
         promptBlocks={promptBlocks}
         isLoading={isLoading}
         search={search}
-        currentPage={page}
-        hasMore={hasMore}
-        onNextPage={handleNextPage}
-        onPrevPage={handlePrevPage}
+        page={page}
+        pageCount={pageCount}
+        onPageChange={handlePageChange}
         updatedSort={sort?.direction}
         onSortChange={handleSortChange}
       />
