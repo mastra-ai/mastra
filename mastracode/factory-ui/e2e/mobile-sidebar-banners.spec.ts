@@ -83,15 +83,18 @@ test.describe('Factory mobile sidebar under the banners', () => {
   });
 
   test('fades the banners while their buttons are out of reach', async ({ page }) => {
-    const banners = [page.getByRole('alert'), page.getByRole('region', { name: 'Install app' })];
-    for (const banner of banners) await expect(banner).toHaveCSS('opacity', '1');
+    const bannerRow = page.locator('[data-slot="app-shell-banner"]');
+    const installBanner = bannerRow.getByRole('region', { name: 'Install app' });
+    await expect(bannerRow.getByRole('alert')).toBeVisible();
+    await expect(installBanner).toBeVisible();
+    await expect(bannerRow).toHaveCSS('opacity', '1');
 
     await page.getByRole('button', { name: 'Open navigation menu' }).click();
-    for (const banner of banners) await expect(banner).toHaveCSS('opacity', '0.5');
+    await expect(bannerRow).toHaveCSS('opacity', '0.5');
 
     await page.getByRole('button', { name: 'Close navigation menu' }).click();
-    for (const banner of banners) await expect(banner).toHaveCSS('opacity', '1');
-    await page.getByRole('button', { name: 'Not now' }).click();
-    await expect(banners[1]).toBeHidden();
+    await expect(bannerRow).toHaveCSS('opacity', '1');
+    await installBanner.getByRole('button', { name: 'Not now' }).click();
+    await expect(installBanner).toBeHidden();
   });
 });

@@ -10,8 +10,8 @@ import { usePwaInstall } from './usePwaInstall';
  * nothing unless an install path exists (native prompt or iOS manual install)
  * and the user hasn't recently dismissed it. Hidden on desktop via CSS.
  *
- * Renders in normal flow, so the host layout must give it a row above the page
- * instead of letting it overlay content.
+ * Renders in normal flow: mount it in `AppShell`'s `banner` slot, which gives it
+ * a row above the page and the mobile sidebar.
  */
 export function PwaInstallBanner() {
   const { canInstall, installationMethod, install, dismiss } = usePwaInstall();
