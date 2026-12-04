@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { WorkItemSubscription } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import type { FactoryDeliveryTarget } from './deliver.js';
@@ -404,7 +408,7 @@ describe('createWorkItemRunEndReporter', () => {
           metadata: {},
         }) as never,
     ),
-    listDeferredDecisions: vi.fn(async () => []),
+    getDeferredDecision: vi.fn(async () => null),
   });
 
   it('reports to every subscriber but the sender, labelled with the item and role', async () => {
@@ -459,7 +463,7 @@ describe('createWorkItemRunEndReporter', () => {
     const report = createWorkItemRunEndReporter({
       workItems: {
         ...workItems([subscriber('item-7', 'session-1')]),
-        listDeferredDecisions: vi.fn(async () => {
+        getDeferredDecision: vi.fn(async () => {
           throw new Error('storage unavailable');
         }),
       },
@@ -472,6 +476,7 @@ describe('createWorkItemRunEndReporter', () => {
       role: 'review',
       sender: SENDER,
       runId: 'run-1',
+      signalIds: [randomUUID()],
       outcome: { status: 'failed', reason: 'the run ended in error.' },
     });
     expect(env.deliveries.map(entry => entry.notification.summary)).toEqual([
@@ -483,136 +488,148 @@ describe('createWorkItemRunEndReporter', () => {
     );
   });
 
-  it('reports a repeat failure again when a person starts the stage again, not for retries or automatic starts', async () => {
-    // The guard compares creation times; keep each report in its own millisecond.
-    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
-    onTestFinished(() => void vi.useRealTimers());
-    const env = reporting();
-    const decisions: Array<{
-      id: string;
-      approvedBy: string | null;
-      approvedAt: Date | null;
-      decision: Record<string, unknown>;
-    }> = [];
-    const kickoff = (id: string, approvedBy: string | null) =>
-      decisions.push({
-        id,
-        approvedBy,
-        approvedAt: approvedBy ? new Date() : null,
-        decision: { type: 'invokeSkill', role: 'review' },
+  /** A card in real decision storage, whose role starts are released by a person or run on their own. */
+  async function cardWithDecisions() {
+    const backend = new LibSQLFactoryStorage({ id: `reports-${randomUUID()}`, url: ':memory:' });
+    const storage = backend.registerDomain(new WorkItemsStorage());
+    await backend.init();
+    const scope = { orgId: 'org-1', factoryProjectId: 'project-1' };
+    const { item } = await storage.upsert({
+      ...scope,
+      userId: 'user-1',
+      input: { title: 'Item', stages: ['pr-review'], sessions: {}, metadata: {} },
+    });
+    let starts = 0;
+    /** Queues a start of `role` and returns its decision id: released by `approvedBy`, or automatic when null. */
+    const start = async (role: string, approvedBy: string | null) => {
+      const key = `start-${starts++}`;
+      const current = await storage.get({ orgId: scope.orgId, id: item.id });
+      await storage.commitRuleEvaluation({
+        ...scope,
+        workItemId: item.id,
+        ingress: { identity: key },
+        expectedRevision: current!.revision,
+        actor: { type: 'system', id: 'rules' },
+        outcome: { status: 'accepted' },
+        decisions: [{ type: 'invokeSkill', role, skillName: `factory-${role}`, idempotencyKey: key }],
+        causalChain: [],
+        now: new Date(),
       });
+      const claimed = (
+        await storage.claimDeferredDecisions({
+          ownerId: 'dispatcher',
+          now: new Date(),
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+          limit: 50,
+        })
+      ).find(record => record.decision.type === 'invokeSkill' && record.decision.idempotencyKey === key);
+      if (!claimed) throw new Error(`Expected the ${key} decision`);
+      if (approvedBy === null) return claimed.id;
+      const lease = { id: claimed.id, ...scope, ownerId: 'dispatcher' };
+      await storage.proposeDeferredDecision(lease, new Date());
+      const approved = await storage.approveDeferredDecision(
+        scope.orgId,
+        scope.factoryProjectId,
+        claimed.id,
+        new Date(),
+        approvedBy,
+      );
+      if (!approved) throw new Error(`Expected ${key} to be approved`);
+      return approved.id;
+    };
+    const env = reporting();
     const report = createWorkItemRunEndReporter({
       workItems: {
-        ...workItems([subscriber('item-7', 'session-1')]),
-        listDeferredDecisions: vi.fn(async () => [
-          ...decisions,
-          // A later decision for another role or of another type is not the run's kickoff.
-          {
-            id: 'move',
-            approvedBy: 'user-1',
-            approvedAt: new Date(0),
-            decision: { type: 'transition', stage: 'pr-review' },
-          },
-          {
-            id: 'work',
-            approvedBy: 'user-1',
-            approvedAt: new Date(0),
-            decision: { type: 'invokeSkill', role: 'work' },
-          },
-        ]) as never,
+        ...workItems([subscriber(item.id, 'session-1')]),
+        getDeferredDecision: storage.getDeferredDecision.bind(storage),
       },
       reporting: async () => env.reporting,
     });
-    const fail = () => {
-      vi.setSystemTime(Date.now() + 1000);
-      return report({
-        orgId: 'org-1',
-        factoryProjectId: 'project-1',
-        workItemId: 'item-7',
+    let runs = 0;
+    /** A review run's end; `signalIds` are what reached the run, a kickoff's id among them when it carried one. */
+    const runEnded = (outcome: FactoryRunOutcome, signalIds: string[] = [randomUUID()]) =>
+      report({
+        ...scope,
+        workItemId: item.id,
         role: 'review',
         sender: SENDER,
-        runId: `run-${Date.now()}`,
-        outcome: { status: 'failed', reason: 'the run ended in error: Anthropic sign-in expired.' },
+        runId: `run-${++runs}`,
+        signalIds,
+        outcome,
       });
-    };
-    kickoff('first-start', 'user-1');
-    await fail();
-    await fail();
-    await fail();
+    return { start, runEnded, env };
+  }
+
+  it('reports a repeat failure again when a person starts the stage again, not for retries or automatic starts', async () => {
+    const { start, runEnded, env } = await cardWithDecisions();
+    const failed = { status: 'failed', reason: 'the run ended in error: Anthropic sign-in expired.' } as const;
+
+    const first = await start('review', 'user-1');
+    await runEnded(failed, [first]);
+    // Retried deliveries of the same start, and a run it resumed, fail the same way.
+    await runEnded(failed, [`${first}:retry:1`]);
+    await runEnded(failed, [`${first}:retry:1:resume:2`]);
     expect(env.deliveries).toHaveLength(1);
+
     // Someone reruns the review; its runs fail the same way.
-    kickoff('rerun', 'user-1');
-    await fail();
-    await fail();
+    const rerun = await start('review', 'user-1');
+    await runEnded(failed, [rerun]);
+    await runEnded(failed, [`${rerun}:retry:1`]);
     expect(env.deliveries).toHaveLength(2);
     expect(env.deliveries[1]!.notification).toMatchObject({
       summary: 'The review session for #7 failed: the run ended in error: Anthropic sign-in expired.',
-      attributes: { kickoff: 'rerun' },
+      attributes: { kickoff: rerun },
     });
+
     // A rule starts the review again on a push: the same failure isn't news.
-    kickoff('on-push', null);
-    await fail();
+    await runEnded(failed, [await start('review', null)]);
+    // Nor is a person's start of another role on the card.
+    await runEnded(failed, [await start('work', 'user-1')]);
     expect(env.deliveries).toHaveLength(2);
   });
 
   it('says a review finished again when a person reruns it, but not when its PR wakes it', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
-    onTestFinished(() => void vi.useRealTimers());
-    const tick = () => vi.setSystemTime(Date.now() + 1000);
-    const env = reporting();
-    const decisions: Array<{ id: string; approvedBy: string | null; approvedAt: Date | null; decision: object }> = [];
-    const kickoff = (id: string, approvedBy: string | null) => {
-      tick();
-      decisions.push({
-        id,
-        approvedBy,
-        approvedAt: approvedBy ? new Date() : null,
-        decision: { type: 'invokeSkill', role: 'review' },
-      });
-    };
-    const report = createWorkItemRunEndReporter({
-      workItems: {
-        ...workItems([subscriber('item-7', 'session-1')]),
-        listDeferredDecisions: vi.fn(async () => decisions) as never,
-      },
-      reporting: async () => env.reporting,
-    });
-    const finish = () => {
-      tick();
-      return report({
-        orgId: 'org-1',
-        factoryProjectId: 'project-1',
-        workItemId: 'item-7',
-        role: 'review',
-        sender: SENDER,
-        runId: `run-${Date.now()}`,
-        outcome: { status: 'done' },
-      });
-    };
-    kickoff('first-review', 'user-1');
-    await finish();
+    const { start, runEnded, env } = await cardWithDecisions();
+    const done = { status: 'done' } as const;
+
+    await runEnded(done, [await start('review', 'user-1')]);
     // Comments and CI results on the PR wake the session; nothing new to say.
-    await finish();
+    await runEnded(done);
     expect(env.deliveries).toHaveLength(1);
-    // The person asks for the review again, twice.
-    kickoff('once-again', 'user-1');
-    await finish();
-    await finish();
-    kickoff('one-more-time', 'user-1');
-    await finish();
+
+    // The person asks for the review again. A PR wake is running when they do, and ends first.
+    const onceAgain = await start('review', 'user-1');
+    await runEnded(done);
+    await runEnded(done, [onceAgain]);
+    // Again, and this time the kickoff lands in the wake's run, which does the review.
+    const oneMoreTime = await start('review', 'user-1');
+    await runEnded(done, [randomUUID(), oneMoreTime]);
     expect(env.deliveries.map(entry => entry.notification.summary)).toEqual([
       'The review session for #7 finished.',
       'The review session for #7 finished.',
       'The review session for #7 finished.',
     ]);
+    // Each from the run that did the asked-for review, not the wake that ended first.
+    expect(env.deliveries.map(entry => entry.notification.attributes?.run)).toEqual(['run-1', 'run-4', 'run-5']);
+
     // The agent posts its own verdict, then a wake ends with nothing new.
-    tick();
     await env.agentReport('done', SENDER, { sessionId: 'session-1', threadId: 'thread-session-1' });
-    await finish();
+    await runEnded(done);
     // A rule restarts the review on a push: that is not a person asking.
-    kickoff('on-push', null);
-    await finish();
+    await runEnded(done, [await start('review', null)]);
     expect(env.deliveries).toHaveLength(3);
+  });
+
+  it('announces a rerun however many decisions the card made after it', async () => {
+    const { start, runEnded, env } = await cardWithDecisions();
+    await runEnded({ status: 'done' }, [await start('review', 'user-1')]);
+
+    const rerun = await start('review', 'user-1');
+    // Rules keep deciding for the card while the rerun waits for its session.
+    for (let i = 0; i < 25; i++) await start('work', null);
+    await runEnded({ status: 'done' }, [rerun]);
+
+    expect(env.deliveries.map(entry => entry.notification.attributes?.kickoff)).toEqual([expect.any(String), rerun]);
   });
 
   it('never throws when delivery fails', async () => {

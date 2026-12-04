@@ -133,8 +133,8 @@ describe('observeSessionRunReports', () => {
       session.emit(end('complete'));
 
       expect(report.mock.calls.map(([, run]) => run)).toEqual([
-        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z') },
-        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z') },
+        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
       ]);
     } finally {
       vi.useRealTimers();

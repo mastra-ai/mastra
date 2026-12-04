@@ -47,11 +47,13 @@ export interface RunReportSession {
 
 /**
  * The run that ended. `id` is the run's own id, the same on every process and across an
- * approval resume or a recovered run. `startedAt` is when this process first saw that id.
+ * approval resume or a recovered run. `startedAt` is when this process saw the run start.
  */
 export interface EndedRun {
   id?: string;
   startedAt: Date;
+  /** The ids of the signals the run took in: the one that woke it and any delivered while it ran. */
+  signalIds?: string[];
 }
 
 /** Reports one run's end. Should not throw. */
@@ -87,15 +89,23 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
-  /** When this process first saw each open run. */
-  const startedAt = new Map<string, Date>();
+  /** The session's run, from its start to its end: a session runs one at a time. */
+  let current: { id: string; startedAt: Date; signalIds: Set<string> } | undefined;
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
   const unsubscribe = session.subscribe(event => {
-    const runId = session.run.getRunId();
-    if (runId && !startedAt.has(runId)) startedAt.set(runId, new Date());
+    if (event.type === 'agent_start') {
+      const runId = session.run.getRunId();
+      // A run resumed after an approval starts again under the same id and keeps what it had.
+      if (runId && current?.id !== runId) current = { id: runId, startedAt: new Date(), signalIds: new Set() };
+      return;
+    }
+    if (event.type === 'message_start' && event.message.role === 'signal') {
+      current?.signalIds.add(event.message.id);
+      return;
+    }
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -123,8 +133,14 @@ export function observeSessionRunReports(
     const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
     parked = undefined;
     lastError = undefined;
-    const run: EndedRun = { ...(runId ? { id: runId } : {}), startedAt: (runId && startedAt.get(runId)) || new Date() };
-    if (runId && event.reason !== 'suspended') startedAt.delete(runId);
+    const seen = runId && current?.id === runId ? current : undefined;
+    const run: EndedRun = {
+      ...(runId ? { id: runId } : {}),
+      startedAt: seen?.startedAt ?? new Date(),
+      ...(seen ? { signalIds: [...seen.signalIds] } : {}),
+    };
+    // A parked run carries on under the same id once it is answered.
+    if (seen && event.reason !== 'suspended') current = undefined;
     if (!outcome) return;
     // Not an end: the Factory answers the call and the same run carries on.
     if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;

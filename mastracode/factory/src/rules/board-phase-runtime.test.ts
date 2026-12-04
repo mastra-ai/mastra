@@ -1133,6 +1133,65 @@ it("moves a card on the workflow engine by its agent's reported outcome once a s
   }
 }, 90_000);
 
+describe('a card run a person released', () => {
+  it("tells the card's followers it finished, naming the decision they released", async () => {
+    const requests: string[] = [];
+    fakeModel(requests, publisher());
+    const runtime = await startFactory(release, 'build', [publishSkill]);
+    try {
+      const { project, workItems, card, read, decisionsFor, send, storage } = runtime;
+      const large = await card('large rewrite', ['effort:high']);
+      let proposed: string | undefined;
+      await vi.waitFor(
+        async () => {
+          proposed = (await decisionsFor(large)).find(
+            record => record.decision.type === 'invokeSkill' && record.status === 'proposed',
+          )?.id;
+          expect(proposed).toBeDefined();
+        },
+        { timeout: 15_000 },
+      );
+      // Someone follows the card from their own session.
+      const followerId = randomUUID();
+      const sessionsUrl = `/web/source-control/projects/${runtime.projectRepository.id}/sessions`;
+      expect((await send('POST', sessionsUrl, { sessionId: followerId })).status).toBe(200);
+      const follower = { sessionId: followerId, threadId: followerId };
+      await workItems.subscribeToWorkItem({
+        orgId: ORG,
+        factoryProjectId: project.id,
+        workItemId: large.id,
+        ...follower,
+        resourceId: follower.sessionId,
+        userId: 'phase-user',
+        reason: 'subscribed',
+      });
+
+      const approved = await send('POST', `/web/factory/projects/${project.id}/decisions/${proposed}/approve`, {});
+      expect(approved.status, await approved.clone().text()).toBe(200);
+      await vi.waitFor(async () => expect((await read(large)).stages).toEqual(['done']), { timeout: 20_000 });
+
+      const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await notifications.listNotifications({ threadId: follower.threadId, source: 'factory-session' })).filter(
+              record => record.kind !== 'stage',
+            ),
+          ).toEqual([
+            expect.objectContaining({
+              kind: 'done',
+              summary: 'The publisher session for "large rewrite" finished.',
+              attributes: expect.objectContaining({ backstop: 'true', kickoff: proposed }),
+            }),
+          ]),
+        { timeout: 20_000 },
+      );
+    } finally {
+      await runtime.close();
+    }
+  }, 60_000);
+});
+
 describe.each([
   ['dispatcher', undefined],
   ['workflow', createWorkflowBoardEngine],

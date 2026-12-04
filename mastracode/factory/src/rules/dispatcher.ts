@@ -2155,6 +2155,7 @@ export class FactoryDecisionDispatcher {
                   binding,
                   startedBy,
                   attempts: record.attempts,
+                  kickoffSignalId: deliveryId,
                   // A role that handed the card on mid-turn: the failure is its successor's, not ours.
                   superseded: async () =>
                     (await run.supersededAtEnd()) ?? (await this.#roleSuperseded(record, decision.role)),
@@ -3692,11 +3693,14 @@ export class FactoryDecisionDispatcher {
       binding,
       startedBy,
       attempts,
+      kickoffSignalId,
       superseded,
     }: {
       binding: FactoryRunBindingRecord;
       startedBy: string;
       attempts: number;
+      /** The id the kickoff was delivered under, so the report can tell a person started the run. */
+      kickoffSignalId?: string;
       superseded?: () => Promise<boolean>;
     },
     settle: () => Promise<void>,
@@ -3719,6 +3723,7 @@ export class FactoryDecisionDispatcher {
             workItemId: binding.workItemId,
             role: binding.role,
             sender: { sessionId: binding.sessionId, threadId: binding.threadId, userId: startedBy },
+            ...(kickoffSignalId ? { signalIds: [kickoffSignalId] } : {}),
             outcome: { status: 'failed', failureCode, reason: sanitizeDispatchError(error) },
           }).catch(reportError => {
             console.warn(`[factory] run-end report failed for binding ${binding.id}:`, reportError);
