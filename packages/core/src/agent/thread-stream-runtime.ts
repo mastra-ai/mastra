@@ -4954,11 +4954,14 @@ export class AgentThreadStreamRuntime {
     }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
-      // check of the store acquires it fresh.
+      // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
+      // can be before its worker saved the suspension under the run's claim: the check waits until that claim is no
+      // longer live, so a follow-up doesn't take the lease from the worker.
       const queued = this.#hasPendingThreadWork(state, key);
       if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
       const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
-      if (closing) void closing.then(check, check);
+      const settled = Promise.all([closing, record.produced ? this.#waitForRunClaimRelease(record) : undefined]);
+      if (closing || record.produced) void settled.then(check, check);
       else check();
       return true;
     }
@@ -5931,6 +5934,41 @@ export class AgentThreadStreamRuntime {
     ])
       .catch(() => true)
       .finally(() => clearTimeout(giveUp));
+  }
+
+  /**
+   * Wait until the execution claim of a produced run that ended here is no longer live, before a check of its stored
+   * leftovers starts a follow-up that takes the thread lease. This process can read the run's end while the run's last
+   * step is still settling: the worker that ran it renews and may reclaim the thread lease under the same owner until
+   * its settle releases the claim, and a follow-up that took the lease meanwhile makes that worker lose the run, which
+   * then ends failed although it finished. A free lease the worker simply takes back. A run settled here releases its claim in this process right after its end, and a run
+   * whose claim already lapsed or was released (never dispatched, settled, parked, or its worker died and its lease
+   * expired) goes on at once. Without run fencing nothing records the claim, and the run goes on as before. A claim
+   * that stays live past {@link DURABLE_THREAD_CLAIM_WAIT_MS} is left to its lease, as before this wait.
+   */
+  async #waitForRunClaimRelease(run: EndedThreadRun): Promise<void> {
+    const store = await (async () => {
+      try {
+        const workflows = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+        return workflows && (await workflows.supportsRunFencing()) ? workflows : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!store) return;
+    const deadline = Date.now() + DURABLE_THREAD_CLAIM_WAIT_MS;
+    for (;;) {
+      let live: boolean;
+      try {
+        live = (await store.getRunOwnership({ runId: run.runId }))?.live === true;
+      } catch {
+        // An unreadable claim proves nothing: the run goes on as before this wait.
+        return;
+      }
+      const remaining = deadline - Date.now();
+      if (!live || remaining <= 0) return;
+      await new Promise(resolve => setTimeout(resolve, Math.min(remaining, DURABLE_THREAD_CLAIM_POLL_MS)));
+    }
   }
 
   /**
@@ -7666,9 +7704,13 @@ export class AgentThreadStreamRuntime {
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
-          // leftovers takes the lease again.
+          // leftovers takes the lease again. A produced run's worker may still be settling it under that lease, and
+          // a follow-up taking the lease meanwhile makes it lose the run: the check waits until the run's claim is no
+          // longer live. The release itself is harmless to the worker, which takes a free lease back.
           this.#releaseEndedStoredRun(state, pubsub, key, record);
-          void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          if (record.produced) void this.#waitForRunClaimRelease(record).then(check);
+          else check();
         } else {
           this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }

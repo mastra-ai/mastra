@@ -149,6 +149,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   const returned: Array<{ tool: string; process: string }> = [];
   /** The user text each run's first model call answers, one entry per run started. */
   const runsStarted: string[] = [];
+  /** While set, the model's answer calls wait for `gate`; `started` turns true when the first one does. */
+  let answerHold: { started: boolean; gate: Promise<void> } | undefined;
   /** The chunks a `rewriteToolErrors` processor processed, with the process it ran in. */
   const processed: Array<{ process: string; type: string }> = [];
   const model = new MockLanguageModelV2({
@@ -174,6 +176,10 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
               ? 'browse'
               : undefined;
       if (!toolName && failAnswer) throw new Error('the model is unavailable');
+      if (!toolName && answerHold) {
+        answerHold.started = true;
+        await answerHold.gate;
+      }
       return {
         stream: convertArrayToReadableStream([
           { type: 'stream-start', warnings: [] },
@@ -348,6 +354,17 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     boot,
     threadId,
     openTools: () => toolGate.resolve(),
+    /**
+     * Hold the model's answer calls, as a final step still streaming its answer: `started` tells that one began,
+     * `release` lets every held and later answer go on.
+     */
+    holdAnswer: () => {
+      const gate = Promise.withResolvers<void>();
+      const hold = { started: false, gate: gate.promise };
+      answerHold = hold;
+      onTestFinished(() => gate.resolve());
+      return { started: () => hold.started, release: () => gate.resolve() };
+    },
     /** Let the tool calls of a process booted with `hang` go on. */
     releaseHung: () => hungGate.resolve(),
     executions,
@@ -1435,6 +1452,67 @@ describe('work queued behind a produced run with the starting process alive', ()
     expect(c.runsStarted.filter(text => text === 'from the starting process')).toHaveLength(1);
     expect(c.runsStarted.filter(text => text === 'from a third process')).toHaveLength(1);
   }, 60_000);
+});
+
+describe('a message sent from another process while a produced run gives its answer', () => {
+  // COR-1715. The message waits in storage only. The starting process reads the run's end while the worker still
+  // settles the run's last step under the thread lease; a follow-up that took the lease then made the worker lose the
+  // finished run, which ended failed. The follow-up now starts once the worker let go of the run.
+  it('the run ends once as it finished, and the message starts one follow-up after it', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const watcher = await c.boot('watcher', { workers: false });
+    const follower = await follow(watcher.agent, c.threadId);
+    const answer = c.holdAnswer();
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    c.openTools();
+    // The run's final model step is in flight: the message is delivered to the run, which won't take it anymore.
+    await waitFor(() => expect(answer.started()).toBe(true));
+    const accepted = await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId })
+      .accepted;
+    expect(accepted.action).toBe('deliver');
+    answer.release();
+
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success']));
+    expect(follower.texts()).toEqual([ANSWER, ANSWER]);
+    expect(follower.parts.filter(part => part.type === 'error')).toEqual([]);
+    const events = c.threadEvents();
+    const ends = events
+      .filter(event => event.type === 'run-completed' || event.type === 'run-aborted')
+      .map(event => [event.process, event.data.runId === runId ? 'first' : 'follow-up', event.data.status]);
+    expect(ends).toEqual([
+      ['worker', 'first', 'success'],
+      ['worker', 'follow-up', 'success'],
+    ]);
+    // The follow-up registered only after the first run's end.
+    const firstEnd = events.findIndex(event => event.type === 'run-completed' && event.data.runId === runId);
+    const followUp = events.findIndex(event => event.type === 'run-registered' && event.data.runId !== runId);
+    expect(followUp).toBeGreaterThan(firstEnd);
+    expect(c.runsStarted.filter(text => text === 'second message')).toHaveLength(1);
+
+    // The first run settled: its record is gone, as for any run that ended, and its claim is released.
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    await waitFor(async () =>
+      expect(await workflows!.getWorkflowRunById({ runId, workflowName: 'durable-agentic-loop' })).toBeNull(),
+    );
+    expect((await (workflows as any).getRunOwnership({ runId }))?.live).toBe(false);
+    // The first turn is saved before the message that followed it.
+    const memory = await api.mastra.getStorage()!.getStore('memory');
+    const { messages } = await (memory as any).listMessages({ threadId: c.threadId, perPage: false });
+    const texts = messages.map((message: any) =>
+      (message.content?.parts ?? [])
+        .filter((part: any) => part.type === 'text')
+        .map((part: any) => part.text)
+        .join(''),
+    );
+    expect(texts.indexOf(ANSWER)).toBeGreaterThan(-1);
+    expect(texts.indexOf(ANSWER)).toBeLessThan(texts.indexOf('second message'));
+  }, 90_000);
 });
 
 describe("a follower that reads a produced stream's registration out of order", () => {
