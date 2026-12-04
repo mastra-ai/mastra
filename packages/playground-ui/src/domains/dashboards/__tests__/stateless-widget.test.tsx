@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { MastraClient } from '@mastra/client-js';
 import type { DashboardWidget, DashboardWidgetView } from '@mastra/client-js';
+import { requestKey, sendRequest } from '@mastra/react/hooks/dashboards';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,13 +11,11 @@ import type { MetricsScope } from '../../metrics/hooks/use-metrics';
 import { DashboardGridCell } from '../components/dashboard-grid';
 import { DashboardRenderer } from '../components/dashboard-renderer';
 import { StatelessWidget } from '../components/stateless-widget';
-import { useDashboardEnvironment } from '../hooks/use-dashboard-environment';
 import { BUILT_IN_WIDGET_KINDS } from '../kinds';
 import type { DashboardEnvironment } from '../lib/gate';
 import { planWidget } from '../lib/plan-widget';
 import type { ReadyPreparedWidget } from '../lib/plan-widget';
 import { prepareWidget } from '../lib/prepare-widget';
-import { requestKey, sendRequest } from '../lib/requests';
 import type { DashboardRequest, DashboardResult } from '../lib/requests';
 import type { DashboardExpand, WidgetState } from '../widget-kind';
 import {
@@ -31,7 +30,9 @@ import {
   TEST_NOW,
 } from './equality-harness';
 import type { Rendered } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
+import { useAggregateDashboardEnvironment } from './fixtures/use-aggregate-dashboard-environment';
 import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
@@ -57,7 +58,7 @@ function prepared(widget: DashboardWidget, scope: MetricsScope | undefined): Rea
 async function capturedEnv(scope: MetricsScope | undefined): Promise<DashboardEnvironment> {
   const seen: { env?: DashboardEnvironment } = {};
   function Probe() {
-    seen.env = useDashboardEnvironment();
+    seen.env = useAggregateDashboardEnvironment();
     return null;
   }
   const recorder = recordRequests();
@@ -141,6 +142,7 @@ async function renderRenderer(widget: DashboardWidget, scope: MetricsScope | und
   const recorder = recordRequests();
   const { container } = renderInMetrics(
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={{ schemaVersion: 1, rows: [{ widgets: [widget] }] }}
       scope={scope ? 'org' : 'project'}
     />,
@@ -532,6 +534,7 @@ describe('a widget whose views read different sources', () => {
       const recorder = recordRequests();
       const { container } = renderInMetrics(
         <DashboardRenderer
+          renderWidget={widget => <DashboardHostWidget {...widget} />}
           definition={{ schemaVersion: 1, rows: [{ widgets: [mixedSourceWidget()] }] }}
           scope="project"
         />,

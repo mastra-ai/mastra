@@ -73,7 +73,7 @@ import { TracePanelSpanDetail } from './trace-panel-span-detail';
  *         side={
  *           <TracePanel.Side>
  *             <TracePanel.SideView value="messages">
- *               <TracePanel.Messages spans={fullSpans} />
+ *               <TracePanel.Messages spans={fullSpans} renderToolCall={renderToolCall} />
  *             </TracePanel.SideView>
  *             <TracePanel.SideView value="feedback" count={feedback.pagination.total}>
  *               <TraceFeedback />

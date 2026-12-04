@@ -48,10 +48,10 @@ import { ThreadTraceTraceLink, ThreadTraceTurnMessages, ThreadTraceTurnMessagesE
  *
  * // Each slot calls the turn's data hook and picks its state.
  * function TurnMessages({ traceId }) {
- *   const { data, isLoading, error } = useTraceSpans({ traceId });
- *   if (isLoading) return <ThreadTrace.TurnMessagesSkeleton />;
- *   if (error) return <ThreadTrace.TurnMessagesError error={error} />;
- *   return <ThreadTrace.TurnMessages spans={data.spans} />;
+ *   const { data, isPending, error } = useTraceSpans({ traceId });
+ *   if (isPending) return <ThreadTrace.TurnMessagesSkeleton />;
+ *   if (error) return <ThreadTrace.TurnMessagesError error={error} sessionExpired={<SessionExpired />} />;
+ *   return <ThreadTrace.TurnMessages spans={data.spans} renderToolCall={renderToolCall} />;
  * }
  */
 export const ThreadTrace = Object.assign(ThreadTraceRoot, {

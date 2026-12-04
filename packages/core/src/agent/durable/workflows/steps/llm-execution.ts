@@ -1172,6 +1172,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 const processInputStepResult = await runner.runProcessInputStep({
                   llmRequestProcessorIds: ProcessorRunner.getLLMRequestProcessorIds(llmRequestInputProcessors),
                   messageList,
+                  runId,
                   stepNumber: stepIndex,
                   steps: expandDurableSteps(previousSteps),
                   tracingContext: modelSpanTracker?.getTracingContext() ?? tracingContext,

@@ -1,5 +1,5 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
-import { KpiCard } from '@/domains/metrics/components';
+import { KpiCard, KpiCardSkeleton } from '@/domains/metrics/components';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 
 /** The average of every score of the run, across all scorers. */
@@ -21,4 +21,4 @@ export function ExperimentKpisAvgScore({
 }
 
 /** The average score card while the host loads the scores. */
-export const ExperimentKpisAvgScoreSkeleton = () => <KpiCard label="Avg score" icon={IconGauge} value="—" isLoading />;
+export const ExperimentKpisAvgScoreSkeleton = () => <KpiCardSkeleton label="Avg score" icon={IconGauge} />;
