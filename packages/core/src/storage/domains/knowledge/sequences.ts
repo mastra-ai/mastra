@@ -971,9 +971,15 @@ export async function planKnowledgeSequenceItemUpserts(
   // Stored neighbours past anchor keys. One grouped read covers every anchor stored before the call;
   // an anchor the call itself placed lands inside a gap already read, so it needs no read of its own.
   const gaps: Array<KnowledgeSequenceNearestRequest & { rows: KnowledgeSequenceHolder[] }> = [];
+  const exactGaps = new Map<string, (typeof gaps)[number]>();
   const readGaps = async (requests: KnowledgeSequenceNearestRequest[]) => {
     const rows = requests.length > 0 ? await reads.nearest(requests) : [];
-    requests.forEach((request, i) => gaps.push({ ...request, rows: rows[i] ?? [] }));
+    requests.forEach((request, i) => {
+      const gap = { ...request, rows: rows[i] ?? [] };
+      gaps.push(gap);
+      const key = `${request.side}:${request.position}`;
+      if (!exactGaps.has(key)) exactGaps.set(key, gap);
+    });
   };
   if (positioned) {
     const anchored = new Map<string, KnowledgeSequenceNearestRequest>();
@@ -990,6 +996,7 @@ export async function planKnowledgeSequenceItemUpserts(
   }
   // The rows past `at` are the rows past a read key `k` when no stored key lies between them.
   const covering = (at: string, side: 'after' | 'before') =>
+    exactGaps.get(`${side}:${at}`) ??
     gaps.find(gap => {
       if (gap.side !== side) return false;
       const first = gap.rows[0]?.position;
