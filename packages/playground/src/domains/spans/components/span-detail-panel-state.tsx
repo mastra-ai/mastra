@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import type { SpanSelection } from '@mastra/playground-ui/domains/spans/span-selection';
 import {
   SpanDataPanelError,
@@ -11,6 +12,7 @@ import { useSpanDetail } from '@mastra/react/hooks/traces';
 export function SpanDetailPanelState({ selection }: { selection: SpanSelection }) {
   const { isLoading, error } = useSpanDetail({ traceId: selection.traceId, spanId: selection.spanId });
   if (isLoading) return <SpanDataPanelSkeleton />;
-  if (error && !is404NotFoundError(error)) return <SpanDataPanelError error={error} />;
+  if (error && !is404NotFoundError(error))
+    return <SpanDataPanelError sessionExpired={<SessionExpired />} error={error} />;
   return <SpanDataPanelNotFound />;
 }

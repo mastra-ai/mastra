@@ -1064,6 +1064,38 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
 const SLOW_TOOL_SOURCE_MS = 100;
 
 /**
+ * The entries of a request context, copied, so a preparation memo can tell whether the context
+ * was written since a resolution started. Undefined for an object that cannot list its entries,
+ * which then gets no memo.
+ */
+function contextEntriesOf(requestContext: RequestContext | undefined): Map<string, unknown> | undefined {
+  if (typeof requestContext?.entries !== 'function') return undefined;
+  return new Map(requestContext.entries() as Iterable<[string, unknown]>);
+}
+
+/**
+ * How many writes the request context has had, or undefined when that cannot be read (an object
+ * without the count, or one whose read throws), which then gets no memo.
+ */
+function contextWriteCountOf(requestContext: RequestContext | undefined): number | undefined {
+  try {
+    const count = requestContext?.__getWriteCount?.();
+    return typeof count === 'number' ? count : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether two copies of a context's entries hold the same keys with the same values by identity. */
+function sameContextEntries(before: Map<string, unknown>, now: Map<string, unknown>): boolean {
+  if (before.size !== now.size) return false;
+  for (const [key, value] of now) {
+    if (!before.has(key) || !Object.is(before.get(key), value)) return false;
+  }
+  return true;
+}
+
+/**
  * Assistant messages in a delegating agent's context that keep content once tool calls
  * and tool results are removed. Reasoning still counts, so this matches the iteration
  * delegation hooks saw before `stripParentToolParts` also dropped reasoning (#29276).
@@ -1171,6 +1203,19 @@ export class Agent<
   #skillsFormat?: SkillFormat;
   // Per-request memoization so one resolver call serves both context injection and tool creation.
   #resolvedSkillsByRequest = new WeakMap<RequestContext<TRequestContext>, Promise<SkillInput[]>>();
+  // Open durable preparation scopes; see `__openPreparationScope`.
+  #preparationScopes = new WeakMap<
+    RequestContext,
+    {
+      openCount: number;
+      overlapped: boolean;
+      paused: boolean;
+      resolutions: Map<
+        string,
+        { promise: Promise<unknown>; entries: Map<string, unknown>; writeCount: number; settled: boolean }
+      >;
+    }
+  >();
   #workflows?: DynamicArgument<Record<string, AnyWorkflow>, TRequestContext>;
   #defaultGenerateOptionsLegacy: DynamicArgument<AgentGenerateOptions, TRequestContext>;
   #defaultStreamOptionsLegacy: DynamicArgument<AgentStreamOptions, TRequestContext>;
@@ -2485,6 +2530,118 @@ export class Agent<
   }
 
   /**
+   * Opens a scope in which the results of this agent's dynamic workspace, memory and
+   * input-processor resolvers for `requestContext` can be reused, and returns the function that
+   * closes it. Durable preparation opens it once its request context is final and closes it when
+   * it returns, so a caller that reuses and mutates one `RequestContext` across calls still gets a
+   * fresh resolution per call.
+   *
+   * A cached resolution is reused only while all of these hold: the request context has exactly
+   * the entries it had when that resolution started (the same keys, each with the same value by
+   * identity), nothing wrote the context while the resolution was pending (even a write that put
+   * a value back), and no input-processor run lies between the resolution and its reuse. After
+   * the resolution settled, a write that changes an entry, by anyone (preparation, an input
+   * processor, a resolver, a tools callback), makes the next call resolve again; storing the same
+   * value or object again changes nothing. To signal a change to later resolvers, set the key to
+   * a new value; an object changed in place is seen only across input processors, and state a
+   * resolver reads from outside the context (a closure, a module variable, the `mastra` instance)
+   * is not re-read while the context is unchanged. Once a second scope opens on an object that
+   * already has one, nothing is cached
+   * for that object until all of them have closed, so overlapping preparations never share or
+   * invalidate each other's resolutions. A rejected resolution is dropped, so the next call runs
+   * the resolver again.
+   * @internal
+   */
+  __openPreparationScope(requestContext: RequestContext): () => void {
+    let scope = this.#preparationScopes.get(requestContext);
+    if (scope) {
+      scope.overlapped = true;
+      scope.resolutions.clear();
+    } else {
+      scope = { openCount: 0, overlapped: false, paused: false, resolutions: new Map() };
+      this.#preparationScopes.set(requestContext, scope);
+    }
+    scope.openCount++;
+    const opened = scope;
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      opened.openCount--;
+      if (opened.openCount === 0 && this.#preparationScopes.get(requestContext) === opened) {
+        this.#preparationScopes.delete(requestContext);
+      }
+    };
+  }
+
+  /**
+   * Turns the memo of the open scope on `requestContext` off until the returned function is
+   * called, which turns it back on, empty. Durable preparation pauses it while input processors
+   * run: their purpose is to transform the request, so they are where an object in the context is
+   * most likely changed in place, which the entries comparison cannot see. Every getter during
+   * them, and the first ones after them, resolve against the context as it is then.
+   * @internal
+   */
+  __pausePreparationScope(requestContext: RequestContext): () => void {
+    const scope = this.#preparationScopes.get(requestContext);
+    if (!scope) return () => {};
+    scope.paused = true;
+    scope.resolutions.clear();
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      scope.paused = false;
+      scope.resolutions.clear();
+    };
+  }
+
+  /**
+   * Returns the cached result of `resolve` for `key` when the open preparation scope of
+   * `requestContext` may reuse it (see `__openPreparationScope`), and otherwise runs `resolve`
+   * and caches its promise. Without an active memo (no scope, a paused scope, or overlapping
+   * scopes) it returns what `resolve` returns, untouched: callers await it exactly as they awaited
+   * the resolver before scopes existed, so code that depends on the order of those awaits sees no
+   * extra microtask.
+   */
+  #resolveWithPreparationMemo<R>(
+    requestContext: RequestContext | undefined,
+    key: 'workspace' | 'memory' | 'inputProcessors',
+    resolve: () => R,
+  ): R | Promise<Awaited<R>> {
+    const scope = requestContext ? this.#preparationScopes.get(requestContext) : undefined;
+    if (!scope || scope.overlapped || scope.paused) return resolve();
+    // Taken before the resolver runs, so a resolver that writes the context invalidates its own entry.
+    const entries = contextEntriesOf(requestContext);
+    const writeCount = contextWriteCountOf(requestContext);
+    if (!entries || writeCount === undefined) return resolve();
+
+    const cached = scope.resolutions.get(key);
+    // A pending resolution is joined only if nothing wrote the context since it started; one that
+    // has seen a write may have read a passing value, so this call resolves on its own and takes
+    // the slot instead.
+    if (cached && sameContextEntries(cached.entries, entries) && (cached.settled || cached.writeCount === writeCount)) {
+      return cached.promise as Promise<Awaited<R>>;
+    }
+
+    const resolution = Promise.resolve(resolve());
+    const entry = { promise: resolution, entries, writeCount, settled: false };
+    scope.resolutions.set(key, entry);
+    const drop = () => {
+      if (scope.resolutions.get(key) === entry) scope.resolutions.delete(key);
+    };
+    // Kept only if nothing wrote the context while the resolver ran: it may have read a value
+    // written meanwhile, even one put back before it settled. A rejected resolution is dropped
+    // too, so the next call retries. Registered before any caller awaits `resolution`, so callers
+    // resume with the entry already checked.
+    resolution.then(() => {
+      if (contextWriteCountOf(requestContext) !== writeCount) drop();
+      else entry.settled = true;
+    }, drop);
+    return resolution;
+  }
+
+  /**
    * Gets the skills processors to add to input processors when skills are configured.
    * Supports both agent-level skills and workspace skills.
    * @internal
@@ -3144,9 +3301,7 @@ export class Agent<
     const configuredProcessors = configuredProcessorOverrides
       ? configuredProcessorOverrides
       : this.#inputProcessors
-        ? await resolveDynamicArgument(this.#inputProcessors, {
-            requestContext: requestContext || new RequestContext(),
-          })
+        ? await this.#resolveConfiguredInputProcessors(requestContext || new RequestContext())
         : [];
 
     // Get memory input processors (with deduplication)
@@ -3284,9 +3439,7 @@ export class Agent<
     const ctx = requestContext || new RequestContext();
 
     // Get raw input processors (before combining into workflow)
-    const configuredInputProcessors = this.#inputProcessors
-      ? await resolveDynamicArgument(this.#inputProcessors, { requestContext: ctx })
-      : [];
+    const configuredInputProcessors = this.#inputProcessors ? await this.#resolveConfiguredInputProcessors(ctx) : [];
 
     // Get memory input processors
     const memory = await this.getMemory({ requestContext: ctx });
@@ -3327,11 +3480,24 @@ export class Agent<
   public async listConfiguredInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]> {
     if (!this.#inputProcessors) return [];
 
-    const configuredProcessors = await resolveDynamicArgument(this.#inputProcessors, {
-      requestContext: requestContext || new RequestContext(),
-    });
+    const configuredProcessors = await this.#resolveConfiguredInputProcessors(requestContext || new RequestContext());
 
     return configuredProcessors;
+  }
+
+  /**
+   * Runs the configured input-processor callback, or reuses its result under the preparation
+   * memo's rules. Only the callback's result is reused: processors the agent derives from memory
+   * or the workspace read request state that preparation writes later, so they are still built
+   * per resolution.
+   */
+  #resolveConfiguredInputProcessors(
+    requestContext: RequestContext,
+  ): InputProcessorOrWorkflow[] | Promise<InputProcessorOrWorkflow[]> {
+    const inputProcessors = this.#inputProcessors!;
+    return this.#resolveWithPreparationMemo(requestContext, 'inputProcessors', () =>
+      resolveDynamicArgument(inputProcessors, { requestContext }),
+    );
   }
 
   /**
@@ -3375,7 +3541,7 @@ export class Agent<
 
     let inputProcessorIds: string[] = [];
     if (this.#inputProcessors) {
-      const processors = await resolveDynamicArgument(this.#inputProcessors, { requestContext: ctx });
+      const processors = await this.#resolveConfiguredInputProcessors(ctx);
       inputProcessorIds = processors.map(p => p.id).filter(Boolean);
     }
 
@@ -3488,9 +3654,16 @@ export class Agent<
    * }
    * ```
    */
-  public async getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
+  public getMemory({ requestContext = new RequestContext() }: { requestContext?: RequestContext } = {}): Promise<
     MastraMemory | undefined
   > {
+    // Not async: when the memo is off it returns the resolution's own promise, so callers
+    // await it in as many microtasks as before scopes existed.
+    return this.#resolveWithPreparationMemo(requestContext, 'memory', () => this.#resolveMemory(requestContext));
+  }
+
+  /** Resolves the memory and attaches it to this agent and its Mastra instance. */
+  async #resolveMemory(requestContext: RequestContext): Promise<MastraMemory | undefined> {
     // When a supervisor delegates to a memory-less sub-agent it passes its own
     // memory through the delegated run's RequestContext, so the inheritance
     // lasts for exactly that invocation instead of being grafted onto the
@@ -3600,11 +3773,17 @@ export class Agent<
         return this.#workspace;
       }
 
-      const result = resolveDynamicArgument(this.#workspace, {
-        requestContext,
-        mastra: this.#mastra,
+      const workspaceFactory = this.#workspace;
+      // A call served from the preparation memo did not run the factory, so it does not register again.
+      let ranFactory = false;
+      const resolvedWorkspace = await this.#resolveWithPreparationMemo(requestContext, 'workspace', () => {
+        ranFactory = true;
+        const result = resolveDynamicArgument(workspaceFactory, {
+          requestContext,
+          mastra: this.#mastra,
+        });
+        return Promise.resolve(result);
       });
-      const resolvedWorkspace = await Promise.resolve(result);
 
       if (!resolvedWorkspace) {
         // Clear derived browser when factory returns no workspace
@@ -3614,19 +3793,23 @@ export class Agent<
         return undefined;
       }
 
-      // Propagate logger to factory-resolved workspace
-      resolvedWorkspace.__setLogger(this.logger);
+      if (ranFactory) {
+        // Propagate logger to factory-resolved workspace
+        resolvedWorkspace.__setLogger(this.logger);
 
-      // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
-      if (this.#mastra) {
-        this.#mastra.addWorkspace(resolvedWorkspace, undefined, {
-          source: 'agent',
-          agentId: this.id,
-          agentName: this.name,
-          agentSource: this.source,
-        });
+        // Auto-register dynamically created workspace with Mastra for lookup via listWorkspaces()/getWorkspaceById()
+        if (this.#mastra) {
+          this.#mastra.addWorkspace(resolvedWorkspace, undefined, {
+            source: 'agent',
+            agentId: this.id,
+            agentName: this.name,
+            agentSource: this.source,
+          });
+        }
       }
 
+      // Runs on every call, cached or not: `#browser` is shared by every request on this agent,
+      // and readers expect it to match the workspace they just resolved.
       this.#setBrowserFromWorkspace(resolvedWorkspace);
 
       return resolvedWorkspace;
@@ -7988,6 +8171,8 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     /** @internal Defaults already evaluated for this invocation. */
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
+    tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -8028,6 +8213,7 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
+      tracingContext: options.tracingContext,
     });
   }
 
