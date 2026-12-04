@@ -12,7 +12,6 @@ import { useId, useState } from 'react';
 
 import { providerDisplayName } from '@mastra/factory/provider-display-name';
 import type { ProviderInfo } from '../../../../../api/types';
-import { useCustomProviderSavePending } from '../../../../../hooks/use-custom-providers';
 import { CustomProviderForm } from '../../../settings/components/CustomProviderForm';
 import type { OnboardingModelLane } from '../../hooks/useOnboardingModelLane';
 import { CONNECTION_METHOD_LABEL, matchesProviderQuery } from '../../hooks/useProviderConnection';
@@ -39,7 +38,7 @@ export function OnboardingProviderPicker({
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<ProviderConnectionMethod>('api_key');
   const [addingCustom, setAddingCustom] = useState(false);
-  const savingCustom = useCustomProviderSavePending();
+  const [savingCustom, setSavingCustom] = useState(false);
   const { connection, connectedProvider } = lane;
   const customReasonId = useId();
 
@@ -188,6 +187,7 @@ export function OnboardingProviderPicker({
             requireModels
             scope={connection.credentialScope}
             onCancel={() => setAddingCustom(false)}
+            onSavingChange={setSavingCustom}
             onSaved={provider => {
               setAddingCustom(false);
               connection.chooseCustomProvider(provider.id);

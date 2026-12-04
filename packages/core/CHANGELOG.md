@@ -1,5 +1,164 @@
 # @mastra/core
 
+## 1.88.0-alpha.4
+
+### Patch Changes
+
+- Added a browser-safe `@mastra/core/storage/trace-aggregate-limits` import for the trace aggregate intervals, caps and bucket count. Browser apps can now size `aggregateTraces()` requests to fit the server's limits without bundling server-only code. ([#32516](https://github.com/mastra-ai/mastra/pull/32516))
+
+  ```ts
+  import {
+    countTraceAggregateBuckets,
+    TRACE_AGGREGATE_DEFAULT_LIMIT,
+    TRACE_AGGREGATE_INTERVAL_MS,
+    TRACE_AGGREGATE_INTERVALS,
+    TRACE_AGGREGATE_MAX_BUCKETS,
+    TRACE_AGGREGATE_MAX_ROWS,
+    TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+  } from '@mastra/core/storage/trace-aggregate-limits';
+
+  const fromMs = from.getTime();
+  const toMs = to.getTime();
+  if (toMs - fromMs > TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS * TRACE_AGGREGATE_INTERVAL_MS['1d']) {
+    throw new Error(`Windows are limited to ${TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS} days`);
+  }
+  // The finest interval under the bucket cap. '1d' fits every window up to the limit above.
+  const interval =
+    TRACE_AGGREGATE_INTERVALS.find(
+      interval => countTraceAggregateBuckets(fromMs, toMs, interval) <= TRACE_AGGREGATE_MAX_BUCKETS,
+    ) ?? '1d';
+  // The most groups that keep `limit × buckets` under the row cap.
+  const limit = Math.min(
+    TRACE_AGGREGATE_DEFAULT_LIMIT,
+    Math.floor(TRACE_AGGREGATE_MAX_ROWS / countTraceAggregateBuckets(fromMs, toMs, interval)),
+  );
+  ```
+
+  The same names are still exported from `@mastra/core/storage`.
+
+- Improved how fast durable agents prepare a run. The dynamic `model` and `instructions` functions now resolve at the same time, then the `workspace` and `memory` functions resolve at the same time after them, and the `inputProcessors`, `outputProcessors` and `errorProcessors` functions resolve at the same time. As the agent lifecycle guide already states, request context values these functions read must exist before the run starts. ([#32447](https://github.com/mastra-ai/mastra/pull/32447))
+
+- Evented workflows on storage v2 no longer load a step's previous result from storage when the step starts. The store now marks the previous step as continued itself, through the new `appendWorkflowRunEntriesContinuing` storage method, so large step results are no longer read and written back on every step start. Stores that don't override the method load the result and write it back, as before. ([#32433](https://github.com/mastra-ai/mastra/pull/32433))
+
+  The step guard no longer mistakes a workflow step named like an `Object.prototype` member, such as `constructor`, for a stored step.
+
+- Fixed durable and evented agents dropping a tool call's `providerMetadata` from the `tool-error` chunk when the tool throws, is not found, or receives arguments that are not valid JSON. These chunks now carry the same `providerMetadata` as regular agents. ([#32448](https://github.com/mastra-ai/mastra/pull/32448))
+
+- Fixed approved tool results losing their approval record when Observational Memory merges saved messages. ([#32367](https://github.com/mastra-ai/mastra/pull/32367))
+
+- While preparing a run, durable agents now reuse the result of dynamic `workspace`, `memory` and `inputProcessors` functions instead of calling them up to ten times. A result is reused only while the request context keeps the entries it had when the function was called (the same keys, each with the same value or object), and never across your input processors, after which the functions are called again. A result is not kept at all when the context was written while the function ran, even if the value was put back. ([#32426](https://github.com/mastra-ai/mastra/pull/32426))
+
+  Routing to another workspace or memory is followed as before when an input processor changes the context in any way, or when another function, such as a `tools` function, sets a key to a new value. Storing the same value or object again, or changing an object in place outside input processors, is not seen. Neither is state a function reads from outside the request context, such as a closure, a module variable or the `mastra` instance. Nothing is reused while two calls overlap on the same request context object, and each call starts fresh.
+
+  When `inputProcessors` is a function, the processors it returns are now the same instances for input processing and for LLM requests as long as the request context is not written in between, so state kept on a processor instance is shared between the two.
+
+  Tool assembly of durable runs is now traced as `agent:prepare-tools` under the agent run span.
+
+- Fixed agent calls on Cloudflare Workers failing with a 500 ("This promise was created by a request that has since ended") or hanging, after the request that started storage setup ended before setup finished. On Workers, each request now runs the storage setup that Mastra core and the observability storage exporter manage itself until one attempt succeeds, and later requests reuse that result. A failed attempt isn't kept, so the next request tries again. Node, Bun and Deno keep sharing a single setup run. Store adapters that cache their own setup promise (LibSQL, PostgreSQL, DynamoDB, Oracle, Spanner) keep that cache, so this fix doesn't reach them yet. ([#32407](https://github.com/mastra-ai/mastra/pull/32407))
+
+## 1.88.0-alpha.3
+
+### Minor Changes
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+### Patch Changes
+
+- Added a browser-safe `@mastra/core/storage/trace-query-text` import for `normalizeTraceQueryText`. Browser apps can now normalize trace search text the same way Core storage does, without bundling server-only code. ([#32463](https://github.com/mastra-ai/mastra/pull/32463))
+
+  ```ts
+  import { normalizeTraceQueryText } from '@mastra/core/storage/trace-query-text';
+
+  normalizeTraceQueryText('This answer is INCORRECT.'); // 'this answer is incorrect'
+  ```
+
+  The existing `@mastra/core/storage` import of `normalizeTraceQueryText` is unchanged.
+
+- Agents with four or more state processors now share one thread read across the state processors of a model step and save all changed state signal tracking in one write before the model request, instead of one read per processor and one thread save per changed signal. Signals are still streamed one by one, in the same order. Agents with fewer state processors save as before. ([#32428](https://github.com/mastra-ai/mastra/pull/32428))
+
+  The tracking is saved through the agent's memory and merged into the thread's latest metadata. The thread's `updatedAt` changes once per step that changed a signal, and not at all on a step where nothing changed. With `Memory` from `@mastra/memory`, the merge runs in the storage's own update: on `@mastra/pg` it locks the row, so metadata another writer saves during the step is kept across processes; on other stores it is kept only against other metadata updates of the same thread made through the same storage instance. A memory that keeps its threads elsewhere, behind an API for example, gets the tracking where its threads live: it reads the thread again and saves it, which keeps the metadata present at that read but not a write landing between the read and the save. If you write your own `MastraMemory` subclass, the new experimental `updateThreadMetadata` method is what this write calls; its default reads the thread and saves it through your `saveThread`.
+
+- Input processors and tools can now tell which agent run they belong to, on regular and durable agent runs alike (including evented workers). ([#32305](https://github.com/mastra-ai/mastra/pull/32305))
+
+  - `processInputStep` now receives `runId` on every step of regular and durable runs. Only legacy (AI SDK v4) model runs passed it before.
+  - Tools called by an agent get `context.agent.runId`.
+
+  Both match the `runId` the run stamps on its output, so a processor or tool can tie what it records to the run.
+
+  ```ts
+  const report = createTool({
+    id: 'report',
+    inputSchema: z.object({ status: z.string() }),
+    execute: async ({ status }, context) => {
+      await saveReport({ status, runId: context.agent?.runId }); // new
+    },
+  });
+
+  const agent = new Agent({
+    // ...
+    tools: { report },
+    inputProcessors: [
+      {
+        id: 'log-run',
+        processInputStep: ({ runId, stepNumber }) => {
+          console.log(runId, stepNumber); // previously runId was undefined
+        },
+      },
+    ],
+  });
+  ```
+
+- Agents now fail with a clear error when observational memory is enabled on a storage adapter that doesn't support it (for example Cloudflare D1). Previously the agent ran without saving or recalling any messages and logged nothing. ([#31611](https://github.com/mastra-ai/mastra/pull/31611))
+
+  The call fails before the model runs. `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error; the `cause` of either has `cause.code` set to `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and a message that names the adapter. `memory.getInputProcessors()` and `memory.getOutputProcessors()` throw the same error, so an observational-memory processor can't be built on these adapters.
+
+  `memory.omEngine` still resolves to `null` on these adapters, so `memory.getContext()` and `memory.cloneThread()` skip observations instead of failing.
+
+  An observational-memory processor you pass to the agent, directly or as a step in a processor workflow, replaces the config one in the phase you add it to and uses its own storage. Add it to both `inputProcessors` and `outputProcessors`: if only one phase has it, the other phase uses the Memory's storage and the call fails.
+
+  To fix the error, switch to a storage adapter that supports observational memory, or turn observational memory off and remove any observational-memory processor backed by that adapter:
+
+  ```ts
+  // Before: fails on D1
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: true } });
+  const agent = new Agent({ memory /* ... */ });
+
+  // After
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: false } });
+  const agent = new Agent({ memory /* ... */ });
+  ```
+
+- Reduced the size of stored durable agent runs. `workflowInput.toolsMetadata` now holds only each tool's `id`, `name`, `requireApproval` and `hasSuspendSchema`. Tool descriptions and input schemas were stored and reloaded on every step but never read, and with large tool sets they made up most of the run input. If you read `description` or `inputSchema` from `workflowInput.toolsMetadata`, including the value `prepare()` returns, get them from the agent's tools instead. Runs stored before this change still carry both fields. ([#32423](https://github.com/mastra-ai/mastra/pull/32423))
+
+  Before:
+
+  ```ts
+  const { workflowInput } = await agent.prepare('Hello');
+  const { description, inputSchema } = workflowInput.toolsMetadata.find(tool => tool.name === 'weather')!;
+  ```
+
+  After:
+
+  ```ts
+  const tools = await agent.listTools();
+  const { description, inputSchema } = tools.weather;
+  ```
+
+  `listTools()` returns only the tools configured on the agent, with the schema each was defined with rather than a JSON Schema copy. It does not include tools passed to `prepare()` as `clientTools` or `toolsets`, so read those from the definitions you passed, nor the tools the agent adds from memory, sub-agents, workflows, workspace, skills, knowledge or the browser.
+
+  `SerializableToolMetadata.inputSchema` is now optional, and `serializeToolsMetadata` returns the slim record. `serializeToolMetadata` still returns the description and input schema.
+
 ## 1.88.0-alpha.2
 
 ### Minor Changes

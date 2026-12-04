@@ -62,9 +62,9 @@ describe('TraceScoresListView', () => {
     });
   });
 
-  describe('when the scores are still loading', () => {
+  describe('when the host is still loading the scores', () => {
     it('shows no empty state yet', () => {
-      renderWithProviders(<TraceScoresListView isLoading onScoreSelect={() => {}} onPageChange={() => {}} />);
+      renderWithProviders(<TraceScoresListView.Skeleton />);
 
       expect(screen.queryByText('No scores yet. Score this trace to see results here.')).toBeNull();
     });

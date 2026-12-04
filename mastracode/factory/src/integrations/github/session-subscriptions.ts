@@ -200,7 +200,6 @@ export async function subscribeCurrentSessionToPullRequest(
   pullRequest: number | string,
   source: 'auto-gh-pr-create' | 'explicit-tool',
   github: GithubIntegration,
-  onCreated?: (target: Awaited<ReturnType<typeof resolvePullRequest>>) => Promise<void>,
 ) {
   // The auto path observes every successful `gh pr create` in every session,
   // including local and non-GitHub-project sessions where subscriptions can
@@ -235,7 +234,6 @@ export async function subscribeCurrentSessionToPullRequest(
       fallbackBranch: headRef,
     });
   }
-  if (source === 'auto-gh-pr-create') await onCreated?.(resolved);
   return resolved.number;
 }
 

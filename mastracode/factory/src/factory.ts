@@ -2341,6 +2341,7 @@ export class MastraFactory {
                 requestContext,
                 providers: sourceControlToolProviders,
                 audit: auditDomain,
+                workItems: workItemsStorage,
                 ...(workItemsStorage
                   ? {
                       workItem: {

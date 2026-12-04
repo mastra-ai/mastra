@@ -4402,8 +4402,9 @@ export class Mastra<
     // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
     // has already unsubscribed: an event kept local now would reach nobody.
     if (this.#workflowIntakeStopped) return false;
+    // A worker still starting has not subscribed yet: a local-only event would reach nobody.
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
-    return !!orchestration?.isRunning;
+    return !!orchestration?.isStarted;
   }
 
   /**
@@ -8329,8 +8330,12 @@ export class Mastra<
       // that is already running: `SchedulerWorker.init()` replaces its
       // scheduler with a fresh, never-started instance, so `stopWorkers()`
       // would stop the replacement and orphan the original tick loop (#31010).
-      // Guard before `init()`, matching the lazy startup path.
-      if (worker.isRunning) continue;
+      // Guard before `init()`, matching the lazy startup path. A start still in
+      // flight is awaited so this call doesn't report success before it lands.
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       // shutdown() began while this start was still loading.
       if (this.#shuttingDown) return;
       await worker.init(deps);
@@ -8538,7 +8543,10 @@ export class Mastra<
     for (const worker of this.#workers) {
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
-      if (worker.isRunning) continue;
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();

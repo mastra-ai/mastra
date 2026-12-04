@@ -1,9 +1,9 @@
 import { useSessionHost } from '../../context/SessionHostContext';
-import { useChatModelScope } from '../../context/useChatModelScope';
+import { useChatModelCatalog } from '../../context/useChatModelCatalog';
 
 /** Whether the picker's list is narrowed to the organization's credentials, leaving out personal ones. */
 export function useOrganizationScopedFactory(): boolean {
-  const authQuery = useSessionHost().data.useViewer();
-  const { modelScope } = useChatModelScope();
-  return authQuery.data?.authEnabled === true && modelScope === 'factory';
+  const { viewer } = useSessionHost().data;
+  const modelScope = useChatModelCatalog()?.modelScope;
+  return viewer?.authEnabled === true && modelScope === 'factory';
 }
