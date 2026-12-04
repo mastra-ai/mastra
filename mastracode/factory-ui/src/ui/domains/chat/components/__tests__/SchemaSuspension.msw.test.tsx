@@ -132,6 +132,96 @@ describe('a suspended tool with a resume schema', () => {
     );
   });
 
+  // ask_user has its own card whatever schema it declares, also when a Code Mode program calls it: the
+  // pending suspension names the outer `execute` call, so the card must read the nested call's payload.
+  it.each([
+    ['as a standalone suspension', false],
+    ['under the program row', true],
+  ])(
+    "asks a Code Mode nested ask_user through ask_user's own card %s and resumes the program with the answer",
+    async (_name, hasRow) => {
+      const captureToolResume = vi.fn();
+      server.use(
+        http.post(`${agentControllerBaseUrl}/sessions/:resourceId/tool-suspension`, async ({ request, params }) => {
+          captureToolResume(params.resourceId, await request.json());
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+      const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+      const user = userEvent.setup();
+      const { client: queryClient } = renderThread();
+      await releaseSession(sessionFixture.finishWorkspace, queryClient);
+
+      const toolCallId = 'call-exec';
+      const args = { code: 'const team = await tools.ask_user({ question: "Which team should own COR-1683?" });' };
+      await act(async () => {
+        if (hasRow) {
+          await sessionFixture.emit({
+            type: 'message_start',
+            message: {
+              id: 'message-exec',
+              role: 'assistant',
+              createdAt: new Date('2026-12-04T09:00:00Z'),
+              content: {
+                format: 2,
+                parts: [
+                  { type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId, toolName: 'execute', args } },
+                ],
+              },
+            },
+          });
+          await sessionFixture.emit({ type: 'tool_start', toolCallId, toolName: 'execute', args });
+        }
+        await sessionFixture.emit({
+          type: 'tool_suspended',
+          toolCallId,
+          toolName: 'execute',
+          args,
+          suspendPayload: {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            suspendPayload: {
+              question: 'Which team should own COR-1683?',
+              options: [{ label: 'Platform' }, { label: 'Growth' }],
+            },
+            toolCalls: [
+              { key: 'k1', tool: 'linear.get_issue', status: 'success', input: { id: 'COR-1683' }, durationMs: 12 },
+            ],
+            resumeSchema: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+          },
+        });
+        if (hasRow) await sessionFixture.emit({ type: 'message_end', id: 'message-exec' });
+      });
+
+      expect(await screen.findByText('Which team should own COR-1683?')).toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: /Growth/ })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+
+      if (hasRow) {
+        // The program's row stays, listing the call it made and the one it is parked on.
+        await user.click(screen.getByRole('button', { name: /execute/i }));
+        const rows = within(await screen.findByTestId('code-mode-calls')).getAllByTestId('code-mode-call');
+        expect(
+          rows.map(row => [
+            row.textContent?.match(/^(linear\.get_issue|ask_user)/)?.[0],
+            row.getAttribute('data-call-status'),
+          ]),
+        ).toEqual([
+          ['linear.get_issue', 'success'],
+          ['ask_user', 'suspended'],
+        ]);
+      }
+
+      // A single-select answer is sent as soon as the operator picks it.
+      await user.click(screen.getByRole('radio', { name: /Platform/ }));
+      await waitForMutationsIdle(queryClient);
+      await waitFor(() =>
+        expect(captureToolResume).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { toolCallId, resumeData: 'Platform' }),
+      );
+    },
+  );
+
   it('keeps the question card for a tool without a schema', async () => {
     const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
     const { client: queryClient } = renderThread();
