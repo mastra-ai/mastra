@@ -689,6 +689,62 @@ describe('a processor that blocks data a hook wrote', () => {
   }, 30_000);
 });
 
+describe('a held part released after the hook of a run cancelled meanwhile', () => {
+  // The run is cancelled while the processors release what they hold, so neither the released part
+  // nor the tripwire of a part a processor blocks may reach the stream after the cancellation.
+  it('publishes no tripwire for a part blocked as it is released', async () => {
+    const controller = new AbortController();
+    const { events } = await runInProcess(
+      () => ({
+        model: new MockLanguageModelV2({ doStream: async () => modelStream(text('Done.')) }) as LanguageModelV2,
+        outputProcessors: [
+          {
+            id: 'holds-review',
+            processDataParts: true,
+            processOutputStep: async ({ writer, messageList }) => {
+              await writer?.custom({ type: 'data-review', data: { verdict: 'ok' } });
+              return messageList;
+            },
+            // Holds the part; releasing it cancels the run, so the cancellation lands during the release.
+            processOutputStream: async ({ part, state }) => {
+              if (part.type !== 'data-review') return part;
+              state[FLUSH_HELD_PARTS_KEY] = () => {
+                delete state[FLUSH_HELD_PARTS_KEY];
+                controller.abort();
+                return [part];
+              };
+              return null;
+            },
+          } satisfies OutputProcessor,
+          {
+            id: 'blocks-review',
+            processDataParts: true,
+            processOutputStream: async ({ part, abort }) => {
+              if (part.type === 'data-review') abort('Review withheld');
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      { abortSignal: controller.signal },
+    );
+
+    expect(controller.signal.aborted).toBe(true);
+    // The run's own end is out, so anything the step published is in the record.
+    await vi.waitFor(() =>
+      expect(
+        events.some(event =>
+          [AgentStreamEventTypes.ABORT, AgentStreamEventTypes.FINISH, AgentStreamEventTypes.ERROR].includes(
+            event.type as any,
+          ),
+        ),
+      ).toBe(true),
+    );
+    expect(chunkEvents(events, chunk => chunk.type === 'tripwire')).toEqual([]);
+    expect(chunkEvents(events, chunk => chunk.type === 'data-review')).toEqual([]);
+  }, 30_000);
+});
+
 describe('a worker that finishes a run it cannot rebuild the processors of', () => {
   // Review Q1, path 3: finalize swallowed a failed rebuild and finished without processOutputResult,
   // sending its chunks unprocessed. A answers in its only model step, so finalize on B is the first
