@@ -859,6 +859,37 @@ describe('ManagedAgentSessionProvider', () => {
         expect(created[0]).toMatchObject({ metadata: { sessionModel: { packId: 'deep' } } });
       });
 
+      it('retries a failed first send on the thread the draft already created', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        let defaultsDown = true;
+        // Once the outage ends, the request falls through to the defaults served above.
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+            defaultsDown ? new HttpResponse(null, { status: 500 }) : undefined,
+          ),
+        );
+        const created = serveThreadCreation();
+        renderSession(undefined, undefined, undefined, draftHost);
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await user.type(composer, 'Start the notes{Enter}');
+        expect(await screen.findByText('Unable to load your model defaults. Try again.')).toBeTruthy();
+        expect(created).toHaveLength(1);
+
+        defaultsDown = false;
+        await user.clear(composer);
+        await user.type(composer, 'Start the notes{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(created).toHaveLength(1);
+        expect(thread.requests.find(request => request.path === 'send-message')?.body).toMatchObject({
+          threadId: 'thread-new',
+        });
+      });
+
       it('runs on the personal thinking default when the thread picked no level', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);

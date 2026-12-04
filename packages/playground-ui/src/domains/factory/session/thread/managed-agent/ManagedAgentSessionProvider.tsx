@@ -349,6 +349,8 @@ export function ManagedAgentSessionProvider({
 
   const createThreadMutation = useMutation({
     mutationFn: async () => {
+      // A retry after a failed first send goes to the thread the draft already created.
+      if (draftThreadId.current) return { id: draftThreadId.current };
       const picked = Object.values(draftModel).some(value => value !== undefined);
       const thread = await client.createMemoryThread({
         agentId,
