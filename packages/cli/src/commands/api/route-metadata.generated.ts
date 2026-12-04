@@ -3340,7 +3340,6 @@ export const API_ROUTE_METADATA = {
       "includeDeleted",
       "limit",
       "order",
-      "parent",
       "q",
       "since",
       "type",
