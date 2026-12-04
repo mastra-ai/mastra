@@ -1,3 +1,4 @@
+import { Collapsible as CollapsiblePrimitive } from '@base-ui/react/collapsible';
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
 import { createContext, useContext, useRef, useState } from 'react';
@@ -157,9 +158,9 @@ export interface IconPickerHeaderProps {
   className?: string;
 }
 
-/** Puts the search and the color button on one row. */
+/** Puts the search and the color button on one row. The colors open on a full-width row below them. */
 export function IconPickerHeader({ children, className }: IconPickerHeaderProps) {
-  return <div className={cn('flex items-center gap-2', className)}>{children}</div>;
+  return <div className={cn('grid grid-cols-[1fr_auto] items-center gap-x-2', className)}>{children}</div>;
 }
 
 export interface IconPickerSearchProps {
@@ -200,32 +201,43 @@ export interface IconPickerColorsProps {
 }
 
 /**
- * A swatch of the current color that opens the 9 colors. With an icon set, a color applies at once;
- * without one, the next pick uses it. Clicking a color closes the list; arrow keys move through it.
+ * A swatch of the current color that opens the 9 colors on a strip under the search, pushing the icons down.
+ * With an icon set, a color applies at once; without one, the next pick uses it.
+ * Clicking a color closes the strip; arrow keys move through it; Escape closes it before the picker.
  */
 export function IconPickerColors({ label = 'Color', className }: IconPickerColorsProps) {
   const { color, pickColor } = useIconPicker();
   const [open, setOpen] = useState(false);
-  const checked = useRef<HTMLButtonElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  // The strip unmounts once closed, so focus goes back to the button instead of the page.
+  const close = () => {
+    setOpen(false);
+    toggle.current?.focus();
+  };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        variant="default"
-        size="icon-sm"
+    // `contents` makes the button and the strip cells of `IconPickerHeader`'s grid: the strip spans the row under both.
+    <CollapsiblePrimitive.Root open={open} onOpenChange={setOpen} className="contents">
+      <CollapsiblePrimitive.Trigger
+        ref={toggle}
         aria-label={`${label}: ${ICON_COLOR_STYLES[color].label}`}
-        className={className}
+        render={
+          <Button variant="default" size="icon-sm" className={className}>
+            <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
+          </Button>
+        }
+      />
+      {/* Padding sits on the inner strip: on the panel it would keep the height from animating to 0. */}
+      <CollapsiblePrimitive.Panel
+        onKeyDown={event => {
+          if (event.key !== 'Escape') return;
+          event.stopPropagation();
+          close();
+        }}
+        className="col-span-full h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-normal ease-out-custom data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0 motion-reduce:transition-none"
       >
-        <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
-      </PopoverTrigger>
-      {/* Swatches are `size-7` circles, so `--radius-card` (their 14px plus `p-2`) keeps the corners concentric. */}
-      <PopoverContent
-        side="bottom"
-        align="end"
-        aria-label={label}
-        initialFocus={checked}
-        className="w-auto rounded-(--radius-card) p-2"
-      >
+        {/* A capsule like the search above it; the round swatches inside keep its corners concentric. */}
         <RadioGroup
           aria-label={label}
           value={color}
@@ -233,31 +245,33 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
             const picked = ICON_COLORS.find(known => known === next);
             if (picked) pickColor(picked);
           }}
-          className="grid grid-cols-5 gap-1"
+          className="mt-2 flex justify-between gap-0 rounded-full bg-fill-subtle p-1"
         >
           {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
           {ICON_COLORS.map(swatch => (
             <RadioPrimitive.Root
               key={swatch}
-              ref={swatch === color ? checked : undefined}
               value={swatch}
               aria-label={ICON_COLOR_STYLES[swatch].label}
-              // A click (or Space) is a choice; arrow keys only move, so the list stays open for them.
-              onClick={() => setOpen(false)}
-              className={cn('group flex size-7 cursor-pointer items-center justify-center rounded-full', focusRing)}
+              // A click (or Space) is a choice; arrow keys only move, so the strip stays open for them.
+              onClick={close}
+              className={cn(
+                'group flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-fill-hover',
+                focusRing,
+              )}
             >
               <span
                 aria-hidden
                 className={cn(
-                  'size-4 rounded-full outline-offset-2 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground',
+                  'size-4 rounded-full outline-offset-2 transition-transform duration-normal ease-out-custom group-hover:scale-110 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground motion-reduce:transition-none',
                   ICON_COLOR_STYLES[swatch].swatch,
                 )}
               />
             </RadioPrimitive.Root>
           ))}
         </RadioGroup>
-      </PopoverContent>
-    </Popover>
+      </CollapsiblePrimitive.Panel>
+    </CollapsiblePrimitive.Root>
   );
 }
 

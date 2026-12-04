@@ -96,28 +96,38 @@ describe('IconPicker', () => {
     expect(screen.getByRole('button', { name: 'Color: Blue' })).toBeTruthy();
   });
 
-  it('applies a clicked color at once when an icon is set, and closes only the color list', async () => {
+  it('applies a clicked color at once when an icon is set, and folds the color strip back', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
+    const toggle = screen.getByRole('button', { name: 'Color: Blue' });
 
-    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
-    expect(screen.getByRole('dialog', { name: 'Color' })).toBeTruthy();
+    await user.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     await user.click(screen.getByRole('radio', { name: 'Green' }));
 
     expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Color' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(toggle);
     expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
   });
 
-  it('moves through colors with arrow keys without closing the list', async () => {
+  it('moves through colors with arrow keys without folding the strip, and Escape folds it before the picker', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
+    const toggle = screen.getByRole('button', { name: 'Color: Blue' });
 
-    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Blue' })));
+    await user.click(toggle);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Blue' }));
     await user.keyboard('{ArrowRight}');
 
     expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'purple' });
-    expect(screen.getByRole('dialog', { name: 'Color' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeTruthy();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Color: Purple' }));
+    expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
   });
 
   it('keeps a color for the next pick when no icon is set', async () => {
