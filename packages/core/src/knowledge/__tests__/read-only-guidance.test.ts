@@ -259,7 +259,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
       '1dfb1ea3d02185e07bbcb9fd9e1f9b3ed6afa0b92f0e83bc50f076434a4551b2',
     );
     expect(sha(tools.knowledge_page!.description!)).toBe(
-      '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
+      '0207a2de1c7fa6a9814a6ddccbe189913682c72392fecc46fe8da7af3b95c856',
     );
     expect(sha(JSON.stringify((tools.knowledge_page as any).inputSchema))).toBe(
       'c84acb585d2dd6fccc638eb9af4723e166ebae3530a2d6f35b2c8a0d6538dd0f',

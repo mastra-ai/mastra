@@ -1243,7 +1243,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       'Write, move, merge or delete pages. A page body is the curated summary of its topic (needs editor to change); discrete attributed details belong in notes (knowledge_note). ' +
       'op "write": with `page`, edits that page (name, description, body; a scope page takes body only); without `page`, creates a page named `name` in `scope`. ' +
       'op "move": moves `page` under `parent` or to the top of `scope`. op "merge": merges `page` into `into`, keeping both pages\' notes. ' +
-      'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ' +
+      'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a page with notes you can\'t read, a scope page and a page declared in config can\'t be deleted. ' +
       '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
@@ -1369,6 +1369,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
+        const [all, visible] = await Promise.all([
+          storage.countNotes({ pageIds: [page.id], read: 'all' }),
+          storage.countNotes({ pageIds: [page.id], read: run.read }),
+        ]);
+        const hidden = all[page.id]! - visible[page.id]!;
+        if (hidden > 0) {
+          throw new Error(
+            `"${page.name}" has ${hidden} ${hidden === 1 ? "note this run can't read; deleting the page would lose it" : "notes this run can't read; deleting the page would lose them"}. Merge the page into another page to keep its notes, or have someone who can read them remove them first.`,
+          );
+        }
         let deleted: KnowledgePage;
         try {
           deleted = await storage.deletePage({
