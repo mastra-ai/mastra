@@ -5,7 +5,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { WorkspaceTreeView } from '@mastra/playground-ui/domains/workspace';
+import { WorkspaceTreeView, WorkspaceTreeViewSkeleton } from '@mastra/playground-ui/domains/workspace';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -220,12 +220,26 @@ export default function Workspace() {
     ? ['.']
     : (mounts ?? []).filter(m => m.readOnly).map(m => m.path.replace(/^\/+|\/+$/g, '') || '.');
 
-  // Show loading while fetching workspace list
+  // The page frame while the workspace list loads: the workspace picker and the file view with skeleton rows.
   if (isLoadingWorkspaces) {
     return (
-      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout
+        variant="page"
+        body="fixed"
+        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
+        headerActions={
+          <Combobox
+            aria-label="Workspace"
+            variant="ghost"
+            className="w-auto"
+            options={[]}
+            isLoading
+            placeholder="Select workspace"
+          />
+        }
+      >
         <h1 className="sr-only">Workspaces</h1>
-        <div role="status" aria-label="Loading workspaces" className="h-full" />
+        <WorkspaceTreeViewSkeleton label="Loading workspaces" />
       </PageLayout>
     );
   }

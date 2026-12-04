@@ -10,6 +10,7 @@ Loading states now come from the components that load, with one shimmer, so apps
 - `TableSkeletonRows` for `Table`, `SkeletonCell` (the bar both use, so table and list rows look the same; 10 rows by default), and `SkeletonRows` (now in `components/Skeleton`, with optional `widths`).
 - `Combobox isLoading`: disabled, busy, empty and "Loading…" while its options load.
 - `DataListSkeleton label`: it announces itself, so no wrapper is needed.
+- `WorkspaceTreeViewSkeleton` (from `domains/workspace`): the workspace file view (files aside and open file) with skeleton tree rows, for a host that is still deciding which workspace to show.
 - `MetricsCard.Loading kind` (`'bar' | 'line' | 'table'`) draws the card's shape instead of a spinner.
 - Lint rule `playground-ui/no-adhoc-loading` (in `recommended`): no `Spinner` or `BrandLoader` (a button running its action is `<Button loading>`), no `animate-pulse` / `animate-spin`, no "Loading…" copy. Apps spread `appLoadingRule`, which also reports the raw `Skeleton`, so their skeletons come from shared components.
 

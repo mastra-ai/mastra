@@ -148,4 +148,27 @@ describe('Workspace page', () => {
       expect(await screen.findByText(/don't have permission to modify this workspace/)).not.toBeNull();
     });
   });
+
+  describe('while the workspace list loads', () => {
+    it('shows the file view with a skeleton tree, then the files', async () => {
+      useWorkspace({ auth: authDisabledCapabilities });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      server.use(
+        http.get(api, async () => {
+          await gate;
+          return HttpResponse.json(workspacesList);
+        }),
+      );
+      renderPage();
+
+      const status = await screen.findByRole('status', { name: 'Loading workspaces' });
+      expect(status.textContent).toContain('Files');
+      expect(screen.getByTestId('workspace-tree-skeleton')).not.toBeNull();
+
+      release();
+      await waitForTree();
+      expect(screen.queryByRole('status', { name: 'Loading workspaces' })).toBeNull();
+    });
+  });
 });

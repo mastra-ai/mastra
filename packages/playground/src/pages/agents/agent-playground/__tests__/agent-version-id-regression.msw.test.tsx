@@ -90,7 +90,7 @@ describe('AgentPlayground — test chat agent version id', () => {
         renderAgentPlayground();
       });
 
-      const textarea = await screen.findByPlaceholderText<HTMLTextAreaElement>('Enter your message');
+      const textarea = await liveComposerInput();
       await act(async () => {
         fireEvent.change(textarea, { target: { value: 'what version are you?' } });
       });
@@ -133,7 +133,7 @@ describe('AgentPlayground — test chat agent version id', () => {
         renderAgentPlayground();
       });
 
-      const textarea = await screen.findByPlaceholderText<HTMLTextAreaElement>('Enter your message');
+      const textarea = await liveComposerInput();
       await act(async () => {
         fireEvent.change(textarea, { target: { value: 'hello' } });
       });
@@ -147,3 +147,14 @@ describe('AgentPlayground — test chat agent version id', () => {
     });
   });
 });
+
+/** The test chat's composer, once the editor has loaded (its skeleton draws an inert, read-only copy first). */
+async function liveComposerInput() {
+  return waitFor(() => {
+    const [input] = screen
+      .queryAllByPlaceholderText<HTMLTextAreaElement>('Enter your message')
+      .filter(element => !element.readOnly);
+    expect(input).toBeDefined();
+    return input;
+  });
+}

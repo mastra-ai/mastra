@@ -5,6 +5,7 @@ import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { memo, useMemo, useState } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { Navigate, useParams } from 'react-router';
+import { AgentBuilderAgentViewSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { AgentBuilderMobileMenu } from '@/domains/agent-builder/components/agent-edit/agent-builder-mobile-menu';
 import { AgentChatPanelChat } from '@/domains/agent-builder/components/agent-edit/agent-chat-panel';
 import { ViewTopBar } from '@/domains/agent-builder/components/agent-view/view-top-bar';
@@ -109,5 +110,3 @@ const ViewTopBarSlot = () => {
     />
   );
 };
-
-const AgentBuilderAgentViewSkeleton = () => <div role="status" aria-label="Loading agent" className="h-full" />;

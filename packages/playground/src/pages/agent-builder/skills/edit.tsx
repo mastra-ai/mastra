@@ -3,6 +3,7 @@ import { useAuthCapabilities, useCurrentUser } from '@mastra/react/hooks/auth';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { FormProvider, useForm, useFormContext, useWatch } from 'react-hook-form';
 import { Navigate, useParams } from 'react-router';
+import { AgentBuilderSkillSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { AutosaveIndicator } from '@/domains/agent-builder/components/agent-edit/autosave-indicator';
 import { DeleteSkillPanelButton } from '@/domains/agent-builder/components/skill-edit/delete-skill-action';
 import { SkillBuilderMobileMenu } from '@/domains/agent-builder/components/skill-edit/skill-builder-mobile-menu';
@@ -29,7 +30,7 @@ export default function AgentBuilderSkillsEdit() {
   const isReady = Boolean(id) && !isStoredSkillLoading && !isOwnershipLoading;
 
   if (!isReady) {
-    return <AgentBuilderSkillEditSkeleton />;
+    return <AgentBuilderSkillSkeleton />;
   }
 
   if (!storedSkill) {
@@ -42,8 +43,6 @@ export default function AgentBuilderSkillsEdit() {
 
   return <AgentBuilderSkillEditPage id={id!} storedSkill={storedSkill} initialUserMessage={initialUserMessage} />;
 }
-
-const AgentBuilderSkillEditSkeleton = () => <div role="status" aria-label="Loading skill" className="h-full" />;
 
 interface PageProps {
   id: string;

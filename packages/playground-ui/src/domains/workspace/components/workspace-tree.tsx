@@ -30,7 +30,7 @@ export function WorkspaceTree() {
   const [creatingIn, setCreatingIn] = useState<string>();
   const [pendingDelete, setPendingDelete] = useState<WorkspaceEntryRef>();
 
-  if (isLoading) return <TreeSkeleton />;
+  if (isLoading) return <WorkspaceTreeSkeleton />;
   // A failed background refetch keeps showing the last listing.
   if (!data) return <WorkspaceError error={error ?? undefined} fallback="Could not load files." className="m-2" />;
 
@@ -147,7 +147,8 @@ function DeleteDialog({ entry, onClose }: { entry?: WorkspaceEntryRef; onClose: 
   );
 }
 
-function TreeSkeleton() {
+/** The file tree while its entries load. */
+export function WorkspaceTreeSkeleton() {
   return (
     <div data-testid="workspace-tree-skeleton" aria-busy="true" className="flex flex-col gap-2 py-2 pl-[18px]">
       <Skeleton className="h-4 w-3/4" />
