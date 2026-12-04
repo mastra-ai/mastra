@@ -464,8 +464,12 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       return Promise.all(
         [...vms.values()].map(async v => {
           cut(v);
-          await stopSandboxd(v);
-          closeServers(v);
+          try {
+            await stopSandboxd(v);
+          } finally {
+            // Closed even when the teardown rejects: the rejection reports the leak, the servers don't add to it.
+            closeServers(v);
+          }
         }),
       ).then(() => {});
     },
