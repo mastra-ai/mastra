@@ -47,6 +47,23 @@ tester.run('button-loading', plugin.rules['button-loading'], {
   ],
   invalid: [
     {
+      name: 'reports a shared spinner on the line of each button that uses it',
+      code: [
+        imports,
+        'const spinner = <Spinner />;',
+        'const view = (',
+        '  <>',
+        '    <Button>{spinner} Save</Button>',
+        '    <Button icon={spinner}>Retry</Button>',
+        '  </>',
+        ');',
+      ].join('\n'),
+      errors: [
+        { ...loader(), line: 5 },
+        { ...loader(), line: 6 },
+      ],
+    },
+    {
       name: 'flags the buttons that take the same prop',
       code: jsx(
         '<><AlertDialog.Action><Spinner /></AlertDialog.Action><Notice.Button><Spinner /> Retry</Notice.Button></>',

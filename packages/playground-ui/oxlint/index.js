@@ -363,7 +363,13 @@ function buttonLoading(context) {
     }
   }
 
-  const loadersIn = node => (isLoader(node) ? [node] : parts(node).flatMap(loadersIn));
+  // Where to report each loader: on the button's own line, so a `const spinner = <Spinner />` used by several
+  // buttons is reported (and can be disabled) where each one uses it, not where it's declared.
+  const loadersIn = (node, at) => {
+    if (isLoader(node)) return [at ?? node];
+    const place = at ?? (node.type === 'Identifier' ? node : undefined);
+    return parts(node).flatMap(part => loadersIn(part, place));
+  };
 
   return {
     JSXElement(node) {
@@ -371,7 +377,7 @@ function buttonLoading(context) {
       if (!names.has(name)) return;
       const attributes = attributesOf(node);
       const content = [...node.children, ...['children', 'icon', 'iconEnd'].map(prop => attributes.get(prop)?.value)];
-      for (const loader of content.filter(Boolean).flatMap(loadersIn))
+      for (const loader of new Set(content.filter(Boolean).flatMap(part => loadersIn(part))))
         context.report({
           node: loader,
           message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
