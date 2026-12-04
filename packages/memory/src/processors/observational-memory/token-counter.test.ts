@@ -532,9 +532,10 @@ describe('TokenCounter', () => {
 
         expect(google).toBeLessThan(openai);
         expect(openai).toBeLessThanOrEqual(anthropic);
-        // Ten pages at 258 tokens each, plus the message overhead.
-        expect(google).toBeGreaterThanOrEqual(2_580);
-        expect(google).toBeLessThan(2_580 + 100);
+        // Ten pages at 560 tokens each (measured with Gemini countTokens on 2.5 and 3), plus the
+        // message overhead.
+        expect(google).toBeGreaterThanOrEqual(5_600);
+        expect(google).toBeLessThan(5_600 + 100);
       });
 
       it('falls back to a bounded size-based page guess when the PDF cannot be read', () => {

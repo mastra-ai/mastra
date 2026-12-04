@@ -859,12 +859,14 @@ function estimateAnthropicImageTokens(
  * Per-page PDF token costs by provider. Providers bill PDFs per page (rendered page image plus
  * extracted text), so the byte size says little: a one-page vector drawing can be 6 MB.
  *
- * - OpenAI / unknown: each page is a high-detail image (85 + 170 per 512px tile, up to 2,805)
- *   plus its text; a typical page lands near 1,300.
+ * - OpenAI / unknown: measured with `responses/input_tokens` on gpt-5, an image-only page
+ *   (scan or drawing, any file size) is ~670 and text adds its own tokens: 250–800 for plain
+ *   text and slides, up to ~2,800 for dense forms. 1,300 sits between, erring high.
  * - Anthropic: 1,500–3,000 tokens per page; the documented low end.
- * - Google: 258 tokens per page (Gemini docs).
+ * - Google: 560 tokens per page, measured with Gemini `countTokens` on 2.5 and 3 for every
+ *   page kind.
  */
-const PDF_TOKENS_PER_PAGE = { openai: 1300, anthropic: 1500, google: 258 } as const;
+const PDF_TOKENS_PER_PAGE = { openai: 1300, anthropic: 1500, google: 560 } as const;
 
 /**
  * Bytes per page to assume when a PDF's page count can't be read. Text pages run ~5–50 KB and
