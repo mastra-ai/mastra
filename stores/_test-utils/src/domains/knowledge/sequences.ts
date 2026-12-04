@@ -980,9 +980,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           sequenceId: page.id,
           items: ids.map(externalId => ({ externalId, writtenBy: importer })),
         });
-        expect(removed.map(result => ({ id: result.item.id, status: result.status }))).toEqual(
-          created.map(result => ({ id: result.item.id, status: 'removed' })),
-        );
+        expect(
+          removed.map(result => ({ id: result.status === 'removed' ? result.item.id : null, status: result.status })),
+        ).toEqual(created.map(result => ({ id: result.item.id, status: 'removed' })));
         const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
         expect(read.items).toEqual([]);
       });
