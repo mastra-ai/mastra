@@ -409,10 +409,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * when they are due.
    */
   async endpoint(): Promise<Endpoint> {
-    if (!this._endpoint || this.status !== 'running') await this.ensureRunning();
-    const endpoint = this._endpoint;
-    if (!endpoint) throw new SandboxNotReadyError(this.id);
-    if (this.#volumes && !this.#volumeOp.getStore()) {
+    for (;;) {
+      if (!this._endpoint || this.status !== 'running') await this.ensureRunning();
+      const endpoint = this._endpoint;
+      if (!endpoint) throw new SandboxNotReadyError(this.id);
+      if (!this.#volumes || this.#volumeOp.getStore()) return endpoint;
       if (!this.#volumesDue && this.#volumes.renewDue) {
         // A renewal that fails leaves the mounts on their current credentials until the next call tries again.
         await this.#volumeOp
@@ -421,8 +422,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       }
       // A failed apply, or a resume during a volume operation (this renewal's too), is checked before the call.
       await this.#checkVolumes(endpoint);
+      // A stop and a start while that ran replaced the VM: the call goes to the one in use now, checked the same way.
+      if (this._endpoint === endpoint) return endpoint;
     }
-    return endpoint;
   }
 
   /** The VM's id while this instance is running; `undefined` before `start()` and after `stop()` or `destroy()`. */
