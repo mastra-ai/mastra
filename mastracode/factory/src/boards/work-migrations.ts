@@ -128,7 +128,7 @@ export function workSeedWithSelfReview(): StoredBoardInput {
         key: 'review',
         name: 'Review',
         description:
-          "An agent reviews the branch's changes before the pull request review and records a verdict, sending work that needs fixes back to Building.",
+          "An agent reviews the branch's changes before the pull request review and records a verdict. Work that needs fixes goes back to Building until the self-review round limit is reached; after that the card is parked in Intake for a person.",
         kind: 'working',
         runner: { skill: 'factory-self-review', context: 'review' },
         autoStart: true,
