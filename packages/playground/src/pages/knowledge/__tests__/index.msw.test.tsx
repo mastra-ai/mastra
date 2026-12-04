@@ -129,7 +129,7 @@ describe('Knowledge page', () => {
       });
       try {
         renderPage();
-        fireEvent.click(await screen.findByRole('button', { name: 'Copy agent prompt' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Copy setup prompt' }));
         expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
         expect(copiedText).toContain('https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project');
         expect(copiedText).toContain('Preserve existing storage, agents, routes');

@@ -11,7 +11,7 @@ const AGENT_PROMPT = `Enable Knowledge in this existing Mastra project using thi
 Inspect the project's package versions and current Mastra, storage, server and agent configuration before editing. Preserve existing storage, agents, routes and unrelated settings, and reuse any Knowledge instance already configured. Follow the guide to register Knowledge, enable its tools, attach it to the appropriate agent and mount the Studio routes in the existing server configuration. Check dependency compatibility and explain any required upgrades. Run the project's relevant checks, then verify Knowledge in Studio after restarting mastra dev. Summarize the changes and anything still requiring my input.`;
 
 export function KnowledgeSetup() {
-  const { handleCopy, isCopied } = useCopyToClipboard({ text: AGENT_PROMPT, copyMessage: 'Agent prompt copied' });
+  const { handleCopy, isCopied } = useCopyToClipboard({ text: AGENT_PROMPT, copyMessage: 'Setup prompt copied' });
 
   return (
     <EmptyState
@@ -29,7 +29,7 @@ export function KnowledgeSetup() {
             Setup guide
           </Button>
           <Button onClick={handleCopy} icon={<IconClipboard2 />}>
-            {isCopied ? 'Copied' : 'Copy agent prompt'}
+            {isCopied ? 'Copied' : 'Copy setup prompt'}
           </Button>
         </div>
       }
