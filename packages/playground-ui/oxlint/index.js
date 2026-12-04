@@ -352,7 +352,13 @@ function disclosureChevron(context) {
           if (property.type !== 'Property') continue;
           // clsx's `{ 'rotate-180': open }`, or a style's `transform: open ? … : …`.
           if (property.key.type === 'Literal') next(property.key, textOf(property.value));
-          next(property.value);
+          // A style's `rotate: open ? '90deg' : '0deg'` rotates by its value alone.
+          const key = property.key.type === 'Identifier' ? property.key.name : property.key.value;
+          if (!property.computed && key === 'rotate') {
+            const start = out.length;
+            next(property.value);
+            for (const part of out.slice(start)) part.text = part.text.trim() ? `rotate(${part.text.trim()})` : '';
+          } else next(property.value);
         }
         break;
       case 'ConditionalExpression':
@@ -374,11 +380,13 @@ function disclosureChevron(context) {
       tokens: text.split(/\s+/).filter(token => ROTATION.test(token)),
       conditions,
     }));
+    // Another occurrence keeps the rotation when the condition flips only if it needs nothing else: no
+    // condition, or only the other side of this one. `selected && 'rotate-90'` doesn't.
     const showsWithout = (token, { test, positive }) =>
       parts.some(
         part =>
           part.tokens.includes(token) &&
-          !part.conditions.some(condition => condition.test === test && condition.positive === positive),
+          part.conditions.every(condition => condition.test === test && condition.positive !== positive),
       );
     return parts.some(({ tokens, conditions }) =>
       tokens.some(token => {
@@ -409,7 +417,12 @@ function disclosureChevron(context) {
     },
     ConditionalExpression(node) {
       const [a, b] = [chevronName(unwrap(node.consequent)), chevronName(unwrap(node.alternate))];
-      if (a && b && a !== b && DISCLOSURE_STATE.test(textOf(node.test))) report(node);
+      // Left and right point at previous and next, not at a disclosure.
+      const directions = [a, b]
+        .map(name => /Left|Right|Up|Top|Down/.exec(name ?? '')?.[0])
+        .sort()
+        .join();
+      if (a && b && a !== b && directions !== 'Left,Right' && DISCLOSURE_STATE.test(textOf(node.test))) report(node);
     },
   };
 }

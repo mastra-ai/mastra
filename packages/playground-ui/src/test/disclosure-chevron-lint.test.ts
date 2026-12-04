@@ -54,6 +54,14 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
       code: jsx("<ChevronRight className={open ? 'rotate-90 text-red-500' : 'rotate-90 text-blue-500'} />"),
     },
     {
+      name: 'allows previous and next chevrons on a show* state',
+      code: jsx('<>{showPrevious ? <ChevronLeft /> : <ChevronRight />}</>'),
+    },
+    {
+      name: 'allows an unconditional rotate style',
+      code: jsx("<ChevronRight style={{ rotate: '90deg' }} />"),
+    },
+    {
       name: 'allows a rotated element that is not a chevron',
       code: jsx("<IconArrowDown className={cn(open && 'rotate-180')} />"),
     },
@@ -107,6 +115,16 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
     {
       name: 'flags a rotation in a style',
       code: jsx("<ChevronRight style={{ transform: open ? 'rotate(90deg)' : undefined }} />"),
+      errors: [error],
+    },
+    {
+      name: 'flags a rotate style that follows open',
+      code: jsx("<ChevronRight style={{ rotate: open ? '90deg' : '0deg' }} />"),
+      errors: [error],
+    },
+    {
+      name: 'flags a rotation also switched on by another condition',
+      code: jsx("<ChevronRight className={cn(open && 'rotate-90', selected && 'rotate-90')} />"),
       errors: [error],
     },
     {
