@@ -87,7 +87,7 @@ export function SidebarReveal({ children, className, onClick }: SidebarRevealPro
         tabIndex={-1}
         onClick={onClick}
         className={cn(
-          'absolute inset-y-0 left-0 w-(--sidebar-reveal-width) bg-sidebar pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
+          'absolute inset-y-0 left-0 w-(--sidebar-reveal-width) pb-[env(safe-area-inset-bottom)] text-foreground outline-none',
           className,
         )}
       >
