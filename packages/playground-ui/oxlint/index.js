@@ -882,10 +882,26 @@ const CLASS_VARIABLE = /(class|classes|classname|style|styles)$/i;
 // A `cva` config object is not one: its values are the class lists.
 const CLASS_OBJECT_CALLEES = new Set(['cn', 'clsx', 'cx', 'classNames']);
 const calleeName = call => (call.callee.type === 'Identifier' ? call.callee.name : call.callee.property?.name);
+// Whether an object literal is a clsx class object: an argument of a class-merging call, directly or through an
+// array, a ternary branch, or the value side of `&&`, `||` and `??` (`cn(active ? { 'gap-4': on } : {})`).
 function isClassObject(object) {
-  let parent = object.parent;
-  while (parent?.type === 'ArrayExpression') parent = parent.parent;
-  return parent?.type === 'CallExpression' && CLASS_OBJECT_CALLEES.has(calleeName(parent));
+  for (let child = object, parent = object.parent; parent; child = parent, parent = parent.parent) {
+    switch (parent.type) {
+      case 'ArrayExpression':
+        continue;
+      case 'ConditionalExpression':
+        if (child === parent.test) return false;
+        continue;
+      case 'LogicalExpression':
+        if (parent.operator === '&&' && child === parent.left) return false;
+        continue;
+      case 'CallExpression':
+        return child !== parent.callee && CLASS_OBJECT_CALLEES.has(calleeName(parent));
+      default:
+        return false;
+    }
+  }
+  return false;
 }
 const rungPx = rung => (rung === 'px' ? 1 : Number(rung) * 4);
 

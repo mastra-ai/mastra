@@ -42,7 +42,7 @@ The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects 
 
 - Icons take `tone`, `spin` and `filled`. `Icon` takes `tone` and a `fill` size.
 - `Spinner` and `DisclosureChevron` take `tone`.
-- `Skeleton` takes a `tone` and the `card` and `pill` shapes. `SkeletonText` `line` takes a text role, such as `title` or `caption`.
+- `Skeleton` takes a `tone` and the `card` and `pill` shapes. `SkeletonText` `line` takes a text role, such as `title` or `caption`; a class string still works.
 - `PendingIndicator` takes `delayed`.
 
 **New props for controls**

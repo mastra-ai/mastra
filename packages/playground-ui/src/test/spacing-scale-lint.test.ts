@@ -57,6 +57,10 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
       code: "<div className={cn({ 'gap-4': enabled && 'gap-5', 'p-2': size === 'p-5' })} />;",
     },
     {
+      name: 'leaves the values of a clsx object behind a ternary, an && or an array',
+      code: "<div className={cn(active ? { 'gap-4': enabled && 'gap-5' } : {}, dense && { 'p-2': size === 'p-5' }, [{ 'm-2': gap === 'm-5' }])} />;",
+    },
+    {
       name: 'leaves the dynamic part of a template literal to the caller',
       code: '<div className={`gap-${gap} p-4`} />;',
     },
@@ -87,6 +91,11 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
         { message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` },
         { message: `p-5 is off the spacing scale ${scale}. Use p-4 (16px) or p-6 (24px).` },
       ],
+    },
+    {
+      name: 'reports the key of a clsx object behind a ternary',
+      code: "<div className={cn(active ? { 'gap-5': enabled && 'gap-4' } : {})} />;",
+      errors: [{ message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` }],
     },
     {
       name: 'keeps the variant and the sign in the suggestion',
