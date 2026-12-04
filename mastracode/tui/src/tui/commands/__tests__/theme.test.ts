@@ -43,7 +43,12 @@ vi.mock('../../overlay.js', () => ({
   showModalOverlay: vi.fn(),
 }));
 
-import { handleThemeCommand, normalizeThemePreference } from '../theme.js';
+import {
+  applyThemePreference,
+  handleThemeCommand,
+  isDetectionDependentPreference,
+  normalizeThemePreference,
+} from '../theme.js';
 
 function createCtx() {
   return {
@@ -254,5 +259,36 @@ describe('normalizeThemePreference', () => {
   it('keeps custom theme names as typed', () => {
     expect(normalizeThemePreference('MyTheme')).toBe('MyTheme');
     expect(normalizeThemePreference('MyLight/MyDark')).toBe('MyLight/MyDark');
+  });
+});
+
+describe('isDetectionDependentPreference', () => {
+  it('pins dark, light, and custom themes with their own background', () => {
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'night', appearance: 'dark', bg: '#101010' } });
+    expect(isDetectionDependentPreference('dark')).toBe(false);
+    expect(isDetectionDependentPreference('light')).toBe(false);
+    expect(isDetectionDependentPreference('night')).toBe(false);
+  });
+
+  it('follows the terminal for auto, pairs, custom themes without bg, and broken themes', () => {
+    expect(isDetectionDependentPreference('auto')).toBe(true);
+    expect(isDetectionDependentPreference('catppuccin-latte/catppuccin-mocha')).toBe(true);
+    mocks.loadCustomTheme.mockReturnValue({ ok: true, theme: { name: 'neon', appearance: 'light' } });
+    expect(isDetectionDependentPreference('neon')).toBe(true);
+    mocks.loadCustomTheme.mockReturnValue({ ok: false, error: 'not found' });
+    expect(isDetectionDependentPreference('missing')).toBe(true);
+  });
+});
+
+describe('applyThemePreference', () => {
+  it('uses a provided detection instead of querying the terminal itself', async () => {
+    const detect = vi.fn().mockResolvedValue({ mode: 'light', detectedBgHex: '#fafafa' });
+
+    const result = await applyThemePreference('auto', { detect });
+
+    expect(result).toEqual({ applied: 'auto (detected: light)' });
+    expect(detect).toHaveBeenCalledTimes(1);
+    expect(mocks.detectTerminalTheme).not.toHaveBeenCalled();
+    expect(mocks.applyThemeMode).toHaveBeenCalledWith('light', '#fafafa');
   });
 });

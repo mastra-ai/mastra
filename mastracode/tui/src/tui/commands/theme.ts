@@ -3,11 +3,11 @@ import type { SelectItem } from '@earendil-works/pi-tui';
 import { loadSettings, saveSettings } from '@mastra/code-sdk/onboarding/settings';
 import { BUNDLED_THEME_PAIRS } from '../bundled-themes.js';
 import { MenuList, menuNote } from '../components/menu-list.js';
-import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
 import { getThemesDir, listBundledThemes, listCustomThemes, loadCustomTheme } from '../custom-themes.js';
 import { detectTerminalTheme } from '../detect-theme.js';
 import type { ThemeDetectionResult } from '../detect-theme.js';
 import { showModalOverlay } from '../overlay.js';
+import type { TUIState } from '../state.js';
 import { applyThemeMode, getThemeMode, theme } from '../theme.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -39,9 +39,13 @@ export function normalizeThemePreference(pref: string): string {
  * description of what was applied, or an error string for a broken/missing
  * custom theme (after falling back to auto-detection so the UI is never left
  * unstyled).
+ *
+ * `options.detect` replaces the default startup detector. Once the TUI owns
+ * stdin, detection must go through the TUI's own terminal queries instead.
  */
 export async function applyThemePreference(
   pref: string,
+  options: { detect?: () => Promise<ThemeDetectionResult> } = {},
 ): Promise<{ applied: string; error?: string; stale?: boolean }> {
   const requestId = ++applyRequestId;
   if (pref === 'dark' || pref === 'light') {
@@ -51,7 +55,7 @@ export async function applyThemePreference(
 
   let detection: ThemeDetectionResult | undefined;
   const detect = async (): Promise<ThemeDetectionResult | undefined> => {
-    detection ??= await detectTerminalTheme();
+    detection ??= await (options.detect ?? detectTerminalTheme)();
     return requestId === applyRequestId ? detection : undefined;
   };
 
@@ -96,18 +100,30 @@ export async function applyThemePreference(
  * those caches so already-rendered messages pick up the new colors. Tool rows
  * bake their colors into text at build time, so they also need a refresh().
  */
-function repaint(ctx: SlashCommandContext): void {
-  for (const tool of ctx.state.allToolComponents as IToolExecutionComponent[]) {
+export function repaintTheme(state: Pick<TUIState, 'allToolComponents' | 'ui'>): void {
+  for (const tool of state.allToolComponents) {
     tool.refresh?.();
   }
-  ctx.state.ui.invalidate();
-  ctx.state.ui.requestRender(true);
+  state.ui.invalidate();
+  state.ui.requestRender(true);
+}
+
+/**
+ * Whether applying `pref` depends on the terminal background: true for
+ * 'auto', light/dark pairs and custom themes without their own `bg`.
+ * 'dark', 'light' and custom themes that set `bg` are pinned.
+ */
+export function isDetectionDependentPreference(pref: string): boolean {
+  if (pref === 'dark' || pref === 'light') return false;
+  if (pref === 'auto' || parseThemePair(pref)) return true;
+  const result = loadCustomTheme(pref);
+  return !result.ok || !result.theme.bg;
 }
 
 async function setThemePreference(ctx: SlashCommandContext, pref: string): Promise<boolean> {
   const result = await applyThemePreference(pref);
   if (result.stale) return false;
-  repaint(ctx);
+  repaintTheme(ctx.state);
   if (result.error) {
     ctx.showError(`Could not load theme: ${result.error}`);
     return false;
@@ -169,7 +185,7 @@ async function showThemePicker(ctx: SlashCommandContext): Promise<void> {
   // apply raced ahead) skip the repaint — the winner already repainted.
   const preview = (pref: string) =>
     void applyThemePreference(pref).then(result => {
-      if (!result.stale) repaint(ctx);
+      if (!result.stale) repaintTheme(ctx.state);
     });
   const restore = () => preview(currentPref);
 

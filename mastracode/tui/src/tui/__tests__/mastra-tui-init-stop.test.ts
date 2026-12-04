@@ -61,7 +61,13 @@ function createInitTui(onRender: (tui: InitTui) => void = () => {}) {
     pluginManager,
     assistantRenderRegistry: new AssistantRenderRegistry(),
     editor: {},
-    ui: { start: vi.fn(), stop: vi.fn(), requestRender: vi.fn() },
+    ui: {
+      start: vi.fn(),
+      stop: vi.fn(),
+      requestRender: vi.fn(),
+      onTerminalColorSchemeChange: vi.fn(() => () => {}),
+      setTerminalColorSchemeNotifications: vi.fn(),
+    },
     session: {
       mode: { get: () => 'build' },
       thread: { getId: () => '' },

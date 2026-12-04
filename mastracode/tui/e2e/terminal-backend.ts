@@ -50,6 +50,8 @@ class EmulatedTerminal implements Terminal {
   private stdinBuffer?: StdinBuffer;
   private terminalColumns: number;
   private terminalRows: number;
+  private backgroundColor = '#000000';
+  private colorSchemeNotifications = false;
 
   constructor(terminalColumns: number, terminalRows: number) {
     this.terminalColumns = terminalColumns;
@@ -98,6 +100,15 @@ class EmulatedTerminal implements Terminal {
     this.writeToXterm(data);
     for (const match of data.matchAll(/\x1b\]52;c;([^\x07]*)\x07/g)) {
       this.clipboardWrites.push(Buffer.from(match[1]!, 'base64').toString('utf8'));
+    }
+    if (data.includes('\x1b[?2031h')) this.colorSchemeNotifications = true;
+    if (data.includes('\x1b[?2031l')) this.colorSchemeNotifications = false;
+    if (data.includes('\x1b]11;?')) {
+      // Answer background color queries (OSC 11) like a real terminal would.
+      const [r, g, b] = [1, 3, 5].map(index => this.backgroundColor.slice(index, index + 2).repeat(2));
+      this.outputQueue = this.outputQueue
+        .then(() => this.inputHandler?.(`\x1b]11;rgb:${r}/${g}/${b}\x1b\\`))
+        .catch(() => undefined);
     }
     if (data.includes('\x1b[6n')) {
       // Headless xterm runs with stdin disabled, so answer cursor position
@@ -168,6 +179,12 @@ class EmulatedTerminal implements Terminal {
   }
 
   setProgress(_active: boolean): void {}
+
+  /** Switch the terminal's appearance, as the OS does in light/dark mode, and report it (mode 2031). */
+  setColorScheme(scheme: 'light' | 'dark', backgroundColor: string): void {
+    this.backgroundColor = backgroundColor;
+    if (this.colorSchemeNotifications) this.sendInput(`\x1b[?997;${scheme === 'light' ? 2 : 1}n`);
+  }
 
   sendInput(data: string): void {
     this.inputQueue = this.inputQueue
@@ -280,6 +297,9 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
     },
     mouseTracking() {
       return terminal.mouseTracking();
+    },
+    setColorScheme(scheme: 'light' | 'dark', backgroundColor: string) {
+      terminal.setColorScheme(scheme, backgroundColor);
     },
     resize(columns: number, rows: number) {
       terminal.resize(columns, rows);

@@ -189,6 +189,7 @@ export type ScenarioName =
   | 'legacy-settings-no-prompt'
   | 'legacy-settings-upgrade'
   | 'preview-lines-settings'
+  | 'theme-live-switch'
   | 'web-search-provider-settings'
   | 'streaming-preview-height'
   | 'tool-history-parity'
@@ -270,6 +271,8 @@ export type McE2eTerminal = {
   wheel?: (direction: 'up' | 'down', count?: number) => void;
   /** xterm's current mouse tracking mode ('none' when the terminal owns the mouse). */
   mouseTracking?: () => string;
+  /** Switch the terminal to a light or dark background and send the mode 2031 report, as an OS appearance change does. */
+  setColorScheme?: (scheme: 'light' | 'dark', backgroundColor: string) => void;
   resize: (columns: number, rows: number) => void;
   serialize: () => { view: string };
   serializeHistory?: () => { output: string };

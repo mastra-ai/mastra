@@ -94,6 +94,7 @@ import { handleShellPassthrough } from './shell.js';
 import type { MastraTUIOptions, TUIState } from './state.js';
 import { createTUIState, getGithubPrSubscriptionsFromMetadata } from './state.js';
 import { updateStatusLine } from './status-line.js';
+import { installThemeSync } from './theme-sync.js';
 import { theme } from './theme.js';
 import { resumeThreadOnStartup, startNewThreadOnStartup } from './thread-startup.js';
 import { setCurrentThreadTitle } from './thread-title.js';
@@ -771,6 +772,8 @@ export class MastraTUI {
     this.state.renderScheduler?.dispose();
     this.state.mouseController?.dispose();
     disposeAssistantRenderState(this.state);
+    this.state.themeSync?.dispose();
+    this.state.themeSync = undefined;
     this.state.ui.stop();
   }
 
@@ -843,6 +846,8 @@ export class MastraTUI {
       exit: exitCode => this.exit(exitCode),
       doubleCtrlCMs: MastraTUI.DOUBLE_CTRL_C_MS,
     });
+
+    this.state.themeSync = installThemeSync(this.state);
 
     // Start the UI before thread selection so resource-drift prompts can render.
     this.state.ui.start();

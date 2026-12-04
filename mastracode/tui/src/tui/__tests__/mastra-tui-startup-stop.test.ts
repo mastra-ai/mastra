@@ -189,7 +189,13 @@ function createStartupTui(stopAt: string) {
     },
     assistantRenderRegistry: new AssistantRenderRegistry(),
     editor: {},
-    ui: { start: vi.fn(), stop: vi.fn(), requestRender: vi.fn() },
+    ui: {
+      start: vi.fn(),
+      stop: vi.fn(),
+      requestRender: vi.fn(),
+      onTerminalColorSchemeChange: vi.fn(() => () => {}),
+      setTerminalColorSchemeNotifications: vi.fn(),
+    },
     session: {
       mode: { get: () => 'build' },
       thread: {

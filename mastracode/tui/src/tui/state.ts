@@ -44,8 +44,8 @@ import type { TemporalGapComponent } from './components/temporal-gap.js';
 import type { IToolExecutionComponent } from './components/tool-execution-interface.js';
 import type { UserMessageComponent } from './components/user-message.js';
 import { showError, showInfo } from './display.js';
-
 import type { FooterAnimationRenderer } from './footer-animation-renderer.js';
+
 import { GoalManager } from './goal-manager.js';
 import { MouseController } from './mouse/controller.js';
 import type { OnboardingInlineComponent } from './onboarding-inline.js';
@@ -54,6 +54,7 @@ import { pruneChatContainer } from './prune-chat.js';
 import { installRenderScheduler } from './render-scheduler.js';
 import type { RenderScheduler } from './render-scheduler.js';
 import type { FactoryRuntimeInfo, LocalRuntime, TuiController, TuiSession } from './runtime.js';
+import type { ThemeSync } from './theme-sync.js';
 import { getEditorTheme, getTermWidth, mastra } from './theme.js';
 import { VoiceController } from './voice/voice-controller.js';
 
@@ -244,6 +245,8 @@ export interface TUIState {
   renderScheduler?: RenderScheduler;
   mouseController?: MouseController;
   footerAnimationRenderer?: FooterAnimationRenderer;
+  /** Follows terminal light/dark switches while the UI runs. */
+  themeSync?: ThemeSync;
   chatContainer: Container;
   editorContainer: Container;
   /** Menus open here, in place of the prompt. */

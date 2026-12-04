@@ -95,6 +95,8 @@ export function setupKeyboardShortcuts(
     const onContinue = () => {
       state.ui.start();
       state.ui.requestRender();
+      // The system appearance may have changed while suspended.
+      void state.themeSync?.resync();
     };
     process.once('SIGCONT', onContinue);
     try {
