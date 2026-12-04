@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { PullRequestIcon } from './pull-request-icon';
 
 const meta = {
-  title: 'Icons/Pull request',
+  title: 'Design System/Icons/Pull request',
   component: PullRequestIcon,
   args: { status: 'open', 'aria-label': 'Pull request', role: 'img' },
   argTypes: { status: { control: 'select', options: ['draft', 'open', 'closed', 'merged'] } },

@@ -13,8 +13,8 @@ export type MetricsCardGroupProps = {
  * a narrow pane never squeezes cards into one row. One column, two, then three from 48rem for groups
  * of three or more, so one or two cards never leave an empty column, and four cards stay 2 + 2 there
  * rather than leave one alone. Up to four cards share one row
- * from 56rem; five stay 3 + 2 until they share one row from 72rem. Every card stays at least
- * 12rem wide, room for its value, change badge and footer on one line each.
+ * from 56rem; five stay 3 + 2 until they share one row from 72rem, and six stay 3 + 3 until they share
+ * one row from 80rem, never 5 + 1. Every card stays at least 12rem wide, room for its value and change badge.
  * The group owns their width, so each card's own `min-w-*` is neutralised.
  */
 // An app that loads this package's CSS next to its own Tailwind output can emit the same utility
@@ -26,7 +26,7 @@ export function MetricsCardGroup({ children, className }: MetricsCardGroupProps)
     <div className="@container">
       <div
         className={cn(
-          'grid gap-4 *:min-w-0! @xl:@max-4xl:grid-cols-2 @3xl:@max-4xl:has-[>:nth-child(3)]:grid-cols-3 @3xl:@max-4xl:has-[>:nth-child(4):last-child]:grid-cols-2 @4xl:grid-cols-[repeat(auto-fit,minmax(12rem,1fr))] @4xl:@max-6xl:has-[>:nth-child(5)]:grid-cols-3',
+          'grid gap-4 *:min-w-0! @xl:@max-4xl:grid-cols-2 @3xl:@max-4xl:has-[>:nth-child(3)]:grid-cols-3 @3xl:@max-4xl:has-[>:nth-child(4):last-child]:grid-cols-2 @4xl:grid-cols-[repeat(auto-fit,minmax(12rem,1fr))] @4xl:@max-6xl:has-[>:nth-child(5)]:grid-cols-3 @6xl:@max-7xl:has-[>:nth-child(6):last-child]:grid-cols-3',
           className,
         )}
       >

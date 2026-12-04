@@ -727,7 +727,6 @@ export const FACTORY_API_ROUTE_METADATA = {
       "expectedRevision",
       "name",
       "on",
-      "outsiderPullRequestsGated",
       "target",
       "when"
     ],
@@ -994,7 +993,6 @@ export const FACTORY_API_ROUTE_METADATA = {
       "enabled",
       "name",
       "on",
-      "outsiderPullRequestsGated",
       "pullRequestOpenedMovesOnly",
       "target",
       "when"
@@ -3818,10 +3816,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "type": "boolean",
                 "const": true
               },
-              "outsiderPullRequestsGated": {
-                "type": "boolean",
-                "const": true
-              },
               "revision": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -3948,6 +3942,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -4162,10 +4158,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "boolean",
               "const": true
             },
-            "outsiderPullRequestsGated": {
-              "type": "boolean",
-              "const": true
-            },
             "revision": {
               "type": "integer",
               "minimum": -9007199254740991,
@@ -4287,6 +4279,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -7844,11 +7838,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "on": {
           "$ref": "#/$defs/__schema12"
         },
-        "outsiderPullRequestsGated": {
-          "$ref": "#/$defs/__schema14"
-        },
         "expectedRevision": {
-          "$ref": "#/$defs/__schema15"
+          "$ref": "#/$defs/__schema14"
         }
       },
       "required": [
@@ -7972,6 +7963,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -8118,10 +8111,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           ]
         },
         "__schema14": {
-          "type": "boolean",
-          "const": false
-        },
-        "__schema15": {
           "type": "integer",
           "minimum": 1,
           "maximum": 9007199254740991
@@ -8231,10 +8220,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               }
             },
             "pullRequestOpenedMovesOnly": {
-              "type": "boolean",
-              "const": true
-            },
-            "outsiderPullRequestsGated": {
               "type": "boolean",
               "const": true
             },
@@ -8359,6 +8344,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -10751,10 +10738,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "pullRequestOpenedMovesOnly": {
           "type": "boolean",
           "const": true
-        },
-        "outsiderPullRequestsGated": {
-          "type": "boolean",
-          "const": true
         }
       },
       "required": [
@@ -10839,6 +10822,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -11051,10 +11036,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "boolean",
               "const": true
             },
-            "outsiderPullRequestsGated": {
-              "type": "boolean",
-              "const": true
-            },
             "revision": {
               "type": "integer",
               "minimum": -9007199254740991,
@@ -11176,6 +11157,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -11418,10 +11401,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "type": "boolean",
                 "const": true
               },
-              "outsiderPullRequestsGated": {
-                "type": "boolean",
-                "const": true
-              },
               "revision": {
                 "type": "integer",
                 "minimum": -9007199254740991,
@@ -11548,6 +11527,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -11896,6 +11877,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"
@@ -12521,6 +12504,8 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "event.labels.removed",
             "event.assignees.added",
             "event.assignees.removed",
+            "actor.trusted",
+            "pullRequest.working",
             "pullRequest.closesIssue",
             "closedIssue.phase",
             "closedIssue.hasPullRequest"

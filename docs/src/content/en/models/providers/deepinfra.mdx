@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -388,18 +388,6 @@ for await (const chunk of stream) {
     "outputCost": 1.2
   },
   {
-    "model": "deepinfra/microsoft/phi-4",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 16384,
-    "maxOutput": 16384,
-    "inputCost": 0.07,
-    "outputCost": 0.14
-  },
-  {
     "model": "deepinfra/MiniMaxAI/MiniMax-M3",
     "imageInput": true,
     "audioInput": false,
@@ -407,7 +395,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 524288,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.28,
     "outputCost": 1.1
   },
@@ -960,8 +948,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.09,
-    "outputCost": 0.3
+    "inputCost": 0.15,
+    "outputCost": 0.5
   }
 ]}
 />
@@ -978,6 +966,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     id: "deepinfra/ByteDance/Seed-2.0-code",
     apiKey: process.env.DEEPINFRA_API_KEY,
@@ -996,8 +985,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "deepinfra/zai-org/GLM-5.3-Flash"
       : "deepinfra/ByteDance/Seed-2.0-code";

@@ -28,6 +28,8 @@ const workspace = new Workspace({
   bm25: true,
   autoIndexPaths: ['docs'],
 })
+
+await workspace.init()
 ```
 
 ## Constructor parameters
@@ -101,7 +103,7 @@ const workspace = new Workspace({
     name: 'autoIndexPaths',
     type: 'string[]',
     description:
-      "Paths or glob patterns to auto-index on init(). Supports glob patterns like '**/*.md' for selective indexing.",
+      "Paths or glob patterns such as '**/*.md' to index when you await `workspace.init()`. See [auto-indexing](/docs/sandbox/search#auto-indexing).",
     isOptional: true,
   },
   {

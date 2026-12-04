@@ -5,7 +5,7 @@ import { Button } from '../Button';
 import { ArrivalScope, Arriving } from './arrival';
 
 const meta: Meta<typeof ArrivalScope> = {
-  title: 'Motion/Arrival',
+  title: 'Design System/Motion/Arrival',
   component: ArrivalScope,
   parameters: { layout: 'centered' },
 };

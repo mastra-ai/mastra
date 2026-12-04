@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -66,7 +66,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.15,
+    "inputCost": 0.2,
     "outputCost": 0.8
   },
   {
@@ -78,8 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.6474,
-    "outputCost": 3.15
+    "inputCost": 0.741,
+    "outputCost": 3.6
   },
   {
     "model": "inceptron/moonshotai/Kimi-K2.7-Code",
@@ -103,7 +103,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "contextWindow": 1048576,
     "maxOutput": 1048576,
     "inputCost": 1,
-    "outputCost": 3.525
+    "outputCost": 2.82
   },
   {
     "model": "inceptron/zai-org/GLM-5.3-Flash",
@@ -114,8 +114,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.16,
-    "outputCost": 0.45
+    "inputCost": 0.15,
+    "outputCost": 0.5
   }
 ]}
 />
@@ -132,6 +132,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.inceptron.io/v1",
     id: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -151,8 +152,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "inceptron/zai-org/GLM-5.3-Flash"
       : "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731";

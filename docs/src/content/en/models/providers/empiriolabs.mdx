@@ -7,7 +7,7 @@ description: "Browse EmpirioLabs AI model IDs, capabilities, context windows, an
 
 # <img src="https://models.dev/logos/empiriolabs.svg" alt="EmpirioLabs AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />EmpirioLabs AI
 
-Access 65 EmpirioLabs AI models through Mastra's model router. Authentication is handled automatically using the `EMPIRIOLABS_API_KEY` environment variable.
+Access 67 EmpirioLabs AI models through Mastra's model router. Authentication is handled automatically using the `EMPIRIOLABS_API_KEY` environment variable.
 
 Learn more in the [EmpirioLabs AI documentation](https://docs.empiriolabs.ai).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -250,6 +250,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.25
   },
   {
+    "model": "empiriolabs/glm-5-4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.4,
+    "outputCost": 4.4
+  },
+  {
     "model": "empiriolabs/kimi-k2-6",
     "imageInput": true,
     "audioInput": false,
@@ -370,6 +382,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.45
   },
   {
+    "model": "empiriolabs/minimax-m4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.6,
+    "outputCost": 2.325
+  },
+  {
     "model": "empiriolabs/mistral-small-4",
     "imageInput": true,
     "audioInput": false,
@@ -430,42 +454,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.25
   },
   {
-    "model": "empiriolabs/qwen3-5-122b-a10b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 258048,
-    "maxOutput": 64000,
-    "inputCost": 0.115,
-    "outputCost": 0.917
-  },
-  {
-    "model": "empiriolabs/qwen3-5-27b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 258048,
-    "maxOutput": 64000,
-    "inputCost": 0.086,
-    "outputCost": 0.688
-  },
-  {
-    "model": "empiriolabs/qwen3-5-35b-a3b",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 258048,
-    "maxOutput": 64000,
-    "inputCost": 0.057,
-    "outputCost": 0.459
-  },
-  {
     "model": "empiriolabs/qwen3-5-4b",
     "imageInput": true,
     "audioInput": false,
@@ -488,18 +476,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.09,
     "outputCost": 0.13
-  },
-  {
-    "model": "empiriolabs/qwen3-5-flash",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 995904,
-    "maxOutput": 32768,
-    "inputCost": 0.09,
-    "outputCost": 0.368
   },
   {
     "model": "empiriolabs/qwen3-5-omni-flash",
@@ -797,7 +773,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1024000,
-    "maxOutput": 131072,
+    "maxOutput": 64000,
     "inputCost": 1,
     "outputCost": 2.7
   }
@@ -816,6 +792,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.empiriolabs.ai/v1",
     id: "empiriolabs/deepseek-v4-1-flash-1017",
@@ -835,8 +812,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "empiriolabs/step-5-preview"
       : "empiriolabs/deepseek-v4-1-flash-1017";

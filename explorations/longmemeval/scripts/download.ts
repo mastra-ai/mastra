@@ -96,7 +96,7 @@ async function main() {
   if (existingCount === FILES.length) {
     console.log(chalk.green('\n✅ All datasets already downloaded!\n'));
     console.log(chalk.gray('You can now run the benchmark:'));
-    console.log(chalk.cyan('  pnpm cli run --dataset longmemeval_s --model gpt-4o'));
+    console.log(chalk.cyan('  pnpm run prep semantic-recall && pnpm run bench semantic-recall'));
     return;
   }
 
@@ -117,7 +117,7 @@ async function main() {
     console.log(chalk.cyan('   pnpm download\n'));
 
     console.log(chalk.blue('Alternative: Download manually from Google Drive'));
-    console.log(chalk.gray('See DOWNLOAD_GUIDE.md for instructions'));
+    console.log(chalk.gray('See DATA_DOWNLOAD_GUIDE.md for instructions'));
 
     process.exit(1);
   }
@@ -188,13 +188,13 @@ async function main() {
   if (successCount === FILES.length) {
     console.log(chalk.green('✅ All datasets downloaded successfully!\n'));
     console.log(chalk.gray('You can now run the benchmark:'));
-    console.log(chalk.cyan('  pnpm cli run --dataset longmemeval_s --model gpt-4o'));
+    console.log(chalk.cyan('  pnpm run prep semantic-recall && pnpm run bench semantic-recall'));
   } else {
     console.log(chalk.yellow(`⚠️  Downloaded ${successCount}/${FILES.length} files\n`));
     console.log(chalk.blue('If downloads failed, please check:'));
     console.log(chalk.gray('- Your HuggingFace token is valid'));
     console.log(chalk.gray('- You have accepted the dataset terms (if any)'));
-    console.log(chalk.gray('\nAlternatively, see DOWNLOAD_GUIDE.md for manual download instructions'));
+    console.log(chalk.gray('\nAlternatively, see DATA_DOWNLOAD_GUIDE.md for manual download instructions'));
   }
 }
 

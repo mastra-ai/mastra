@@ -52,7 +52,8 @@ function sendTitleFor(state: {
 
 export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const { sessionId, sessionEnabled, baseUrl, factorySessionState } = useChatSessionContext();
-  const { factoryProjectId: factoryId, routeKind, navigate, links } = useSessionHost();
+  const { routeKind, navigate, links, composerPlaceholder, data } = useSessionHost();
+  const { voice } = data;
   const onDraftComposer = routeKind === 'draft';
   const onUserDraft = routeKind === 'user-draft';
   const draftStart = useContext(DraftSessionStartContext);
@@ -101,12 +102,12 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     if (!replacing) inputRef.current?.focus();
   };
   const dictation = useVoiceDictation({
-    factoryId,
+    voice,
     onTranscript: insertTranscript,
     onError: message => pushNotice(message, 'error'),
   });
   const dictating = dictation.state !== 'idle';
-  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || planFeedback.loading || dictating;
+  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || dictating;
   const draftImagesCanBeSent = !planFeedback.pending && !liveRun;
   const shownText = preview?.text ?? draft;
   const hasSubmittableDraft =
@@ -118,7 +119,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     ? 'Give feedback on this plan'
     : liveRun
       ? 'Steer the agent'
-      : 'Ask Mastra Code';
+      : (composerPlaceholder ?? 'Ask Mastra Code');
   const placeholder = initializingPlaceholder ?? normalPlaceholder;
   const sendTitle = sendTitleFor({
     waitsOnConnection: connectionLost && !onDraft && blocked,
@@ -315,9 +316,9 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       actions={
         <>
           <ModelPicker />
-          {factoryId && (
+          {voice && (
             <ComposerVoiceButton
-              factoryId={factoryId}
+              voice={voice}
               disabled={textareaDisabled || preview !== undefined}
               dictation={dictation}
             />

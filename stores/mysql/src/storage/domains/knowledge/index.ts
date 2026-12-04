@@ -253,6 +253,11 @@ export class KnowledgeMySQL extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
   }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
+  }
 
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],

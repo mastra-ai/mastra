@@ -62,6 +62,7 @@ const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-dependabot-alert',
   'vanta-vulnerability',
   'detail-finding',
+  'platform-alert',
   'manual',
 ];
 const REJECTION_CODES: readonly FactoryRuleRejectionCode[] = [
@@ -130,7 +131,17 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (!isPlainObject(value)) throw new FactoryRuleValidationError(`${label} event must be an object.`);
   assertExactKeys(
     value,
-    ['type', 'reason', 'labels', 'assignees', 'pullRequest', 'pullRequestTrusted', 'actorTrusted', 'closedIssue'],
+    [
+      'type',
+      'reason',
+      'labels',
+      'assignees',
+      'pullRequest',
+      'pullRequestTrusted',
+      'actorTrusted',
+      'pullRequestWorking',
+      'closedIssue',
+    ],
     `${label} event`,
   );
   const type = enumValue(value.type, STATUS_EVENTS, `${label} event type`);
@@ -147,6 +158,9 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (value.actorTrusted !== undefined && typeof value.actorTrusted !== 'boolean') {
     throw new FactoryRuleValidationError(`${label} event actorTrusted must be a boolean.`);
   }
+  if (value.pullRequestWorking !== undefined && typeof value.pullRequestWorking !== 'boolean') {
+    throw new FactoryRuleValidationError(`${label} event pullRequestWorking must be a boolean.`);
+  }
   if (value.pullRequest !== undefined && (typeof value.pullRequest !== 'string' || value.pullRequest.length === 0)) {
     throw new FactoryRuleValidationError(`${label} event pullRequest must be a non-empty string.`);
   }
@@ -158,6 +172,7 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
     ...(typeof value.pullRequest === 'string' ? { pullRequest: value.pullRequest } : {}),
     ...(typeof value.pullRequestTrusted === 'boolean' ? { pullRequestTrusted: value.pullRequestTrusted } : {}),
     ...(typeof value.actorTrusted === 'boolean' ? { actorTrusted: value.actorTrusted } : {}),
+    ...(typeof value.pullRequestWorking === 'boolean' ? { pullRequestWorking: value.pullRequestWorking } : {}),
     ...(value.closedIssue !== undefined ? { closedIssue: closedIssueFacts(value.closedIssue, label) } : {}),
   };
 }
@@ -329,11 +344,14 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
     case 'transition': {
       assertExactKeys(
         value,
-        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'event'],
+        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'afterRun', 'event'],
         'Factory transition decision',
       );
       if (value.reenter !== undefined && typeof value.reenter !== 'boolean') {
         throw new FactoryRuleValidationError('Factory transition reenter must be a boolean.');
+      }
+      if (value.afterRun !== undefined && typeof value.afterRun !== 'boolean') {
+        throw new FactoryRuleValidationError('Factory transition afterRun must be a boolean.');
       }
       let message: { text: string; role?: string } | undefined;
       if (value.message !== undefined) {
@@ -357,6 +375,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         stage: boardIdentifier(value.stage, 'Factory transition stage'),
         ...(message ? { message } : {}),
         ...(value.reenter === true ? { reenter: true } : {}),
+        ...(value.afterRun === true ? { afterRun: true } : {}),
         ...(value.event !== undefined ? { event: boardEvent(value.event, 'Factory transition') } : {}),
       };
     }

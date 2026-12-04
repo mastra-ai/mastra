@@ -1,7 +1,6 @@
 import type { Ref } from 'react';
 import type { LogRecord, LogViewLine } from '../types';
 import { LogViewRows } from './log-view/log-view-rows';
-import { LogViewSkeleton } from './log-view/log-view-skeleton';
 import type { FractionDigits } from '@/utils/date-format';
 
 export type LogViewOrder = 'newest-first' | 'oldest-first';
@@ -13,9 +12,8 @@ export interface LogViewListHandle {
 }
 
 export interface LogViewListProps<T extends LogViewLine = LogRecord> {
+  /** The lines the host loaded. While it loads the first ones, it renders `LogView.Skeleton` instead. */
   logs: T[];
-  isLoading?: boolean;
-  isFetchingNextPage?: boolean;
   hasNextPage?: boolean;
   nextPage?: LogViewNextPage;
   logIdMap: Map<T, string>;
@@ -24,12 +22,17 @@ export interface LogViewListProps<T extends LogViewLine = LogRecord> {
   order?: LogViewOrder;
   wrap?: boolean;
   timeFractionDigits?: FractionDigits;
-  onFetchNextPage?: () => void;
+  /**
+   * Loads the next page (e.g. the infinite query's `fetchNextPage`). The list calls it when the next end scrolls
+   * into view and shows a spinner there until the promise settles. A page whose promise rejects, or resolves
+   * with `isError` as `fetchNextPage` does, failed: the list asks for it again only from its Retry button, or
+   * once that end scrolls out of view and back.
+   */
+  onFetchNextPage?: () => Promise<unknown>;
   ref?: Ref<LogViewListHandle>;
 }
 
-export function LogViewList<T extends LogViewLine>({ isLoading, ...props }: LogViewListProps<T>) {
-  if (isLoading) return <LogViewSkeleton />;
+export function LogViewList<T extends LogViewLine>(props: LogViewListProps<T>) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col px-1 pb-1">
       <LogViewRows {...props} />
