@@ -59,6 +59,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button disabled={Boolean(status)}>{status === 0 ? 'Saving…' : 'Save'}</Button>"),
     },
     {
+      name: 'allows a loose comparison that also matches a falsy value',
+      code: jsx("<Button disabled={Boolean(status)}>{status == '0' ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
       name: 'allows a progress label shown while the button is enabled',
       code: jsx("<Button disabled={saving}>{saving ? 'Save' : 'Saving…'}</Button>"),
     },

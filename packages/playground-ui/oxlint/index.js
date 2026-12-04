@@ -549,7 +549,9 @@ function buttonLoading(context) {
       ([state, literal]) =>
         literal.type === 'Literal' &&
         literal.value !== null &&
-        (nonNull.has(textOf(state)) || (Boolean(literal.value) && truthy.has(textOf(state)))),
+        // `status == '0'` also matches a falsy 0, so only a strict comparison to a truthy value implies truthy.
+        (nonNull.has(textOf(state)) ||
+          (value.operator === '===' && Boolean(literal.value) && truthy.has(textOf(state)))),
     );
   }
 
