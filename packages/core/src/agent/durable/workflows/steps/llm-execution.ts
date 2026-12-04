@@ -3477,6 +3477,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   outputStreamWriter,
                 );
                 for (const r of released) {
+                  // A cancellation that arrived while the processors released their parts publishes
+                  // nothing more, neither a released part nor the tripwire of a blocked one.
+                  if (executionAbortSignal?.aborted) break;
                   if (r.blocked) {
                     outputStreamBlocked = true;
                     await emitChunkEvent(
@@ -3497,8 +3500,6 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     );
                     break;
                   }
-                  // A cancellation that arrived during the release publishes nothing more.
-                  if (executionAbortSignal?.aborted) break;
                   if (r.part != null) await emitChunkEvent(pubsub, runId, r.part, true);
                 }
               }

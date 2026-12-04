@@ -83,6 +83,52 @@ export function __setCompletionPublishTimeoutForTests(timeoutMs?: number): void 
   completionPublishTimeoutMs = timeoutMs ?? BACKGROUND_COMPLETION_PUBLISH_TIMEOUT_MS;
 }
 
+/** Whether a chunk reports a call's outcome: its result, an error, or a tripwire that withholds it. */
+function isOutcomeChunk(chunk: { type: string }): boolean {
+  return chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'tripwire';
+}
+
+/**
+ * Where one background completion's outcome stands on the run stream. The run can give the call up at
+ * its limit (abandon) while the outcome's publish is already in flight; readers must still get exactly
+ * one outcome, so giving up waits for that publish and sends its fallback only when the publish failed.
+ */
+export class CompletionOutcome {
+  /** The run finished without the outcome: nothing more goes out for the call. */
+  abandoned = false;
+  /** An outcome reached the run stream; a failure after it is not reported as the outcome. */
+  published = false;
+  /** Settles true when the outcome publish in flight reached the stream, false when it failed. */
+  #inFlight: Promise<boolean> | undefined;
+
+  /**
+   * Publishes a chunk for the call through `emit`, unless the run gave the call up. Records an
+   * outcome chunk once it is out; a failed `emit` rejects as it did.
+   */
+  async publish(chunk: { type: string }, emit: () => Promise<void>): Promise<void> {
+    if (this.abandoned) return;
+    if (!isOutcomeChunk(chunk)) return emit();
+    const sending = emit();
+    this.#inFlight = sending.then(
+      () => true,
+      () => false,
+    );
+    await sending;
+    this.published = true;
+  }
+
+  /**
+   * Gives the call up before the run's stream closes. Publishes `fallback` (the fixed still-processing
+   * error) only when no outcome reached the stream, waiting for one already in flight.
+   */
+  async abandon(fallback: () => Promise<void>): Promise<void> {
+    if (this.abandoned) return;
+    this.abandoned = true;
+    if (this.published || (this.#inFlight && (await this.#inFlight))) return;
+    await fallback();
+  }
+}
+
 /** A background completion this process is publishing for the run. */
 type PendingCompletion = {
   /** Settles once its chunks went out or were given up; never rejects. */
