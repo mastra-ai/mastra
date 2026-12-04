@@ -3,7 +3,15 @@ import type { DatasetItemPayload, ExperimentResultStatus } from '@mastra/core/st
 import type { MastraProject } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { options, platformCommand, print, projectClient, table, wholeNumber } from '../platform/shared.js';
+import {
+  confirmDelete,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  table,
+  wholeNumber,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 type Paging = { page: string; limit: string };
@@ -63,9 +71,11 @@ export function registerDatasetsCommand(program: Command) {
   datasets
     .command('delete <datasetId>')
     .description('Delete a dataset with its items')
+    .option('-y, --yes', 'Delete without asking to confirm')
     .action(
       wrapAction(async (datasetId: string, _opts, command: Command) => {
         const opts = options(command);
+        if (!(await confirmDelete(opts, `dataset ${datasetId} and its items`))) return;
         await (await projectClient(opts)).datasets.delete({ id: datasetId });
         print(opts, { id: datasetId, deleted: true }, () => `${pc.green('Deleted dataset')} ${datasetId}`);
       }),
@@ -252,9 +262,11 @@ export function registerDatasetsCommand(program: Command) {
   experiments
     .command('delete <experimentId>')
     .description('Delete an experiment with its results')
+    .option('-y, --yes', 'Delete without asking to confirm')
     .action(
       wrapAction(async (experimentId: string, _opts, command: Command) => {
         const opts = options(command);
+        if (!(await confirmDelete(opts, `experiment ${experimentId} and its results`))) return;
         await (await projectClient(opts)).datasets.deleteExperiment({ experimentId });
         print(opts, { id: experimentId, deleted: true }, () => `${pc.green('Deleted experiment')} ${experimentId}`);
       }),

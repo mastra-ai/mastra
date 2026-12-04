@@ -1147,7 +1147,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are `projects delete`, `memory delete`, and `knowledge delete`, which can't be undone. They ask you to confirm unless you pass `--yes`, and fail without it when there's no terminal to ask in. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are deletes that can't be undone: `projects delete`, `memory delete`, `knowledge delete`, `filesystems delete`, `datasets delete`, and `datasets experiments delete`. They ask you to confirm unless you pass `--yes`. Without `--yes` they fail and delete nothing when they can't ask: when stdin or stdout isn't a terminal, in CI, or with `--json`. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
@@ -1328,7 +1328,7 @@ Provisions file systems. A file system belongs to an environment: pass `--env`, 
 ```bash
 mastra filesystems list --env staging
 mastra filesystems create uploads --env staging
-mastra filesystems delete <filesystemId>
+mastra filesystems delete <filesystemId> [--yes]
 ```
 
 ## `mastra sandboxes`
@@ -1377,7 +1377,7 @@ mastra datasets items list <datasetId> --search invoice
 mastra datasets items delete <datasetId> <itemId>
 mastra datasets list
 mastra datasets show <datasetId>
-mastra datasets delete <datasetId>
+mastra datasets delete <datasetId> [--yes]
 ```
 
 `items add --file` reads a JSON array or a JSONL file of items, each an object with an `input` and optionally a `groundTruth`. `--input` and `--ground-truth` add one item; their values are parsed as JSON when they're valid JSON and kept as text otherwise. Deleting items creates a new dataset version, and earlier versions keep them. Pass `--dataset-version <version>` to `items list` to see the items as they were at that version.
@@ -1387,7 +1387,7 @@ mastra datasets experiments list <datasetId>
 mastra datasets experiments show <experimentId>
 mastra datasets experiments results <experimentId> --status needs-review
 mastra datasets experiments compare <experimentId> <experimentId> --baseline <experimentId>
-mastra datasets experiments delete <experimentId>
+mastra datasets experiments delete <experimentId> [--yes]
 ```
 
 `experiments compare` compares the scores of experiments run on the same dataset, item by item, and prints the comparison as JSON. `items list`, `experiments list`, and `experiments results` show 20 rows at a time. Pass `--page` and `--limit` to page through.

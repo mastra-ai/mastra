@@ -1,6 +1,15 @@
 import type { Command } from 'commander';
 import pc from 'picocolors';
-import { environmentId, options, platformCommand, print, projectClient, provision, table } from '../platform/shared.js';
+import {
+  confirmDelete,
+  environmentId,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  provision,
+  table,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerFilesystemsCommand(program: Command) {
@@ -45,10 +54,12 @@ export function registerFilesystemsCommand(program: Command) {
 
   filesystems
     .command('delete <filesystemId>')
-    .description('Delete a file system')
+    .description('Delete a file system and the files in it')
+    .option('-y, --yes', 'Delete without asking to confirm')
     .action(
       wrapAction(async (filesystemId: string, _opts, command: Command) => {
         const opts = options(command);
+        if (!(await confirmDelete(opts, `file system ${filesystemId} and the files in it`))) return;
         const platform = await projectClient(opts);
         const filesystem = await platform.filesystems.get(filesystemId);
         await platform.filesystems.delete(filesystem);

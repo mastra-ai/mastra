@@ -3,6 +3,7 @@ import type { MastraPlatform, MastraProject } from '@mastra/platform';
 import { InvalidArgumentError } from 'commander';
 import type { Command } from 'commander';
 import pc from 'picocolors';
+import { isInteractive } from '../../utils/interactive.js';
 import { MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
 import { loadProjectConfig } from '../studio/project-config.js';
@@ -100,12 +101,13 @@ export async function provision<T extends { id: string; status: string }>(
 }
 
 /**
- * Asks before deleting something that can't be restored, unless `--yes`. With no terminal to ask in
- * it refuses, so a script never deletes by accident. Returns false when the user declines.
+ * Asks before deleting something that can't be restored, unless `--yes`. When it can't prompt (stdin or
+ * stdout isn't a terminal, CI, or `--json`) it refuses, so a script never deletes by accident or waits
+ * on a prompt nobody sees. Returns false when the user declines.
  */
-export async function confirmDelete(opts: { yes?: boolean }, what: string): Promise<boolean> {
+export async function confirmDelete(opts: { yes?: boolean; json?: boolean }, what: string): Promise<boolean> {
   if (opts.yes) return true;
-  if (!process.stdin.isTTY) throw new Error(`Pass --yes to delete ${what}.`);
+  if (opts.json || !isInteractive()) throw new Error(`Pass --yes to delete ${what}.`);
   const confirmed = await p.confirm({ message: `Delete ${what}?` });
   if (p.isCancel(confirmed) || !confirmed) {
     p.cancel('Cancelled.');

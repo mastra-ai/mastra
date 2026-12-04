@@ -143,7 +143,12 @@ describe('mastra datasets', () => {
       description: 'FAQ',
     });
     expect((await cli.json<{ id: string }[]>(['datasets', 'list'])).map(d => d.id)).toEqual([id]);
-    await cli.json(['datasets', 'delete', id]);
+    const unconfirmed = await cli.run(['datasets', 'delete', id]);
+    expect(unconfirmed.exitCode).toBe(1);
+    expect(unconfirmed.stderr.trim()).toBe(`Error: Pass --yes to delete dataset ${id} and its items.`);
+    expect(platform.datasets.has(id)).toBe(true);
+
+    await cli.json(['datasets', 'delete', id, '--yes']);
     expect(platform.datasets.has(id)).toBe(false);
   }, 180_000);
 
@@ -188,7 +193,12 @@ describe('mastra datasets experiments', () => {
     expect(comparison.exitCode, comparison.stderr).toBe(0);
     expect(JSON.parse(comparison.stdout)).toEqual({ baselineId: 'exp_b', items: [] });
 
-    await cli.json(['datasets', 'experiments', 'delete', 'exp_a']);
+    const unconfirmed = await cli.run(['datasets', 'experiments', 'delete', 'exp_a']);
+    expect(unconfirmed.exitCode).toBe(1);
+    expect(unconfirmed.stderr.trim()).toBe('Error: Pass --yes to delete experiment exp_a and its results.');
+    expect(platform.experiments.has('exp_a')).toBe(true);
+
+    await cli.json(['datasets', 'experiments', 'delete', 'exp_a', '--yes']);
     expect(platform.experiments.has('exp_a')).toBe(false);
     const missing = await cli.run(['datasets', 'experiments', 'show', 'exp_a']);
     expect(missing.exitCode).not.toBe(0);

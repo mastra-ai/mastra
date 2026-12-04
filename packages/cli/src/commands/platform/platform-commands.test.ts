@@ -60,7 +60,14 @@ describe('provisioning commands', () => {
     expect((await cli.json<{ id: string }[]>(['knowledge', 'list'])).map(i => i.id)).toEqual([knowledge.id]);
     expect((await cli.json<{ id: string }[]>(['filesystems', 'list'])).map(i => i.id)).toEqual([filesystem.id]);
 
-    await cli.json(['filesystems', 'delete', filesystem.id]);
+    const unconfirmed = await cli.run(['filesystems', 'delete', filesystem.id]);
+    expect(unconfirmed.exitCode).toBe(1);
+    expect(unconfirmed.stderr.trim()).toBe(
+      `Error: Pass --yes to delete file system ${filesystem.id} and the files in it.`,
+    );
+    expect((await cli.json<{ id: string }[]>(['filesystems', 'list'])).map(i => i.id)).toEqual([filesystem.id]);
+
+    await cli.json(['filesystems', 'delete', filesystem.id, '--yes']);
     expect(await cli.json<unknown[]>(['filesystems', 'list'])).toEqual([]);
   }, 180_000);
 
