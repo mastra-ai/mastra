@@ -13,9 +13,7 @@ Mastra Factory is an open-source software factory. Connect your repository and F
 
 Factory runs entirely on Mastra platform by default, but you can also run the server locally with platform resources or host everything on infrastructure you manage. Authentication, storage, and sandboxes can each be configured independently.
 
-<GetStartedActions
-  deployUrl="https://projects.mastra.ai/sign-in?continue_to=%2Fprojects%2Fcreate%2Ffactory"
->
+<GetStartedActions deployUrl="https://projects.mastra.ai/sign-in?continue_to=%2Fprojects%2Fcreate%2Ffactory">
   Help me set up Mastra Factory locally with Mastra platform resources and connect an existing GitHub repository. Follow the setup guide at `https://factory.mastra.ai/` for detailed instructions.
 
   1. Ask me what to name the Factory project as an open-ended question. Don't suggest placeholder names like `my-factory`. Also ask for the repository to use for agent work. Keep the Factory project in a separate directory from that repository.
@@ -47,7 +45,7 @@ Create the Factory project in its own directory, separate from the repository yo
       cd my-factory
       ```
 
-      Follow the prompts to sign in to Mastra platform and select an organization. The project region defaults to `us`; pass `--region` (for example `--region eu`) to choose another. The installer creates the server files and installs dependencies. It then provisions the necessary platform resources. It writes local configuration to `.env`.
+      Follow the prompts to sign in to Mastra platform and select an organization. The project region defaults to `us`. Pass `--region` (for example `--region eu`) to choose another. The installer creates the server files and installs dependencies. It then provisions the necessary platform resources. It writes local configuration to `.env`.
     </Card>
   </TabItem>
 
