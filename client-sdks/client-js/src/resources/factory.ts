@@ -172,16 +172,21 @@ interface Read {
   signal?: AbortSignal;
 }
 
+interface FeedRead extends Read {
+  /** How long the feed may send nothing, its pings included, before it fails. 60 seconds when left out. */
+  idleTimeoutMs?: number;
+}
+
+/** The server pings the feed every 25 s, so a feed this quiet has nobody on the other end. */
+const FEED_IDLE_TIMEOUT_MS = 60_000;
+
 /** How a move the server answered `202` for ended, as the feed's `move` frame tells it. */
 export type FactoryMoveAnswer =
   | { inputId: string; status: 'accepted' }
   | { inputId: string; status: 'rejected'; code: string; reason: string };
 
-/**
- * One frame of a project's feed: `feed` says the board changed, `move` answers a move, and `ping` is the
- * server's keep-alive, so a reader can tell a quiet feed from a dead one.
- */
-export type FactoryFeedEvent = { type: 'feed' } | { type: 'move'; answer: FactoryMoveAnswer } | { type: 'ping' };
+/** One event of a project's feed: `feed` says the board changed, and `move` answers a move. */
+export type FactoryFeedEvent = { type: 'feed' } | { type: 'move'; answer: FactoryMoveAnswer };
 
 /** A `move` frame's answer; nothing for one this client can't make sense of. */
 function parseMoveAnswer(data: string): FactoryMoveAnswer | undefined {
@@ -202,16 +207,63 @@ function parseMoveAnswer(data: string): FactoryMoveAnswer | undefined {
 }
 
 function readFeedFrame({ event, data }: SseFrame): FactoryFeedEvent | undefined {
-  // A frame with no data, such as `: ping`, dispatches no event: it only says the server is there.
-  if (data === undefined) return { type: 'ping' };
+  if (data === undefined) return undefined;
   if (event === 'feed') return { type: 'feed' };
   if (event !== 'move') return undefined;
   const answer = parseMoveAnswer(data);
   return answer && { type: 'move', answer };
 }
 
+/** A `change` frame's notice; nothing for one this client can't make sense of. */
 function readKnowledgeChange({ event, data }: SseFrame): KnowledgeChangeNotice | undefined {
-  return event === 'change' && data !== undefined ? (JSON.parse(data) as KnowledgeChangeNotice) : undefined;
+  if (event !== 'change' || data === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { kind, op, at } = value as Record<string, unknown>;
+  if (typeof kind !== 'string' || typeof op !== 'string' || typeof at !== 'string') return undefined;
+  return value as KnowledgeChangeNotice;
+}
+
+/**
+ * What `read` makes of each frame. With `idleTimeoutMs`, every frame, a ping included, says the server is still there,
+ * and a stream that goes that long without one fails with a {@link FactoryRequestError}.
+ */
+function readFrames<T>(
+  read: (frame: SseFrame) => T | undefined,
+  idleTimeoutMs: number | undefined,
+  signal: AbortSignal | undefined,
+): TransformStream<SseFrame, T> {
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopTimer = () => clearTimeout(idleTimer);
+  let heard = () => {};
+  return new TransformStream<SseFrame, T>({
+    start(controller) {
+      if (idleTimeoutMs === undefined) return;
+      heard = () => {
+        stopTimer();
+        idleTimer = setTimeout(() => {
+          signal?.removeEventListener('abort', stopTimer);
+          controller.error(
+            new FactoryRequestError(0, '', `The feed sent nothing, not even a ping, for ${idleTimeoutMs} ms.`),
+          );
+        }, idleTimeoutMs);
+      };
+      signal?.addEventListener('abort', stopTimer, { once: true });
+      heard();
+    },
+    transform(frame, controller) {
+      heard();
+      const value = read(frame);
+      if (value !== undefined) controller.enqueue(value);
+    },
+    flush: stopTimer,
+    cancel: stopTimer,
+  });
 }
 
 type BoardFlow = NonNullable<InstalledBoardInfo['flow']>;
@@ -466,11 +518,14 @@ export class Factory extends BaseResource {
   }
 
   /**
-   * The project's live feed until it ends or `signal` aborts: whether the board changed, how a move ended,
-   * and the server's keep-alive pings. A refusal fails as a {@link FactoryRequestError}.
+   * The project's live feed until it ends or `signal` aborts: whether the board changed and how a move ended.
+   * A refusal fails as a {@link FactoryRequestError}, and so does a feed that sends nothing, not even the server's
+   * keep-alive ping, for `idleTimeoutMs`.
    */
-  feedEvents({ signal }: Read = {}): Promise<ReadableStream<FactoryFeedEvent>> {
-    return this.eventStream(`${this.project}/feed-events`, readFeedFrame, signal);
+  feedEvents({ signal, idleTimeoutMs = FEED_IDLE_TIMEOUT_MS }: FeedRead = {}): Promise<
+    ReadableStream<FactoryFeedEvent>
+  > {
+    return this.eventStream(`${this.project}/feed-events`, readFeedFrame, signal, idleTimeoutMs);
   }
 
   /**
@@ -485,6 +540,7 @@ export class Factory extends BaseResource {
     path: string,
     read: (frame: SseFrame) => T | undefined,
     signal: AbortSignal | undefined,
+    idleTimeoutMs?: number,
   ): Promise<ReadableStream<T>> {
     const response = await this.request<Response>(path, {
       stream: true,
@@ -494,7 +550,9 @@ export class Factory extends BaseResource {
     if (!response.body) {
       throw new FactoryRequestError(response.status, response.statusText, 'The stream has no body.');
     }
-    return response.body.pipeThrough(createSseTransform(read));
+    return response.body
+      .pipeThrough(createSseTransform((frame: SseFrame) => frame))
+      .pipeThrough(readFrames(read, idleTimeoutMs, signal));
   }
 
   /** The boards the project has installed, with each board's phases. */

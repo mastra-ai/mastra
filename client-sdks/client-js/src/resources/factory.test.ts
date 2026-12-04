@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MastraClient } from '../client';
 import { FactoryRequestError } from './factory';
 
@@ -305,7 +305,7 @@ describe('Factory resource', () => {
       }
     };
 
-    it("reads the feed's frames as typed events, keeping its pings and dropping a move it can't read", async () => {
+    it("reads the feed's frames as typed events, dropping its pings and a move it can't read", async () => {
       const fetchMock = streamFetch(
         [
           'event: feed\ndata: {}\n\n',
@@ -320,20 +320,88 @@ describe('Factory resource', () => {
       const events = await readAll(await client.getFactory('fp-1').feedEvents());
       expect(events).toEqual([
         { type: 'feed' },
-        { type: 'ping' },
         { type: 'move', answer: { inputId: 'in-1', status: 'accepted' } },
         { type: 'move', answer: { inputId: 'in-2', status: 'rejected', code: 'blocked', reason: 'Not yet.' } },
       ]);
       expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/feed-events');
     });
 
-    it("reads the project's Knowledge changes, skipping pings", async () => {
+    it("reads the project's Knowledge changes, skipping pings and a change it can't read", async () => {
       const fetchMock = streamFetch(
-        ': ping\n\nevent: change\ndata: {"kind":"page","op":"update","pageId":"p1","at":"2026-12-04T00:00:00.000Z"}\n\n',
+        [
+          ': ping\n\n',
+          'event: change\ndata: not json\n\n',
+          'event: change\ndata: {"kind":"page"}\n\n',
+          'event: change\ndata: {"kind":"page","op":"update","pageId":"p1","at":"2026-12-04T00:00:00.000Z"}\n\n',
+        ].join(''),
       );
       const changes = await readAll(await client.getFactory('fp-1').knowledgeChanges());
       expect(changes).toEqual([{ kind: 'page', op: 'update', pageId: 'p1', at: '2026-12-04T00:00:00.000Z' }]);
       expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/knowledge/events');
+    });
+
+    describe('when the feed goes quiet', () => {
+      const encoder = new TextEncoder();
+      /** A feed the test writes to frame by frame, as a long-lived server stream arrives. */
+      const liveFeed = () => {
+        let source!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({ start: controller => void (source = controller) });
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => new Response(body, { status: 200 })),
+        );
+        return {
+          send: (frame: string) => source.enqueue(encoder.encode(frame)),
+          end: () => source.close(),
+        };
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('fails with a Factory error once nothing arrives for the idle timeout', async () => {
+        liveFeed();
+        const reader = (await client.getFactory('fp-1').feedEvents({ idleTimeoutMs: 1_000 })).getReader();
+        const next = reader.read();
+        next.catch(() => {});
+        await vi.advanceTimersByTimeAsync(999);
+        expect(vi.getTimerCount()).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(next).rejects.toMatchObject({
+          name: 'FactoryRequestError',
+          status: 0,
+          message: 'The feed sent nothing, not even a ping, for 1000 ms.',
+        });
+      });
+
+      it('stays open while pings keep arriving, and stops timing once the feed ends', async () => {
+        const feed = liveFeed();
+        const reader = (await client.getFactory('fp-1').feedEvents({ idleTimeoutMs: 1_000 })).getReader();
+        const next = reader.read();
+        for (let ping = 0; ping < 3; ping++) {
+          await vi.advanceTimersByTimeAsync(800);
+          feed.send(': ping\n\n');
+        }
+        await vi.advanceTimersByTimeAsync(800);
+        feed.send('event: feed\ndata: {}\n\n');
+        await expect(next).resolves.toEqual({ done: false, value: { type: 'feed' } });
+        feed.end();
+        await expect(reader.read()).resolves.toEqual({ done: true, value: undefined });
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it('stops timing when the read is aborted', async () => {
+        liveFeed();
+        const controller = new AbortController();
+        await client.getFactory('fp-1').feedEvents({ signal: controller.signal, idleTimeoutMs: 1_000 });
+        expect(vi.getTimerCount()).toBe(1);
+        controller.abort();
+        expect(vi.getTimerCount()).toBe(0);
+      });
     });
 
     it('rejects a refused stream with a Factory error', async () => {

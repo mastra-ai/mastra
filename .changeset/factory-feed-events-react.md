@@ -10,7 +10,7 @@ import { FeedEventsProvider } from '@mastra/react/hooks/factory';
 <FeedEventsProvider factoryProjectId={factoryProjectId}>{children}</FeedEventsProvider>;
 ```
 
-The same entry point also exports `streamFeedEvents`, which reads the typed events from `Factory.feedEvents()` and drops a feed that goes 60 seconds without a frame or a ping.
+The same entry point also exports `streamFeedEvents`, which reads the typed events from `Factory.feedEvents()` and calls your handlers. A feed that falls silent fails through `Factory.feedEvents()`, and `FeedEventsProvider` opens a new one.
 
 It also exports `useDocumentVisible`, `useRecentlyVisible` and `HIDDEN_STREAM_GRACE_MS`, which a host's own long-lived streams can use to let go of a tab left hidden.
 
