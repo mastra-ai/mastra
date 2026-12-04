@@ -17,6 +17,8 @@ const twoChunks = chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:
 
 type PromptMessage = { role: string; content: unknown; providerOptions?: Record<string, any> };
 const hinted = (message: PromptMessage) => message.providerOptions?.mastra?.cacheBoundary === true;
+const hintedBeforeMemory = (message: PromptMessage) =>
+  message.providerOptions?.mastra?.cacheBoundary === 'before-memory';
 const isChunk = (message: PromptMessage) =>
   message.role === 'system' &&
   typeof message.content === 'string' &&
@@ -147,6 +149,27 @@ describe('observational memory cache boundary hint', () => {
 
     expect(prompt.some(hinted)).toBe(false);
   });
+
+  it.each([false, true])(
+    "hints the agent's instructions as the message before memory's context (readOnly=%s)",
+    async readOnly => {
+      const { prompt, stored } = await run(twoChunks, readOnly);
+      const beforeMemory = prompt.filter(hintedBeforeMemory);
+
+      expect(beforeMemory.map(message => message.content)).toEqual(['Help the user.']);
+      // Memory's context starts right after it.
+      const next = prompt[prompt.indexOf(beforeMemory[0]!) + 1]!;
+      expect(next.role).toBe('system');
+      expect(String(next.content)).not.toContain('Help the user.');
+      expect(stored.includes('before-memory')).toBe(false);
+    },
+  );
+
+  it('adds no before-memory hint for a Chat Completions model', async () => {
+    const { prompt } = await run(twoChunks, false, 'vllm.chat');
+
+    expect(prompt.some(hintedBeforeMemory)).toBe(false);
+  });
 });
 
 describe('markObservationCacheBoundary', () => {
@@ -177,6 +200,28 @@ describe('markObservationCacheBoundary', () => {
 
   it('hints nothing without a chunk', () => {
     expect(markObservationCacheBoundary([system('preamble')], 'anthropic.messages', ['preamble'])).toBeUndefined();
+  });
+
+  it("hints the system message before memory's first message as 'before-memory', and that one only", () => {
+    const withInstructions = [system('Instructions'), system('Skills'), ...prompt];
+    const out = markObservationCacheBoundary(withInstructions, 'anthropic.messages', rendered)!;
+
+    expect(out.map(message => message.content)).toEqual(withInstructions.map(message => message.content));
+    expect(out.map(message => message.providerOptions?.mastra?.cacheBoundary)).toEqual([
+      undefined,
+      'before-memory',
+      undefined,
+      undefined,
+      true,
+      undefined,
+    ]);
+    expect(withInstructions.some(message => 'providerOptions' in message)).toBe(false);
+  });
+
+  it('adds no before-memory hint when memory is the first message', () => {
+    const out = markObservationCacheBoundary(prompt, 'anthropic.messages', rendered)!;
+
+    expect(out.some(message => hintedBeforeMemory(message as PromptMessage))).toBe(false);
   });
 
   // Core merges the leading system messages for Chat Completions endpoints and skips the merge when an earlier

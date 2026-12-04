@@ -140,6 +140,39 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(out)).toEqual([5, 8]);
   });
 
+  /** Memory's hints, as it sets them on this call's prompt: `'before-memory'` and `true` (the last chunk). */
+  const hint = (prompt: LanguageModelV2Prompt, index: number, cacheBoundary: true | 'before-memory') => {
+    prompt[index] = { ...prompt[index]!, providerOptions: { mastra: { cacheBoundary } } } as (typeof prompt)[number];
+  };
+
+  it("marks the message memory hints as 'before-memory', without reading the message list", async () => {
+    const { prompt } = memoryRequest('new');
+    hint(prompt, 1, 'before-memory');
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList: new MessageList() });
+
+    expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
+    expect(out![1]!.providerOptions).toEqual({ mastra: { cacheBoundary: 'before-memory' }, ...oneHour });
+  });
+
+  it("prefers memory's 'before-memory' hint over the message list tags", async () => {
+    const { prompt, messageList } = memoryRequest('new');
+    hint(prompt, 0, 'before-memory');
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([0, 4, 5, 8]);
+  });
+
+  it("ignores memory's hints on Chat Completions routes", async () => {
+    const { prompt } = memoryRequest('new');
+    hint(prompt, 1, 'before-memory');
+    const out = await run(new AnthropicCacheProcessor(), prompt, {
+      apiProviderId: 'openrouter.chat',
+      messageList: new MessageList(),
+    });
+
+    expect(markedIndexes(out)).toEqual([5, 8]);
+  });
+
   it('never writes more than four marks, counting tool marks and request-level caching seen on the input step', async () => {
     const processor = new AnthropicCacheProcessor();
     const state: Record<string, unknown> = {};
