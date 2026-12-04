@@ -1,20 +1,19 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
 import { knowledgePositionBetween } from './pages';
-import type { KnowledgePage, KnowledgeReadScope } from './pages';
+import type { KnowledgePage, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
-  checkKnowledgeSequenceItemInput,
   checkKnowledgeSequencePurge,
   checkKnowledgeSequenceReadLimit,
   decodeKnowledgeSequenceCursor,
   encodeKnowledgeSequenceCursor,
-  isStaleKnowledgeSequenceEdit,
-  knowledgeSequenceItemContent,
-  knowledgeSequenceItemPosition,
   knowledgeSequenceItemSearchText,
   knowledgeSequenceTypeFilter,
+  knowledgeSequenceWriteChanged,
+  planKnowledgeSequenceItemRemoves,
+  planKnowledgeSequenceItemUpserts,
   knowledgeSequenceTypeMatches,
   knowledgeSequenceMarkPositions,
   KnowledgeSequenceNotFoundError,
@@ -24,18 +23,17 @@ import {
   checkKnowledgeSequencePagePosition,
   refuseKnowledgeSequencePagePosition,
   KnowledgeSequenceOrderByChangeError,
-  KnowledgeSequenceParentNestedError,
-  KnowledgeSequenceParentNotFoundError,
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequencesStorage,
-  sameKnowledgeSequenceItem,
 } from './sequences';
 import type {
   KnowledgeSequenceRecord,
   MarkKnowledgeSequenceInput,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceSummary,
@@ -58,6 +56,8 @@ export interface InMemoryKnowledgeSequencePages {
   children(parentId: string): KnowledgePage[];
   /** Gives a page a new position, as marking a `position` sequence does for a missing or repeated key. */
   reposition(pageId: string, position: string): void;
+  /** Logs a `sequence-updated` event on the sequence page. */
+  logSequenceUpdated(pageId: string, provenance: KnowledgeProvenance): void;
 }
 
 const keyOf = (sequenceId: string, externalId: string) => JSON.stringify([sequenceId, externalId]);
@@ -190,14 +190,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       externalId: knowledgeSequencePageItemId(page.id),
       writtenAt: stored?.writtenAt ?? new Date(),
       editedAt: null,
-      author: null,
       body: null,
       links: [],
       properties: null,
       type: null,
-      externalParentId: null,
       ...fields,
       pageId: page.id,
+      placementIdentity: null,
       deletedAt: null,
       writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
@@ -268,24 +267,17 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return record;
   }
 
+  /** The owning store runs write transactions one at a time, so a transaction already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const found = this.lookup(sequenceId);
+    if (!found || found.page.deletedAt) return null;
+    return this.getSequence({ pageId: sequenceId });
+  }
+
   #positioned(sequenceId: string, skip: string): KnowledgeSequenceItemRecord[] {
     return [...this.#s.items.values()]
       .filter(item => item.sequenceId === sequenceId && item.externalId !== skip && item.position !== null)
       .sort(compare);
-  }
-
-  async #position(input: UpsertKnowledgeSequenceItemInput, stored: KnowledgeSequenceItemRecord | undefined) {
-    return knowledgeSequenceItemPosition(input, stored, {
-      neighbour: async (externalId, side) => {
-        const items = this.#positioned(input.sequenceId, input.externalId);
-        const at = items.findIndex(item => item.externalId === externalId);
-        if (at < 0) return null;
-        return { position: items[at]!.position!, next: items[side === 'after' ? at + 1 : at - 1]?.position ?? null };
-      },
-      last: async () => this.#positioned(input.sequenceId, input.externalId).at(-1)?.position ?? null,
-      taken: async position =>
-        this.#positioned(input.sequenceId, input.externalId).some(item => item.position === position),
-    });
   }
 
   async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
@@ -301,103 +293,93 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     });
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  #checkParent(sequenceId: string, externalId: string, externalParentId: string | null): void {
-    if (!externalParentId) return;
-    const parent = this.#s.items.get(keyOf(sequenceId, externalParentId));
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    if (parent.externalParentId) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-    for (const item of this.#s.items.values()) {
-      if (item.sequenceId === sequenceId && item.externalParentId === externalId) {
-        throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
-      }
-    }
-  }
-
-  upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    return this.serialize([input.sequenceId], () => this.#upsertItem(input));
-  }
-
-  async #upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const sequence = this.#liveSequence(input.sequenceId);
-    checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-    checkKnowledgeSequenceItemInput(input, sequence);
-    const { orderBy } = sequence;
-    const key = keyOf(input.sequenceId, input.externalId);
-    const stored = this.#s.items.get(key);
-    // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
-    if (stored?.deletedAt && !input.restore) return { status: 'ignored', reason: 'deleted', item: copy(stored) };
-    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
-      return { status: 'ignored', reason: 'stale', item: copy(stored) };
-    }
-    const position = orderBy === 'position' ? await this.#position(input, stored) : null;
-    const fields = {
-      occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
-      position,
-      editedAt: input.editedAt ? new Date(input.editedAt) : null,
-      author: input.author
-        ? { sourceId: input.author.sourceId, ...(input.author.name == null ? {} : { name: input.author.name }) }
-        : null,
-      ...copy(knowledgeSequenceItemContent(input)),
-      writtenBy: input.writtenBy,
-      pageId: null,
-    };
-    if (!stored) {
-      this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
-      const item: KnowledgeSequenceItemRecord = {
-        id: createKnowledgeUlid(),
-        sequenceId: input.sequenceId,
-        externalId: input.externalId,
-        writtenAt: new Date(),
-        deletedAt: null,
-        version: 1,
-        ...fields,
-      };
-      this.#s.items.set(key, item);
-      return { status: 'created', item: copy(item) };
-    }
-    if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
-      return { status: 'unchanged', item: copy(stored) };
-    }
-    this.#checkParent(input.sequenceId, input.externalId, fields.externalParentId);
-    const item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
-    this.#s.items.set(key, item);
-    return { status: 'updated', item: copy(item) };
-  }
-
-  removeItem(input: {
+  upsertItems(input: {
     sequenceId: string;
-    externalId: string;
-    writtenBy: string;
-    deletedAt?: Date;
-  }): Promise<KnowledgeSequenceItemRemoveResult> {
-    return this.serialize([input.sequenceId], async () => this.#removeItem(input));
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
+    if (input.items.length === 0) return Promise.resolve([]);
+    return this.serialize([input.sequenceId], async () => {
+      const sequence = this.#liveSequence(input.sequenceId);
+      const { sequenceId } = input;
+      const all = () => [...this.#s.items.values()].filter(item => item.sequenceId === sequenceId);
+      const positioned = (skip: string) => this.#positioned(sequenceId, skip);
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        input.items,
+        {
+          items: async ids => ids.flatMap(id => this.#s.items.get(keyOf(sequenceId, id)) ?? []).map(copy),
+          holders: async positions =>
+            all().flatMap(item =>
+              item.position !== null && positions.includes(item.position)
+                ? [{ position: item.position, externalId: item.externalId }]
+                : [],
+            ),
+          last: async () => positioned('').at(-1)?.position ?? null,
+          nearest: async requests => {
+            const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
+            return requests.map(({ position, side, exclude = [] }) => {
+              const rows = held.filter(row => !exclude.includes(row.position));
+              return side === 'after'
+                ? rows.filter(row => row.position > position).slice(0, 2)
+                : rows
+                    .filter(row => row.position < position)
+                    .slice(-2)
+                    .reverse();
+            });
+          },
+        },
+        { refusals: input.refusals },
+      );
+      for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+      if (input.activity && knowledgeSequenceWriteChanged(results))
+        this.pages.logSequenceUpdated(sequenceId, input.activity);
+      return results;
+    });
   }
 
-  #removeItem(input: {
+  removeItems(input: {
     sequenceId: string;
-    externalId: string;
-    writtenBy: string;
-    deletedAt?: Date;
-  }): KnowledgeSequenceItemRemoveResult {
-    this.#liveSequence(input.sequenceId);
-    checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-    const key = keyOf(input.sequenceId, input.externalId);
-    const stored = this.#s.items.get(key);
-    if (!stored) return { status: 'missing' };
-    if (stored.deletedAt) return { status: 'unchanged', item: copy(stored) };
-    const item = {
-      ...stored,
-      title: null,
-      body: null,
-      links: [],
-      properties: null,
-      deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
-      writtenBy: input.writtenBy,
-      version: stored.version + 1,
-    };
-    this.#s.items.set(key, item);
-    return { status: 'removed', item: copy(item) };
+    items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemRemoveResult[]> {
+    if (input.items.length === 0) return Promise.resolve([]);
+    return this.serialize([input.sequenceId], async () => {
+      this.#liveSequence(input.sequenceId);
+      const stored = input.items.flatMap(
+        ({ externalId }) => this.#s.items.get(keyOf(input.sequenceId, externalId)) ?? [],
+      );
+      const { results, writes } = planKnowledgeSequenceItemRemoves(input.sequenceId, input.items, stored.map(copy));
+      for (const item of writes) this.#s.items.set(keyOf(input.sequenceId, item.externalId), item);
+      if (input.activity && knowledgeSequenceWriteChanged(results))
+        this.pages.logSequenceUpdated(input.sequenceId, input.activity);
+      return results;
+    });
+  }
+
+  async getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    const found = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const externalId of input.externalIds) {
+      const item = this.#s.items.get(keyOf(input.sequenceId, externalId));
+      if (item) found.set(externalId, copy(item));
+    }
+    return found;
   }
 
   async getItem(input: {
@@ -433,13 +415,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         const time = item.occurredAt?.getTime();
         if (since !== undefined && (time === undefined || time < since)) return false;
         if (until !== undefined && (time === undefined || time >= until)) return false;
-        if (
-          input.externalParentId !== undefined &&
-          item.externalId !== input.externalParentId &&
-          item.externalParentId !== input.externalParentId
-        ) {
-          return false;
-        }
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
         if (after) {
           const side = compare(item, after);

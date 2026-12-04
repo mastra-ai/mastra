@@ -150,7 +150,6 @@ describe('parseKnowledgeImporterFlushBody', () => {
       links: [{ url: 'https://example.com/runbook', title: 'Runbook' }, { url: 'https://example.com/raw' }],
       properties: { owner: 'ops', checks: ['db', { name: 'cache', retries: 2 }], done: false },
       type: 'step',
-      externalParentId: 'step-1',
       after: 'step-1',
     };
     const declaration = {
@@ -241,6 +240,8 @@ describe('parseKnowledgeImporterFlushBody', () => {
 
     it.each([
       ['the old threadExternalId', withItem({ threadExternalId: 'step-1' })],
+      ['a reply link, which items no longer carry', withItem({ externalParentId: 'step-1' })],
+      ['a source author, which belongs in typed properties', withItem({ author: { sourceId: 'U1' } })],
       ['a page link on an item', withItem({ links: [{ sourceId: 'page' }] })],
       ['a link without a url', withItem({ links: [{ title: 'T' }] })],
       ['an empty link url', withItem({ links: [{ url: '' }] })],

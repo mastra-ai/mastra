@@ -7,6 +7,7 @@ import type {
   KnowledgeProvenance,
   MoveKnowledgePageInput,
 } from '../storage/domains/knowledge/pages';
+import type { KnowledgePropertySchema } from '../storage/domains/knowledge/schemas';
 import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
@@ -114,6 +115,8 @@ export interface KnowledgeHostWriter {
   getStorage(): Promise<KnowledgeStorage>;
   semantic?: KnowledgeSemanticIndex;
   warn(message: string): void;
+  /** Resolves a property schema name, as `knowledge.schema()` does. */
+  schema(name: string): Promise<KnowledgePropertySchema | null>;
 }
 
 /**

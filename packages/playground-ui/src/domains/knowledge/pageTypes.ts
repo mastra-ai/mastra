@@ -80,7 +80,8 @@ export type KnowledgeActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  | 'sequence-updated';
 
 export interface KnowledgePageActivityPayload {
   id: string;

@@ -148,7 +148,7 @@ export const knowledgeSequenceResponseSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 export const knowledgeEventsResponseSchema = z.object({
-  kind: z.enum(['scope', 'page', 'note', 'pin']),
+  kind: z.enum(['scope', 'page', 'note', 'pin', 'item']),
   op: z.string(),
   pageId: z.string().optional(),
   scopeId: z.string().optional(),

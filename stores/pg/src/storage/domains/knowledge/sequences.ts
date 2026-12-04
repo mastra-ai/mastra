@@ -1,9 +1,12 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
+  KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -34,6 +37,7 @@ function tables(schemaName?: string) {
     sequences: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.sequences),
     items: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.items),
     pages: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.pages),
+    activity: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.activity),
   };
 }
 
@@ -62,9 +66,6 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "writtenAt" timestamptz NOT NULL,
       "editedAt" timestamptz,
       "deletedAt" timestamptz,
-      "authorSourceId" text,
-      "authorName" text,
-      "externalParentId" text COLLATE "C",
       "type" text COLLATE "C",
       "title" text,
       "body" text,
@@ -73,12 +74,12 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "searchText" text NOT NULL,
       "version" integer NOT NULL,
       "writtenBy" text NOT NULL,
+      "placementIdentity" text,
       "pageId" text,
       UNIQUE ("sequenceId", "externalId")
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_parent ON ${t.items} ("sequenceId", "externalParentId", "occurredAt", "id") WHERE "externalParentId" IS NOT NULL`,
   ];
 }
 
@@ -104,11 +105,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(row.writtenAt),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : { sourceId: row.authorSourceId, ...(row.authorName === null ? {} : { name: row.authorName }) },
-  externalParentId: row.externalParentId ?? null,
   type: row.type ?? null,
   title: row.title ?? null,
   body: row.body ?? null,
@@ -116,8 +112,119 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties ?? null,
   version: Number(row.version),
   writtenBy: row.writtenBy,
+  placementIdentity: row.placementIdentity ?? null,
   pageId: row.pageId ?? null,
 });
+
+/** Columns a light item binds per row; `pageId` is NULL for them. */
+const PG_SEQUENCE_ITEM_COLUMNS = [
+  'id',
+  'sequenceId',
+  'externalId',
+  'occurredAt',
+  'position',
+  'writtenAt',
+  'editedAt',
+  'deletedAt',
+  'type',
+  'title',
+  'body',
+  'links',
+  'properties',
+  'searchText',
+  'version',
+  'writtenBy',
+  'placementIdentity',
+] as const;
+
+/** PostgreSQL binds up to 65,535 parameters a statement; chunks stay at 100 rows, far under it. */
+export const PG_SEQUENCE_ITEM_CHUNK = Math.min(100, Math.floor(65_535 / PG_SEQUENCE_ITEM_COLUMNS.length));
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A NUL, or in JSON a lone surrogate: what PostgreSQL refuses to store. `JSON.stringify` escapes both. */
+const UNSTORABLE = /\\u0000|\\ud[89a-f]/i;
+
+/** Whether `value` may hold something PostgreSQL refuses; false for input too deep to serialize, which planning refuses itself. */
+function mayBeUnstorable(value: unknown): boolean {
+  try {
+    return UNSTORABLE.test(JSON.stringify(value));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A batch writes only each item's final row, so a mutation PostgreSQL can't store (a NUL in text
+ * or JSON, a lone surrogate in JSON) could be replaced before SQL sees it. Casting the fields of each
+ * such mutation raises the error a write of it alone would, and the batch rolls back.
+ */
+async function refuseUnstorable(tx: Queryable, results: KnowledgeSequenceItemBatchResult[]): Promise<void> {
+  for (const result of results) {
+    if (result.status !== 'created' && result.status !== 'updated') continue;
+    const { item } = result;
+    if (!mayBeUnstorable(item)) continue;
+    const text = [item.externalId, item.type, item.title, item.body, item.writtenBy, item.placementIdentity].join('');
+    await tx.one('SELECT $1::text, $2::jsonb, $3::jsonb', [
+      text,
+      JSON.stringify(item.links),
+      item.properties ? JSON.stringify(item.properties) : null,
+    ]);
+  }
+}
+
+/** PostgreSQL can't bind text holding a NUL, so no stored key holds one: reads leave such keys out. */
+const bindable = (value: string) => !value.includes('\u0000');
+
+function unstorableField(item: KnowledgeSequenceItemRecord): string | undefined {
+  for (const [field, value] of Object.entries({
+    externalId: item.externalId,
+    type: item.type,
+    title: item.title,
+    body: item.body,
+    writtenBy: item.writtenBy,
+  }))
+    if (value?.includes('\u0000')) return field;
+  // PostgreSQL accepts paired UTF-16 surrogates in JSON, but not lone ones or NULs, including keys.
+  const invalidJsonText = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const [field, value] of [
+    ['links', item.links],
+    ['properties', item.properties],
+  ] as const) {
+    const pending: unknown[] = [value];
+    while (pending.length) {
+      const value = pending.pop();
+      if (typeof value === 'string' && invalidJsonText.test(value)) return field;
+      if (value && typeof value === 'object') {
+        for (const [key, child] of Object.entries(value)) {
+          if (invalidJsonText.test(key)) return field;
+          pending.push(child);
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The results with each item's last written state replaced by its row as stored (jsonb orders
+ * object keys), so a result matches what a later read returns.
+ */
+function storedResults<R extends { status: string; item?: KnowledgeSequenceItemRecord }>(
+  results: R[],
+  stored: Map<string, KnowledgeSequenceItemRecord>,
+): R[] {
+  const last = new Map<string, number>();
+  results.forEach((result, i) => {
+    if (result.item && (result.status === 'created' || result.status === 'updated' || result.status === 'removed')) {
+      last.set(result.item.externalId, i);
+    }
+  });
+  return results.map((result, i) => {
+    const row = result.item && last.get(result.item.externalId) === i ? stored.get(result.item.externalId) : undefined;
+    return row ? { ...result, item: row } : result;
+  });
+}
 
 /** The `types`/`untyped` filter as a predicate on `type`; `arg` binds a value and returns its placeholder. */
 function typeSql(alias: string, filter: { types: string[]; untyped: boolean }, arg: (value: unknown) => string) {
@@ -172,38 +279,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return toSequence(row);
   }
 
-  /** The key `input` places its item at; reads its neighbours under the sequence row lock. */
-  async #position(tx: Queryable, input: UpsertKnowledgeSequenceItemInput, stored?: KnowledgeSequenceItemRecord) {
-    const { knowledgeSequenceItemPosition } = await loadCore();
-    const others = `"sequenceId" = $1 AND "externalId" <> $2 AND "position" IS NOT NULL`;
-    return knowledgeSequenceItemPosition(input, stored, {
-      neighbour: async (externalId, side) => {
-        const anchor = await tx.oneOrNone(
-          `SELECT "position", "id" FROM ${this.#t.items} WHERE ${others} AND "externalId" = $3`,
-          [input.sequenceId, input.externalId, externalId],
-        );
-        if (!anchor) return null;
-        const [op, dir] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-        const next = await tx.oneOrNone(
-          `SELECT "position" FROM ${this.#t.items} WHERE ${others} AND ("position", "id") ${op} ($3, $4) ORDER BY "position" ${dir}, "id" ${dir} LIMIT 1`,
-          [input.sequenceId, input.externalId, anchor.position, anchor.id],
-        );
-        return { position: anchor.position, next: next?.position ?? null };
-      },
-      last: async () =>
-        (
-          await tx.oneOrNone(`SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE ${others}`, [
-            input.sequenceId,
-            input.externalId,
-          ])
-        )?.position ?? null,
-      taken: async position =>
-        !!(await tx.oneOrNone(`SELECT 1 FROM ${this.#t.items} WHERE ${others} AND "position" = $3 LIMIT 1`, [
-          input.sequenceId,
-          input.externalId,
-          position,
-        ])),
-    });
+  /** One `sequence-updated` event on the sequence page when the call changed an item and asked to be logged. */
+  async #logActivity(
+    tx: Queryable,
+    sequenceId: string,
+    activity: KnowledgeProvenance | undefined,
+    results: ReadonlyArray<{ status: string }>,
+  ): Promise<void> {
+    const { createKnowledgeUlid, knowledgeSequenceWriteChanged } = await loadCore();
+    if (!activity || !knowledgeSequenceWriteChanged(results)) return;
+    await tx.query(
+      `INSERT INTO ${this.#t.activity} ("id","action","scopeId","pageId","provenance","createdAt") SELECT $1, 'sequence-updated', p."scopeId", p."id", $3::jsonb, $4 FROM ${this.#t.pages} p WHERE p."id" = $2`,
+      [createKnowledgeUlid(), sequenceId, JSON.stringify(activity), new Date().toISOString()],
+    );
   }
 
   async #item(tx: Queryable, sequenceId: string, externalId: string): Promise<KnowledgeSequenceItemRecord | undefined> {
@@ -214,17 +302,67 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toItem(row) : undefined;
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  async #checkParent(tx: Queryable, sequenceId: string, externalId: string, externalParentId: string | null) {
-    if (!externalParentId) return;
-    const { KnowledgeSequenceParentNestedError, KnowledgeSequenceParentNotFoundError } = await loadCore();
-    const parent = await this.#item(tx, sequenceId, externalParentId);
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    const under = await tx.oneOrNone(
-      `SELECT 1 FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalParentId" = $2 LIMIT 1`,
-      [sequenceId, externalId],
-    );
-    if (parent.externalParentId || under) throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
+  /** Rows of the sequence among `externalIds`, read in chunks. */
+  async #items(tx: Queryable, sequenceId: string, externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]> {
+    const { chunkKnowledgeSequenceValues } = await loadCore();
+    const rows: KnowledgeSequenceItemRecord[] = [];
+    for (const chunk of chunkKnowledgeSequenceValues([...new Set(externalIds)], PG_SEQUENCE_ITEM_CHUNK)) {
+      const found = await tx.any(
+        `SELECT * FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "externalId" = ANY($2::text[])`,
+        [sequenceId, chunk],
+      );
+      rows.push(...found.map(toItem));
+    }
+    return rows;
+  }
+
+  /**
+   * Writes the final row of each item, one multi-row insert per chunk: new items insert, stored ones
+   * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
+   */
+  async #write(tx: Queryable, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText } = await loadCore();
+    const written = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const chunk of chunkKnowledgeSequenceValues(items, PG_SEQUENCE_ITEM_CHUNK)) {
+      const values: unknown[] = [];
+      const rows = chunk.map(item => {
+        const row = [
+          item.id,
+          item.sequenceId,
+          item.externalId,
+          item.occurredAt ? item.occurredAt.getTime() : null,
+          item.position,
+          item.writtenAt,
+          item.editedAt,
+          item.deletedAt,
+          item.type,
+          item.title,
+          item.body,
+          item.links.length > 0 ? JSON.stringify(item.links) : null,
+          item.properties ? JSON.stringify(item.properties) : null,
+          knowledgeSequenceItemSearchText(item),
+          item.version,
+          item.writtenBy,
+          item.placementIdentity,
+        ];
+        const at = values.length;
+        values.push(...row);
+        return `(${row.map((_, i) => `$${at + i + 1}${i === 11 || i === 12 ? '::jsonb' : ''}`).join(', ')}, NULL)`;
+      });
+      const stored = await tx.any(
+        `INSERT INTO ${this.#t.items} (${PG_SEQUENCE_ITEM_COLUMNS.map(column => `"${column}"`).join(', ')}, "pageId")
+          VALUES ${rows.join(', ')}
+          ON CONFLICT ("sequenceId", "externalId") DO UPDATE SET ${PG_SEQUENCE_ITEM_COLUMNS.filter(
+            column => !['id', 'sequenceId', 'externalId', 'writtenAt'].includes(column),
+          )
+            .map(column => `"${column}" = EXCLUDED."${column}"`)
+            .join(', ')}
+          RETURNING *`,
+        values,
+      );
+      for (const row of stored) written.set(row.externalId, toItem(row));
+    }
+    return written;
   }
 
   async markSequence({
@@ -403,6 +541,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const row = await this.#client.oneOrNone(
+      `SELECT t.* FROM ${this.#t.sequences} t JOIN ${this.#t.pages} p ON p."id" = t."pageId" WHERE t."pageId" = $1 AND p."deletedAt" IS NULL FOR UPDATE OF t`,
+      [sequenceId],
+    );
+    return row ? toSequence(row) : null;
+  }
+
   async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
     const rows = await this.#client.any(
@@ -420,64 +566,177 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const {
-      checkKnowledgeSequenceItemInput,
-      checkKnowledgeSequenceLightItem,
-      createKnowledgeUlid,
-      isStaleKnowledgeSequenceEdit,
-      knowledgeSequenceItemContent,
-      knowledgeSequenceItemSearchText,
-      sameKnowledgeSequenceItem,
-    } = await loadCore();
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & { activity?: KnowledgeProvenance },
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
+  }
+
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  async upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
+    if (input.items.length === 0) return [];
+    const { planKnowledgeSequenceItemUpserts } = await loadCore();
+    const { sequenceId } = input;
     return this.#client.tx(async tx => {
-      const sequence = await this.#lockLive(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      checkKnowledgeSequenceItemInput(input, sequence);
-      const { orderBy } = sequence;
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
-      if (stored?.deletedAt && !input.restore) {
-        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
+      const sequence = await this.#lockLive(tx, sequenceId);
+      // Replans share the locked database snapshot; only the planner's candidate rows change.
+      const lookedUp = new Set<string>();
+      const storedItems = new Map<string, KnowledgeSequenceItemRecord>();
+      const lookedUpPositions = new Set<string>();
+      const positionHolders = new Map<string, string>();
+      let lastPosition: string | null | undefined;
+      const neighbors = new Map<string, Array<{ position: string; externalId: string }>>();
+      const reads: Parameters<typeof planKnowledgeSequenceItemUpserts>[2] = {
+        items: async externalIds => {
+          const ids = [...new Set(externalIds.filter(bindable))];
+          const missing = ids.filter(id => !lookedUp.has(id));
+          if (missing.length) {
+            for (const item of await this.#items(tx, sequenceId, missing)) storedItems.set(item.externalId, item);
+            for (const id of missing) lookedUp.add(id);
+          }
+          return ids.flatMap(id => {
+            const item = storedItems.get(id);
+            return item ? [item] : [];
+          });
+        },
+        holders: async positions => {
+          const keys = [...new Set(positions.filter(bindable))];
+          const missing = keys.filter(key => !lookedUpPositions.has(key));
+          if (missing.length) {
+            for (const row of await tx.any(
+              `SELECT "position", "externalId" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" = ANY($2::text[])`,
+              [sequenceId, missing],
+            ))
+              positionHolders.set(row.position, row.externalId);
+            for (const key of missing) lookedUpPositions.add(key);
+          }
+          return keys.flatMap(position => {
+            const externalId = positionHolders.get(position);
+            return externalId === undefined ? [] : [{ position, externalId }];
+          });
+        },
+        last: async () => {
+          if (lastPosition === undefined) {
+            lastPosition =
+              (
+                await tx.oneOrNone(
+                  `SELECT MAX("position") AS "position" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "position" IS NOT NULL`,
+                  [sequenceId],
+                )
+              )?.position ?? null;
+          }
+          return lastPosition ?? null;
+        },
+        nearest: async requests => {
+          // Exclusions are part of the lookup: a replan can move different stored rows away.
+          const keys = requests.map(request => JSON.stringify([request.position, request.side, request.exclude ?? []]));
+          const missing = requests.filter((_, i) => !neighbors.has(keys[i]!));
+          if (missing.length === 0) return keys.map(key => neighbors.get(key)!);
+          const rows = await tx.any(
+            `SELECT r.i, x."position", x."externalId"
+               FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS r("position", side, exclude, i)
+               CROSS JOIN LATERAL (
+                 SELECT "position", "externalId" FROM ${this.#t.items}
+                  WHERE "sequenceId" = $1
+                    AND ((r.side = 'after' AND "position" > r."position") OR (r.side = 'before' AND "position" < r."position"))
+                    AND NOT ("position" = ANY(ARRAY(SELECT jsonb_array_elements_text(r.exclude::jsonb))))
+                  ORDER BY CASE WHEN r.side = 'after' THEN "position" END ASC,
+                           CASE WHEN r.side = 'before' THEN "position" END DESC
+                  LIMIT 2
+               ) x
+              ORDER BY r.i`,
+            [
+              sequenceId,
+              missing.map(request => request.position),
+              missing.map(request => request.side),
+              missing.map(request => JSON.stringify(request.exclude ?? [])),
+            ],
+          );
+          const nearest: Array<Array<{ position: string; externalId: string }>> = missing.map(() => []);
+          for (const row of rows)
+            nearest[Number(row.i) - 1]!.push({ position: row.position, externalId: row.externalId });
+          // The outer ORDER BY keeps requests apart but not the rows within one: put each nearest first.
+          nearest.forEach((rows, i) => {
+            rows.sort((a, b) =>
+              missing[i]!.side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+            );
+            const request = missing[i]!;
+            neighbors.set(JSON.stringify([request.position, request.side, request.exclude ?? []]), rows);
+          });
+          return keys.map(key => neighbors.get(key)!);
+        },
+      };
+      const plan = (items: typeof input.items, onResult?: (result: KnowledgeSequenceItemBatchResult) => void) =>
+        planKnowledgeSequenceItemUpserts(sequence, items, reads, { refusals: input.refusals, onResult });
+      // A refusal at its turn must not hide an earlier mutation PostgreSQL can't store: check the
+      // results planned before it, in input order, from the one pass.
+      const before: KnowledgeSequenceItemBatchResult[] = [];
+      let planned: Awaited<ReturnType<typeof plan>>;
+      try {
+        planned = await plan(input.items, result => before.push(result));
+      } catch (error) {
+        await refuseUnstorable(tx, before);
+        throw error;
       }
-      if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
-        return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
-      }
-      const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
-      const content = knowledgeSequenceItemContent(input);
-      const fields = [
-        input.occurredAt ? input.occurredAt.getTime() : null,
-        input.editedAt ?? null,
-        input.author?.sourceId ?? null,
-        input.author?.name ?? null,
-        content.externalParentId,
-        content.type,
-        content.title,
-        content.body,
-        content.links.length > 0 ? JSON.stringify(content.links) : null,
-        content.properties ? JSON.stringify(content.properties) : null,
-        knowledgeSequenceItemSearchText(content),
-        input.writtenBy,
-        position,
-      ];
-      if (!stored) {
-        await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-        await tx.none(
-          `INSERT INTO ${this.#t.items} ("occurredAt", "editedAt", "authorSourceId", "authorName", "externalParentId", "type", "title", "body", "links", "properties", "searchText", "writtenBy", "position", "id", "sequenceId", "externalId", "writtenAt", "version")
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, $15, $16, now(), 1)`,
-          [...fields, createKnowledgeUlid(), input.sequenceId, input.externalId],
+      if (input.refusals === 'report') {
+        const { KnowledgeSequenceItemInvalidError } = await loadCore();
+        const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+        const accepted = input.items.map((_, index) => index);
+        // Refuse a mutation before replanning: later items must not see a row that cannot be stored.
+        for (;;) {
+          let rejected = false;
+          for (const [index, result] of planned.results.entries()) {
+            if ((result.status !== 'created' && result.status !== 'updated') || !mayBeUnstorable(result.item)) continue;
+            const field = unstorableField(result.item);
+            if (!field) continue;
+            refused.set(accepted[index]!, {
+              status: 'refused',
+              error: new KnowledgeSequenceItemInvalidError(
+                field,
+                `A sequence item's ${field} contains a NUL character or a lone surrogate PostgreSQL cannot store.`,
+              ),
+            });
+            accepted.splice(index, 1);
+            rejected = true;
+            break;
+          }
+          if (!rejected) break;
+          planned = await plan(accepted.map(index => input.items[index]!));
+        }
+        const stored = await this.#write(
+          tx,
+          planned.writes.map(write => write.item),
         );
-        return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+        const results = storedResults(planned.results, stored);
+        await this.#logActivity(tx, sequenceId, input.activity, results);
+        let index = 0;
+        return input.items.map((_, original) => refused.get(original) ?? results[index++]!);
       }
-      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
-        return { status: 'unchanged' as const, item: stored };
-      }
-      await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-      await tx.none(
-        `UPDATE ${this.#t.items} SET "occurredAt" = $1, "editedAt" = $2, "authorSourceId" = $3, "authorName" = $4, "externalParentId" = $5, "type" = $6, "title" = $7, "body" = $8, "links" = $9::jsonb, "properties" = $10::jsonb, "searchText" = $11, "writtenBy" = $12, "position" = $13, "deletedAt" = NULL, "version" = "version" + 1 WHERE "id" = $14`,
-        [...fields, stored.id],
+      const { results, writes } = planned;
+      await refuseUnstorable(tx, results);
+      const stored = await this.#write(
+        tx,
+        writes.map(write => write.item),
       );
-      return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      await this.#logActivity(tx, sequenceId, input.activity, results);
+      return storedResults(results, stored);
     });
   }
 
@@ -486,20 +745,62 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { checkKnowledgeSequenceLightItem } = await loadCore();
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
+  }
+
+  async removeItems(input: {
+    sequenceId: string;
+    items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemRemoveResult[]> {
+    if (input.items.length === 0) return [];
+    const { planKnowledgeSequenceItemRemoves, KnowledgeSequenceItemInvalidError } = await loadCore();
+    const { sequenceId } = input;
     return this.#client.tx(async tx => {
-      await this.#lockLive(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      if (!stored) return { status: 'missing' as const };
-      if (stored.deletedAt) return { status: 'unchanged' as const, item: stored };
-      await tx.none(
-        `UPDATE ${this.#t.items} SET "title" = NULL, "body" = NULL, "links" = NULL, "properties" = NULL, "searchText" = '', "deletedAt" = $1, "writtenBy" = $2, "version" = "version" + 1 WHERE "id" = $3`,
-        [input.deletedAt ?? new Date(), input.writtenBy, stored.id],
-      );
-      return { status: 'removed' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      await this.#lockLive(tx, sequenceId);
+      const before = await this.#items(tx, sequenceId, input.items.map(item => item.externalId).filter(bindable));
+      const liveIds = new Set(before.filter(item => !item.deletedAt).map(item => item.externalId));
+      for (const [index, item] of input.items.entries()) {
+        const invalidId = !bindable(item.externalId);
+        const removesLiveItem = liveIds.delete(item.externalId);
+        if (!invalidId && (!removesLiveItem || bindable(item.writtenBy))) continue;
+        // Plan only through this suspect mutation, so a later refusal cannot hide it.
+        const prefix = planKnowledgeSequenceItemRemoves(
+          sequenceId,
+          input.items.slice(0, index + (invalidId ? 0 : 1)),
+          before,
+        );
+        if (prefix.writes.some(row => !bindable(row.writtenBy))) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'writtenBy',
+            'A sequence item writer cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+        if (invalidId) {
+          throw new KnowledgeSequenceItemInvalidError(
+            'externalId',
+            'A sequence item ID cannot contain a NUL character on PostgreSQL.',
+          );
+        }
+      }
+      const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
+      const stored = await this.#write(tx, writes);
+      await this.#logActivity(tx, sequenceId, input.activity, results);
+      return storedResults(results, stored);
     });
+  }
+
+  async getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    if (input.externalIds.length === 0) return new Map();
+    const items = await this.#items(this.#client, input.sequenceId, input.externalIds);
+    return new Map(items.map(item => [item.externalId, item]));
   }
 
   /** The sequence mark, only when its page is live and readable: checked in the same query as the read. */
@@ -550,10 +851,6 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
-    if (input.externalParentId !== undefined) {
-      const parent = arg(input.externalParentId);
-      where.push(`(e."externalId" = ${parent} OR e."externalParentId" = ${parent})`);
-    }
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
     if (after) {
       const value = after.orderBy === 'position' ? after.position : after.occurredAt;

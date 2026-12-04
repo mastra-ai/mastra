@@ -305,7 +305,6 @@ type FieldKind =
   | 'nullableString'
   | 'links'
   | 'aliases'
-  | 'author'
   | 'urlLinks'
   | 'jsonObject'
   | 'sequence'
@@ -326,8 +325,6 @@ const SEQUENCE_ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean
   externalId: { kind: 'nonEmpty', required: true },
   occurredAt: { kind: 'isoTime' },
   editedAt: { kind: 'isoTime' },
-  author: { kind: 'author' },
-  externalParentId: { kind: 'nonEmpty' },
   type: { kind: 'nonEmpty' },
   title: { kind: 'string' },
   body: { kind: 'string' },
@@ -497,9 +494,6 @@ function checkFields<T>(
             `${at}[${index}]`,
           ),
         );
-        break;
-      case 'author':
-        out[key] = checkFields(field, { sourceId: { kind: 'nonEmpty', required: true }, name: { kind: 'string' } }, at);
         break;
       case 'urlLinks':
         out[key] = checkDenseArray(field, at).map((link, index) =>

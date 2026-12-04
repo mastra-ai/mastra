@@ -14003,7 +14003,7 @@ export interface GetKnowledgeKnowledgeKeyPagesPageIdSequence_RouteContract {
 export type GetKnowledgeKnowledgeKeyEvents_PathParams = GetKnowledgeKnowledgeKeyTree_PathParams;
 
 export type GetKnowledgeKnowledgeKeyEvents_Response = {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;
   pageId?: string | undefined;
   scopeId?: string | undefined;

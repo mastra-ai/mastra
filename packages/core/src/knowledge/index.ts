@@ -310,6 +310,7 @@ export class Knowledge extends MastraBase {
         runtime: this.#runtime,
         getStorage: () => this.getStorage(),
         semantic: this.#semantic,
+        schemas: this.#schemas,
         warn: message => this.logger.warn(message),
         maxTokens: this.#tools.maxTokens,
         ...(principals ? { principals } : {}),
@@ -428,6 +429,7 @@ export class Knowledge extends MastraBase {
       getStorage: () => this.getStorage(),
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
+      schema: name => this.#schemas.schema(name),
     };
   }
 

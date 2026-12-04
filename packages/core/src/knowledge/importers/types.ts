@@ -80,10 +80,6 @@ export interface KnowledgeImportSequenceItem {
   occurredAt?: string;
   /** When the source last edited it. */
   editedAt?: string;
-  /** Who wrote it at the source. */
-  author?: { sourceId: string; name?: string };
-  /** The `externalId` of the root item it sits under, such as a reply's message. */
-  externalParentId?: string;
   /** Its kind, e.g. `deploy`, matching a type its item schema declares, or free-form. */
   type?: string;
   /** One line. */
@@ -125,11 +121,25 @@ export type KnowledgeImportRefusalReason =
   /** The item's page or the pages on the way to it changed while the flush waited, or Knowledge refused the write (a move too large, for example). */
   | 'conflict'
   /** The op names something the binding can't hold (bad parent, malformed item). */
-  | 'invalid';
+  | 'invalid'
+  /** A sequence item for a sequence whose `itemSchema` names a schema Knowledge no longer has. */
+  | 'schema-missing';
 
 export interface KnowledgeImportRefusal {
+  /** The item's `sourceId`; for a sequence item, its sequence's. */
   sourceId: string;
+  /** Set for a sequence item: its `externalId`. */
+  externalId?: string;
   reason: KnowledgeImportRefusalReason;
+}
+
+/** What a flush did to sequence items. `unchanged` takes replays, stale edits and items already deleted. */
+export interface KnowledgeImportItemCounts {
+  created: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+  refused: number;
 }
 
 export interface KnowledgeImportCounts {
@@ -142,6 +152,8 @@ export interface KnowledgeImportCounts {
   /** Upserts skipped because someone merged the item's page into another page. */
   merged: number;
   refused: number;
+  /** Sequence items, present once a flush has sent any. */
+  items?: KnowledgeImportItemCounts;
 }
 
 /** What a host applied for one flush. A replay of the same flush returns the stored receipt. */

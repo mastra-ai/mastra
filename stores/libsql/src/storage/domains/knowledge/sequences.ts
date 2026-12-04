@@ -1,9 +1,12 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
+  KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
+  KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -30,6 +33,7 @@ export const LIBSQL_KNOWLEDGE_SEQUENCE_TABLES = {
 
 const T = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES;
 const PAGES = KNOWLEDGE_PAGE_TABLES.pages;
+const ACTIVITY = KNOWLEDGE_PAGE_TABLES.activity;
 
 /**
  * Items carry no scope column: a read joins through the sequence page, so moving or deleting the
@@ -53,9 +57,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     writtenAt INTEGER NOT NULL,
     editedAt INTEGER,
     deletedAt INTEGER,
-    authorSourceId TEXT,
-    authorName TEXT,
-    externalParentId TEXT,
     type TEXT,
     title TEXT,
     body TEXT,
@@ -64,12 +65,12 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     searchText TEXT NOT NULL,
     version INTEGER NOT NULL,
     writtenBy TEXT NOT NULL,
+    placementIdentity TEXT,
     pageId TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_parent ON "${T.items}" (sequenceId, externalParentId, occurredAt, id) WHERE externalParentId IS NOT NULL`,
 ];
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
@@ -88,14 +89,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   writtenAt: new Date(Number(row.writtenAt)),
   editedAt: date(row.editedAt),
   deletedAt: date(row.deletedAt),
-  author:
-    row.authorSourceId === null
-      ? null
-      : {
-          sourceId: String(row.authorSourceId),
-          ...(row.authorName === null ? {} : { name: String(row.authorName) }),
-        },
-  externalParentId: row.externalParentId === null ? null : String(row.externalParentId),
   type: row.type === null ? null : String(row.type),
   title: row.title === null ? null : String(row.title),
   body: row.body === null ? null : String(row.body),
@@ -103,6 +96,8 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   properties: row.properties === null ? null : JSON.parse(String(row.properties)),
   version: Number(row.version),
   writtenBy: String(row.writtenBy),
+  placementIdentity:
+    row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
 });
 
@@ -113,6 +108,52 @@ const toSequence = (row: Row): KnowledgeSequenceRecord => ({
 });
 
 /** The `types`/`untyped` filter as a predicate on `type`. */
+/** Columns a light item binds per row; `pageId` is NULL for them. */
+const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
+  'id',
+  'sequenceId',
+  'externalId',
+  'occurredAt',
+  'position',
+  'writtenAt',
+  'editedAt',
+  'deletedAt',
+  'type',
+  'title',
+  'body',
+  'links',
+  'properties',
+  'searchText',
+  'version',
+  'writtenBy',
+  'placementIdentity',
+] as const;
+
+/** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
+export const LIBSQL_SEQUENCE_NEAREST_CHUNK = 100;
+
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Rows per chunk, so a chunk binds no more than SQLite's oldest 999-parameter limit. */
+export const LIBSQL_SEQUENCE_ITEM_CHUNK = Math.floor(999 / LIBSQL_SEQUENCE_ITEM_COLUMNS.length);
+
+/** The results with each item's last written state replaced by its row as stored. */
+function storedResults<R extends { status: string; item?: KnowledgeSequenceItemRecord }>(
+  results: R[],
+  stored: Map<string, KnowledgeSequenceItemRecord>,
+): R[] {
+  const last = new Map<string, number>();
+  results.forEach((result, i) => {
+    if (result.item && (result.status === 'created' || result.status === 'updated' || result.status === 'removed')) {
+      last.set(result.item.externalId, i);
+    }
+  });
+  return results.map((result, i) => {
+    const row = result.item && last.get(result.item.externalId) === i ? stored.get(result.item.externalId) : undefined;
+    return row ? { ...result, item: row } : result;
+  });
+}
+
 /** Joins `alias`'s sequence page, only when it is live and readable under `read`. */
 function readableSequence(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
   const readable = pageReadable('p', read);
@@ -170,48 +211,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return toSequence(rows[0]!);
   }
 
-  /** The key `input` places its item at; reads its neighbours inside the write transaction. */
-  async #position(tx: Executor, input: UpsertKnowledgeSequenceItemInput, stored?: KnowledgeSequenceItemRecord) {
-    const { knowledgeSequenceItemPosition } = await loadCore();
-    const others = `sequenceId = ? AND externalId != ? AND position IS NOT NULL`;
-    return knowledgeSequenceItemPosition(input, stored, {
-      neighbour: async (externalId, side) => {
-        const anchor = (
-          await tx.execute({
-            sql: `SELECT position, id FROM "${T.items}" WHERE ${others} AND externalId = ?`,
-            args: [input.sequenceId, input.externalId, externalId],
-          })
-        ).rows[0];
-        if (!anchor) return null;
-        const position = String(anchor.position);
-        const [op, dir] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-        const next = (
-          await tx.execute({
-            sql: `SELECT position FROM "${T.items}" WHERE ${others} AND (position ${op} ? OR (position = ? AND id ${op} ?)) ORDER BY position ${dir}, id ${dir} LIMIT 1`,
-            args: [input.sequenceId, input.externalId, position, position, String(anchor.id)],
-          })
-        ).rows[0];
-        return { position, next: next ? String(next.position) : null };
-      },
-      last: async () => {
-        const row = (
-          await tx.execute({
-            sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE ${others}`,
-            args: [input.sequenceId, input.externalId],
-          })
-        ).rows[0];
-        return row?.position == null ? null : String(row.position);
-      },
-      taken: async position =>
-        (
-          await tx.execute({
-            sql: `SELECT 1 FROM "${T.items}" WHERE ${others} AND position = ? LIMIT 1`,
-            args: [input.sequenceId, input.externalId, position],
-          })
-        ).rows.length > 0,
-    });
-  }
-
   async #item(tx: Executor, sequenceId: string, externalId: string): Promise<KnowledgeSequenceItemRecord | undefined> {
     const row = (
       await tx.execute({
@@ -222,19 +221,69 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toItem(row) : undefined;
   }
 
-  /** Refuses a parent that isn't an item of this sequence, is itself under one, or an item with items under it. */
-  async #checkParent(tx: Executor, sequenceId: string, externalId: string, externalParentId: string | null) {
-    if (!externalParentId) return;
-    const { KnowledgeSequenceParentNestedError, KnowledgeSequenceParentNotFoundError } = await loadCore();
-    const parent = await this.#item(tx, sequenceId, externalParentId);
-    if (!parent) throw new KnowledgeSequenceParentNotFoundError(sequenceId, externalParentId);
-    const under = await tx.execute({
-      sql: `SELECT 1 FROM "${T.items}" WHERE sequenceId = ? AND externalParentId = ? LIMIT 1`,
-      args: [sequenceId, externalId],
-    });
-    if (parent.externalParentId || under.rows.length > 0) {
-      throw new KnowledgeSequenceParentNestedError(sequenceId, externalId);
+  /** Rows of the sequence among `externalIds`, read in chunks. */
+  async #items(tx: Executor, sequenceId: string, externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]> {
+    const { chunkKnowledgeSequenceValues } = await loadCore();
+    const items: KnowledgeSequenceItemRecord[] = [];
+    for (const chunk of chunkKnowledgeSequenceValues([...new Set(externalIds)], LIBSQL_SEQUENCE_ITEM_CHUNK)) {
+      const { rows } = await tx.execute({
+        sql: `SELECT * FROM "${T.items}" WHERE sequenceId = ? AND externalId IN (SELECT value FROM json_each(?))`,
+        args: [sequenceId, JSON.stringify(chunk)],
+      });
+      items.push(...rows.map(toItem));
     }
+    return items;
+  }
+
+  /**
+   * Writes the final row of each item, one multi-row insert per chunk: new items insert, stored ones
+   * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
+   */
+  async #write(tx: Executor, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText, KnowledgeSequenceItemInvalidError } =
+      await loadCore();
+    const written = new Map<string, KnowledgeSequenceItemRecord>();
+    const columns = LIBSQL_SEQUENCE_ITEM_COLUMNS;
+    const row = `(${columns.map(() => '?').join(', ')}, NULL)`;
+    const update = columns
+      .filter(column => !['id', 'sequenceId', 'externalId', 'writtenAt'].includes(column))
+      .map(column => `"${column}" = excluded."${column}"`)
+      .join(', ');
+    for (const chunk of chunkKnowledgeSequenceValues(items, LIBSQL_SEQUENCE_ITEM_CHUNK)) {
+      const args = chunk.flatMap((item): InValue[] => [
+        item.id,
+        item.sequenceId,
+        item.externalId,
+        item.occurredAt ? item.occurredAt.getTime() : null,
+        item.position,
+        item.writtenAt.getTime(),
+        item.editedAt ? item.editedAt.getTime() : null,
+        item.deletedAt ? item.deletedAt.getTime() : null,
+        item.type,
+        item.title,
+        item.body,
+        item.links.length > 0 ? JSON.stringify(item.links) : null,
+        item.properties ? JSON.stringify(item.properties) : null,
+        knowledgeSequenceItemSearchText(item),
+        item.version,
+        item.writtenBy,
+        item.placementIdentity,
+      ]);
+      for (const [index, value] of args.entries()) {
+        if (typeof value === 'string' && value.includes('\u0000')) {
+          throw new KnowledgeSequenceItemInvalidError(columns[index % columns.length]!, 'must not contain a NUL byte.');
+        }
+      }
+      const { rows } = await tx.execute({
+        sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
+          VALUES ${chunk.map(() => row).join(', ')}
+          ON CONFLICT (sequenceId, externalId) DO UPDATE SET ${update}
+          RETURNING *`,
+        args,
+      });
+      for (const stored of rows) written.set(String(stored.externalId), toItem(stored));
+    }
+    return written;
   }
 
   async markSequence({
@@ -425,6 +474,15 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  /** A LibSQL write transaction holds the database's one write lock, so it already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const { rows } = await this.#read.execute({
+      sql: `SELECT t.* FROM "${T.sequences}" t JOIN "${PAGES}" p ON p.id = t.pageId WHERE t.pageId = ? AND p.deletedAt IS NULL`,
+      args: [sequenceId],
+    });
+    return rows[0] ? toSequence(rows[0]) : null;
+  }
+
   async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
     const { rows } = await this.#read.execute({
@@ -442,64 +500,152 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
+  /** One `sequence-updated` event on the sequence page when the call changed an item and asked to be logged. */
+  async #logActivity(
+    tx: Executor,
+    sequenceId: string,
+    activity: KnowledgeProvenance | undefined,
+    results: ReadonlyArray<{ status: string }>,
+  ): Promise<void> {
+    const { createKnowledgeUlid, knowledgeSequenceWriteChanged } = await loadCore();
+    if (!activity || !knowledgeSequenceWriteChanged(results)) return;
+    // seq numbered inside the write transaction, as the page store numbers it.
+    await tx.execute({
+      sql: `INSERT INTO "${ACTIVITY}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq) SELECT ?, 'sequence-updated', scopeId, id, NULL, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM "${ACTIVITY}") FROM "${PAGES}" WHERE id = ?`,
+      args: [createKnowledgeUlid(), JSON.stringify(activity), new Date().toISOString(), sequenceId],
+    });
+  }
+
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & { activity?: KnowledgeProvenance },
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
+  }
+
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
+  async upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
+    if (input.items.length === 0) return [];
     const {
+      planKnowledgeSequenceItemUpserts,
+      KnowledgeSequenceItemInvalidError,
       checkKnowledgeSequenceItemInput,
-      checkKnowledgeSequenceLightItem,
-      createKnowledgeUlid,
-      isStaleKnowledgeSequenceEdit,
       knowledgeSequenceItemContent,
       knowledgeSequenceItemSearchText,
-      sameKnowledgeSequenceItem,
     } = await loadCore();
+    const { sequenceId } = input;
     return this.#transaction(async tx => {
-      const sequence = await this.#liveSequence(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      checkKnowledgeSequenceItemInput(input, sequence);
-      const { orderBy } = sequence;
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
-      if (stored?.deletedAt && !input.restore) {
-        return { status: 'ignored' as const, reason: 'deleted' as const, item: stored };
+      const sequence = await this.#liveSequence(tx, sequenceId);
+      // libSQL truncates bound TEXT at NUL, including derived search text.
+      const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+      const accepted: typeof input.items = [];
+      let firstError: Error | undefined;
+      for (const [index, item] of input.items.entries()) {
+        const full = { sequenceId, ...item };
+        try {
+          checkKnowledgeSequenceItemInput(full, sequence);
+        } catch {
+          // Let the planner report invalid input at its own turn before deriving text from it.
+          accepted.push(item);
+          continue;
+        }
+        const field = Object.entries({
+          ...item,
+          searchText: knowledgeSequenceItemSearchText(knowledgeSequenceItemContent(full)),
+        }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
+        if (field) {
+          const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
+          if (input.refusals !== 'report') {
+            firstError = error;
+            break;
+          }
+          refused.set(index, { status: 'refused', error });
+        } else {
+          accepted.push(item);
+        }
       }
-      if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
-        return { status: 'ignored' as const, reason: 'stale' as const, item: stored };
-      }
-      const position = orderBy === 'position' ? await this.#position(tx, input, stored) : null;
-      const content = knowledgeSequenceItemContent(input);
-      const fields = [
-        input.occurredAt ? input.occurredAt.getTime() : null,
-        position,
-        input.editedAt ? input.editedAt.getTime() : null,
-        input.author?.sourceId ?? null,
-        input.author?.name ?? null,
-        content.externalParentId,
-        content.type,
-        content.title,
-        content.body,
-        content.links.length > 0 ? JSON.stringify(content.links) : null,
-        content.properties ? JSON.stringify(content.properties) : null,
-        knowledgeSequenceItemSearchText(content),
-        input.writtenBy,
-      ];
-      if (!stored) {
-        await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-        await tx.execute({
-          sql: `INSERT INTO "${T.items}" (id, sequenceId, externalId, writtenAt, deletedAt, version, occurredAt, position, editedAt, authorSourceId, authorName, externalParentId, type, title, body, links, properties, searchText, writtenBy)
-            VALUES (?, ?, ?, ?, NULL, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          args: [createKnowledgeUlid(), input.sequenceId, input.externalId, Date.now(), ...fields],
-        });
-        return { status: 'created' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
-      }
-      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
-        return { status: 'unchanged' as const, item: stored };
-      }
-      await this.#checkParent(tx, input.sequenceId, input.externalId, content.externalParentId);
-      await tx.execute({
-        sql: `UPDATE "${T.items}" SET occurredAt = ?, position = ?, editedAt = ?, authorSourceId = ?, authorName = ?, externalParentId = ?, type = ?, title = ?, body = ?, links = ?, properties = ?, searchText = ?, writtenBy = ?, deletedAt = NULL, version = version + 1 WHERE id = ?`,
-        args: [...fields, stored.id],
-      });
-      return { status: 'updated' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        accepted,
+        {
+          items: externalIds => this.#items(tx, sequenceId, externalIds),
+          holders: async positions =>
+            (
+              await tx.execute({
+                sql: `SELECT position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position IN (SELECT value FROM json_each(?))`,
+                args: [sequenceId, JSON.stringify(positions)],
+              })
+            ).rows.map(row => ({ position: String(row.position), externalId: String(row.externalId) })),
+          last: async () => {
+            const row = (
+              await tx.execute({
+                sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND position IS NOT NULL`,
+                args: [sequenceId],
+              })
+            ).rows[0];
+            return row?.position == null ? null : String(row.position);
+          },
+          nearest: async requests => {
+            const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+            for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
+              const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
+              const sql = chunk
+                .map(({ side }) => {
+                  const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
+                  return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? AND position NOT IN (SELECT value FROM json_each(?)) ORDER BY position ${order} LIMIT 2)`;
+                })
+                .join(' UNION ALL ');
+              // Exclusions travel as one JSON argument per request, so the argument count stays fixed.
+              const args = chunk.flatMap(({ position, exclude = [] }, i) => [
+                start + i,
+                sequenceId,
+                position,
+                JSON.stringify(exclude),
+              ]);
+              const rows = (await tx.execute({ sql, args })).rows;
+              // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
+              for (const row of rows) {
+                nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
+              }
+              for (let i = start; i < start + chunk.length; i++) {
+                const side = requests[i]!.side;
+                nearest[i]!.sort((a, b) =>
+                  side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+                );
+              }
+            }
+            return nearest;
+          },
+        },
+        { refusals: input.refusals },
+      );
+      if (firstError) throw firstError;
+      const stored = storedResults(
+        results,
+        await this.#write(
+          tx,
+          writes.map(write => write.item),
+        ),
+      );
+      await this.#logActivity(tx, sequenceId, input.activity, stored);
+      let next = 0;
+      return input.items.map((_, index) => refused.get(index) ?? stored[next++]!);
     });
   }
 
@@ -508,20 +654,42 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { checkKnowledgeSequenceLightItem } = await loadCore();
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
+  }
+
+  async removeItems(input: {
+    sequenceId: string;
+    items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
+  }): Promise<KnowledgeSequenceItemRemoveResult[]> {
+    if (input.items.length === 0) return [];
+    const { planKnowledgeSequenceItemRemoves } = await loadCore();
+    const { sequenceId } = input;
     return this.#transaction(async tx => {
-      await this.#liveSequence(tx, input.sequenceId);
-      checkKnowledgeSequenceLightItem(input.sequenceId, input.externalId);
-      const stored = await this.#item(tx, input.sequenceId, input.externalId);
-      if (!stored) return { status: 'missing' as const };
-      if (stored.deletedAt) return { status: 'unchanged' as const, item: stored };
-      await tx.execute({
-        sql: `UPDATE "${T.items}" SET title = NULL, body = NULL, links = NULL, properties = NULL, searchText = '', deletedAt = ?, writtenBy = ?, version = version + 1 WHERE id = ?`,
-        args: [(input.deletedAt ?? new Date()).getTime(), input.writtenBy, stored.id],
-      });
-      return { status: 'removed' as const, item: (await this.#item(tx, input.sequenceId, input.externalId))! };
+      await this.#liveSequence(tx, sequenceId);
+      const before = await this.#items(
+        tx,
+        sequenceId,
+        input.items.map(item => item.externalId),
+      );
+      const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
+      const stored = await this.#write(tx, writes);
+      await this.#logActivity(tx, sequenceId, input.activity, results);
+      return storedResults(results, stored);
     });
+  }
+
+  async getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>> {
+    if (input.externalIds.length === 0) return new Map();
+    const items = await this.#items(this.#read, input.sequenceId, input.externalIds);
+    return new Map(items.map(item => [item.externalId, item]));
   }
 
   async getItem(input: {
@@ -569,10 +737,6 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (input.until) {
       where.push('e.occurredAt < ?');
       args.push(input.until.getTime());
-    }
-    if (input.externalParentId !== undefined) {
-      where.push('(e.externalId = ? OR e.externalParentId = ?)');
-      args.push(input.externalParentId, input.externalParentId);
     }
     if (typeFilter) {
       const filter = typeSql('e.', typeFilter);
