@@ -1090,9 +1090,21 @@ const ANSWER_BYTES = 16 << 10;
  * Request ids seen, kept far longer than their answers (an id costs a few dozen bytes): a repeat of one whose answer
  * is gone gets EUNKNOWN rather than running again, since its first attempt ran and its outcome can't be told. Ids
  * whose answer was too large to keep (reads) are not kept here, so their repeats simply run again.
+ *
+ * Kept by time, not count: while the first attempt runs, and ID_KEPT_MS after it ends. The provider sends a request
+ * again only right after an attempt failed (a cut connection or the endpoint's 502), once it has resumed the VM, which
+ * it waits for at most a minute; ID_KEPT_MS is well past that, however many requests arrive meanwhile.
  */
-const IDS_KEPT = 65_536;
-const seen = new Set();
+const ID_KEPT_MS = 10 * 60_000;
+/** Request id -> when its first attempt ended (undefined while it runs), oldest ended first. */
+const seen = new Map();
+function forgetOldIds(now = Date.now()) {
+  for (const [rid, endedAt] of seen) {
+    if (endedAt === undefined) continue;
+    if (now - endedAt < ID_KEPT_MS) break;
+    seen.delete(rid);
+  }
+}
 const answers = new Map();
 /** Settled answers by request id, oldest first: the ones eviction may drop. */
 const settled = new Map();
@@ -1112,13 +1124,18 @@ async function answerOnce(req, res) {
       code: 'EUNKNOWN',
     });
   }
-  seen.add(rid);
-  if (seen.size > IDS_KEPT) seen.delete(seen.values().next().value);
+  forgetOldIds();
+  seen.set(rid, undefined);
   let settle;
   const answer = new Promise(r => (settle = r));
   answers.set(rid, answer);
   // Only settled answers are evicted: a request still running stays, so its repeat waits for it rather than run again.
   void answer.then(() => {
+    // Its id is kept from now (moved to the end, so the oldest ended come first), unless its answer was not kept.
+    if (seen.has(rid)) {
+      seen.delete(rid);
+      seen.set(rid, Date.now());
+    }
     settled.delete(rid);
     settled.set(rid, answer);
     for (const [old, kept] of settled) {
