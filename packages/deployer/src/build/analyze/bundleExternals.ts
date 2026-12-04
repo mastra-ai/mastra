@@ -431,7 +431,8 @@ async function buildExternalDependencies(
   // [package root (where `node_modules/.cache` lives), path prefix of its modules in rollup's module ids]
   const packageLocations: [string, string][] = [];
   for (const pkgInfo of workspaceMap.values()) {
-    packageLocations.push([pkgInfo.location, slash(pkgInfo.location)]);
+    // Trailing slash matches on a directory boundary, so `packages/shared` cannot claim `packages/shared-db` modules
+    packageLocations.push([pkgInfo.location, `${slash(pkgInfo.location)}/`]);
   }
   for (const pkgRoot of new Set(transpiledPackageRoots.values())) {
     // Same rule as createVirtualDependencies: packages outside rootDir keep their files in the output dir
