@@ -425,16 +425,18 @@ async function prepareInScope<OUTPUT>(
       actor: execOptions?.actor,
     });
 
-  // The workspace waits for the model and the instructions because a request-context key they write
-  // may select it. Nothing is written until the whole group succeeded.
+  // The workspace and the memory wait for the model and the instructions because a request-context
+  // key they write may select them. Nothing is written until the whole group succeeded.
   const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
   const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
+  const configured = Promise.all([modelResolution, instructionsResolution]);
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
     await settleInOrder([
       modelResolution,
       instructionsResolution,
-      resolveWorkspaceAfter([modelResolution, instructionsResolution], typedAgent, requestContext),
+      resolveWorkspaceAndInstructions(configured, typedAgent, requestContext),
       resolveMemoryAndThread({
+        after: configured,
         agent: typedAgent,
         requestContext,
         threadId,
@@ -499,11 +501,19 @@ async function prepareInScope<OUTPUT>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const { memory, existingThread } = resolvedMemory;
+  const { memory } = resolvedMemory;
+  let { existingThread } = resolvedMemory;
   let signalsStore: ThreadSignalsStore | undefined;
   if (memory && threadId && resourceId) {
     if (!existingThread) {
-      await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+      // The thread may have been created while the rest of the group resolved, so read it again
+      // right before deciding to create it.
+      existingThread = await memory.getThreadById({ threadId });
+      if (existingThread) {
+        assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
+      } else {
+        await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+      }
     }
     threadObject =
       existingThread ??
@@ -1197,11 +1207,13 @@ async function resolveAgentInstructions(
   return callInstructions || (await agent.getInstructions({ requestContext }));
 }
 
-/** Resolves the workspace, then the instructions it adds to the system prompt. */
+/** Once `after` resolved, resolves the workspace, then the instructions it adds to the system prompt. */
 async function resolveWorkspaceAndInstructions(
+  after: Promise<unknown>,
   agent: DurablePreparationAgent,
   requestContext: RequestContext,
 ): Promise<{ workspace: Workspace | undefined; workspaceInstructions: string | undefined }> {
+  await after;
   const workspace = await agent.getWorkspace({ requestContext });
   let workspaceInstructions: string | undefined;
   // Durable preparation runs processInput processors below, but workspace
@@ -1221,18 +1233,12 @@ async function resolveWorkspaceAndInstructions(
   return { workspace, workspaceInstructions };
 }
 
-/** Resolves the workspace once `before` all resolved, and not at all when one of them rejects. */
-async function resolveWorkspaceAfter(
-  before: Promise<unknown>[],
-  agent: DurablePreparationAgent,
-  requestContext: RequestContext,
-): Promise<{ workspace: Workspace | undefined; workspaceInstructions: string | undefined }> {
-  await Promise.all(before);
-  return resolveWorkspaceAndInstructions(agent, requestContext);
-}
-
-/** Resolves the memory and reads the thread without writing, in a fixed order: authorization, thread read, ownership check. */
+/**
+ * Once `after` resolved, resolves the memory and reads the thread without writing, in a fixed order:
+ * authorization, thread read, ownership check.
+ */
 async function resolveMemoryAndThread({
+  after,
   agent,
   requestContext,
   threadId,
@@ -1240,6 +1246,7 @@ async function resolveMemoryAndThread({
   agentName,
   authorizeMemory,
 }: {
+  after: Promise<unknown>;
   agent: DurablePreparationAgent;
   requestContext: RequestContext;
   threadId: string | undefined;
@@ -1247,6 +1254,7 @@ async function resolveMemoryAndThread({
   agentName: string;
   authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
 }): Promise<{ memory: MastraMemory | undefined; existingThread: StorageThreadType | null | undefined }> {
+  await after;
   const memory = await agent.getMemory({ requestContext });
   if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
   await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
