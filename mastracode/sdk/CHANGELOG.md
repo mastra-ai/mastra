@@ -1,5 +1,19 @@
 # @mastra/code-sdk
 
+## 1.23.0-alpha.3
+
+### Patch Changes
+
+- Fixed goals judged with their own judge model failing on deployed hosts. Factory build goals now judge with the session's model and the organization's stored keys, so builds continue on their own instead of pausing after the first turn with "Could not find API key". ([#32217](https://github.com/mastra-ai/mastra/pull/32217))
+
+- Updated dependencies [[`b3a763a`](https://github.com/mastra-ai/mastra/commit/b3a763a9a9e92fd6e3b78a961edeb5229c86fa7e), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`1b9b690`](https://github.com/mastra-ai/mastra/commit/1b9b690ce6f5ee865e3a8d64d35926d6f12049bd), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`990db0d`](https://github.com/mastra-ai/mastra/commit/990db0d005468d803994c1f5ff999439b4fc6d65), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`2601469`](https://github.com/mastra-ai/mastra/commit/260146933860e703bf0a4ab43517dff3680144de), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/stagehand@0.4.2-alpha.0
+  - @mastra/memory@1.42.1-alpha.2
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/client-js@1.64.0-alpha.3
+  - @mastra/pg@1.40.0-alpha.1
+  - @mastra/libsql@1.33.1-alpha.1
+
 ## 1.23.0-alpha.2
 
 ### Patch Changes
