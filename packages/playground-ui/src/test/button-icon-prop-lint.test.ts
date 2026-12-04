@@ -34,6 +34,10 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     { name: 'allows the icon props', code: jsx('<Button icon={<IconPlusMedium />} iconEnd={<Trash2 />}>Add</Button>') },
     { name: 'allows a label alone', code: jsx('<Button>Add</Button>') },
     {
+      name: 'leaves a loader held through a chain of constants to button-loading',
+      code: `${imports} const spinner = <Spinner />; const leadingIcon = spinner; const view = <Button>{leadingIcon} Save</Button>;`,
+    },
+    {
       name: 'leaves a loader held in a constant to button-loading',
       code: `${imports} const leadingIcon = <Spinner />; const view = <Button>{leadingIcon} Save</Button>;`,
     },

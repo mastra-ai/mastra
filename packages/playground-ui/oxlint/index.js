@@ -226,12 +226,6 @@ const setsSize = attribute => attribute.type === 'JSXSpreadAttribute' || attribu
 function buttonIconProp(context) {
   const { components = BUTTON_ICON_PROPS } = context.options[0] ?? {};
   const iconImports = new Set();
-  // `{leadingIcon}` where `const leadingIcon = <Spinner />` is a loader too.
-  const resolveConstants = node => {
-    const value = node.type === 'JSXExpressionContainer' ? node.expression : node;
-    if (value.type !== 'Identifier') return node;
-    return constantInit(context.sourceCode, value) ?? node;
-  };
   return {
     ImportDeclaration(node) {
       if (!iconModulePattern.test(node.source.value)) return;
@@ -252,7 +246,7 @@ function buttonIconProp(context) {
         if (attributes.has(prop)) continue;
         for (const icon of iconsAtEdge(content, prop, iconImports)) {
           // A loader belongs to `loading`, not to `icon`: button-loading reports it.
-          if (holdsLoader(icon) || holdsLoader(resolveConstants(icon))) continue;
+          if (loadersIn(context.sourceCode, icon).length > 0) continue;
           context.report({
             node: icon,
             message: `Pass this icon through <${name}>'s \`${prop}\` prop, not as a child beside the label.`,
@@ -316,60 +310,57 @@ function attributesOf(element) {
   return attributes;
 }
 
-// A `Spinner`, or any glyph that spins.
-function isLoader(node) {
+// A `Spinner`, or any glyph that spins (its class, or a `const` holding it, has `animate-spin`).
+function isLoader(sourceCode, node) {
   if (node.type !== 'JSXElement') return false;
   if (jsxName(node.openingElement.name) === 'Spinner') return true;
   const className = attributesOf(node).get('className')?.value;
-  return classValues(className).some(value => /(^|[\s:])animate-spin(\s|$)/.test(value));
+  const resolve = identifier => constantInit(sourceCode, identifier);
+  return classValues(className, resolve).some(value => /(^|[\s:])animate-spin(\s|$)/.test(value));
 }
 
-// Is a loader in there, under any wrapper or condition?
-const holdsLoader = node =>
-  branches(node).some(
-    option =>
-      isLoader(option) ||
-      ((option.type === 'JSXElement' || option.type === 'JSXFragment') && option.children.some(holdsLoader)),
-  );
+// What a node renders: an element's children (its `children` prop too, not other props such as `render`), the
+// results of its conditions, what a `const` holds.
+function renderedParts(sourceCode, node) {
+  switch (node.type) {
+    case 'JSXExpressionContainer':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression':
+    case 'ParenthesizedExpression':
+      return [node.expression];
+    case 'JSXElement': {
+      const childrenProp = attributesOf(node).get('children')?.value;
+      return childrenProp ? [...node.children, childrenProp] : node.children;
+    }
+    case 'JSXFragment':
+      return node.children;
+    case 'ArrayExpression':
+      return node.elements.filter(Boolean);
+    case 'ConditionalExpression':
+      return [node.consequent, node.alternate];
+    case 'LogicalExpression':
+      return node.operator === '&&' ? [node.right] : [node.left, node.right];
+    case 'Identifier': {
+      const value = constantInit(sourceCode, node);
+      return value ? [value] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+// The loaders a node renders, each reported where the button uses it: a `const spinner = <Spinner />` shared by
+// several buttons is reported (and can be disabled) at each use, not where it's declared.
+function loadersIn(sourceCode, node, at) {
+  if (isLoader(sourceCode, node)) return [at ?? node];
+  const place = at ?? (node.type === 'Identifier' ? node : undefined);
+  return renderedParts(sourceCode, node).flatMap(part => loadersIn(sourceCode, part, place));
+}
 
 function buttonLoading(context) {
   const { components = LOADING_BUTTONS } = context.options[0] ?? {};
   const names = new Set(components);
   const { sourceCode } = context;
-
-  // The pieces a node renders: its children, the results of its conditions, what a `const` holds.
-  function parts(node) {
-    switch (node.type) {
-      case 'JSXExpressionContainer':
-      case 'TSAsExpression':
-      case 'TSNonNullExpression':
-      case 'ParenthesizedExpression':
-        return [node.expression];
-      case 'JSXElement':
-      case 'JSXFragment':
-        return node.children;
-      case 'ArrayExpression':
-        return node.elements.filter(Boolean);
-      case 'ConditionalExpression':
-        return [node.consequent, node.alternate];
-      case 'LogicalExpression':
-        return node.operator === '&&' ? [node.right] : [node.left, node.right];
-      case 'Identifier': {
-        const value = constantInit(sourceCode, node);
-        return value ? [value] : [];
-      }
-      default:
-        return [];
-    }
-  }
-
-  // Where to report each loader: on the button's own line, so a `const spinner = <Spinner />` used by several
-  // buttons is reported (and can be disabled) where each one uses it, not where it's declared.
-  const loadersIn = (node, at) => {
-    if (isLoader(node)) return [at ?? node];
-    const place = at ?? (node.type === 'Identifier' ? node : undefined);
-    return parts(node).flatMap(part => loadersIn(part, place));
-  };
 
   return {
     JSXElement(node) {
@@ -377,7 +368,7 @@ function buttonLoading(context) {
       if (!names.has(name)) return;
       const attributes = attributesOf(node);
       const content = [...node.children, ...['children', 'icon', 'iconEnd'].map(prop => attributes.get(prop)?.value)];
-      for (const loader of new Set(content.filter(Boolean).flatMap(part => loadersIn(part))))
+      for (const loader of new Set(content.filter(Boolean).flatMap(part => loadersIn(sourceCode, part))))
         context.report({
           node: loader,
           message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
@@ -390,25 +381,31 @@ const ICON_SIZE_CLASS = /(^|\s|:)(size|h|w)-(?!(icon-(xs|sm|md|lg)|full|auto|\[[
 const ICON_SIZE_MESSAGE =
   'Size an icon from its parent component or an <Icon size> wrapper, or with a size-icon-* class, not a size of its own.';
 
-function classValues(node) {
+function classValues(node, resolve) {
   if (!node) return [];
+  const next = child => classValues(child, resolve);
   switch (node.type) {
+    case 'Identifier':
+      return resolve ? next(resolve(node)) : [];
     case 'Literal':
       return [String(node.value)];
     case 'TemplateLiteral':
-      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(classValues)];
+      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(next)];
     case 'JSXExpressionContainer':
-      return classValues(node.expression);
+      return next(node.expression);
     case 'CallExpression':
-      return node.arguments.flatMap(classValues);
+      return node.arguments.flatMap(next);
     case 'ArrayExpression':
-      return node.elements.flatMap(classValues);
+      return node.elements.flatMap(next);
     case 'ObjectExpression':
-      return node.properties.flatMap(property => (property.type === 'Property' ? classValues(property.key) : []));
+      // A key is a class name, not a variable: only a computed key is read through `resolve`.
+      return node.properties.flatMap(property =>
+        property.type === 'Property' ? classValues(property.key, property.computed ? resolve : undefined) : [],
+      );
     case 'ConditionalExpression':
-      return [...classValues(node.consequent), ...classValues(node.alternate)];
+      return [...next(node.consequent), ...next(node.alternate)];
     case 'LogicalExpression':
-      return [...classValues(node.left), ...classValues(node.right)];
+      return [...next(node.left), ...next(node.right)];
     default:
       return [];
   }

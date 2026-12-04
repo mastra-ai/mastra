@@ -47,6 +47,19 @@ tester.run('button-loading', plugin.rules['button-loading'], {
   ],
   invalid: [
     {
+      name: 'flags a spin class held in a constant',
+      code: jsx(
+        '<Button icon={<IconPlusMedium className={spinClass} />}>Refresh</Button>',
+        "const spinClass = 'animate-spin';",
+      ),
+      errors: [loader()],
+    },
+    {
+      name: "flags a Spinner passed through a wrapper's children prop",
+      code: jsx('<Button><span children={<Spinner />} /> Save</Button>'),
+      errors: [loader()],
+    },
+    {
       name: 'reports a shared spinner on the line of each button that uses it',
       code: [
         imports,
