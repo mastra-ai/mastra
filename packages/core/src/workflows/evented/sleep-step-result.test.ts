@@ -87,6 +87,33 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
       }
     });
 
+    it('returns a successful run when the final sleep handoff has to be retried', async () => {
+      const { workflow, run, pubsub } = await setup({ terminalSleep: true });
+      const publish = pubsub.publish.bind(pubsub);
+      let rejectedHandoff = false;
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event, options) => {
+        if (topic === 'workflows' && event.type === 'workflow.end' && !rejectedHandoff) {
+          rejectedHandoff = true;
+          throw new Error('transient failure publishing the stored run end');
+        }
+        return publish(topic, event, options);
+      });
+      await workflow.startWorkers();
+      try {
+        const input = { value: 'order' };
+        const execution = run.start({ inputData: input });
+        let result: Awaited<typeof execution> | undefined;
+        void execution.then(
+          value => (result = value),
+          () => {},
+        );
+        await vi.waitFor(() => expect(result).toMatchObject({ status: 'success', result: input }));
+        expect(rejectedHandoff).toBe(true);
+      } finally {
+        await workflow.stopWorkers();
+      }
+    });
+
     it('does not advance a run canceled before timer completion is delivered', async () => {
       const { workflow, run, pubsub, snapshot, after, store } = await setup();
       const fired = Promise.withResolvers<void>();
@@ -130,7 +157,7 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
       }
     });
 
-    async function setup({ emitStepEvents = true, replay = false } = {}) {
+    async function setup({ emitStepEvents = true, replay = false, terminalSleep = false } = {}) {
       const schema = z.object({ value: z.string() }).partial();
       const after = vi.fn((input: z.infer<typeof schema>) => input);
       const definition = createWorkflow({
@@ -153,8 +180,8 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
         timer === 'sleep'
           ? definition.sleep(1, { id: 'wait' })
           : definition.sleepUntil(() => new Date(Date.now() + 1), { id: 'wait' });
-      const committed = waiting
-        .then(
+      if (!terminalSleep) {
+        waiting.then(
           createStep({
             id: 'after',
             inputSchema: schema,
@@ -165,8 +192,9 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
               return output;
             },
           }),
-        )
-        .commit();
+        );
+      }
+      const committed = waiting.commit();
       const storage = new MockStore();
       const pubsub = new EventEmitterPubSub();
       const workflow = new Mastra({ storage, pubsub, logger: false, workflows: { [committed.id]: committed } });

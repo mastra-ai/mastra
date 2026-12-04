@@ -4716,10 +4716,15 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     const isSleep = step.type === 'sleep' || step.type === 'sleepUntil';
     const sleepSnapshot = isSleep ? await runStorage.loadStep(stepId) : undefined;
-    if (sleepSnapshot && sleepSnapshot.status !== 'running') return;
     const savedSleep = sleepSnapshot?.context[stepId];
     if (savedSleep && savedSleep.startedAt !== prevResult.startedAt) return;
     const completedSleep = savedSleep?.status === 'success' ? savedSleep : undefined;
+    if (sleepSnapshot && sleepSnapshot.status !== 'running') {
+      // The final sleep may have stored success before publishing workflow.end.
+      if (!completedSleep || !isRunEndingEvent('workflow.step.end', executionPath, sleepSnapshot, workflow.stepGraph)) {
+        return;
+      }
+    }
     if (completedSleep) prevResult = completedSleep;
 
     if (step.type === 'foreach') {
