@@ -199,7 +199,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     // Whatever no other route takes lands on Work's first phase, as it did before routes existed.
     expect(rest.at(-1)).toMatchObject({
       name: CATCH_ALL_INTAKE_ROUTE.name,
-      position: 12,
+      position: 13,
       on: ['work_item.opened'],
       when: null,
       target: { boardKey: 'work', phaseKey: 'intake' },
@@ -221,18 +221,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
         target: { phaseKey: 'intake' },
         problems: [],
       },
-      // A pull request's merge, close, push and review request move its card the same way.
+      // A pull request's merge, close, push, review request and opening by the card's session move its card the same way.
       { on: ['pull_request.merged'], target: { phaseKey: 'done' }, problems: [] },
       { on: ['pull_request.closed'], target: { phaseKey: 'canceled' }, problems: [] },
       { on: ['pull_request.closed'], target: { phaseKey: 'intake' }, problems: [] },
       { on: ['pull_request.synchronized'], target: { phaseKey: 'pr-review' }, problems: [] },
       { on: ['pull_request.review_requested'], target: { phaseKey: 'pr-review' }, problems: [] },
+      { on: ['pull_request.opened'], target: { phaseKey: 'pr-review' }, problems: [] },
     ]);
-    expect(events).toHaveLength(8);
+    expect(events).toHaveLength(9);
     // A pull request linked to the card of the issue it closes moves that card by a card-move rule.
     expect(linkedPullRequests).toMatchObject({
       name: LINKED_PULL_REQUEST_ROUTE.name,
-      position: 11,
+      position: 12,
       on: ['pull_request.opened'],
       when: LINKED_PULL_REQUEST_ROUTE.when,
       target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
@@ -612,86 +613,116 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     expect(undone).toMatchObject({ status: 200, body: { intakeRoute: moveOnly } });
   });
 
-  it("keeps a rule stored before rules decided outsiders' pull requests gated through every edit, Undo and restore, until an explicit false clears it", async () => {
+  it("writes the trust gates older rules kept out of sight into their conditions, once, before an outsider's push could start a review", async () => {
     const { a, scope, base, replicaA } = await setup();
-    const id = randomUUID();
-    // As stored before the column existed: NULL, never backfilled, so the old gate holds.
-    await a.storage.ops.insertOne('factory_intake_routes', {
-      id,
-      org_id: scope.orgId,
-      factory_project_id: scope.factoryProjectId,
-      name: 'Pushes go to Review',
+    const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+    const stored = (name: string, on: string[], gated: boolean | null, when: unknown = null) => ({
+      id: randomUUID(),
+      ...where,
+      name,
       enabled: true,
-      position: 0,
-      when_condition: null,
+      when_condition: when,
       board_key: 'work',
       phase_key: 'pr-review',
-      on_events: ['pull_request.synchronized'],
+      on_events: on,
       join_closed_issue: false,
+      outsider_pull_requests_gated: gated,
       revision: 1,
       created_by: ADMIN,
       created_at: new Date(),
       updated_by: ADMIN,
       updated_at: new Date(),
     });
-    const gated = { outsiderPullRequestsGated: true };
-    expect(await list(replicaA.send, base)).toEqual([expect.objectContaining({ id, ...gated })]);
+    const labelled = { operator: 'AND', conditions: [{ field: 'item.labels', operator: 'contains', value: 'docs' }] };
+    const label = (value: string) => ({ field: 'item.labels', operator: 'contains', value });
+    const inPhases = {
+      operator: 'AND',
+      conditions: [{ field: 'card.phase', operator: 'in', value: ['intake', 'pr-review'] }],
+    };
+    // Three groups deep already: the gates can't be added under an AND without passing the limit.
+    const deep = {
+      operator: 'OR',
+      conditions: [
+        { operator: 'AND', conditions: [label('a'), { operator: 'OR', conditions: [label('b'), label('c')] }] },
+        label('d'),
+      ],
+    };
+    // As a project from before rules decided outsiders' pull requests stored them: a push rule from
+    // before the gate column (null, so gated), one an admin let outsiders match (false), a review
+    // request rule sharing its events with a merge, and a merge rule no gate ever touched.
+    const rows = [
+      { ...stored('Pushes go to Review', ['pull_request.synchronized'], null), position: 0 },
+      { ...stored('Ungated pushes', ['pull_request.synchronized'], false, labelled), position: 1 },
+      { ...stored('Requests and merges', ['pull_request.review_requested', 'pull_request.merged'], true), position: 2 },
+      { ...stored('Merges', ['pull_request.merged'], null), position: 3 },
+      { ...stored('Pushes in phases', ['pull_request.synchronized'], false, inPhases), position: 4 },
+      { ...stored('Deep pushes', ['pull_request.synchronized'], false, deep), position: 5 },
+      { ...stored('Opened pull requests', ['pull_request.opened'], false), position: 6 },
+    ];
+    for (const row of rows) await a.storage.ops.insertOne('factory_intake_routes', row);
+    await a.storage.ops.updateMany('factory_intake_route_locks', where, { route_migrations: null });
 
-    // Renamed, retargeted, its trigger changed and the change undone, it stays gated: no edit widens it.
-    const renamed = await replicaA.send('PATCH', `${base}/${id}`, {
-      name: 'Pushes are reviewed again',
-      target: { boardKey: 'work', phaseKey: 'done' },
-      expectedRevision: 1,
+    const byName = async () => new Map((await list(replicaA.send, base)).map(route => [route.name, route]));
+    const migrated = await byName();
+    const trustedActor = { field: 'actor.trusted', operator: 'equals', value: true };
+    const ownOrTrusted = {
+      operator: 'OR',
+      conditions: [
+        { field: 'source.kind', operator: 'equals', value: 'pull_request' },
+        { field: 'pullRequest.trusted', operator: 'equals', value: true },
+      ],
+    };
+    const notResting = { field: 'card.phase', operator: 'not_in', value: ['intake'] };
+    // The old gate, the push handler's trusted-actor and resting-card checks, now on the rule.
+    expect(migrated.get('Pushes go to Review')).toMatchObject({
+      when: { operator: 'AND', conditions: [ownOrTrusted, trustedActor, notResting] },
+      revision: 2,
+      updatedBy: 'factory',
     });
-    expect(renamed).toMatchObject({ status: 200, body: { intakeRoute: gated } });
-    const changed = await replicaA.send('PATCH', `${base}/${id}`, {
-      on: ['pull_request.synchronized', 'pull_request.review_requested'],
-      expectedRevision: 2,
+    // An admin had already let outsiders' pull requests match: only the actor and phase checks.
+    expect(migrated.get('Ungated pushes')).toMatchObject({
+      when: { operator: 'AND', conditions: [...labelled.conditions, trustedActor, notResting] },
     });
-    expect(changed).toMatchObject({ status: 200, body: { intakeRoute: gated } });
-    const undone = await replicaA.send('PATCH', `${base}/${id}`, {
-      on: ['pull_request.synchronized'],
-      expectedRevision: 3,
+    // A merge settles a pull request whoever's it is, so each check stays off it.
+    const offMerges = (conditions: unknown[]) => ({
+      operator: 'OR',
+      conditions: [
+        { field: 'event.type', operator: 'not_in', value: ['pull_request.review_requested'] },
+        ...conditions,
+      ],
     });
-    expect(undone).toMatchObject({ status: 200, body: { intakeRoute: gated } });
+    expect(migrated.get('Requests and merges')).toMatchObject({
+      when: { operator: 'AND', conditions: [offMerges(ownOrTrusted.conditions), offMerges([trustedActor])] },
+    });
+    expect(migrated.get('Merges')).toMatchObject({ when: null, revision: 1 });
+    // A rule's own phase list may name a resting phase, so the push still leaves those alone.
+    expect(migrated.get('Pushes in phases')).toMatchObject({
+      when: { operator: 'AND', conditions: [...inPhases.conditions, trustedActor, notResting] },
+    });
+    // An opening moves a card only for a trusted actor; the rule still files new pull requests,
+    // which carry no event.
+    expect(migrated.get('Opened pull requests')).toMatchObject({
+      when: {
+        operator: 'AND',
+        conditions: [
+          {
+            operator: 'OR',
+            conditions: [{ field: 'event.type', operator: 'not_in', value: ['pull_request.opened'] }, trustedActor],
+          },
+        ],
+      },
+    });
+    // One too deep to take the gates is switched off rather than left acting for outsiders.
+    expect(migrated.get('Deep pushes')).toMatchObject({ enabled: false, when: deep, revision: 2 });
 
-    // Deleted and restored as the settings page's Undo sends it, it comes back gated.
-    await replicaA.send('DELETE', `${base}/${id}?expectedRevision=4`);
-    const restored = await replicaA.send('POST', base, {
-      name: 'Pushes go to Review',
-      target: { boardKey: 'work', phaseKey: 'pr-review' },
-      on: ['pull_request.synchronized'],
-      ...gated,
+    // Once: an admin's edit after it stays as they left it.
+    const pushes = migrated.get('Pushes go to Review')!;
+    const widened = await replicaA.send('PATCH', `${base}/${pushes.id}`, {
+      when: null,
+      expectedRevision: pushes.revision,
     });
-    expect(restored).toMatchObject({ status: 201, body: { intakeRoute: gated } });
-    const route = restored.body.intakeRoute as Route;
-
-    // Only saying so lets outside authors match; a new rule never carries the gate at all.
-    expect(
-      await replicaA.send('PATCH', `${base}/${route.id}`, {
-        outsiderPullRequestsGated: true,
-        expectedRevision: route.revision,
-      }),
-    ).toMatchObject({
-      status: 422,
-    });
-    const cleared = await replicaA.send('PATCH', `${base}/${route.id}`, {
-      outsiderPullRequestsGated: false,
-      expectedRevision: route.revision,
-    });
-    expect(cleared.status).toBe(200);
-    expect(
-      (cleared.body.intakeRoute as Route & { outsiderPullRequestsGated?: true }).outsiderPullRequestsGated,
-    ).toBeUndefined();
-    const fresh = await replicaA.send('POST', base, {
-      name: 'New pushes go to Review',
-      target: { boardKey: 'work', phaseKey: 'pr-review' },
-      on: ['pull_request.synchronized'],
-    });
-    expect(fresh.status).toBe(201);
-    expect(
-      (fresh.body.intakeRoute as Route & { outsiderPullRequestsGated?: true }).outsiderPullRequestsGated,
-    ).toBeUndefined();
+    expect(widened.status).toBe(200);
+    expect((await byName()).get('Pushes go to Review')).toMatchObject({ when: null, revision: 3 });
   });
 
   it('refuses a new route that joins pull requests to their issue, but lets an admin switch off a stored one', async () => {

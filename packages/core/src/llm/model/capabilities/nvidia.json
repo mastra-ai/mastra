@@ -8,6 +8,7 @@
     "moonshotai/kimi-k3.1-pro",
     "nvidia/active-speaker-detection",
     "nvidia/bevformer",
+    "nvidia/ising-calibration-1.5-31b",
     "nvidia/magpie-tts-zeroshot",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3.5-content-safety",
@@ -19,20 +20,25 @@
     "openai/whisper-large-v3",
     "qwen/qwen-image-edit",
     "stepfun-ai/step-5-preview",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "temperature": [
     "google/google-paligemma",
     "minimaxai/minimax-m3.1-flash",
     "mistralai/mistral-large-4-1t-a52b",
+    "nvidia/ising-calibration-1.5-31b",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia/nemotron-3.5-content-safety",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
     "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/riva-translate-4b-instruct-v2",
     "openai/whisper-large-v3",
     "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "structuredOutput": [
@@ -41,10 +47,18 @@
     "moonshotai/kimi-k3.1-pro",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
@@ -57,10 +71,10 @@
         "values": ["none", "high"]
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "thinkingmachines/inkling-2-small": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "minimaxai/minimax-m3.1-flash": [
@@ -90,12 +104,12 @@
         "max": 32768
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "nvidia/nemotron-3.5-bolt-e4b": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "toggle"
       }
@@ -105,7 +119,12 @@
         "type": "toggle"
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "nvidia/nemotron-3.5-content-safety": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

@@ -22,7 +22,7 @@ const ALL_VARIANTS: ButtonVariant[] = [
 ];
 
 const meta: Meta<typeof Button> = {
-  title: 'Elements/Button',
+  title: 'Design System/Elements/Button',
   component: Button,
   decorators: [
     Story => (

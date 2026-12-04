@@ -97,20 +97,22 @@ This setup needs no external infrastructure beyond your storage adapter. It does
 
 :::warning
 
-The in-memory PubSub delivers events only inside the process that published them. Running several Mastra instances on one storage with it isn't supported for evented workflows or agents. Each instance restarts the others' active evented workflow runs when it boots. A multi-instance deployment needs a PubSub backend that redelivers unacknowledged events and a storage adapter with workflow step guards. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
+The in-memory PubSub delivers events only inside the process that published them. Running several Mastra instances on one storage with it isn't supported for evented workflows or agents. Each instance restarts the others' active evented workflow runs when it boots. A multi-instance deployment needs a PubSub backend that redelivers unacknowledged events, a storage adapter with workflow step guards, and, for evented agents, a server cache that every instance shares. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents).
 
 :::
 
 ### Split processes
 
-To run workers in their own processes, configure a distributed [PubSub](/docs/server/pubsub) backend and use the `MASTRA_WORKERS` environment variable to control which workers start in each process.
+To run workers in their own processes, configure a distributed [PubSub](/docs/server/pubsub) backend with a server cache that every process shares, and use the `MASTRA_WORKERS` environment variable to control which workers start in each process.
 
 <Tabs>
   <TabItem value="redis" label="Redis Streams + PostgreSQL">
     ```typescript title="src/mastra/index.ts"
     import { Mastra } from '@mastra/core/mastra'
     import { RedisStreamsPubSub } from '@mastra/redis-streams'
+    import { RedisServerCache } from '@mastra/redis'
     import { PostgresStore } from '@mastra/pg'
+    import { Redis } from 'ioredis'
 
     export const mastra = new Mastra({
       storage: new PostgresStore({
@@ -119,6 +121,7 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
       pubsub: new RedisStreamsPubSub({
         url: process.env.REDIS_URL!,
       }),
+      cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
     })
     ```
   </TabItem>
@@ -128,6 +131,8 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
     import { Mastra } from '@mastra/core/mastra'
     import { GoogleCloudPubSub } from '@mastra/google-cloud-pubsub'
     import { LibSQLStore } from '@mastra/libsql'
+    import { RedisServerCache } from '@mastra/redis'
+    import { Redis } from 'ioredis'
 
     export const mastra = new Mastra({
       storage: new LibSQLStore({
@@ -136,16 +141,17 @@ To run workers in their own processes, configure a distributed [PubSub](/docs/se
       pubsub: new GoogleCloudPubSub({
         projectId: process.env.GCP_PROJECT_ID!,
       }),
+      cache: new RedisServerCache({ client: new Redis(process.env.REDIS_URL!) }),
     })
     ```
   </TabItem>
 </Tabs>
 
-Any [supported storage backend](/reference/workers/overview#supported-storage-backends) works. Swap the storage adapter for your preferred database.
+Any [supported storage backend](/reference/workers/overview#supported-storage-backends) works. Swap the storage adapter for your preferred database. Google Cloud Pub/Sub has no matching server cache, so the second example can use any cache that every process shares: `RedisServerCache` from `@mastra/redis` as shown, `ValkeyServerCache` from `@mastra/valkey`, or `ConvexServerCache` from `@mastra/convex`.
 
 Run the same build artifact in multiple containers, each with a different [`MASTRA_WORKERS`](/reference/workers/overview#mastra_workers) value to control which worker starts in each process.
 
-Split deployments require a distributed PubSub backend ([`RedisStreamsPubSub`](/reference/pubsub/redis-streams), [`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams), or [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub)), a shared [storage backend](/reference/workers/overview#supported-storage-backends), and network connectivity between the orchestration worker and the API. Messages sent to a running evented agent reach a run on a worker only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent).
+Split deployments require a distributed PubSub backend ([`RedisStreamsPubSub`](/reference/pubsub/redis-streams), [`ValkeyStreamsPubSub`](/reference/pubsub/valkey-streams), or [`GoogleCloudPubSub`](/reference/pubsub/google-cloud-pubsub)), a shared [storage backend](/reference/workers/overview#supported-storage-backends), a shared server cache, and network connectivity between the orchestration worker and the API. The cache holds each agent run's numbered stream events and ownership record, so a client can observe and reconnect to a run through any process. Messages sent to a running evented agent reach a run on a worker only when the agent's memory uses [storage that shares pending signals across processes](/docs/server/pubsub#signals-sent-to-a-running-evented-agent).
 
 ### Select workers
 

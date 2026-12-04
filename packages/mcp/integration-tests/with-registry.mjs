@@ -18,7 +18,7 @@ if (!command) {
 if (!process.env.MASTRA_E2E_REGISTRY_STORAGE) {
   console.error(
     'MASTRA_E2E_REGISTRY_STORAGE is not set. Point it at the storage directory of an E2E registry snapshot: ' +
-      'download the `e2e-verdaccio-registry` artifact from a CI run, or build one with ' +
+      'download the `e2e-verdaccio-registry` artifact from a CI run and extract its `registry-snapshot.tar`, or build one with ' +
       '`pnpm run publish-ci-registry` in e2e-tests/_local-registry-setup (see published-v1/README.md).',
   );
   process.exit(2);

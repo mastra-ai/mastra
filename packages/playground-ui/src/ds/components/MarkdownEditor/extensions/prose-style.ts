@@ -25,7 +25,9 @@ const proseTheme = EditorView.theme({
   '.cm-content': { lineHeight: 'var(--markdown-leading)' },
   '.cm-placeholder': { color: 'var(--placeholder)' },
   '.cm-md-slash-cue': { color: 'var(--placeholder)', cursor: 'pointer' },
-  '.cm-line:has(.cm-md-slash-cue) .cm-placeholder': { display: 'none' },
+  // Hidden but still laid out: the caret is measured against the widget beside it, and a display: none
+  // placeholder has no box, so focusing an empty editor drew no caret.
+  '.cm-line:has(.cm-md-slash-cue) .cm-placeholder': { position: 'absolute', visibility: 'hidden' },
   '.cm-md-link.cm-md-url, .cm-md-link.cm-md-mark': { color: 'var(--placeholder)', textDecoration: 'none' },
   '.cm-md-mark': { color: 'var(--placeholder)' },
   '.cm-md-bullet': { color: 'var(--muted-foreground)' },

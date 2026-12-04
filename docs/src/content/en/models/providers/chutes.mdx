@@ -7,7 +7,7 @@ description: "Browse Chutes model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/chutes.svg" alt="Chutes logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Chutes
 
-Access 25 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
+Access 27 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
 
 Learn more in the [Chutes documentation](https://llm.chutes.ai).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE"
+  model: "chutes/Amazon-FMR/Ergo-TEE"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "chutes/Amazon-FMR/Ergo-TEE",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.85,
+    "outputCost": 2.65
+  },
   {
     "model": "chutes/coder3101/gemma-4-31B-it-heretic-TEE",
     "imageInput": true,
@@ -334,6 +346,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.95
   },
   {
+    "model": "chutes/zai-org/GLM-5.2-TEE-H200",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": null,
+    "inputCost": 1.05,
+    "outputCost": 3.35
+  },
+  {
     "model": "chutes/zai-org/GLM-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -360,9 +384,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://llm.chutes.ai/v1",
-    id: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE",
+    id: "chutes/Amazon-FMR/Ergo-TEE",
     apiKey: process.env.CHUTES_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -379,11 +404,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "chutes/zai-org/GLM-5.3"
-      : "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE";
+      : "chutes/Amazon-FMR/Ergo-TEE";
   }
 });
 ```

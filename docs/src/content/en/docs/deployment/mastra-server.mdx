@@ -186,6 +186,39 @@ export const mastra = new Mastra({
 })
 ```
 
+### Hand runs over during a rolling deploy
+
+By default, an instance that shuts down keeps taking workflow events for the whole drain window. It keeps starting the next steps of its evented workflow and agent runs, and the step still running when the window ends runs again on another instance.
+
+When another instance is running during the shutdown, set [`server.drain`](/reference/configuration#serverdrain) to `'step'`. Once the HTTP drain is over, the instance stops taking workflow events. It finishes the steps it's executing, and another instance continues each run from its next step:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+
+export const mastra = new Mastra({
+  server: {
+    drainTimeout: 60_000,
+    drain: 'step',
+  },
+})
+```
+
+If you call `mastra.shutdown()` yourself, pass the same option:
+
+```typescript
+await mastra.shutdown({ drainTimeout: 60_000, drain: 'step' })
+```
+
+`'step'` has these requirements and limits:
+
+- It's supported on Redis Streams and Valkey Streams, while a [PubSub backend that doesn't redeliver unacknowledged events](/docs/server/pubsub#evented-workflows-and-agents) makes Mastra log a warning and drain runs as it does by default.
+- Don't use it with Google Cloud Pub/Sub. A step that's still running when shutdown begins can be delivered to another instance before it finishes, so it runs twice.
+- It needs another instance to take the events. With a single instance, evented runs wait until the next instance starts.
+- The instance doesn't exit sooner. It still waits, up to `drainTimeout`, for the runs it started to finish on the other instance, because it still serves their callers.
+- A step that runs longer than `drainTimeout` is still stopped and runs again on another instance, so keep [tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat).
+- Workflow runs that a schedule started in this instance before shutdown began don't move to another instance. They stop after the step in flight, and shutdown waits for them until `drainTimeout` ends. A schedule that fires during the drain starts its run on another instance.
+- An agent run that's still executing on the other instance when this one exits stops reaching clients subscribed to its thread. Their stream ends with a lost-lease error once the run finishes, and the thread stays busy until then. The run itself completes and its messages are saved.
+
 A plain `agent.stream()` call can't resume after its server process exits. If a stream ends without its expected terminal event, treat the turn as interrupted and let the client retry or reconcile it. Use [durable agents](/docs/harness/durable-agents) when turns must survive process replacement. [Crash recovery](/docs/harness/durable-agents#crash-recovery) requires shared persistent run storage and [idempotent tools](/docs/harness/durable-agents#make-tools-safe-to-repeat). Replaying missed events after a restart also requires a shared persistent cache such as Redis because the default event cache is in-memory. Recovering from multiple replicas requires a storage adapter that supports run fencing or a PubSub backend whose lease every replica shares. See [multi-instance deployments](/docs/harness/durable-agents#multi-instance-deployments).
 
 ## Troubleshooting

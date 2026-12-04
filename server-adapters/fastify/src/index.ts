@@ -6,6 +6,7 @@ import type { InMemoryTaskStore } from '@mastra/server/a2a/store';
 import type { MCPHttpTransportResult, MCPSseTransportResult } from '@mastra/server/handlers/mcp';
 import type { ParsedRequestParams, ServerRoute } from '@mastra/server/server-adapter';
 import {
+  BUILTIN_MCP_SERVER_CARD_ROUTE,
   MastraServer as MastraServerBase,
   applyMcpRequestAuth,
   cancelReaderOnResponseClose,
@@ -716,8 +717,12 @@ export class MastraServer extends MastraServerBase<FastifyInstance, FastifyReque
     // Fastify doesn't support 'ALL' method natively like Express
     if (route.method.toUpperCase() === 'ALL') {
       // Only register the main HTTP methods that MCP actually uses
-      // Skip HEAD/OPTIONS to avoid potential conflicts with Fastify's auto-generated routes
-      const methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const;
+      // Skip HEAD/OPTIONS to avoid potential conflicts with Fastify's auto-generated routes, except on the MCP
+      // Server Card, which answers its own CORS preflight
+      const methods =
+        route.handler === BUILTIN_MCP_SERVER_CARD_ROUTE.handler
+          ? (['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'] as const)
+          : (['GET', 'POST', 'PUT', 'DELETE', 'PATCH'] as const);
       for (const method of methods) {
         try {
           app.route({

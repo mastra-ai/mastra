@@ -1,6 +1,6 @@
 {
   "name": "@mastra/deployer-cloudflare",
-  "version": "1.3.1-alpha.0",
+  "version": "1.3.2-alpha.0",
   "description": "",
   "type": "module",
   "files": [
@@ -43,7 +43,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@babel/core": "^8.0.9",
+    "@babel/core": "^8.1.4",
     "@mastra/deployer": "workspace:^",
     "@rollup/plugin-virtual": "3.0.2",
     "cloudflare": "^5.2.0",
@@ -51,18 +51,26 @@
     "rollup-plugin-esbuild": "^6.2.1"
   },
   "devDependencies": {
-    "@babel/types": "^8.0.8",
+    "@babel/types": "^8.1.3",
     "@copilotkit/aimock": "^1.46.0",
+    "@internal/ai-v6": "workspace:*",
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
+    "@mastra/hono": "workspace:*",
+    "@mastra/mcp": "workspace:*",
+    "@mastra/observability": "workspace:*",
+    "@mastra/schema-compat": "workspace:*",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
+    "hono": "^4.13.13",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "wrangler": "^4.152.0",
+    "wrangler": "^4.170.0",
     "zod": "^4.6.7"
   },
   "homepage": "https://mastra.ai",
