@@ -13,6 +13,12 @@ Mastra uses the AI SDK's `embed` and `embedMany` functions to generate vector em
 
 Memory and RAG vector query tools accept embedding models with specification versions `v1`, `v2`, `v3`, and `v4`. Mastra selects the matching AI SDK implementation from the model's `specificationVersion`. Existing model configurations remain unchanged.
 
+The examples on this page call OpenAI directly through the AI SDK. Install `ai@7` and `@ai-sdk/openai@4`, and set `OPENAI_API_KEY`:
+
+```bash npm2yarn
+npm install ai@7 @ai-sdk/openai@4
+```
+
 For direct calls, use the matching export from `@mastra/core/vector`: `embedV1`, `embedV2`, `embedV3`, or `embedV4`. For example, an AI SDK v7 provider exposes a specification `v4` embedding model:
 
 ```typescript

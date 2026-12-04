@@ -88,6 +88,12 @@ Transform chunks into embeddings using your preferred provider. Mastra supports 
 
 Pass an AI SDK provider's embedding model to `embedMany`:
 
+The examples on this page call OpenAI directly through the AI SDK. Install `ai@7` and `@ai-sdk/openai@4` (the provider major that matches `ai` v7, see the [embeddings reference](/reference/rag/embeddings)), and set `OPENAI_API_KEY`:
+
+```bash npm2yarn
+npm install ai@7 @ai-sdk/openai@4
+```
+
 ```ts
 import { openai } from '@ai-sdk/openai'
 import { embedMany } from 'ai'
@@ -100,7 +106,7 @@ const { embeddings } = await embedMany({
 
 Mastra supports OpenAI and Google embedding models. For a complete list of supported embedding models, see the [embeddings reference](/reference/rag/embeddings).
 
-The model router automatically handles API key detection from environment variables.
+The OpenAI provider reads your API key from `OPENAI_API_KEY`.
 
 The embedding functions return vectors, arrays of numbers representing the semantic meaning of your text, ready for similarity searches in your vector database.
 
@@ -122,8 +128,8 @@ import { embedMany } from 'ai'
 
 const { embeddings } = await embedMany({
   model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
-  options: {
-    dimensions: 256, // Only supported in text-embedding-3 and later
+  providerOptions: {
+    openai: { dimensions: 256 }, // Only supported in text-embedding-3 and later
   },
   values: chunks.map(chunk => chunk.text),
 })
