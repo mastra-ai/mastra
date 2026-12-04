@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { Skeleton } from '@/ds/components/Skeleton';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
@@ -25,31 +24,45 @@ export interface TracesSpansSwitchProps {
 }
 
 /** Page tabs between the observability lists. The host decides what switching a view does. */
-export function TracesSpansSwitch({ current, views = DEFAULT_VIEWS, onViewChange }: TracesSpansSwitchProps) {
+export function TracesSpansSwitch({ current, views, onViewChange }: TracesSpansSwitchProps) {
   return (
     <nav aria-label="Observability views">
-      <Tabs value={current} defaultTab={current} onValueChange={onViewChange}>
-        <TabList variant="pill-ghost">
-          {views.map(view => (
-            <Tab key={view} value={view}>
-              <Icon size="xs">{VIEW_TABS[view].icon}</Icon>
-              <Txt variant="caption" className="text-inherit">
-                {VIEW_TABS[view].label}
-              </Txt>
-            </Tab>
-          ))}
-        </TabList>
-      </Tabs>
+      <ViewTabs current={current} views={views} onViewChange={onViewChange} />
     </nav>
   );
 }
 
-/** Holds the tabs' place while the store capabilities that decide whether they show are loading. */
-export function TracesSpansSwitchSkeleton() {
+function ViewTabs({ current, views = DEFAULT_VIEWS, onViewChange }: TracesSpansSwitchProps) {
   return (
-    <div role="status" aria-label="Loading views" className="flex min-h-control-md items-center gap-0.5">
-      <Skeleton className="h-control-md w-20 rounded-full" />
-      <Skeleton className="h-control-md w-20 rounded-full" />
+    <Tabs value={current} defaultTab={current} onValueChange={onViewChange}>
+      <TabList variant="pill-ghost">
+        {views.map(view => (
+          <Tab key={view} value={view}>
+            <Icon size="xs">{VIEW_TABS[view].icon}</Icon>
+            <Txt variant="caption" className="text-inherit">
+              {VIEW_TABS[view].label}
+            </Txt>
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
+  );
+}
+
+const noop = () => {};
+
+export type TracesSpansSwitchSkeletonProps = Partial<Pick<TracesSpansSwitchProps, 'current' | 'views'>>;
+
+/**
+ * The switch while the store capabilities that decide its views load: the same tabs over the
+ * default views, inert, so the header looks the same once they arrive.
+ */
+export function TracesSpansSwitchSkeleton({ current = 'traces', views }: TracesSpansSwitchSkeletonProps) {
+  return (
+    <div role="status" aria-label="Loading views">
+      <div inert>
+        <ViewTabs current={current} views={views} onViewChange={noop} />
+      </div>
     </div>
   );
 }

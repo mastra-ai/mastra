@@ -7,6 +7,31 @@ import type { LinkComponent } from '@/ds/types/link-component';
 
 const columns = 'minmax(12rem,1.5fr) minmax(7rem,0.6fr) minmax(8rem,0.7fr) minmax(8rem,0.7fr) minmax(12rem,1fr)';
 
+function EntityIndexListTop() {
+  return (
+    <DataList.Top>
+      <DataList.TopCell>Agent</DataList.TopCell>
+      <DataList.TopCell>Traces</DataList.TopCell>
+      <DataList.TopCell>Signals set</DataList.TopCell>
+      <DataList.TopCell>Status</DataList.TopCell>
+      <DataList.TopCell>Updated</DataList.TopCell>
+    </DataList.Top>
+  );
+}
+
+/** The agents list while they load: its headers over loading rows. */
+export function EntityIndexListSkeleton() {
+  return (
+    // Not the agents region yet: the loading rows announce themselves.
+    <div className="min-h-0">
+      <DataList columns={columns} fit="container">
+        <EntityIndexListTop />
+        <DataList.LoadingRows label="Loading Trace Intelligence agents" />
+      </DataList>
+    </div>
+  );
+}
+
 export interface EntityIndexListProps {
   entities: readonly ThemeLearningEntity[];
   hasSearch: boolean;
@@ -18,13 +43,7 @@ export function EntityIndexList({ entities, hasSearch, getEntityHref, LinkCompon
   return (
     <section aria-label="Trace Intelligence agents" className="min-h-0">
       <DataList columns={columns} fit="container">
-        <DataList.Top>
-          <DataList.TopCell>Agent</DataList.TopCell>
-          <DataList.TopCell>Traces</DataList.TopCell>
-          <DataList.TopCell>Signals set</DataList.TopCell>
-          <DataList.TopCell>Status</DataList.TopCell>
-          <DataList.TopCell>Updated</DataList.TopCell>
-        </DataList.Top>
+        <EntityIndexListTop />
         {entities.length === 0 && hasSearch ? <DataList.NoMatch message="No agents match your search" /> : null}
         {entities.map(entity => {
           const metadata = entityIndexMetadata(entity);

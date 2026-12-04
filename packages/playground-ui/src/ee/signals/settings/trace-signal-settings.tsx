@@ -3,6 +3,7 @@ import { useState } from 'react';
 
 import { useTraceIntelligence } from '../use-trace-intelligence';
 import { SignalDefinitionFormDialog } from './signal-definition-form-dialog';
+import { SignalSettingsToggle } from './trace-signal-settings-button';
 import { useSignalManagementList, useSignalManagementMutations } from './use-signal-management';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -20,21 +21,7 @@ import { IconUnarchiv } from '@/ds/icons/central/IconUnarchiv';
 export function TraceSignalSettingsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   const { signalManagement } = useTraceIntelligence();
   if (!signalManagement) return null;
-
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon-md"
-      tooltip="Signal settings"
-      aria-label="Signal settings"
-      aria-controls="trace-signal-settings"
-      aria-expanded={open}
-      onClick={onClick}
-    >
-      <IconSettingsGear5 aria-hidden="true" />
-    </Button>
-  );
+  return <SignalSettingsToggle open={open} onClick={onClick} />;
 }
 
 export function TraceSignalSettingsPanel({ onClose }: { onClose: () => void }) {
