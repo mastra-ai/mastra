@@ -250,7 +250,7 @@ describe('setIcon', () => {
       }
       if (method === 'apps.icon.set') {
         const form = await new Request(url, init).formData();
-        const image = form.get('image');
+        const image = form.get('file');
         if (!(image instanceof Blob)) throw new Error('apps.icon.set sent no image');
         iconUploads.push({ appId: String(form.get('app_id')), image: [...new Uint8Array(await image.arrayBuffer())] });
         return Response.json(iconSetResponse);

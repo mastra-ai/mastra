@@ -1325,7 +1325,7 @@ export class SlackProvider implements ChannelProvider {
     if (!iconResponse.ok) {
       throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
     }
-    await client.setAppIcon(appId, await iconResponse.arrayBuffer());
+    await client.setAppIcon(appId, await iconResponse.arrayBuffer(), { throwOnError: true });
   }
 
   /**

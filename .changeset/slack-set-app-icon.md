@@ -8,4 +8,4 @@ Added `setIcon(agentId, iconUrl)` to `SlackProvider`, which updates the icon of 
 await slack.setIcon('support-agent', 'data:image/png;base64,iVBORw0KGgo...')
 ```
 
-`SlackManifestClient.setAppIcon()` now throws when Slack rejects the icon, instead of only logging a warning. `connect({ iconUrl })` still finishes when the icon upload fails.
+Fixed app icons never reaching Slack: `SlackManifestClient.setAppIcon()` sent the image under a field Slack ignores, so `connect({ iconUrl })` left the default icon. `setAppIcon()` also accepts `{ throwOnError: true }` to throw when Slack rejects the icon. By default it still logs a warning, and `connect()` still finishes when the icon upload fails.
