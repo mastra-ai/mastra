@@ -18,12 +18,14 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
     await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
     runtime.printScreen('multiline prompt visible', terminal);
 
-    terminal.write('First ask_user e2e line\\');
+    // An indented first line and a trailing newline: the answer reaches the tool exactly as typed (checked in
+    // verifyAimockRequests); the card shows its first line.
+    terminal.write('  First ask_user e2e line\\');
     terminal.write('\r');
-    terminal.write('Second ask_user e2e line');
+    terminal.write('Second ask_user e2e line\\');
     terminal.write('\r');
-    await runtime.waitForScreenText(/First ask_user e2e line/i, terminal);
-    await runtime.waitForScreenText(/Second ask_user e2e line/i, terminal);
+    terminal.write('\r');
+    await runtime.waitForScreenText(/✓ +First ask_user e2e line/i, terminal);
     runtime.printScreen('after multiline answer', terminal);
 
     await runtime.waitForScreenText(/Choose a deployment target or provide a custom one\?/i, terminal);
@@ -53,5 +55,25 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
 
     terminal.keyCtrlC();
     runtime.printScreen('after Ctrl-C', terminal);
+  },
+  verifyAimockRequests(requests) {
+    // Tool results are sent as JSON strings ({"content":"User answered: …"}), so read them back before matching.
+    const answer = '  First ask_user e2e line\nSecond ask_user e2e line\n';
+    const toolResults = requests.flatMap(request =>
+      ((request as { body?: { messages?: Array<{ role?: string; content?: unknown }> } }).body?.messages ?? [])
+        .filter(message => message.role === 'tool' && typeof message.content === 'string')
+        .map(message => {
+          try {
+            return String((JSON.parse(message.content as string) as { content?: unknown }).content ?? '');
+          } catch {
+            return String(message.content);
+          }
+        }),
+    );
+    if (!toolResults.some(result => result.endsWith(answer))) {
+      throw new Error(
+        `Expected the multiline ask_user answer to reach the tool with its indentation and trailing newline:\n${JSON.stringify(toolResults)}`,
+      );
+    }
   },
 };
