@@ -1,6 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import keyword_extractor from 'keyword-extractor';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 import type { ScorerIdentityOptions } from '../../utils';
 
 export function createKeywordCoverageScorer(options: ScorerIdentityOptions = {}) {
@@ -12,8 +13,11 @@ export function createKeywordCoverageScorer(options: ScorerIdentityOptions = {})
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const input = run.input?.inputMessages?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      const input = getInputText(run.input);
+      const output = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
       if (!input && !output) {
         return {

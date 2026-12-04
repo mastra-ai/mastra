@@ -1,17 +1,12 @@
-import type { WorkspaceFile } from '../../../../api/types';
+import type { WorkspaceFile } from '@internal/factory-contract';
 import { languageForPath } from '@mastra/playground-ui/components/CodeEditor';
-
-import { highlightCode } from '../../../ui/highlight';
+import type { HighlightLanguage } from '@mastra/playground-ui/components/CodeEditor';
 
 export interface WorkspaceFilePreview extends WorkspaceFile {
-  language?: string;
-  highlightedContent?: string;
+  language?: HighlightLanguage;
 }
 
 export function selectWorkspaceFilePreview(file: WorkspaceFile): WorkspaceFilePreview {
   const language = languageForPath(file.path);
-  const highlightedContent =
-    file.contentType === 'text' && language !== 'markdown' ? highlightCode(file.content ?? '', language) : undefined;
-
-  return { ...file, language, highlightedContent };
+  return { ...file, language };
 }

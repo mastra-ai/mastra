@@ -22,9 +22,10 @@ import type {
   ListMCPClientVersionsInput,
   ListMCPClientVersionsOutput,
 } from '@mastra/core/storage/domains/mcp-clients';
-import { parseSqlIdentifier } from '@mastra/core/utils';
+import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { getTableName, getSchemaName, parseJsonResilient } from '../utils';
 
@@ -48,19 +49,19 @@ export class MCPClientsPG extends MCPClientsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_mcp_client_versions_client_version`,
         table: TABLE_MCP_CLIENT_VERSIONS,
         columns: ['mcpClientId', 'versionNumber'],
         unique: true,
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {
     const statements: string[] = [];
-    const parsedSchema = schemaName ? parseSqlIdentifier(schemaName, 'schema name') : '';
+    const parsedSchema = schemaName ? schemaNamePrefix(schemaName) : '';
     const schemaPrefix = parsedSchema && parsedSchema !== 'public' ? `${parsedSchema}_` : '';
 
     for (const tableName of MCPClientsPG.MANAGED_TABLES) {
@@ -82,7 +83,7 @@ export class MCPClientsPG extends MCPClientsStorage {
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
-    const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
     return MCPClientsPG.getDefaultIndexDefs(schemaPrefix);
   }
 
@@ -168,6 +169,7 @@ export class MCPClientsPG extends MCPClientsStorage {
 
   async create(input: { mcpClient: StorageCreateMCPClientInput }): Promise<StorageMCPClientType> {
     const { mcpClient } = input;
+    let draftInserted = false;
     try {
       const tableName = getTableName({ indexName: TABLE_MCP_CLIENTS, schemaName: getSchemaName(this.#schema) });
       const now = new Date();
@@ -182,6 +184,7 @@ export class MCPClientsPG extends MCPClientsStorage {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [mcpClient.id, 'draft', null, mcpClient.authorId ?? null, metadataJson, nowIso, nowIso, nowIso, nowIso],
       );
+      draftInserted = true;
 
       // 2. Extract snapshot fields and create version 1
       const { id: _id, authorId: _authorId, metadata: _metadata, ...snapshotConfig } = mcpClient;
@@ -205,18 +208,21 @@ export class MCPClientsPG extends MCPClientsStorage {
         updatedAt: now,
       };
     } catch (error) {
-      // Best-effort cleanup
-      try {
-        const tableName = getTableName({
-          indexName: TABLE_MCP_CLIENTS,
-          schemaName: getSchemaName(this.#schema),
-        });
-        await this.#db.client.none(
-          `DELETE FROM ${tableName} WHERE id = $1 AND status = 'draft' AND "activeVersionId" IS NULL`,
-          [mcpClient.id],
-        );
-      } catch {
-        // Ignore cleanup errors
+      // Best-effort cleanup, only for a draft this call inserted. If our INSERT failed
+      // (e.g. duplicate id), the row belongs to a concurrent creator and must be kept.
+      if (draftInserted) {
+        try {
+          const tableName = getTableName({
+            indexName: TABLE_MCP_CLIENTS,
+            schemaName: getSchemaName(this.#schema),
+          });
+          await this.#db.client.none(
+            `DELETE FROM ${tableName} WHERE id = $1 AND status = 'draft' AND "activeVersionId" IS NULL`,
+            [mcpClient.id],
+          );
+        } catch {
+          // Ignore cleanup errors
+        }
       }
 
       if (error instanceof MastraError) throw error;

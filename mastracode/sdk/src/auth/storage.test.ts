@@ -885,6 +885,92 @@ describe('AuthStorage multi-account registry', () => {
     expect(storage.listAccounts(CODEX)).toHaveLength(2);
   });
 
+  it('with renewHeld, renews the account holding a subscription by its pre-A13 id, not the one aimed at', async () => {
+    const legacy = accountRecord('r1', 'a1', { active: true });
+    const { storage } = makeStorage({
+      [PROVIDER]: oauthCred('r1-rotated', 'a1'),
+      [`accounts:${legacy.id}`]: { ...legacy, refresh: 'r1-rotated' },
+    });
+    const aimed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      { activate: false },
+    );
+
+    const renewed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r1', access: 'a1-new', expires: FUTURE },
+      { replaceAccountId: aimed.id, renewHeld: true, activate: false },
+    );
+
+    expect(renewed.id).toBe(legacy.id);
+    expect(storage.listAccounts(PROVIDER).map(a => [a.id, a.access])).toEqual([
+      [legacy.id, 'a1-new'],
+      [aimed.id, 'a2'],
+    ]);
+  });
+
+  it('with renewHeld, re-signs in the aimed account when the holder is removed while its name resolves', async () => {
+    const { storage, authPath } = makeStorage();
+    const aimed = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r1', access: 'a1', expires: FUTURE },
+      { label: 'Work' },
+    );
+    const holder = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      { label: 'Home', activate: false },
+    );
+    vi.spyOn(anthropicOAuthProvider, 'getAccountLabel').mockImplementationOnce(async () => {
+      new AuthStorage(authPath).removeAccount(PROVIDER, holder.id);
+      return undefined;
+    });
+
+    const stored = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2-new', expires: FUTURE },
+      { replaceAccountId: aimed.id, renewHeld: true, activate: false },
+    );
+
+    expect(stored.id).toBe(aimed.id);
+    expect(storage.listAccounts(PROVIDER).map(a => [a.id, a.access])).toEqual([[aimed.id, 'a2-new']]);
+  });
+
+  it('with renewHeld, adds a subscription whose aimed account is gone instead of failing', async () => {
+    const { storage } = makeStorage();
+    await storage.addAccount(PROVIDER, { refresh: 'r1', access: 'a1', expires: FUTURE });
+
+    const added = await storage.addAccount(
+      PROVIDER,
+      { refresh: 'r2', access: 'a2', expires: FUTURE },
+      {
+        replaceAccountId: 'gone',
+        renewHeld: true,
+        activate: false,
+      },
+    );
+
+    expect(storage.listAccounts(PROVIDER).map(a => a.id)).toContain(added.id);
+    expect(storage.listAccounts(PROVIDER)).toHaveLength(2);
+  });
+
+  it('renews the account matched by identity before one matched by a pre-A13 id', async () => {
+    const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
+    const { storage } = makeStorage({
+      [CODEX]: oauthCred('cr1-rotated', 'ca1'),
+      [`accounts:${legacyId}`]: { ...accountRecord('cr1-rotated', 'ca1', { active: true }), id: legacyId },
+    });
+    const byIdentity = await storage.addAccount(
+      CODEX,
+      { refresh: 'cr2', access: 'ca2', expires: FUTURE, accountId: 'acct-B' },
+      { activate: false },
+    );
+    const signIn = { refresh: 'cr1', access: 'ca3', expires: FUTURE, accountId: 'acct-B' };
+
+    expect((await storage.addAccount(CODEX, signIn)).id).toBe(byIdentity.id);
+  });
+
   it('A13: backfills the subscription identity of a pre-A13 registry without re-keying it', async () => {
     const legacyId = `${CODEX}:${createHash('sha256').update('cr1').digest('hex').slice(0, 8)}`;
     const { storage, authPath } = makeStorage({
@@ -914,5 +1000,76 @@ describe('AuthStorage multi-account registry', () => {
     });
     expect(storage.listAccounts(CODEX)).toHaveLength(1);
     expect(storage.listAccounts(CODEX)[0]!.id).toBe(legacyId);
+  });
+});
+
+describe('AuthStorage.removeStoredApiKey', () => {
+  const ENV = 'ACME_CLOUD_API_KEY';
+
+  afterEach(() => {
+    delete process.env[ENV];
+  });
+
+  it('unsets the variable a saved key was exported to', () => {
+    const { storage } = makeStorage();
+    storage.setStoredApiKey('acme-cloud', 'sk-saved', ENV);
+    expect(process.env[ENV]).toBe('sk-saved');
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(storage.getStoredApiKey('acme-cloud')).toBeUndefined();
+    expect(process.env[ENV]).toBeUndefined();
+  });
+
+  it('gives back the key the process was started with', () => {
+    process.env[ENV] = 'sk-server';
+    const { storage } = makeStorage();
+    storage.setStoredApiKey('acme-cloud', 'sk-first', ENV);
+    storage.setStoredApiKey('acme-cloud', 'sk-second', ENV);
+    expect(process.env[ENV]).toBe('sk-second');
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(process.env[ENV]).toBe('sk-server');
+  });
+
+  it('gives back the server key even when the saved key has the same value', () => {
+    process.env[ENV] = 'sk-same';
+    const { storage } = makeStorage();
+    storage.setStoredApiKey('acme-cloud', 'sk-same', ENV);
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(process.env[ENV]).toBe('sk-same');
+  });
+
+  it('unsets a key loaded into the environment at startup', () => {
+    const { storage } = makeStorage({ 'apikey:acme-cloud': { type: 'api_key', key: 'sk-saved' } });
+    storage.loadStoredApiKeysIntoEnv({ 'acme-cloud': ENV });
+    expect(process.env[ENV]).toBe('sk-saved');
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(process.env[ENV]).toBeUndefined();
+  });
+
+  it('unsets a key that replaced one loaded at startup, instead of restoring the replaced key', () => {
+    const { storage } = makeStorage({ 'apikey:acme-cloud': { type: 'api_key', key: 'sk-old' } });
+    storage.loadStoredApiKeysIntoEnv({ 'acme-cloud': ENV });
+    storage.setStoredApiKey('acme-cloud', 'sk-new', ENV);
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(process.env[ENV]).toBeUndefined();
+  });
+
+  it('leaves a variable that changed after the export', () => {
+    const { storage } = makeStorage();
+    storage.setStoredApiKey('acme-cloud', 'sk-saved', ENV);
+    process.env[ENV] = 'sk-set-elsewhere';
+
+    storage.removeStoredApiKey('acme-cloud');
+
+    expect(process.env[ENV]).toBe('sk-set-elsewhere');
   });
 });

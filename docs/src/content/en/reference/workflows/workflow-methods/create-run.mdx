@@ -7,7 +7,7 @@ packages:
 
 # Workflow\.createRun()
 
-The `.createRun()` method creates a new workflow run instance, allowing you to execute the workflow with specific input data. This is the current API that returns a `Run` instance.
+The `.createRun()` method creates a new workflow run instance, allowing you to execute the workflow with specific input data. It returns a promise that resolves to a `Run` instance.
 
 ## Usage example
 
@@ -38,6 +38,13 @@ await workflow.createRun()
     description: 'Optional flag to disable scorers for this workflow run',
     isOptional: true,
   },
+  {
+    name: 'leaseTtlMs',
+    type: 'number',
+    description:
+      "Overrides the workflow's leaseTtlMs option for this run, in milliseconds. Values under 1000 are raised to 1000. It isn't saved with the run, so another instance that restarts the run uses the workflow's value. A later createRun() for the same run ID in this process can change it before the run starts. See [steps that block the event loop](/docs/workflows/overview#steps-that-block-the-event-loop).",
+    isOptional: true,
+  },
 ]}
 />
 
@@ -47,8 +54,8 @@ await workflow.createRun()
   content={[
   {
     name: 'run',
-    type: 'Run',
-    description: 'A new workflow run instance that can be used to execute the workflow',
+    type: 'Promise<Run>',
+    description: 'A promise that resolves to a new workflow run instance that can be used to execute the workflow',
   },
 ]}
 />

@@ -177,6 +177,7 @@ describe('loginXAI', () => {
       expect(onAuth).toHaveBeenCalledWith({
         url: 'https://auth.x.ai/activate',
         instructions: 'Enter code: ABCD-1234',
+        userCode: 'ABCD-1234',
       });
     } finally {
       vi.useRealTimers();
@@ -274,5 +275,6 @@ describe('xaiOAuthProvider.getAccountLabel', () => {
 
     expect(creds.idToken).toBe(idTokenWithEmail('dev@x.ai'));
     await expect(xaiOAuthProvider.getAccountLabel?.(creds)).resolves.toBe('dev@x.ai');
+    expect(xaiOAuthProvider.getAccountOwner?.(creds)).toBe('dev@x.ai');
   });
 });

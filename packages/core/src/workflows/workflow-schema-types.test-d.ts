@@ -1,8 +1,12 @@
 import { describe, expectTypeOf, it } from 'vitest';
+import { z as z3 } from 'zod/v3';
 import { z } from 'zod/v4';
 import { Agent } from '../agent';
+import { Mastra } from '../mastra';
 import { createTool } from '../tools';
 import { createWorkflow } from './create';
+import { createStep as createEventedStep, createWorkflow as createEventedWorkflow } from './evented';
+import type { Step } from './step';
 import { createStep } from './workflow';
 
 describe('Workflow schema type inference', () => {
@@ -331,6 +335,129 @@ describe('Workflow schema type inference', () => {
     });
   });
 
+  // https://github.com/mastra-ai/mastra/issues/6751
+  describe('function .map() output', () => {
+    const needsName = createStep({
+      id: 'needs-name',
+      inputSchema: z.object({ name: z.string() }),
+      outputSchema: z.object({ ok: z.boolean() }),
+      execute: async ({ inputData }) => ({ ok: inputData.name.length > 0 }),
+    });
+
+    const createMapWorkflow = () =>
+      createWorkflow({
+        id: 'map-output-workflow',
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ ok: z.boolean() }),
+      });
+
+    it('becomes the input of the next step', () => {
+      createMapWorkflow()
+        .map(async ({ inputData }) => ({ name: String(inputData.value), extra: true }))
+        .map(async ({ inputData }) => {
+          expectTypeOf(inputData).toEqualTypeOf<{ name: string; extra: boolean }>();
+          return inputData;
+        });
+    });
+
+    it('accepts a next step whose input the mapped value satisfies', () => {
+      const wf = createMapWorkflow()
+        .map(async ({ inputData }) => ({ name: String(inputData.value) }))
+        .then(needsName);
+      expectTypeOf(wf).not.toBeNever();
+    });
+
+    it('accepts a synchronous mapper', () => {
+      const wf = createMapWorkflow()
+        .map(({ inputData }) => ({ name: String(inputData.value) }))
+        .then(needsName);
+      expectTypeOf(wf).not.toBeNever();
+    });
+
+    it('accepts a mapper that may bail', () => {
+      const wf = createMapWorkflow()
+        .map(async ({ inputData, bail }) => {
+          if (inputData.value < 0) return bail({ ok: false });
+          return { name: String(inputData.value) };
+        })
+        .then(needsName);
+      expectTypeOf(wf).not.toBeNever();
+    });
+
+    it('keeps bail out of a synchronous mapper output', () => {
+      createMapWorkflow()
+        .map(({ inputData, bail }) => {
+          if (inputData.value < 0) return bail({ ok: false });
+          return { name: String(inputData.value) };
+        })
+        .map(async ({ inputData }) => {
+          expectTypeOf(inputData).toEqualTypeOf<{ name: string }>();
+          return inputData;
+        });
+    });
+
+    it('rejects a next step whose input the mapped value does not satisfy', () => {
+      const mapped = createMapWorkflow().map(async ({ inputData }) => ({ wrong: inputData.value }));
+      // @ts-expect-error - { wrong: number } is not assignable to { name: string }
+      mapped.then(needsName);
+    });
+
+    it("types the mapper's requestContext from the workflow's requestContextSchema", () => {
+      createWorkflow({
+        id: 'map-request-context',
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ ok: z.boolean() }),
+        requestContextSchema: z.object({ userId: z.string() }),
+      }).map(async ({ requestContext }) => {
+        expectTypeOf(requestContext.get('userId')).toEqualTypeOf<string>();
+        // @ts-expect-error - 'other' is not a key of the workflow's requestContextSchema
+        requestContext.get('other');
+        return { name: requestContext.get('userId') };
+      });
+    });
+
+    const optionalName = createStep({
+      id: 'optional-name',
+      inputSchema: z.object({ name: z.string().optional() }),
+      outputSchema: z.object({ name: z.string().optional() }),
+      execute: async ({ inputData }) => inputData,
+    });
+
+    it('accepts a loop step whose input the mapped value satisfies', () => {
+      const mapped = createMapWorkflow().map(async () => ({ name: undefined as string | undefined }));
+      expectTypeOf(mapped.dountil(optionalName, async () => true)).not.toBeNever();
+      expectTypeOf(mapped.dowhile(optionalName, async () => false)).not.toBeNever();
+    });
+
+    it('rejects a loop step whose input the mapped value does not satisfy', () => {
+      const mapped = createMapWorkflow().map(async ({ inputData }) => ({ wrong: inputData.value }));
+      // @ts-expect-error - { wrong: number } is not assignable to { name: string }
+      mapped.dountil(needsName, async () => true);
+      // @ts-expect-error - { wrong: number } is not assignable to { name: string }
+      mapped.dowhile(needsName, async () => false);
+    });
+
+    it('keeps an engine workflow with a non-array output registrable on Mastra', () => {
+      const schema = z.object({ n: z.number() });
+      const step = createEventedStep({
+        id: 'evented-step',
+        inputSchema: schema,
+        outputSchema: schema,
+        execute: async ({ inputData }) => inputData,
+      });
+      const workflow = createEventedWorkflow({ id: 'evented-wf', inputSchema: schema, outputSchema: schema });
+      workflow.then(step).commit();
+      new Mastra({ workflows: { workflow } });
+    });
+
+    it('checks each mapped array element against a foreach step', () => {
+      const mapped = createMapWorkflow().map(async () => [{ name: undefined as string | undefined }]);
+      expectTypeOf(mapped.foreach(optionalName)).not.toBeNever();
+      // @ts-expect-error - { name: string | undefined } is not assignable to { name: string }
+      mapped.foreach(needsName);
+    });
+  });
+
   // Regression: https://github.com/mastra-ai/mastra/issues/15989
   // foreach/dowhile/dountil dropped the TRequestContext generic on the step
   // parameter, causing typed requestContextSchema steps to be rejected even
@@ -553,6 +680,56 @@ describe('Workflow schema type inference', () => {
     });
   });
 
+  // parallel() required each step's input to equal the previous output exactly,
+  // while then() only requires the previous output to satisfy the step's input.
+  // Both run the same way: every parallel step receives the full previous output.
+  describe('step input compatibility in parallel', () => {
+    const workflowInput = z.object({ value: z.number(), prompt: z.string() });
+
+    it('parallel should accept steps whose input is a subset of the previous output', () => {
+      const readsValue = createStep({
+        id: 'reads-value',
+        inputSchema: z.object({ value: z.number() }),
+        outputSchema: z.object({ doubled: z.number() }),
+        execute: async ({ inputData }) => ({ doubled: inputData.value * 2 }),
+      });
+
+      const readsPrompt = createStep({
+        id: 'reads-prompt',
+        inputSchema: z.object({ prompt: z.string() }),
+        outputSchema: z.object({ text: z.string() }),
+        execute: async ({ inputData }) => ({ text: inputData.prompt }),
+      });
+
+      const workflow = createWorkflow({
+        id: 'parallel-subset-input',
+        inputSchema: workflowInput,
+        outputSchema: z.object({}),
+      });
+
+      const chained = workflow.parallel([readsValue, readsPrompt]);
+      expectTypeOf(chained).not.toBeNever();
+    });
+
+    it('parallel should still reject a step whose input the previous output does not satisfy', () => {
+      const needsMissingField = createStep({
+        id: 'needs-missing-field',
+        inputSchema: z.object({ missing: z.boolean() }),
+        outputSchema: z.object({ ok: z.boolean() }),
+        execute: async ({ inputData }) => ({ ok: inputData.missing }),
+      });
+
+      const workflow = createWorkflow({
+        id: 'parallel-incompatible-input',
+        inputSchema: workflowInput,
+        outputSchema: z.object({}),
+      });
+
+      // @ts-expect-error - previous output has no `missing` field
+      workflow.parallel([needsMissingField]);
+    });
+  });
+
   // Regression: https://github.com/mastra-ai/mastra/issues/14627
   // createWorkflow must infer the workflow state type from stateSchema so that
   // `state` in dowhile/dountil condition callbacks is typed from the schema,
@@ -662,6 +839,22 @@ describe('declarative builder output inference', () => {
       });
   });
 
+  // zod v3 schemas have no `~standard.jsonSchema`, so options typed as StandardSchemaWithJSON rejected them (#29574)
+  it('agent steps infer the structured type from a zod v3 schema (#29574)', () => {
+    const schema = z3.object({ score: z3.number() });
+    type StructuredStep = Step<'typed-agent', unknown, { prompt: string }, { score: number }, unknown, unknown, any>;
+
+    createWorkflow({ id: 'wf', inputSchema: z.object({ prompt: z.string() }), outputSchema: z.any() })
+      .agent(agent, { structuredOutput: { schema } })
+      .map(async ({ inputData }) => {
+        expectTypeOf(inputData).toEqualTypeOf<{ score: number }>();
+        return inputData;
+      });
+
+    expectTypeOf(createStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
+    expectTypeOf(createEventedStep(agent, { structuredOutput: { schema } })).toExtend<StructuredStep>();
+  });
+
   it('.tool() advances prev schema to the tool output type', () => {
     createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
       .tool(numberTool)
@@ -762,9 +955,16 @@ describe('declarative builder input chaining', () => {
       .tool(numberTool);
   });
 
-  it('.tool() keeps the `.map()` (any output) escape hatch', () => {
+  it('.tool() rejects a tool after a function `.map()` producing the wrong shape', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async () => ({ anything: 'goes' }))
+      // @ts-expect-error - { anything: string } is not assignable to tool input { value: number }
+      .tool(numberTool);
+  });
+
+  it('.tool() keeps the object-form `.map()` (any output) escape hatch', () => {
     const wf = createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
-      .map(async () => ({ anything: 'goes' })) // map output is `any`
+      .map({ anything: { value: 'goes', schema: z.string() } }) // object-form map output is `any`
       .tool(numberTool); // compiles via the `any` escape hatch
     expectTypeOf(wf).not.toBeNever();
   });
@@ -780,6 +980,20 @@ describe('declarative builder input chaining', () => {
     createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
       // @ts-expect-error - { value: number } is not assignable to agent input { prompt: string }
       .agent(agent);
+  });
+
+  it('string-id .agent() accepts a chain whose prev output is { prompt: string }', () => {
+    const wf = createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async ({ inputData }) => ({ prompt: String(inputData.value) }))
+      .agent('some-registered-agent');
+    expectTypeOf(wf).not.toBeNever();
+  });
+
+  it('string-id .agent() rejects a function `.map()` producing the wrong shape', () => {
+    createWorkflow({ id: 'wf', inputSchema: z.object({ value: z.number() }), outputSchema: z.any() })
+      .map(async ({ inputData }) => ({ wrong: inputData.value }))
+      // @ts-expect-error - { wrong: number } is not assignable to agent input { prompt: string }
+      .agent('some-registered-agent');
   });
 
   it('.then(createStep(tool)) rejects a mismatched prev output', () => {

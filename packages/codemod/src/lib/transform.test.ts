@@ -11,8 +11,8 @@ const { execFileMock, jscodeshiftOutput } = vi.hoisted(() => {
       (
         _file: string,
         _args: string[],
-        _options: { encoding: string },
-        callback: (error: null, result: { stdout: string; stderr: string }) => void,
+        _options: { encoding: string; maxBuffer?: number },
+        callback: (error: Error | null, result?: { stdout: string; stderr: string }) => void,
       ) => callback(null, { stdout: jscodeshiftOutput, stderr: '' }),
     ),
   };
@@ -73,6 +73,27 @@ describe('transform', () => {
     expect(stdoutWriteSpy).not.toHaveBeenCalled();
   });
 
+  it('supports printed output larger than the execFile default buffer', async () => {
+    const largeOutput = 'x'.repeat(2 * 1024 * 1024);
+    execFileMock.mockImplementationOnce((_file, _args, options, callback) => {
+      if (largeOutput.length > (options.maxBuffer ?? 1024 * 1024)) {
+        const error = Object.assign(new RangeError('stdout maxBuffer length exceeded'), {
+          code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+        });
+        callback(error);
+        return;
+      }
+
+      callback(null, { stdout: largeOutput, stderr: '' });
+    });
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+    await expect(transform('v1/runtime-context', '.', { print: true }, { logStatus: false })).resolves.toEqual({
+      errors: [],
+      notImplementedErrors: [],
+    });
+  });
+
   it('anchors the hidden-directory ignore pattern to the target', async () => {
     const source = '/tmp/.worktrees/project';
 
@@ -89,25 +110,27 @@ describe('transform', () => {
       return transform('v1/runtime-context', '.', {}, { logStatus: false });
     };
 
-    it('reports non-syntax transform failures', async () => {
-      const { errors } = await run(
+    it.each([
+      [
+        'reports non-syntax transform failures',
         "Processing 1 files...\n ERR /src/boom.ts Transformation error (Cannot read properties of undefined (reading 'x'))\nTypeError: Cannot read properties of undefined (reading 'x')\n    at foo\nResults:\n1 errors\n",
-      );
+        '/src/boom.ts',
+        "Cannot read properties of undefined (reading 'x')",
+      ],
+      [
+        'reports syntax errors',
+        ' ERR /src/bad.ts Transformation error (Unexpected token (1:13))\nSyntaxError: Unexpected token (1:13)\n',
+        '/src/bad.ts',
+        'Unexpected token (1:13)',
+      ],
+    ] as const)('%s', async (_title, input, filename, summary) => {
+      const { errors } = await run(input);
       expect(errors).toEqual([
         {
           transform: 'v1/runtime-context',
-          filename: '/src/boom.ts',
-          summary: "Cannot read properties of undefined (reading 'x')",
+          filename,
+          summary,
         },
-      ]);
-    });
-
-    it('reports syntax errors', async () => {
-      const { errors } = await run(
-        ' ERR /src/bad.ts Transformation error (Unexpected token (1:13))\nSyntaxError: Unexpected token (1:13)\n',
-      );
-      expect(errors).toEqual([
-        { transform: 'v1/runtime-context', filename: '/src/bad.ts', summary: 'Unexpected token (1:13)' },
       ]);
     });
 

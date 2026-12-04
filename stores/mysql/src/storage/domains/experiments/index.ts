@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   TABLE_DATASETS,
@@ -60,6 +59,7 @@ interface ExperimentRow {
   targetType: string | null;
   targetId: string | null;
   scorerIds: string | null;
+  scorerVersions: string | null;
   name: string | null;
   description: string | null;
   metadata: string | null;
@@ -187,7 +187,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
           [datasetId],
         );
         const [itemRows] = await connection.execute(
-          `SELECT ${quoteIdentifier('metadata', 'column name')} FROM ${formatTableName(TABLE_DATASET_ITEMS)} WHERE ${quoteIdentifier('id', 'column name')} = ? AND ${quoteIdentifier('datasetId', 'column name')} = ?`,
+          `SELECT ${quoteIdentifier('metadata', 'column name')} FROM ${formatTableName(TABLE_DATASET_ITEMS)} WHERE ${quoteIdentifier('id', 'column name')} = ? AND ${quoteIdentifier('datasetId', 'column name')} = ? FOR UPDATE`,
           [itemId, datasetId],
         );
         if (Array.isArray(itemRows)) {
@@ -291,6 +291,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
         'variantId',
         'trialIndex',
         'scorerIds',
+        'scorerVersions',
       ],
     });
     await this.operations.alterTable({
@@ -319,6 +320,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
       targetType: (row.targetType as Experiment['targetType']) ?? null,
       targetId: row.targetId ?? null,
       scorerIds: parseJSON<string[]>(row.scorerIds) ?? null,
+      scorerVersions: parseJSON<Record<string, string>>(row.scorerVersions) ?? null,
       name: row.name ?? undefined,
       description: row.description ?? undefined,
       metadata: parseJSON<Record<string, unknown>>(row.metadata),
@@ -367,7 +369,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
 
   async createExperiment(input: CreateExperimentInput): Promise<Experiment> {
     try {
-      const id = input.id ?? randomUUID();
+      const id = input.id ?? globalThis.crypto.randomUUID();
       const now = new Date();
 
       await this.operations.insert({
@@ -382,6 +384,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
           targetType: input.targetType ?? null,
           targetId: input.targetId ?? null,
           scorerIds: input.scorerIds ? JSON.stringify(input.scorerIds) : null,
+          scorerVersions: input.scorerVersions ? JSON.stringify(input.scorerVersions) : null,
           name: input.name ?? null,
           description: input.description ?? null,
           metadata: input.metadata ? JSON.stringify(input.metadata) : null,
@@ -413,6 +416,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
         targetType: input.targetType ?? null,
         targetId: input.targetId ?? null,
         scorerIds: input.scorerIds ?? null,
+        scorerVersions: input.scorerVersions ?? null,
         name: input.name,
         description: input.description,
         metadata: input.metadata,
@@ -699,7 +703,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
       });
     }
     try {
-      const id = input.id ?? randomUUID();
+      const id = input.id ?? globalThis.crypto.randomUUID();
       const now = new Date();
       const purgeMetadata = await this.#withPurgeBarrier(
         input.experimentId,
@@ -877,7 +881,7 @@ export class ExperimentsMySQL extends ExperimentsStorage {
                  `${quoteIdentifier(column, 'column name')} = VALUES(${quoteIdentifier(column, 'column name')})`,
              )
              .join(', ')}`,
-          [randomUUID(), input.experimentId, input.itemId, ...updateValues, new Date()],
+          [globalThis.crypto.randomUUID(), input.experimentId, input.itemId, ...updateValues, new Date()],
         );
 
         const [rows] = await connection.execute(

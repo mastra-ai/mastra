@@ -38,9 +38,18 @@ export function resolveDurableToolCallConcurrency({
 }: {
   options?: Pick<SerializableDurableOptions, 'requireToolApproval' | 'toolCallConcurrency' | 'activeTools'>;
   toolsMetadata?: SerializableToolMetadata[];
-  toolCalls?: Pick<DurableToolCallInput, 'activeTools' | 'toolName'>[];
+  toolCalls?: Pick<DurableToolCallInput, 'activeTools' | 'toolName' | 'requireApproval' | 'hasSuspendSchema'>[];
 }): number {
   if (options?.requireToolApproval) {
+    return 1;
+  }
+
+  // Step-stamped capability flags cover tools that input processors added for
+  // this step (e.g. via ToolSearchProcessor). Those tools never appear in the
+  // run-start `toolsMetadata`, so the metadata lookups below cannot see them.
+  // The stamps are persisted with the tool calls, so this stays correct across
+  // cold durable resumes (issue #24377).
+  if (toolCalls?.some(tc => tc.requireApproval || tc.hasSuspendSchema)) {
     return 1;
   }
 
@@ -69,4 +78,13 @@ export function resolveDurableToolCallConcurrency({
   }
 
   return limit > 0 ? limit : DurableAgentDefaults.TOOL_CALL_CONCURRENCY;
+}
+
+/**
+ * Whether the step's tool calls run at the same time. Then more than one can suspend in the same
+ * execution, on workers that share no memory, so none of them can report the step's model usage
+ * exactly once. The run's last execution reports it instead.
+ */
+export function toolCallsRunSideBySide(args: Parameters<typeof resolveDurableToolCallConcurrency>[0]): boolean {
+  return (args.toolCalls?.length ?? 0) > 1 && resolveDurableToolCallConcurrency(args) > 1;
 }

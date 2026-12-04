@@ -1,9 +1,37 @@
-import { CommandGroup } from '@mastra/playground-ui/components/Command';
-import { CommandPaletteItem } from '@mastra/playground-ui/components/CommandPalette';
-import { Brain, Gauge, GitPullRequest, ListChecks, ScrollText, Settings, SquareKanban } from 'lucide-react';
+import { DEFAULT_BOARD_ID, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
+import { CommandGroup, CommandItem, CommandItemText } from '@mastra/playground-ui/components/Command';
+import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
+import { IconChecklist } from '@mastra/playground-ui/icons/central/IconChecklist';
+import { IconKanbanView } from '@mastra/playground-ui/icons/central/IconKanbanView';
+import { IconPullRequest } from '@mastra/playground-ui/icons/central/IconPullRequest';
 
+import { rememberedBoardPath } from '../../factory/services/boardViews';
 import type { GlobalSearchSelectHandler } from '../services/searchNavigation';
-import { SETTINGS_SECTION_LABELS, settingsSectionPath } from '../../settings/settingsSections';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { SETTINGS_SECTION_LABELS } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
+import { IconSettingsGear5 } from '@mastra/playground-ui/icons/central/IconSettingsGear5';
+import type { ReactNode } from 'react';
+
+function NavigationItem({
+  icon,
+  title,
+  subtitle,
+  value,
+  onSelect,
+}: {
+  icon: ReactNode;
+  title: string;
+  subtitle: string;
+  value: string;
+  onSelect: () => void;
+}) {
+  return (
+    <CommandItem value={value} onSelect={onSelect}>
+      {icon}
+      <CommandItemText title={title} description={subtitle} />
+    </CommandItem>
+  );
+}
 
 export function GlobalSearchNavigationResults({
   factoryId,
@@ -12,105 +40,99 @@ export function GlobalSearchNavigationResults({
   factoryId: string;
   onSelect: GlobalSearchSelectHandler;
 }) {
+  const { links } = useSessionHost();
   return (
     <CommandGroup heading="Navigation">
-      <CommandPaletteItem
-        icon={<Gauge />}
-        title="Overview"
-        subtitle="Factory navigation"
-        value={`Overview Factory navigation /factories/${factoryId}/overview`}
-        onSelect={() => onSelect(`/factories/${factoryId}/overview`, false)}
-      />
-      <CommandPaletteItem
-        icon={<SquareKanban />}
+      <NavigationItem
+        icon={<IconKanbanView />}
         title="Work"
         subtitle="Factory navigation"
         value={`Work Factory navigation /factories/${factoryId}/work`}
-        onSelect={() => onSelect(`/factories/${factoryId}/work`, false)}
+        onSelect={() => onSelect(rememberedBoardPath(factoryId, DEFAULT_BOARD_ID), false)}
       />
-      <CommandPaletteItem
-        icon={<GitPullRequest />}
-        title="Review"
+      <NavigationItem
+        icon={<IconPullRequest />}
+        title="Pull requests"
         subtitle="Factory navigation"
-        value={`Review Factory navigation /factories/${factoryId}/review`}
-        onSelect={() => onSelect(`/factories/${factoryId}/review`, false)}
+        value={`Pull requests Review Factory navigation /factories/${factoryId}/work`}
+        onSelect={() => onSelect(`/factories/${factoryId}/work?source=${PULL_REQUEST_SOURCE_FILTER}`, false)}
       />
-      <CommandPaletteItem
-        icon={<ListChecks />}
+      <NavigationItem
+        icon={<IconChecklist />}
         title="Rules"
         subtitle="Factory navigation"
         value={`Rules Factory navigation /factories/${factoryId}/rules`}
         onSelect={() => onSelect(`/factories/${factoryId}/rules`, false)}
       />
-      <CommandPaletteItem
-        icon={<ScrollText />}
-        title="Audit log"
-        subtitle="Factory navigation"
-        value={`Audit log Factory navigation /factories/${factoryId}/audit`}
-        onSelect={() => onSelect(`/factories/${factoryId}/audit`, false)}
-      />
-      <CommandPaletteItem
-        icon={<Brain />}
+      <NavigationItem
+        icon={<IconBrain />}
         title="Knowledge"
         subtitle="Factory navigation"
         value={`Knowledge Factory navigation /factories/${factoryId}/knowledge`}
         onSelect={() => onSelect(`/factories/${factoryId}/knowledge`, false)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
-        title={SETTINGS_SECTION_LABELS.preferences}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
+        title={SETTINGS_SECTION_LABELS.account}
         subtitle="Settings"
-        value={`Preferences Settings preferences ${settingsSectionPath(factoryId, 'preferences')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'preferences'), true)}
+        value={`My account Settings account profile preferences theme ${links.settings('account')}`}
+        onSelect={() => onSelect(links.settings('account'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.factory}
         subtitle="Settings"
-        value={`Factory Settings factory ${settingsSectionPath(factoryId, 'factory')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'factory'), true)}
+        value={`Factory Settings factory ${links.settings('factory')}`}
+        onSelect={() => onSelect(links.settings('factory'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.connections}
         subtitle="Settings"
-        value={`Connections Settings connections ${settingsSectionPath(factoryId, 'connections')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'connections'), true)}
+        value={`Connections Settings connections ${links.settings('connections')}`}
+        onSelect={() => onSelect(links.settings('connections'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.repositories}
         subtitle="Settings"
-        value={`Repositories Settings repositories ${settingsSectionPath(factoryId, 'repositories')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'repositories'), true)}
+        value={`Repositories Settings repositories ${links.settings('repositories')}`}
+        onSelect={() => onSelect(links.settings('repositories'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.intake}
         subtitle="Settings"
-        value={`Work Intake Settings intake ${settingsSectionPath(factoryId, 'intake')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'intake'), true)}
+        value={`Work Intake Settings intake order not routed new cards ${links.settings('intake')}`}
+        onSelect={() => onSelect(links.settings('intake'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.models}
         subtitle="Settings"
-        value={`Models Settings models ${settingsSectionPath(factoryId, 'models')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'models'), true)}
+        value={`Models Settings models personal factory defaults providers ${links.settings('models')}`}
+        onSelect={() => onSelect(links.settings('models'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.memory}
         subtitle="Settings"
-        value={`Memory Settings memory observational ${settingsSectionPath(factoryId, 'memory')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'memory'), true)}
+        value={`Memory Settings memory personal factory shared observational ${links.settings('memory')}`}
+        onSelect={() => onSelect(links.settings('memory'), true)}
       />
-      <CommandPaletteItem
-        icon={<Settings />}
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
+        title={SETTINGS_SECTION_LABELS.skills}
+        subtitle="Settings"
+        value={`Skills Settings skills instructions phases new skill ${links.settings('skills')}`}
+        onSelect={() => onSelect(links.settings('skills'), true)}
+      />
+      <NavigationItem
+        icon={<IconSettingsGear5 />}
         title={SETTINGS_SECTION_LABELS.behavior}
         subtitle="Settings"
-        value={`Behavior Settings behavior ${settingsSectionPath(factoryId, 'behavior')}`}
-        onSelect={() => onSelect(settingsSectionPath(factoryId, 'behavior'), true)}
+        value={`Behavior Settings behavior ${links.settings('behavior')}`}
+        onSelect={() => onSelect(links.settings('behavior'), true)}
       />
     </CommandGroup>
   );

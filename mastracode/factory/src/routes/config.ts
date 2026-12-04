@@ -1,157 +1,229 @@
-import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
-import { DEFAULT_OM_MODEL_ID } from '@mastra/code-sdk/constants';
-import { getAvailableModePacks, resolveProviderOMDefault } from '@mastra/code-sdk/onboarding/packs';
-import type { ModePack, ProviderAccess, ProviderAccessLevel } from '@mastra/code-sdk/onboarding/packs';
-import {
-  getCustomProviderId,
-  isThinkingLevelSetting,
-  loadSettings,
-  saveSettings,
-  THINKING_LEVEL_VALUES,
-} from '@mastra/code-sdk/onboarding/settings';
-import type { CustomProviderSetting, ThinkingLevelSetting } from '@mastra/code-sdk/onboarding/settings';
-import type { ApiRoute } from '@mastra/core/server';
-import { registerApiRoute } from '@mastra/core/server';
-
-import type { Context } from 'hono';
-import { peekSessionSandbox } from '../sandbox/session-sandbox.js';
-import {
-  applyStoredMemorySettings,
-  DEFAULT_OBSERVATION_THRESHOLD,
-  DEFAULT_REFLECTION_THRESHOLD,
-} from '../session/memory-settings-hydration.js';
-import { applyActiveModelPack } from '../session/model-pack-hydration.js';
 import type {
+  ModelPackSet,
+  ResolvedModelSelection,
+  CustomProviderCheckFailedResponse,
+  CustomProviderCheckResponse,
+  CustomProviderHeaderInfo,
+  CustomProviderInfo,
+  ModelCatalogEntry,
+  ModelCredentialHolder,
+  OMConfigInfo,
+  OMRoleConfigInfo,
+  PersonalModelDefaultsResponse,
+  ProviderAccountInfo,
+  ProviderCredentialSource,
+  ProviderInfo,
+  ProviderOMDefaultsResponse,
+  SessionModelPackSelection,
+  SessionModelPolicy,
+} from '@internal/factory-contract';
+import type { CredentialTenant } from '@mastra/code-sdk/agents/credential-resolver';
+import { listCustomProviderModels, testCustomProviderModel } from '@mastra/code-sdk/agents/custom-provider-check';
+import type {
+  CustomProviderCheckFailure,
+  CustomProviderCheckOptions,
+  CustomProviderConnection,
+  CustomProviderModelsResult,
+  CustomProviderModelTestResult,
+} from '@mastra/code-sdk/agents/custom-provider-check';
+import { MASTRACODE_GATEWAY_ID, MastraCodeGateway } from '@mastra/code-sdk/agents/mastracode-gateway';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
+import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
+import type { OAuthCredentials } from '@mastra/code-sdk/auth/types';
+import { MIN_OBSERVATION_THRESHOLD } from '@mastra/code-sdk/constants';
+import {
+  customProviderHeaderProblem,
+  isCustomProviderAuthScheme,
+  MAX_CUSTOM_PROVIDER_HEADERS,
+} from '@mastra/code-sdk/onboarding/custom-provider-headers';
+import { resolveAutoOMModelId } from '@mastra/code-sdk/onboarding/packs';
+import type { ProviderAccess, ProviderAccessLevel } from '@mastra/code-sdk/onboarding/packs';
+import { getCustomProviderId, MASTRA_GATEWAY_PROVIDER } from '@mastra/code-sdk/onboarding/settings';
+import type { CustomProviderAuthScheme } from '@mastra/code-sdk/onboarding/settings';
+import { AMAZON_BEDROCK_GATEWAY_ID } from '@mastra/code-sdk/providers/amazon-bedrock-gateway';
+import { GOOGLE_VERTEX_GATEWAY_ID } from '@mastra/code-sdk/providers/google-vertex-gateway';
+import {
+  MASTRA_GATEWAY_PREFIX,
+  normalizeLegacyProviderId,
+  withCodexFastModels,
+} from '@mastra/code-sdk/providers/model-ids';
+import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+import { getModelReasoningOptions, MastraGateway, PROVIDER_REGISTRY } from '@mastra/core/llm';
+import type { ModelReasoningOption } from '@mastra/core/llm';
+import { RequestContext } from '@mastra/core/request-context';
+import type { ApiRoute } from '@mastra/core/server';
+
+import { registerApiRoute } from '@mastra/core/server';
+import type { Context } from 'hono';
+import { z } from 'zod';
+import type { ProjectBoardSource } from '../boards/project-boards.js';
+import type { BoardRegistry } from '../boards/registry.js';
+import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
+import { DEFAULT_OBSERVATION_THRESHOLD, DEFAULT_REFLECTION_THRESHOLD } from '../session/memory-settings-hydration.js';
+import type {
+  CredentialAccount,
   CredentialRecord,
+  CredentialScope as StoredCredentialScope,
   LoginSessionKind,
   ModelCredentialsStorage,
 } from '../storage/domains/credentials/base.js';
-import type { CustomProviderRecord, CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
-import { factoryMemorySettingsUserId } from '../storage/domains/memory-settings/base.js';
+import { resolveCustomProviderSettings } from '../storage/domains/custom-providers/base.js';
 import type {
-  MemorySettingsFillIfUnset,
+  CustomProviderCallSettings,
+  CustomProviderHeaderInput,
+  CustomProviderInput,
+  CustomProviderLastCheck,
+  CustomProviderOwner,
+  CustomProviderRecord,
+  CustomProviderSettingsDraft,
+  CustomProviderSettingsRefusal,
+  CustomProvidersStorage,
+  CustomProviderWrite,
+} from '../storage/domains/custom-providers/base.js';
+import type {
   MemorySettingsPatch,
   MemorySettingsRecord,
   MemorySettingsStorage,
 } from '../storage/domains/memory-settings/base.js';
-import type { ModelPackRecord, ModelPacksStorage } from '../storage/domains/model-packs/base.js';
+import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
+import { effectiveModelScope, factoryProjectSettingsUserId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
-import { seedPersonalOmDefaults } from './om-seed.js';
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { customEndpointUrlProblem, hostedOnPlatform } from './custom-endpoint-url.js';
+import { customProviderOwner } from './custom-provider-source.js';
+import { createGatewayKey, getGatewayCredits, MASTRA_SIGN_IN_REQUIRED, MastraGatewayError } from './mastra-gateway.js';
 import {
+  modelPackRoutes,
+  readSessionModelSelection,
+  resolveSessionModelPacks,
+  sessionAddressSchema,
+} from './model-pack-routes.js';
+import type { SessionAddress } from './model-pack-routes.js';
+import {
+  credentialLabel,
   getAuthProviderId,
+  getTenantCredentialsStorage,
   listTenantCredentialsForRequest,
+  MASTRA_GATEWAY_CATALOG_PROVIDER,
   resolveCredentialContext,
+  runScopeFor,
+  storedScopeFor,
   tenantOrgId,
-  WEB_OAUTH_FLOW_KINDS,
+  WEB_OAUTH_PROVIDERS,
 } from './provider-credentials.js';
-import { Route } from './route.js';
+import { loose, Route } from './route.js';
 import type { RouteAuth, RouteDependencies } from './route.js';
+import { readRunningPackages } from './running-packages.js';
+import type { RunningPackage } from './running-packages.js';
+import { resolveTenantProviderDefaultModel } from './tenant-credentials.js';
+export type {
+  CustomProviderCheckFailedResponse,
+  CustomProviderCheckResponse,
+  CustomProviderHeaderInfo,
+  CustomProviderInfo,
+  ModelCatalogEntry,
+  ModelCredentialHolder,
+  OMConfigInfo,
+  OMRoleConfigInfo,
+  PersonalModelDefaultsResponse,
+  ProviderAccountInfo,
+  ProviderCredentialSource,
+  ProviderInfo,
+  ProviderOMDefaultsResponse,
+  SessionModelPolicy,
+} from '@internal/factory-contract';
 
-/** Widen a route-local Hono context to the plain `Context` the auth helpers take. */
-function loose(c: unknown): Context {
-  return c as Context;
-}
-
-/**
- * Server-side configuration routes for the web app.
- *
- * The browser has no access to the credential store or the model catalog, so
- * the web settings panel asks the server — which owns both — to list providers
- * and manage API keys. This mirrors the TUI's `/api-keys` command, exposing the
- * same `AuthStorage`-backed key management over HTTP.
- *
- * Keys are never returned to the client; only their presence and source.
- */
-
-/**
- * Where a provider's active credential comes from, as seen by the caller.
- * Local mode reports `oauth`/`stored` (server-global `auth.json`); tenant mode
- * reports the scoped variants (`oauth-user`/`stored-user`/`stored-org`).
- */
-export type ProviderCredentialSource =
-  | 'oauth'
-  | 'stored'
-  | 'env'
-  | 'none'
-  | 'oauth-user'
-  | 'oauth-org'
-  | 'stored-user'
-  | 'stored-org';
-
-/** A model provider with the current source of its credentials. */
-export interface ProviderInfo {
-  provider: string;
-  /** Env var the provider's key is read from, if any. */
-  envVar?: string;
-  /** Where the active credential comes from. */
-  source: ProviderCredentialSource;
-  /**
-   * Tenant mode: whether an org-wide API key exists for this provider, even
-   * when the caller's personal credential shadows it. Lets the UI tell
-   * "shared with the org" apart from "only works for me".
-   */
-  orgKey?: boolean;
-  /**
-   * Tenant mode: the caller's personal credential for this provider, if any.
-   * Reported independently of `source` so the UI can manage each scope even
-   * when one shadows the other.
-   */
-  userCredential?: 'oauth' | 'api_key';
-  /** Tenant mode: the shared org credential for this provider, if any. */
-  orgCredential?: 'oauth' | 'api_key';
-  /** Web OAuth sign-in capability, when the provider supports it. */
-  oauth?: { supported: true; modes: LoginSessionKind[] };
-}
-
-/** Minimal session surface a pack activation touches. */
-interface PackSession {
-  mode: { get: () => string };
-  model: { switch: (args: { modelId: string }) => Promise<void> };
-  subagents: { model: { set: (args: { modelId: string; agentType: string }) => Promise<void> } };
-  thread: {
+/** Minimal session surface the config routes touch. */
+export interface OMSession {
+  /** `get()` returns '' when no model is selected, so callers fall back on falsy. */
+  model: {
+    get: () => string;
+    switch?: (modelId: string, options?: { thinkingLevel?: ThinkingLevelSetting }) => Promise<void>;
+  };
+  thread?: {
     getId: () => string | null;
-    getSetting: (args: { key: string }) => Promise<unknown>;
-    setSetting: (args: { key: string; value: unknown }) => Promise<void>;
+    getById?: (input: { threadId: string }) => Promise<{ metadata?: Record<string, unknown> } | null>;
+    setSettingsOn?: (input: { threadId: string; settings: Record<string, unknown> }) => Promise<void>;
   };
-}
-
-/** One observational-memory role's read/switch surface. */
-interface OMRole {
-  modelId: () => string | undefined;
-  threshold: () => number | undefined;
-  switchModel: (args: { modelId: string }) => Promise<void>;
-}
-
-/**
- * Session-state fields the OM config routes write. The index signatures mirror
- * `MastraCodeState` so the concrete `Session.state.set(Partial<MastraCodeState>)`
- * stays assignable to this minimal surface (contravariant parameter check).
- */
-interface OMStateWrites {
-  [key: string]: unknown;
-  [key: `subagentModelId_${string}`]: string | undefined;
-  observationThreshold?: number;
-  reflectionThreshold?: number;
-  observeAttachments?: 'auto' | boolean;
-}
-
-/** Minimal session surface the OM config routes touch. */
-export interface OMSession extends PackSession {
-  state: {
-    get: () => Record<string, unknown> | undefined;
-    set: (updates: OMStateWrites) => Promise<void> | void;
-  };
-  om: { observer: OMRole; reflector: OMRole };
 }
 
 /** Minimal controller surface this module needs (model catalog + modes + sessions). */
-interface ModelCatalog {
+export interface ModelCatalog {
   listAvailableModels: () => Promise<
-    Array<{ id?: string; modelName?: string; provider: string; hasApiKey: boolean; apiKeyEnvVar?: string }>
+    Array<{
+      id?: string;
+      modelName: string;
+      provider: string;
+      hasApiKey: boolean;
+      apiKeyEnvVar?: string;
+      releaseDate?: string;
+    }>
   >;
+  /** Drops cached auth so the next `listAvailableModels` call sees a credential change. */
+  invalidateAvailableModelsCache?: () => void;
+  /**
+   * The host connects Mastra Gateway itself (and lists its models where it wants them), so tenant
+   * callers get neither the Gateway's models nor a Gateway provider row from this catalog.
+   */
+  gatewayServedByHost?: boolean;
   listModes?: () => Array<{ id: string; defaultModelId?: string }>;
-  getSessionByResource?: (resourceId: string, scope?: string) => Promise<OMSession | undefined>;
+  getDefaultMode?: () => { defaultModelId?: string };
+  getSession?: (sessionId: string) => Promise<OMSession | undefined>;
+}
+
+type CatalogModel = Awaited<ReturnType<ModelCatalog['listAvailableModels']>>[number];
+
+/**
+ * Whether a custom provider may not take `providerId`, because it already
+ * means something to model resolution or to the provider pickers: a provider
+ * Factory ships with (even if its catalog failed to load or this server does
+ * not enable it), the id its
+ * credentials are saved under, an older id rewritten before lookup, or a
+ * gateway's own namespace. A custom provider there would be shadowed,
+ * rerouted, or shown to others as that provider.
+ */
+async function isReservedProviderId(controller: ModelCatalog, providerId: string): Promise<boolean> {
+  if (normalizeLegacyProviderId(providerId) !== providerId) return true;
+  const catalog = await controller.listAvailableModels();
+  const knownIds = [
+    MASTRA_GATEWAY_CATALOG_PROVIDER,
+    MASTRA_GATEWAY_PROVIDER,
+    MASTRACODE_GATEWAY_ID,
+    AMAZON_BEDROCK_GATEWAY_ID,
+    GOOGLE_VERTEX_GATEWAY_ID,
+    ...Object.keys(WEB_OAUTH_PROVIDERS),
+    ...Object.keys(PROVIDER_REGISTRY),
+    ...catalog.map(model => model.provider),
+  ];
+  return knownIds.some(id => id === providerId || getAuthProviderId(id) === providerId);
+}
+
+/**
+ * The controller's model catalog, plus the Mastra Gateway's models for tenant
+ * callers. The boot-time catalog lists `mastra/...` models only when the server
+ * itself has a gateway key; tenants bring their own (connected in one click).
+ */
+async function listCatalogModels(
+  controller: ModelCatalog,
+  tenantCredentials: CredentialRecord[] | undefined,
+): Promise<CatalogModel[]> {
+  const models = await controller.listAvailableModels();
+  if (
+    !tenantCredentials ||
+    controller.gatewayServedByHost ||
+    models.some(m => m.provider === MASTRA_GATEWAY_CATALOG_PROVIDER)
+  )
+    return models;
+  const gateway = (await new MastraGateway().fetchProviders())[MASTRA_GATEWAY_CATALOG_PROVIDER];
+  const gatewayModels = (gateway?.models ?? []).map(modelName => ({
+    id: `${MASTRA_GATEWAY_CATALOG_PROVIDER}/${modelName}`,
+    provider: MASTRA_GATEWAY_CATALOG_PROVIDER,
+    modelName,
+    hasApiKey: false,
+    releaseDate: gateway?.modelReleaseDates?.[modelName],
+  }));
+  return [...models, ...gatewayModels];
 }
 
 /**
@@ -167,18 +239,46 @@ export async function listProviders({
   controller,
   authStorage,
   tenantCredentials,
+  tenantAccounts,
+  orgAdmin,
+  deploymentProviders,
+  listCustomProviders,
+  connectWithMastraAccount,
 }: {
   controller: ModelCatalog;
   authStorage?: AuthStorage;
   tenantCredentials?: CredentialRecord[];
+  /** Tenant mode: the caller's and the org's OAuth subscriptions. */
+  tenantAccounts?: CredentialAccount[];
+  /** Tenant mode: the caller manages the org's subscriptions, so sees whose they are under any name. */
+  orgAdmin?: boolean;
+  deploymentProviders?: ReadonlySet<string>;
+  listCustomProviders?: () => Promise<ScopedCustomProvider[]>;
+  /** The auth provider can act on the Mastra platform as the caller. */
+  connectWithMastraAccount?: boolean;
 }): Promise<ProviderInfo[]> {
-  const models = await controller.listAvailableModels();
+  const models = await listCatalogModels(controller, tenantCredentials);
   const seen = new Map<string, ProviderInfo>();
 
   for (const model of models) {
     if (seen.has(model.provider)) continue;
+    // The host shows Gateway itself, so its row stays out even when the catalog lists its models.
+    if (controller.gatewayServedByHost && model.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) continue;
+
+    if (tenantCredentials && isDeploymentModelProvider(model.provider)) {
+      // Credentials for these providers live on the server process, never in
+      // tenant rows, so no account can connect them. List them only when the
+      // operator opted the deployment in and the server has credentials.
+      const usable =
+        deploymentProviders?.has(model.provider) && models.some(m => m.provider === model.provider && m.hasApiKey);
+      if (usable) seen.set(model.provider, { provider: model.provider, source: 'deployment' });
+      continue;
+    }
 
     const authProviderId = getAuthProviderId(model.provider);
+    // The server has its own gateway key, such as the one the Mastra platform adds to a deploy.
+    const serverGatewayKey =
+      model.provider === MASTRA_GATEWAY_CATALOG_PROVIDER && Boolean(MastraCodeGateway.getMastraGatewayApiKey());
     let source: ProviderInfo['source'] = 'none';
     let orgKey: boolean | undefined;
     let userCredential: ProviderInfo['userCredential'];
@@ -198,6 +298,10 @@ export async function listProviders({
         source = 'oauth-org';
       } else if (orgRec?.credential.type === 'api_key') {
         source = 'stored-org';
+      } else if (serverGatewayKey) {
+        // Model resolution already falls back to the server's key, so the shared
+        // account is connected without a key of its own.
+        source = 'deployment';
       }
     } else if (authStorage?.isLoggedIn(authProviderId)) {
       source = 'oauth';
@@ -209,46 +313,130 @@ export async function listProviders({
       source = 'env';
     }
 
-    const flowKind = WEB_OAUTH_FLOW_KINDS[model.provider];
+    const oauthProvider = getOAuthProvider(authProviderId);
+    const ownerOf = (credentials: OAuthCredentials) => {
+      const owner = oauthProvider?.getAccountOwner?.(credentials);
+      return owner ? { owner } : {};
+    };
+    const accounts: ProviderAccountInfo[] = tenantCredentials
+      ? (tenantAccounts ?? [])
+          .filter(account => account.provider === authProviderId)
+          .map(account => ({
+            id: account.id,
+            scope: account.scope,
+            ...(account.label ? { label: account.label } : {}),
+            // An admin can name a shared subscription to keep its owner from members.
+            ...(account.scope === 'user' || orgAdmin ? ownerOf(account.credential) : {}),
+            ...(account.refreshFailedAt ? { expired: true as const } : {}),
+          }))
+      : (authStorage?.listAccounts(authProviderId) ?? []).map(account => ({
+          id: account.id,
+          ...(account.label ? { label: account.label } : {}),
+          ...ownerOf(account),
+        }));
+    // A scope's sign-in reads as expired only once none of its subscriptions can serve a request.
+    const signInExpiredAt = (scope: StoredCredentialScope) => {
+      const held = accounts.filter(account => account.scope === scope);
+      return held.length > 0 && held.every(account => account.expired);
+    };
+    const userCredentialExpired = signInExpiredAt('user');
+    const orgCredentialExpired = signInExpiredAt('org');
+    const flowKind = WEB_OAUTH_PROVIDERS[model.provider]?.flow;
     seen.set(model.provider, {
       provider: model.provider,
       envVar: model.apiKeyEnvVar,
       source,
       ...(orgKey !== undefined ? { orgKey } : {}),
       ...(userCredential ? { userCredential } : {}),
+      ...(userCredentialExpired ? { userCredentialExpired: true as const } : {}),
       ...(orgCredential ? { orgCredential } : {}),
+      ...(orgCredentialExpired ? { orgCredentialExpired: true as const } : {}),
       ...(flowKind ? { oauth: { supported: true as const, modes: [flowKind] } } : {}),
+      ...(accounts.length > 0 ? { accounts } : {}),
+      // A server that already has a gateway key needs no key minted, so the one-click connect is not offered.
+      ...(tenantCredentials &&
+      connectWithMastraAccount &&
+      model.provider === MASTRA_GATEWAY_CATALOG_PROVIDER &&
+      !serverGatewayKey
+        ? { connectWithMastraAccount: true as const }
+        : {}),
+      ...(tenantCredentials && serverGatewayKey ? { serverKey: true as const } : {}),
     });
+  }
+
+  if (listCustomProviders) {
+    try {
+      // A custom endpoint is reported at the scope it is saved at, through the
+      // fields a saved key uses, so every scope-aware reader treats it like a
+      // provider connected there.
+      for (const { record, scope } of await listCustomProviders()) {
+        const listed = seen.get(record.providerId);
+        // A built-in provider keeps its row: a custom endpoint is never
+        // reported as that provider's credential.
+        if (listed && !listed.custom) continue;
+        // Gateway alias of this same endpoint, not a separate provider.
+        seen.delete(`${MASTRACODE_GATEWAY_ID}/${record.providerId}`);
+        const info: ProviderInfo = listed ?? { provider: record.providerId, source: 'none', custom: true };
+        if (!tenantCredentials) {
+          info.source = 'stored';
+        } else if (scope === 'user') {
+          info.userCredential = 'api_key';
+          info.source = 'stored-user';
+        } else {
+          info.orgCredential = 'api_key';
+          info.orgKey = true;
+          if (info.source === 'none') info.source = 'stored-org';
+        }
+        seen.set(record.providerId, info);
+      }
+    } catch {
+      // Keep the built-in provider catalog available if custom-provider storage is unavailable.
+    }
   }
 
   return Array.from(seen.values()).sort((a, b) => a.provider.localeCompare(b.provider));
 }
 
-/** A user-defined OpenAI-compatible provider, with key presence (never the key). */
-export interface CustomProviderInfo {
-  id: string;
-  name: string;
-  url: string;
-  hasApiKey: boolean;
-  models: string[];
+export type { CustomProviderCheckFailure, CustomProviderModelsResult, CustomProviderModelTestResult };
+export type { CustomProviderLastCheck };
+
+/** A stored custom provider and the settings scope it is saved at. */
+export interface ScopedCustomProvider {
+  record: CustomProviderRecord;
+  scope: StoredCredentialScope;
 }
 
-/** Redact a stored custom-provider row for the client (key presence only). */
-function toCustomProviderInfo(record: CustomProviderRecord): CustomProviderInfo {
+/** Redact a stored custom-provider row for the client: key presence only, and no secret header value. */
+function toCustomProviderInfo({ record, scope }: ScopedCustomProvider): CustomProviderInfo {
   return {
     id: record.providerId,
     name: record.name,
     url: record.url,
     hasApiKey: Boolean(record.apiKey),
+    authScheme: record.authScheme ?? 'bearer',
+    headers: record.headers.map(header =>
+      header.secret === false
+        ? { name: header.name, secret: false, value: header.value }
+        : { name: header.name, secret: true },
+    ),
     models: record.models,
+    scope,
+    urlProblem: customEndpointUrlProblem(record.url),
+    ...(record.lastCheck ? { lastCheck: record.lastCheck } : {}),
   };
 }
 
-/** The resolved custom-providers storage scope for a request. */
+function isCallable(record: CustomProviderRecord): boolean {
+  return !customEndpointUrlProblem(record.url);
+}
+
+/** The custom provider lists a request can reach. */
 interface CustomProvidersContext {
   storage: CustomProvidersStorage;
-  orgId: string;
+  /** The account making the request, recorded as the creator of what it adds. */
   userId: string;
+  /** The list behind each Settings scope. No-auth mode has only the one shared list, under `user`. */
+  lists: { user: CustomProviderOwner; org?: CustomProviderOwner };
 }
 
 /**
@@ -267,13 +455,18 @@ async function resolveCustomProvidersContext({
 }): Promise<CustomProvidersContext | { response: Response }> {
   await auth.ensureUser(c);
   const tenant = auth.tenant(c);
-  if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
+  const listAt = (scope: StoredCredentialScope) =>
+    customProviderOwner(tenant && { ...tenant, credentialScope: runScopeFor(scope) }, auth.enabled());
+  const user = listAt('user');
+  if (!user) return { response: c.json({ error: 'unauthorized' }, 401) };
   if (customProviders) {
     try {
       await customProviders.ensureReady();
-      return tenant
-        ? { storage: customProviders, orgId: tenantOrgId(tenant), userId: tenant.userId }
-        : { storage: customProviders, orgId: 'local', userId: 'local' };
+      return {
+        storage: customProviders,
+        userId: tenant?.userId ?? 'local',
+        lists: auth.enabled() ? { user, org: listAt('org') } : { user },
+      };
     } catch {
       // fall through to the unavailable response
     }
@@ -289,12 +482,61 @@ async function resolveCustomProvidersContext({
   };
 }
 
-/** Validate + coerce a request body into a CustomProviderSetting. */
-function parseCustomProviderBody(body: unknown): CustomProviderSetting | { error: string } {
-  if (!body || typeof body !== 'object') return { error: 'Invalid JSON body' };
-  const b = body as Record<string, unknown>;
-  const name = typeof b.name === 'string' ? b.name.trim() : '';
-  if (!name) return { error: 'Missing required field: name' };
+/** Every custom provider the caller can reach in Settings, with the scope each is saved at. */
+async function listScopedCustomProviders(ctx: CustomProvidersContext): Promise<ScopedCustomProvider[]> {
+  const [user, org] = await Promise.all([
+    ctx.storage.list(ctx.lists.user),
+    ctx.lists.org ? ctx.storage.list(ctx.lists.org) : [],
+  ]);
+  return [
+    ...user.map(record => ({ record, scope: 'user' as const })),
+    ...org.map(record => ({ record, scope: 'org' as const })),
+  ];
+}
+
+/**
+ * The custom providers model resolution uses for `tenant`, so a catalog never
+ * offers a model its session cannot run. Without a tenant the route applies no
+ * credential scope, and every list the caller can reach counts — the same rule
+ * those routes apply to saved keys.
+ */
+async function listCustomProvidersInEffect({
+  c,
+  auth,
+  customProviders,
+  tenant,
+}: {
+  c: Context;
+  auth: RouteAuth;
+  customProviders: CustomProvidersStorage;
+  tenant: CredentialTenant | undefined;
+}): Promise<CustomProviderRecord[]> {
+  const ctx = await resolveCustomProvidersContext({ c, auth, customProviders });
+  if ('response' in ctx) return [];
+  if (!tenant) return (await listScopedCustomProviders(ctx)).map(({ record }) => record).filter(isCallable);
+  const owner = customProviderOwner(tenant, auth.enabled());
+  return owner ? (await ctx.storage.list(owner)).filter(isCallable) : [];
+}
+
+/** A request body field that failed validation, as a 400 response body. */
+interface CustomProviderBodyError {
+  error: string;
+  message?: string;
+}
+
+const QUERY_OR_FRAGMENT_REFUSED = 'url must not have a query string or fragment';
+
+/**
+ * Whether a base URL carries a query string or fragment. Request paths are
+ * appended to it as text, so `/models` and `/chat/completions` would land
+ * inside the query and call another path.
+ */
+function hasQueryOrFragment(url: string): boolean {
+  return url.includes('?') || url.includes('#');
+}
+
+/** Read `url`, `apiKey`, `authScheme` and `headers` from a save or check body. */
+function parseConnectionFields(b: Record<string, unknown>): CustomProviderSettingsDraft | CustomProviderBodyError {
   const url = typeof b.url === 'string' ? b.url.trim() : '';
   if (!url) return { error: 'Missing required field: url' };
   try {
@@ -305,19 +547,240 @@ function parseCustomProviderBody(body: unknown): CustomProviderSetting | { error
   } catch {
     return { error: 'url must be a valid URL' };
   }
+  if (hasQueryOrFragment(url)) return { error: QUERY_OR_FRAGMENT_REFUSED };
   const apiKey = typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : undefined;
+  if (b.authScheme !== undefined && !isCustomProviderAuthScheme(b.authScheme)) {
+    return { error: 'authScheme must be "bearer" or "x-api-key"' };
+  }
+  const authScheme = isCustomProviderAuthScheme(b.authScheme) ? b.authScheme : undefined;
+  if (b.headers === undefined) return { url, apiKey, authScheme };
+  if (!Array.isArray(b.headers)) return { error: 'header_refused', message: 'Custom headers must be a list.' };
+  // Counted before anything walks the list, so an oversized body is refused cheaply.
+  if (b.headers.length > MAX_CUSTOM_PROVIDER_HEADERS) {
+    return {
+      error: 'header_refused',
+      message: `A provider can send at most ${MAX_CUSTOM_PROVIDER_HEADERS} custom headers.`,
+    };
+  }
+  // Trimmed the way settings.json headers are, so both stores hold the same values.
+  const trimmed = b.headers.map((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null) return entry;
+    const { name, value } = entry as Record<string, unknown>;
+    return {
+      ...entry,
+      name: typeof name === 'string' ? name.trim() : name,
+      value: typeof value === 'string' ? value.trim() : value,
+    };
+  });
+  // Without a scheme an edit keeps the saved one, which is unknown here, so only
+  // a header both schemes refuse fails now. The storage and the draft check test
+  // the final list against the scheme it ends up with.
+  const entriesToCheck = trimmed as Array<{ name: unknown; value?: unknown }>;
+  const problem = authScheme
+    ? customProviderHeaderProblem(entriesToCheck, authScheme)
+    : customProviderHeaderProblem(entriesToCheck, 'bearer') && customProviderHeaderProblem(entriesToCheck, 'x-api-key');
+  if (problem) return { error: 'header_refused', message: problem };
+  const entries = trimmed as Array<{ name: string; value?: string; secret?: unknown }>;
+  // Reading a malformed flag as "omitted" would make the header secret or keep
+  // the saved flag, which is not what the client asked for.
+  const malformed = entries.find(({ secret }) => secret !== undefined && typeof secret !== 'boolean');
+  if (malformed) {
+    return {
+      error: 'header_refused',
+      message: `The secret flag of the ${malformed.name} header must be true or false.`,
+    };
+  }
+  const headers = entries.map(
+    ({ name, value, secret }): CustomProviderHeaderInput => ({
+      name,
+      ...(value === undefined ? {} : { value }),
+      ...(typeof secret === 'boolean' ? { secret } : {}),
+    }),
+  );
+  return { url, apiKey, authScheme, headers };
+}
+
+/** A validated custom-provider save request. */
+interface CustomProviderSave extends CustomProviderSettingsDraft {
+  name: string;
+  models: string[];
+  /** The id of the provider being edited. Absent when adding one. */
+  previousId?: string;
+  /** Where to save it. Anything but `org` means the caller's own list, like provider keys. */
+  scope: StoredCredentialScope;
+  /** Run the connection test first and save only when it passes. */
+  check: boolean;
+}
+
+/** Validate + coerce a request body into a custom-provider save. */
+function parseCustomProviderBody(body: unknown): CustomProviderSave | CustomProviderBodyError {
+  if (!body || typeof body !== 'object') return { error: 'Invalid JSON body' };
+  const b: Record<string, unknown> = { ...body };
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name) return { error: 'Missing required field: name' };
+  const connection = parseConnectionFields(b);
+  if ('error' in connection) return connection;
   const models = Array.isArray(b.models)
     ? b.models.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map(m => m.trim())
     : [];
-  return { name, url, apiKey, models };
+  const previousId = typeof b.previousId === 'string' && b.previousId ? b.previousId : undefined;
+  // Reading a malformed flag as false would save the provider untested.
+  if (b.check !== undefined && typeof b.check !== 'boolean') return { error: 'check must be true or false' };
+  return {
+    ...connection,
+    name,
+    models,
+    previousId,
+    scope: b.scope === 'org' ? 'org' : 'user',
+    check: b.check === true,
+  };
 }
 
-// ── Model packs ──────────────────────────────────────────────────────────
+/**
+ * A validated `POST /web/config/custom-providers/check` request: a draft to
+ * check without saving it, which may reuse the secrets of the saved row named
+ * by `previousId`, or a saved row to check as stored.
+ */
+type CustomProviderCheckRequest = {
+  scope: StoredCredentialScope;
+  /** Also send the test message to this model. */
+  model?: string;
+} & (
+  | { kind: 'draft'; draft: CustomProviderSettingsDraft; previousId?: string }
+  | { kind: 'saved'; previousId: string }
+);
 
-/** A model pack as surfaced to the web client, with an `active` flag. */
-export interface ModelPackInfo extends ModePack {
-  custom: boolean;
-  active: boolean;
+/**
+ * Validate a check request. Without `url` the saved row named by `previousId`
+ * is checked as stored, and the other connection fields are ignored.
+ */
+function parseCustomProviderCheckBody(body: unknown): CustomProviderCheckRequest | CustomProviderBodyError {
+  if (!body || typeof body !== 'object') return { error: 'Invalid JSON body' };
+  const b: Record<string, unknown> = { ...body };
+  const previousId = typeof b.previousId === 'string' && b.previousId ? b.previousId : undefined;
+  if (b.model !== undefined && typeof b.model !== 'string') return { error: 'model must be a string' };
+  const model = b.model?.trim() || undefined;
+  const scope = b.scope === 'org' ? 'org' : 'user';
+  if (b.url === undefined) {
+    if (!previousId) return { error: 'Missing required field: url or previousId' };
+    return { kind: 'saved', previousId, scope, model };
+  }
+  const draft = parseConnectionFields(b);
+  if ('error' in draft) return draft;
+  return { kind: 'draft', previousId, scope, draft, model };
+}
+
+/** What each storage refusal tells the client. */
+const CUSTOM_PROVIDER_REFUSALS = {
+  name_taken: {
+    status: 409,
+    error: 'provider_name_taken',
+    message: 'A provider with this name already exists here. Choose another name.',
+  },
+  not_found: { status: 404, error: 'custom_provider_not_found', message: 'This provider no longer exists.' },
+  changed: {
+    status: 409,
+    error: 'custom_provider_changed',
+    message: 'This provider changed while it was being tested. Try again.',
+  },
+  api_key_required: {
+    status: 400,
+    error: 'api_key_required',
+    message: 'Enter the API key again: the saved key is only kept while the URL stays on the same host.',
+  },
+  header_value_required: {
+    status: 400,
+    error: 'header_value_required',
+    message:
+      'Enter a value for each header: a saved value is only kept for a header of the same name, and a secret one only while it stays secret and the URL keeps the same scheme, host and port.',
+  },
+  header_refused: { status: 400, error: 'header_refused', message: 'These custom headers cannot be sent.' },
+} as const;
+
+/** The status and body for a refused write or check, with the header rule that failed when there is one. */
+function customProviderRefusal(refusal: Extract<CustomProviderWrite, { refused: string }>): {
+  status: 400 | 404 | 409;
+  body: { error: string; message: string };
+} {
+  const { status, error, message } = CUSTOM_PROVIDER_REFUSALS[refusal.refused];
+  return { status, body: { error, message: 'problem' in refusal ? refusal.problem : message } };
+}
+
+/**
+ * The connection a check calls: `draft` combined with the saved row it edits,
+ * under the same rules a save applies (see `resolveCustomProviderSettings`).
+ * The saved secrets it resolves are passed on, so the SDK redacts them too.
+ */
+function customProviderConnection(
+  saved: CustomProviderCallSettings | null,
+  draft: CustomProviderSettingsDraft,
+): { connection: CustomProviderConnection } | CustomProviderSettingsRefusal {
+  const settings = resolveCustomProviderSettings(saved, draft);
+  if ('refused' in settings) return settings;
+  const { url, apiKey, authScheme, headers } = settings.resolved;
+  return { connection: { url, apiKey: apiKey ?? undefined, authScheme: authScheme ?? undefined, headers } };
+}
+
+/**
+ * Options for both SDK checks. A hosted Factory keeps only an upstream error
+ * message or page title, because the server may have reached an address the
+ * caller could not, and its raw body text is not theirs to read.
+ */
+function customProviderCheckOptions(): CustomProviderCheckOptions {
+  return { summaryDetailOnly: hostedOnPlatform() };
+}
+
+/**
+ * Providers whose credentials can only come from the server process. Amazon
+ * Bedrock uses the AWS credential chain, while Google Vertex uses Application
+ * Default Credentials. In tenant mode they are usable only when the operator
+ * lists them in `MastraFactoryConfig.deploymentModelProviders`.
+ */
+export const DEPLOYMENT_MODEL_PROVIDERS: readonly string[] = [AMAZON_BEDROCK_GATEWAY_ID, GOOGLE_VERTEX_GATEWAY_ID];
+
+export function isDeploymentModelProvider(provider: string): boolean {
+  return DEPLOYMENT_MODEL_PROVIDERS.includes(provider);
+}
+
+/**
+ * Normalize the operator's `deploymentModelProviders` list. Unsupported ids are
+ * ignored with a warning rather than failing boot.
+ */
+export function resolveDeploymentModelProviders(providers: readonly string[] | undefined): ReadonlySet<string> {
+  const resolved = new Set<string>();
+  for (const raw of providers ?? []) {
+    const provider = raw.trim();
+    if (!provider) continue;
+    if (isDeploymentModelProvider(provider)) {
+      resolved.add(provider);
+    } else {
+      console.warn(
+        `[factory] Ignoring deployment model provider "${provider}". Supported: ${DEPLOYMENT_MODEL_PROVIDERS.join(', ')}.`,
+      );
+    }
+  }
+  return resolved;
+}
+
+function grantingTenantRecord(records: CredentialRecord[], authProviderId: string) {
+  return (
+    records.find(r => r.scope === 'user' && r.provider === authProviderId) ??
+    records.find(r => r.scope === 'org' && r.provider === authProviderId)
+  );
+}
+
+function tenantModelCredential(
+  records: CredentialRecord[] | undefined,
+  provider: string,
+): { credentialLabel?: string; credentialHolder?: ModelCredentialHolder } {
+  if (!records) return {};
+  if (isDeploymentModelProvider(provider)) return { credentialHolder: 'deployment' };
+  const record = grantingTenantRecord(records, getAuthProviderId(provider));
+  if (!record) return {};
+  return {
+    credentialLabel: credentialLabel(provider, record.credential.type),
+    credentialHolder: record.scope === 'user' ? 'personal' : 'organization',
+  };
 }
 
 /**
@@ -329,21 +792,28 @@ export async function buildProviderAccess({
   controller,
   authStorage,
   tenantCredentials,
+  deploymentProviders,
 }: {
   controller: ModelCatalog;
   authStorage?: AuthStorage;
   tenantCredentials?: CredentialRecord[];
+  deploymentProviders?: ReadonlySet<string>;
 }): Promise<ProviderAccess> {
-  const models = await controller.listAvailableModels();
+  const models = await listCatalogModels(controller, tenantCredentials);
   const hasModelKey = (provider: string) => models.some(m => m.provider === provider && m.hasApiKey);
   const accessLevel = (provider: string): ProviderAccessLevel => {
     const authProviderId = getAuthProviderId(provider);
     if (tenantCredentials) {
-      const userRec = tenantCredentials.find(r => r.scope === 'user' && r.provider === authProviderId);
-      const orgRec = tenantCredentials.find(r => r.scope === 'org' && r.provider === authProviderId);
-      const credential = userRec?.credential ?? orgRec?.credential;
+      // Tenant rows never authenticate these providers; only an operator
+      // opt-in plus credentials on the server process does.
+      if (isDeploymentModelProvider(provider)) {
+        return deploymentProviders?.has(provider) && hasModelKey(provider) ? 'apikey' : false;
+      }
+      const credential = grantingTenantRecord(tenantCredentials, authProviderId)?.credential;
       if (credential?.type === 'oauth') return 'oauth';
       if (credential?.type === 'api_key' && credential.key.trim().length > 0) return 'apikey';
+      // Model resolution falls back to the server's own gateway key, if it has one.
+      if (provider === MASTRA_GATEWAY_CATALOG_PROVIDER && MastraCodeGateway.getMastraGatewayApiKey()) return 'apikey';
       return false;
     }
 
@@ -377,188 +847,141 @@ function canUseModelProvider(access: ProviderAccess, provider: string): boolean 
 }
 
 /**
- * Where a request's custom model packs live. Same posture as memory settings
- * and custom providers: the `model-packs` factory storage domain, scoped per
- * org in deployed mode and to a sentinel `local` org in no-auth mode — never
- * settings.json.
+ * Models usable with the given credentials: built-in models whose provider the
+ * credentials reach, then the org's custom provider models. The Settings model
+ * picker and `factory_switch_session_model` both use this so they cannot drift.
  */
-export interface PackContext {
-  storage: ModelPacksStorage;
-  orgId: string;
-  userId: string;
-}
-
-/** Resolve the pack context for a request, or a ready-to-return error response. */
-async function resolvePackContext({
-  c,
-  auth,
-  modelPacks,
-}: {
-  c: Context;
-  auth: RouteAuth;
-  modelPacks?: ModelPacksStorage;
-}): Promise<PackContext | { response: Response }> {
-  await auth.ensureUser(c);
-  const tenant = auth.tenant(c);
-  if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
-  if (modelPacks) {
-    try {
-      await modelPacks.ensureReady();
-      return tenant
-        ? { storage: modelPacks, orgId: tenantOrgId(tenant), userId: tenant.userId }
-        : { storage: modelPacks, orgId: 'local', userId: 'local' };
-    } catch {
-      // fall through to the unavailable response
-    }
-  }
-  return {
-    response: c.json(
-      {
-        error: 'model_packs_unavailable',
-        message: 'Model pack storage is unavailable — the app database is not configured or failed to start.',
-      },
-      503,
-    ),
-  };
-}
-
-async function authorizePackSession({
-  c,
-  auth,
-  sessions,
-  packContext,
-  resourceId,
-  scope,
-}: {
-  c: Context;
-  auth: RouteAuth;
-  sessions?: Pick<SourceControlStorageHandle['sessions'], 'getBySessionId'>;
-  packContext: PackContext;
-  resourceId: string;
-  scope: string | undefined;
-}): Promise<Response | null> {
-  if (!auth.enabled()) return null;
-  if (!sessions) return c.json({ error: 'session_authorization_unavailable' }, 503);
-
-  const sourceSession = await sessions.getBySessionId(resourceId);
-  // Scope matches against the live memoized workdir ONLY (the deterministic
-  // truth). The persisted column is observability, never an authorization
-  // input — a row written under a previous provider could authorize a stale
-  // scope. No live memo entry means no scoped grant (fail closed).
-  const liveWorkdir = peekSessionSandbox(sourceSession?.id ?? '')?.workdir;
-  if (
-    !sourceSession ||
-    sourceSession.orgId !== packContext.orgId ||
-    sourceSession.userId !== packContext.userId ||
-    (scope !== undefined && scope !== liveWorkdir)
-  ) {
-    return c.json({ error: `No session for resourceId "${resourceId}"` }, 404);
-  }
-  return null;
-}
-
-/** DB row → the `ModePack` shape the packs list and activation flow consume. */
-function recordToModePack(record: ModelPackRecord): ModePack {
-  return { id: `custom:${record.id}`, name: record.name, description: 'Saved custom pack', models: record.models };
-}
-
-/**
- * List available model packs (built-in, gated by provider access, plus saved
- * custom packs from the request's pack context). Drops the synthetic
- * "New Custom" placeholder because the web client has its own create flow.
- * `active` marks the user's default pack for new interactive chats.
- */
-export async function listModelPacks({
+export async function buildModelCatalog({
   controller,
   authStorage,
   tenantCredentials,
-  packContext,
-  activePackId,
+  deploymentProviders,
+  listCustomProviders,
 }: {
   controller: ModelCatalog;
   authStorage?: AuthStorage;
+  /** Tenant rows in deployed mode; absent in local mode, where `authStorage` and server keys govern. */
   tenantCredentials?: CredentialRecord[];
-  packContext: PackContext;
-  activePackId?: string | null;
-}): Promise<ModelPackInfo[]> {
-  const access = await buildProviderAccess({ controller, authStorage, tenantCredentials });
-  const packs = [
-    ...getAvailableModePacks(access),
-    ...(await packContext.storage.list({ orgId: packContext.orgId })).map(recordToModePack),
-  ];
-  return packs
-    .filter(p => p.id !== 'custom') // synthetic "choose each model" placeholder
-    .map(p => ({
-      ...p,
-      custom: p.id.startsWith('custom:'),
-      active: activePackId != null && p.id === activePackId,
-    }));
+  deploymentProviders?: ReadonlySet<string>;
+  listCustomProviders?: () => Promise<CustomProviderRecord[]>;
+}): Promise<ModelCatalogEntry[]> {
+  const [models, access] = await Promise.all([
+    listCatalogModels(controller, tenantCredentials),
+    buildProviderAccess({
+      controller,
+      authStorage: tenantCredentials ? undefined : authStorage,
+      tenantCredentials,
+      deploymentProviders,
+    }),
+  ]);
+  const builtIn: ModelCatalogEntry[] = models.flatMap(({ id, provider, modelName, releaseDate }) =>
+    typeof id === 'string' && canUseModelProvider(access, provider)
+      ? [
+          {
+            id,
+            provider,
+            modelName,
+            releaseDate,
+            hasApiKey: true as const,
+            reasoningOptions: getModelReasoningOptions(id),
+            ...tenantModelCredential(tenantCredentials, provider),
+          },
+        ]
+      : [],
+  );
+  const catalog = withCodexFastModels(builtIn, { codexOAuth: access.openai === 'oauth' });
+  // The boot-time gateway catalog only carries the local custom providers, so
+  // tenant callers get the rows in effect for them here. Dedupe against ids
+  // already present.
+  if (listCustomProviders) {
+    try {
+      const known = new Set(catalog.map(m => m.id));
+      for (const record of await listCustomProviders()) {
+        const credentialHolder: ModelCredentialHolder = record.userId === null ? 'organization' : 'personal';
+        for (const model of record.models) {
+          const id = `${record.providerId}/${model}`;
+          if (known.has(id)) continue;
+          known.add(id);
+          catalog.push({
+            id,
+            provider: record.providerId,
+            modelName: model,
+            hasApiKey: true,
+            ...(tenantCredentials ? { credentialHolder } : {}),
+          });
+        }
+      }
+    } catch {
+      // Fail soft: the catalog still serves the built-in models.
+    }
+  }
+  return catalog.sort((a, b) =>
+    a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider),
+  );
 }
 
-async function resolveSessionModelPackId(session: PackSession | undefined): Promise<string | null> {
-  if (!session?.thread.getId()) return null;
-  const value = await session.thread.getSetting({ key: 'activeModelPackId' });
-  return typeof value === 'string' ? value : null;
+/**
+ * The tenant credentials a session's model policy allows: the Factory's (org
+ * rows) for Factory-scoped sessions, the session owner's for user-scoped ones.
+ */
+export async function listSessionScopedCredentials({
+  credentials,
+  orgId,
+  userId,
+  modelScope,
+}: {
+  credentials: Pick<ModelCredentialsStorage, 'listCredentials'>;
+  orgId: string;
+  userId: string;
+  modelScope: 'factory' | 'user';
+}): Promise<CredentialRecord[]> {
+  const storedScope = storedScopeFor(modelScope);
+  return (await credentials.listCredentials(orgId, userId)).filter(record => record.scope === storedScope);
 }
 
-// ── Observational memory ────────────────────────────────────────────────────
-// Mirrors the TUI `/om` command. Settings are persisted per organization and
-// user in the Factory app database. Requests with an active session also apply
-// changes immediately to that session's state and thread settings.
-
-/** Read the current OM config from a session. */
-export interface OMConfigInfo {
-  observerModelId: string;
-  reflectorModelId: string;
-  observationThreshold: number;
-  reflectionThreshold: number;
-  observeAttachments: 'auto' | boolean;
+function modelProvider(modelId: string): string {
+  // Effective IDs keep their `mastra/` route; the provider segment after it is what
+  // the SDK resolver falls back to when the gateway is not configured.
+  const normalized = modelId.replace(/^mastracode\//, '').replace(/^mastra\//, '');
+  return normalized.split('/', 1)[0] ?? '';
 }
 
-export interface ProviderOMDefaultsResponse {
-  ok: true;
-  config: OMConfigInfo;
-}
-
-/** `GET /web/config/thinking` — deployment-scoped reasoning-effort defaults. */
-export interface ThinkingConfigInfo {
-  /** All selectable levels, in escalation order. */
-  levels: readonly ThinkingLevelSetting[];
-  /** `preferences.thinkingLevel` — fallback when a mode has no default. */
-  globalDefault: ThinkingLevelSetting;
-  /** `models.modeThinkingDefaults` — per-mode overrides of the global default. */
-  modeDefaults: Record<string, ThinkingLevelSetting>;
-  /** Mode ids known to the controller (for rendering per-mode rows). */
-  modes: string[];
-  /** False when the deployment refuses writes, so the UI can render read-only rows. */
-  editable: boolean;
-}
-
-/** `PUT /web/config/thinking` success payload. */
-export interface UpdateThinkingConfigResponse {
-  ok: true;
-  globalDefault: ThinkingLevelSetting;
-  modeDefaults: Record<string, ThinkingLevelSetting>;
-}
-
-export function readOMConfig(session: OMSession): OMConfigInfo {
-  const state = session.state.get() ?? {};
-  const observeAttachments = state.observeAttachments;
+function roleConfig(
+  model: OMRoleConfigInfo['model'],
+  effectiveModelId: string,
+  autoModelSource: 'live-session' | 'configured-default',
+  availableProviders: ReadonlySet<string>,
+): OMRoleConfigInfo {
   return {
-    observerModelId: session.om.observer.modelId() ?? '',
-    reflectorModelId: session.om.reflector.modelId() ?? '',
-    observationThreshold: session.om.observer.threshold() ?? DEFAULT_OBSERVATION_THRESHOLD,
-    reflectionThreshold: session.om.reflector.threshold() ?? DEFAULT_REFLECTION_THRESHOLD,
-    observeAttachments: observeAttachments === true || observeAttachments === false ? observeAttachments : 'auto',
+    model,
+    effectiveModelId,
+    effectiveModelSource: model === 'auto' ? autoModelSource : 'explicit',
+    providerStatus:
+      availableProviders.has(modelProvider(effectiveModelId)) ||
+      (effectiveModelId.startsWith(MASTRA_GATEWAY_PREFIX) && availableProviders.has(MASTRA_GATEWAY_PROVIDER))
+        ? 'available'
+        : 'unavailable',
   };
 }
 
-function readStoredOMConfig(record: MemorySettingsRecord | null, fallbackOmModelId?: string): OMConfigInfo {
-  const fallback = fallbackOmModelId ?? DEFAULT_OM_MODEL_ID;
+function readStoredOMConfig(
+  record: MemorySettingsRecord | null,
+  currentModelId: string | undefined,
+  autoModelSource: 'live-session' | 'configured-default',
+  availableProviders: ReadonlySet<string>,
+): OMConfigInfo {
+  const autoModelId = resolveAutoOMModelId(currentModelId, providerId => availableProviders.has(providerId));
+  const observerModelId = record?.observerModelId ?? autoModelId;
+  const reflectorModelId = record?.reflectorModelId ?? autoModelId;
   return {
-    observerModelId: record?.observerModelId ?? fallback,
-    reflectorModelId: record?.reflectorModelId ?? fallback,
-    observationThreshold: record?.observationThreshold ?? DEFAULT_OBSERVATION_THRESHOLD,
+    observer: roleConfig(record?.observerModelId ?? 'auto', observerModelId, autoModelSource, availableProviders),
+    reflector: roleConfig(record?.reflectorModelId ?? 'auto', reflectorModelId, autoModelSource, availableProviders),
+    observerModelId,
+    reflectorModelId,
+    observationThreshold: Math.max(
+      record?.observationThreshold ?? DEFAULT_OBSERVATION_THRESHOLD,
+      MIN_OBSERVATION_THRESHOLD,
+    ),
     reflectionThreshold: record?.reflectionThreshold ?? DEFAULT_REFLECTION_THRESHOLD,
     observeAttachments: record?.observeAttachments ?? 'auto',
   };
@@ -580,8 +1003,8 @@ interface MemorySettingsContext {
  * Resolve the memory-settings context for a request, or a ready-to-return
  * error response. When `factoryProjectId` is provided the row addressed is the
  * factory project's shared settings (a sentinel user id in the caller's org)
- * instead of the caller's personal row — this is what factory board runs and
- * channel sessions hydrate from.
+ * instead of the caller's personal row — the row requests paid with the
+ * Factory's credentials read.
  */
 async function resolveMemorySettingsContext({
   c,
@@ -614,7 +1037,7 @@ async function resolveMemorySettingsContext({
   if (memorySettings) {
     try {
       await memorySettings.ensureReady();
-      const factoryUserId = factoryProjectId ? factoryMemorySettingsUserId(factoryProjectId) : undefined;
+      const factoryUserId = factoryProjectId ? factoryProjectSettingsUserId(factoryProjectId) : undefined;
       return tenant
         ? { storage: memorySettings, orgId: tenantOrgId(tenant), userId: factoryUserId ?? tenant.userId }
         : { storage: memorySettings, orgId: 'local', userId: factoryUserId ?? 'local' };
@@ -634,25 +1057,42 @@ async function resolveMemorySettingsContext({
 }
 
 /** Persist an OM knob change to the caller's memory-settings row. */
-async function persistMemorySettings(
-  context: MemorySettingsContext,
-  patch: MemorySettingsPatch,
-  fillIfUnset?: MemorySettingsFillIfUnset,
-): Promise<void> {
-  await context.storage.patch({ orgId: context.orgId, userId: context.userId, patch, fillIfUnset });
+async function persistMemorySettings(context: MemorySettingsContext, patch: MemorySettingsPatch): Promise<void> {
+  await context.storage.patch({ orgId: context.orgId, userId: context.userId, patch });
 }
+
+export interface SessionModelContext {
+  tenantCredentials: CredentialRecord[];
+  modelScope: 'factory' | 'user';
+  defaultModelId: string | null;
+  personalThinkingLevel: ThinkingLevelSetting | null;
+  credentialTenant: CredentialTenant;
+}
+
+export type SessionModelContextResolver = (
+  c: Context,
+  address: SessionAddress,
+  includeDefaultModel?: boolean,
+) => Promise<SessionModelContext | { response: Response } | undefined>;
 
 /** Dependencies injected into {@link ConfigRoutes}. */
 export interface ConfigRoutesDeps extends RouteDependencies {
   controller: ModelCatalog;
-  features?: { knowledge: boolean };
+  /** `mcp`: the Factory MCP endpoint is mounted (auth plus an MCP authorization server). */
+  features?: { knowledge: boolean; mcp?: boolean };
+  /** Reads the Mastra packages this server runs; defaults to the build manifest. */
+  readPackages?: () => Promise<RunningPackage[]>;
   authStorage?: AuthStorage;
   /** Tenant credential domain handle; absent in local (no-DB) mode. */
   modelCredentials?: ModelCredentialsStorage;
-  /** Tenant model-packs domain handle; absent in local (no-DB) mode. */
-  modelPacks?: ModelPacksStorage;
-  /** Source-control sessions used to authorize session-scoped model-pack access. */
+  /** Tenant model-defaults domain handle; absent in local (no-DB) mode. */
+  modelDefaults?: ModelDefaultsStorage;
+  /** Source-control sessions available to config route integrations. */
   sourceControlSessions?: Pick<SourceControlStorageHandle['sessions'], 'getBySessionId'>;
+  /** Thread membership used to resolve the same model policy as an invocation. */
+  workItems?: WorkItemsStorage;
+  /** Each project's boards, for the pack a run's phase names. Omitted, the code boards serve. */
+  boards?: BoardRegistry | ProjectBoardSource;
   /** Tenant memory-settings domain handle; absent in local (no-DB) mode. */
   memorySettings?: MemorySettingsStorage;
   /** Factory projects domain, used to derive OM fallbacks from a factory's default model. */
@@ -664,79 +1104,124 @@ export interface ConfigRoutesDeps extends RouteDependencies {
   /** Notifies the host after custom providers change so model-router caches can be dropped. */
   onCustomProvidersChanged?: (tenant: { orgId: string }) => void;
   /**
-   * Path of the server's settings.json backing the deployment-scoped thinking
-   * defaults. Defaults to the standard app-data location; injectable for tests.
+   * Tenant mode: providers the operator opted in to run on the server process's
+   * own credentials (see `DEPLOYMENT_MODEL_PROVIDERS`).
    */
-  settingsPath?: string;
+  deploymentProviders?: ReadonlySet<string>;
 }
 
 /**
  * The web config routes as Mastra `apiRoutes`:
  *   - `GET    /web/config/features`               — list server-enabled product features
+ *   - `GET    /web/config/versions`               — list the Mastra packages and Node version this server runs
  *   - `GET    /web/config/providers`              — list providers + key source
  *   - `PUT    /web/config/providers/:provider/key` — set/update a provider's API key
  *   - `DELETE /web/config/providers/:provider/key` — remove a stored API key
  *   - `GET    /web/config/models`                  — list available models (credentialed providers)
+ *   - `GET    /web/config/default-model`           — read the caller's default model and model packs
+ *   - `PUT    /web/config/model-packs`             — replace the caller's model packs
+ *   - `PUT    /web/config/session-model`           — run a live session on a pack or an exact model
  *   - `GET    /web/config/custom-providers`        — list custom OpenAI-compatible providers
  *   - `POST   /web/config/custom-providers`        — create/update a custom provider
+ *   - `POST   /web/config/custom-providers/check`  - test a draft or a saved custom provider
  *   - `DELETE /web/config/custom-providers/:id`    — remove a custom provider
- *   - `GET    /web/config/thinking`                — read thinking (reasoning-effort) defaults
- *   - `PUT    /web/config/thinking`                — set global/per-mode thinking defaults
  *   - `GET    /web/config/om`                      — read OM models/thresholds/observe-attachments
  *   - `PUT    /web/config/om/:role/model`          — switch observer/reflector model
  *   - `PUT    /web/config/om/thresholds`           — set observation/reflection thresholds
  *   - `PUT    /web/config/om/observe-attachments`  — set observe-attachments (auto/on/off)
  */
-export class ConfigRoutes extends Route<ConfigRoutesDeps> {
+function gatewayFailure(c: Context, error: unknown) {
+  return error instanceof MastraGatewayError
+    ? c.json({ error: error.message }, error.status)
+    : c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+}
+
+/** Dependencies injected into {@link ProviderRoutes}. */
+export type ProviderRoutesDeps = Pick<
+  ConfigRoutesDeps,
+  | 'auth'
+  | 'controller'
+  | 'authStorage'
+  | 'modelCredentials'
+  | 'customProviders'
+  | 'deploymentProviders'
+  | 'onCredentialsChanged'
+>;
+
+/**
+ * Model providers and their keys, split from {@link ConfigRoutes} so a host can serve provider
+ * sign-in without Factory's other config deps:
+ *   - `GET    /web/config/providers`               — providers and where each one's credential comes from
+ *   - `PUT    /web/config/providers/:provider/key` — save an API key for the caller or the org
+ *   - `DELETE /web/config/providers/:provider/key` — remove it
+ *   - `POST   /web/config/providers/mastra/connect` — connect Mastra Gateway with the caller's account
+ */
+export class ProviderRoutes {
+  constructor(private readonly deps: ProviderRoutesDeps) {}
+
   routes(): ApiRoute[] {
     const options = this.deps;
-    const { controller, authStorage, auth } = options;
+    const { controller, authStorage, auth, deploymentProviders } = options;
     const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
-    const onCustomProvidersChanged = options.onCustomProvidersChanged ?? (() => {});
-
-    // Factory-scoped OM reads without a stored row fall back to the low-cost
-    // OM model of the factory default model's provider — not the global
-    // built-in default, whose provider may have no credential here.
-    const factoryOmFallback = async (factoryProjectId: string | undefined): Promise<string | undefined> => {
-      if (!factoryProjectId || !options.factoryProjects) return undefined;
-      try {
-        const project = await options.factoryProjects.getById({ id: factoryProjectId });
-        const defaultModelId = project?.defaultModelId ?? undefined;
-        const provider = defaultModelId?.split('/')[0];
-        return provider ? resolveProviderOMDefault(provider, defaultModelId).modelId : undefined;
-      } catch {
-        return undefined;
-      }
+    const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
+    // A write's response answers as the next GET would: same single read, same owner visibility.
+    // The admin check runs only when an org subscription is listed, and a failed check hides its
+    // owner rather than failing a personal write.
+    const listTenantProviders = async (c: Context, storage: ModelCredentialsStorage, orgId: string, userId: string) => {
+      const records = await storage.listCredentialsWithAccounts(orgId, userId);
+      const tenantAccounts = records.flatMap(record => record.accounts);
+      const orgAdmin =
+        tenantAccounts.some(account => account.scope === 'org') &&
+        (await auth.isOrganizationAdmin(c, orgId).catch(() => false));
+      return listProviders({
+        controller,
+        tenantCredentials: records,
+        tenantAccounts,
+        orgAdmin,
+        deploymentProviders,
+        connectWithMastraAccount,
+      });
     };
 
     return [
-      registerApiRoute('/web/config/features', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => c.json({ knowledge: options.features?.knowledge ?? false }),
-      }),
-
       registerApiRoute('/web/config/providers', {
         method: 'GET',
         requiresAuth: false,
         handler: async c => {
           try {
             // Tenant mode lists the caller's rows and never exposes the
-            // server-global auth.json; local mode is unchanged.
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
+            // server-global auth.json; local mode is unchanged. One read, so the
+            // source and the subscriptions can't disagree.
+            await auth.ensureUser(loose(c));
+            const tenant = auth.tenant(loose(c));
+            const storage = tenant ? await getTenantCredentialsStorage(options.modelCredentials) : undefined;
+            const records =
+              tenant && storage
+                ? await storage.listCredentialsWithAccounts(tenantOrgId(tenant), tenant.userId)
+                : undefined;
+            const tenantCredentials = tenant ? (records ?? []) : auth.enabled() ? [] : undefined;
+            const tenantAccounts = records?.flatMap(record => record.accounts);
             // Tenant mode also reports whether the caller may write org-wide
             // keys, so the settings UI can gate the "Everyone in org" option.
-            const tenant = auth.tenant(loose(c));
             const orgKeyAdmin = tenant ? await auth.isOrganizationAdmin(loose(c), tenantOrgId(tenant)) : undefined;
+            const customProviders = options.customProviders;
+            const listCustomProviders = customProviders
+              ? async () => {
+                  const ctx = await resolveCustomProvidersContext({ c: loose(c), auth, customProviders });
+                  if ('response' in ctx) return [];
+                  return (await listScopedCustomProviders(ctx)).filter(({ record }) => isCallable(record));
+                }
+              : undefined;
             return c.json({
               providers: await listProviders({
                 controller,
                 authStorage: tenantCredentials ? undefined : authStorage,
                 tenantCredentials,
+                tenantAccounts,
+                orgAdmin: orgKeyAdmin,
+                deploymentProviders,
+                listCustomProviders,
+                connectWithMastraAccount,
               }),
               ...(orgKeyAdmin !== undefined ? { orgKeyAdmin } : {}),
             });
@@ -766,6 +1251,17 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           const scope = body.scope === 'org' ? 'org' : 'user';
           try {
             if (ctx.mode === 'tenant') {
+              // A stored key would never be read: these providers authenticate
+              // with the server process's credentials only.
+              if (isDeploymentModelProvider(provider)) {
+                return c.json(
+                  {
+                    error: 'provider_configured_by_deployment',
+                    message: `${provider} is configured by the Factory deployment (credentials on the server), not per account.`,
+                  },
+                  400,
+                );
+              }
               if (scope === 'org' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
                 return c.json({ error: 'organization_admin_required' }, 403);
               }
@@ -774,14 +1270,13 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
               // per-request, never written into process.env.
               await ctx.storage.setCredential(tenant, getAuthProviderId(provider), { type: 'api_key', key });
               onCredentialsChanged(tenant);
-              await seedPersonalOmDefaults({ memorySettings: options.memorySettings, tenant, provider });
-              const records = await ctx.storage.listCredentials(ctx.orgId, ctx.userId);
-              const providers = await listProviders({ controller, tenantCredentials: records });
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
             // Local mode is single-user: scope is meaningless and ignored.
             authStorage.setStoredApiKey(provider, key, envVar);
+            controller.invalidateAvailableModelsCache?.();
             const providers = await listProviders({ controller, authStorage });
             return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
           } catch (error) {
@@ -807,12 +1302,12 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
               const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
               await ctx.storage.removeCredential(tenant, getAuthProviderId(provider));
               onCredentialsChanged(tenant);
-              const records = await ctx.storage.listCredentials(ctx.orgId, ctx.userId);
-              const providers = await listProviders({ controller, tenantCredentials: records });
+              const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
               return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
             }
             if (!authStorage) return c.json({ error: 'Credential storage is not available' }, 503);
-            authStorage.remove(`apikey:${provider}`);
+            authStorage.removeStoredApiKey(provider);
+            controller.invalidateAvailableModelsCache?.();
             const providers = await listProviders({ controller, authStorage });
             return c.json({ ok: true, provider: providers.find(p => p.provider === provider) });
           } catch (error) {
@@ -821,10 +1316,262 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         },
       }),
 
-      // ── Custom providers (OpenAI-compatible endpoints) ──────────────────────
+      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/connect`, {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
+          if ('response' in ctx) return ctx.response;
+          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
+          let body: { scope?: unknown };
+          try {
+            body = await c.req.json();
+          } catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+          }
+          const scope = body.scope === 'org' ? 'org' : 'user';
+          if (scope === 'org' && !(await auth.isOrganizationAdmin(loose(c), ctx.orgId))) {
+            return c.json({ error: 'organization_admin_required' }, 403);
+          }
+          const tenant = scope === 'org' ? { orgId: ctx.orgId } : { orgId: ctx.orgId, userId: ctx.userId };
+          try {
+            // A server with its own gateway key does not offer this connect. Never mint a
+            // second key there, even for a client that still calls the route.
+            const serverHasKey = Boolean(MastraCodeGateway.getMastraGatewayApiKey());
+            if (!serverHasKey && !(await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER))) {
+              const apiKey = await createGatewayKey(auth, loose(c), ctx.orgId, scope);
+              await ctx.storage.setCredential(tenant, MASTRA_GATEWAY_PROVIDER, { type: 'api_key', key: apiKey });
+              onCredentialsChanged(tenant);
+            }
+            const providers = await listTenantProviders(loose(c), ctx.storage, ctx.orgId, ctx.userId);
+            return c.json({ ok: true, provider: providers.find(p => p.provider === MASTRA_GATEWAY_CATALOG_PROVIDER) });
+          } catch (error) {
+            return gatewayFailure(loose(c), error);
+          }
+        },
+      }),
+
+      registerApiRoute(`/web/config/providers/${MASTRA_GATEWAY_CATALOG_PROVIDER}/credits`, {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCredentialContext({ c: loose(c), auth, credentials: options.modelCredentials });
+          if ('response' in ctx) return ctx.response;
+          if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
+          try {
+            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
+          } catch (error) {
+            return gatewayFailure(loose(c), error);
+          }
+        },
+      }),
+    ];
+  }
+}
+
+export class ConfigRoutes extends Route<ConfigRoutesDeps> {
+  routes(): ApiRoute[] {
+    const options = this.deps;
+    const { controller, authStorage, auth, deploymentProviders } = options;
+    const onCredentialsChanged = options.onCredentialsChanged ?? (() => {});
+    const connectWithMastraAccount = auth.fetchPlatformAsUser !== undefined;
+    const listTenantProviders = (records: CredentialRecord[]) =>
+      listProviders({ controller, tenantCredentials: records, deploymentProviders, connectWithMastraAccount });
+    const onCustomProvidersChanged = options.onCustomProvidersChanged ?? (() => {});
+    // Model resolution reads the per-org snapshot; the model catalog reads custom
+    // providers through the gateway and caches them. Refresh both after a write.
+    const customProvidersChanged = (orgId: string) => {
+      onCustomProvidersChanged({ orgId });
+      controller.invalidateAvailableModelsCache?.();
+    };
+
+    /**
+     * The list a custom-provider write addresses. Changing the organization's
+     * list takes an admin, as org-wide keys do. No-auth mode has one list,
+     * whatever scope the request names.
+     */
+    const resolveCustomProviderWrite = async (c: Context, ctx: CustomProvidersContext, scope: unknown) => {
+      if (scope !== 'org' || !ctx.lists.org) return { owner: ctx.lists.user, scope: 'user' as const };
+      if (!(await auth.isOrganizationAdmin(c, ctx.lists.org.orgId))) {
+        return {
+          response: c.json(
+            {
+              error: 'organization_admin_required',
+              message: 'Only organization admins can change org-wide providers.',
+            },
+            403,
+          ),
+        };
+      }
+      return { owner: ctx.lists.org, scope: 'org' as const };
+    };
+
+    const resolveSessionModelContext: SessionModelContextResolver = async (c, address, includeDefaultModel = true) => {
+      await auth.ensureUser(c);
+      const tenant = auth.tenant(c);
+      if (!tenant && auth.enabled()) return { response: c.json({ error: 'unauthorized' }, 401) };
+      if (!tenant) return undefined;
+      if (
+        !options.factoryProjects ||
+        !options.sourceControlSessions ||
+        !options.workItems ||
+        !options.modelCredentials
+      ) {
+        return { response: c.json({ error: 'session_model_policy_unavailable' }, 503) };
+      }
+
+      const requestContext = new RequestContext();
+      requestContext.set('user', { id: tenant.userId, organizationId: tenantOrgId(tenant) });
+      requestContext.set('controller', address);
+      let policy;
+      try {
+        policy = await resolveFactoryModelPolicy(requestContext, {
+          projects: options.factoryProjects,
+          sourceControl: options.sourceControlSessions,
+          workItems: options.workItems,
+        });
+      } catch {
+        return { response: c.json({ error: 'session_model_policy_unavailable' }, 403) };
+      }
+      if (!policy) return { response: c.json({ error: 'unauthorized' }, 401) };
+
+      const orgId = policy.tenant.orgId ?? tenantOrgId(tenant);
+      const modelScope = policy.tenant.credentialScope ?? 'user';
+      const tenantCredentials = await listSessionScopedCredentials({
+        credentials: options.modelCredentials,
+        orgId,
+        userId: policy.tenant.userId,
+        modelScope,
+      });
+      let defaultModelId = policy.factoryDefaultModelId ?? null;
+      let personalThinkingLevel: ThinkingLevelSetting | null = null;
+      if (modelScope === 'user' && includeDefaultModel) {
+        if (!options.modelDefaults) return { response: c.json({ error: 'model_defaults_unavailable' }, 503) };
+        const ownerDefaults = await routedPersonalDefaults(policy.tenant, options.modelDefaults);
+        defaultModelId = ownerDefaults?.modelId ?? null;
+        personalThinkingLevel = ownerDefaults?.thinkingLevel ?? null;
+      }
+      const credentialTenant: CredentialTenant = { orgId, userId: policy.tenant.userId, credentialScope: modelScope };
+      return { tenantCredentials, modelScope, defaultModelId, personalThinkingLevel, credentialTenant };
+    };
+
+    const resolveOMResponseContext = async (
+      c: Context,
+      {
+        sessionId,
+        threadId,
+        resourceId,
+        factoryProjectId,
+      }: {
+        sessionId?: string;
+        threadId?: string;
+        resourceId?: string;
+        factoryProjectId?: string;
+      },
+    ) => {
+      let tenantCredentials = await listTenantCredentialsForRequest({
+        c: loose(c),
+        auth,
+        credentials: options.modelCredentials,
+      });
+      const tenant = auth.tenant(c);
+      // Custom providers follow the same scope as the credentials below.
+      let customProviderTenant: CredentialTenant | undefined = tenant && { ...tenant, credentialScope: 'user' };
+      if (sessionId !== undefined && threadId !== undefined) {
+        const address = z
+          .object({
+            sessionId: z.string().trim().min(1),
+            threadId: z.string().trim().min(1),
+            resourceId: z.string().trim().min(1).optional(),
+          })
+          .transform(data => ({ ...data, resourceId: data.resourceId ?? data.sessionId }))
+          .safeParse({ sessionId, threadId, resourceId });
+        if (!address.success) return { response: c.json({ error: 'invalid_session_context' }, 400) };
+        const sessionContext = await resolveSessionModelContext(c, address.data, false);
+        if (sessionContext && 'response' in sessionContext) return { response: sessionContext.response };
+        tenantCredentials = sessionContext?.tenantCredentials;
+        customProviderTenant = sessionContext?.credentialTenant;
+      } else if (threadId !== undefined) {
+        return { response: c.json({ error: 'invalid_session_context' }, 400) };
+      } else if (tenantCredentials && factoryProjectId && tenant) {
+        if (!options.factoryProjects) return { response: c.json({ error: 'factory_unavailable' }, 503) };
+        await options.factoryProjects.ensureReady();
+        const project = await options.factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
+        if (!project) return { response: c.json({ error: 'factory_project_not_found' }, 404) };
+        const credentialScope = effectiveModelScope(project.modelScope, 'run');
+        tenantCredentials = tenantCredentials.filter(record => record.scope === storedScopeFor(credentialScope));
+        customProviderTenant = { ...tenant, credentialScope };
+      } else if (tenantCredentials) {
+        tenantCredentials = tenantCredentials.filter(record => record.scope === 'user');
+      }
+
+      const access = await buildProviderAccess({
+        controller,
+        authStorage: tenantCredentials ? undefined : authStorage,
+        tenantCredentials,
+        deploymentProviders,
+      });
+      const availableProviders = new Set(
+        Object.entries(access).flatMap(([providerId, configured]) => (configured ? [providerId] : [])),
+      );
+      // `mastra/` routes run through the Mastra gateway whenever a key is configured:
+      // the caller's own (tenant mode) or the server's.
+      if (access[MASTRA_GATEWAY_CATALOG_PROVIDER] || MastraCodeGateway.getMastraGatewayApiKey()) {
+        availableProviders.add(MASTRA_GATEWAY_PROVIDER);
+      }
+      if (options.customProviders) {
+        const customProviders = await listCustomProvidersInEffect({
+          c: loose(c),
+          auth,
+          customProviders: options.customProviders,
+          tenant: customProviderTenant,
+        });
+        for (const provider of customProviders) availableProviders.add(provider.providerId);
+      }
+      return { availableProviders };
+    };
+
+    // Without a live session, Auto previews against the factory default model
+    // (resolved with this account's providers in readStoredOMConfig) — not the
+    // global built-in default, whose provider may have no credential here.
+    const factoryOmFallback = async (factoryProjectId: string | undefined): Promise<string | undefined> => {
+      try {
+        return factoryProjectId
+          ? await options.factoryProjects
+              ?.getById({ id: factoryProjectId })
+              .then(project => project?.defaultModelId ?? undefined)
+          : controller.listModes?.().find(mode => mode.defaultModelId)?.defaultModelId;
+      } catch {
+        return undefined;
+      }
+    };
+
+    return [
+      ...modelPackRoutes(options, resolveSessionModelContext),
+      registerApiRoute('/web/config/features', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c =>
+          c.json({ knowledge: options.features?.knowledge ?? false, mcp: options.features?.mcp ?? false }),
+      }),
+
+      registerApiRoute('/web/config/versions', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          await auth.ensureUser(loose(c));
+          if (!auth.tenant(loose(c)) && auth.enabled()) return c.json({ error: 'unauthorized' }, 401);
+          const packages = await (options.readPackages ?? readRunningPackages)();
+          return c.json({ packages, nodeVersion: process.version });
+        },
+      }),
+
+      ...new ProviderRoutes(options).routes(),
+
       // Mirrors the TUI's /custom-providers command, but backed by the
-      // `custom-providers` domain (org rows in tenant mode, a sentinel `local`
-      // org in no-auth mode) — the server never reads settings.json for these.
+      // `custom-providers` domain — the server never reads settings.json for
+      // these. Like provider keys, each one is saved at a scope: the caller's
+      // own (`user`, the default) or their organization's (`org`).
 
       registerApiRoute('/web/config/custom-providers', {
         method: 'GET',
@@ -837,8 +1584,7 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           });
           if ('response' in ctx) return ctx.response;
           try {
-            const records = await ctx.storage.list({ orgId: ctx.orgId });
-            return c.json({ providers: records.map(toCustomProviderInfo) });
+            return c.json({ providers: (await listScopedCustomProviders(ctx)).map(toCustomProviderInfo) });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
@@ -862,27 +1608,81 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
           const parsed = parseCustomProviderBody(body);
-          if ('error' in parsed) return c.json({ error: parsed.error }, 400);
-          // `previousId` lets a rename remove the old entry as well as any name clash.
-          const previousId =
-            body && typeof body === 'object' && typeof (body as Record<string, unknown>).previousId === 'string'
-              ? ((body as Record<string, unknown>).previousId as string)
-              : undefined;
+          if ('error' in parsed) return c.json(parsed, 400);
+          const urlProblem = customEndpointUrlProblem(parsed.url);
+          if (urlProblem) return c.json({ error: 'custom_endpoint_url_refused', message: urlProblem }, 400);
+          const target = await resolveCustomProviderWrite(loose(c), ctx, parsed.scope);
+          if ('response' in target) return target.response;
+          const input: CustomProviderInput = {
+            providerId: getCustomProviderId(parsed.name),
+            name: parsed.name,
+            url: parsed.url,
+            apiKey: parsed.apiKey,
+            authScheme: parsed.authScheme,
+            headers: parsed.headers,
+            models: parsed.models,
+          };
           try {
-            const record = await ctx.storage.upsert({
-              orgId: ctx.orgId,
-              userId: ctx.userId,
-              input: {
-                providerId: getCustomProviderId(parsed.name),
-                name: parsed.name,
-                url: parsed.url,
-                apiKey: parsed.apiKey,
-                models: parsed.models,
-              },
-              previousProviderId: previousId,
-            });
-            onCustomProvidersChanged({ orgId: ctx.orgId });
-            return c.json({ ok: true, provider: toCustomProviderInfo(record) });
+            // A custom provider that took a built-in provider's id would
+            // silently replace it for everyone using this list. No-auth mode
+            // is single-user and its catalog already lists these providers.
+            if (auth.enabled() && (await isReservedProviderId(controller, input.providerId))) {
+              return c.json(
+                {
+                  error: 'provider_name_taken',
+                  message: `"${parsed.name}" is reserved for a built-in provider. Choose another name.`,
+                },
+                409,
+              );
+            }
+            let checked: CustomProviderRecord | undefined;
+            if (parsed.check) {
+              // Refuse a name already in use before the test calls the endpoint.
+              // The unique index still settles a create or rename racing this one.
+              if (
+                input.providerId !== parsed.previousId &&
+                (await ctx.storage.get({ owner: target.owner, providerId: input.providerId }))
+              ) {
+                const { status, body: refusal } = customProviderRefusal({ refused: 'name_taken' });
+                return c.json(refusal, status);
+              }
+              const saved = parsed.previousId
+                ? await ctx.storage.get({ owner: target.owner, providerId: parsed.previousId })
+                : null;
+              if (parsed.previousId && !saved) {
+                const { status, body: refusal } = customProviderRefusal({ refused: 'not_found' });
+                return c.json(refusal, status);
+              }
+              // The test sends what the write would store, saved secrets included,
+              // and the origin rules refuse a draft before anything is sent.
+              const resolved = customProviderConnection(saved, input);
+              if ('refused' in resolved) {
+                const { status, body: refusal } = customProviderRefusal(resolved);
+                return c.json(refusal, status);
+              }
+              const result = await listCustomProviderModels(resolved.connection, customProviderCheckOptions());
+              if (!result.ok) {
+                return c.json(
+                  {
+                    error: 'custom_endpoint_check_failed',
+                    message: 'The connection test failed, so the provider was not saved.',
+                    failure: result.failure,
+                  } satisfies CustomProviderCheckFailedResponse,
+                  422,
+                );
+              }
+              input.lastCheck = { at: new Date().toISOString(), ok: true };
+              checked = saved ?? undefined;
+            }
+            const write = parsed.previousId
+              ? await ctx.storage.update({ owner: target.owner, providerId: parsed.previousId, input, checked })
+              : await ctx.storage.create({ owner: target.owner, createdBy: ctx.userId, input });
+            if ('refused' in write) {
+              const { status, body: refusal } = customProviderRefusal(write);
+              return c.json(refusal, status);
+            }
+            customProvidersChanged(target.owner.orgId);
+            return c.json({ ok: true, provider: toCustomProviderInfo({ record: write.saved, scope: target.scope }) });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
@@ -900,9 +1700,14 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           });
           if ('response' in ctx) return ctx.response;
           const id = c.req.param('id');
+          const target = await resolveCustomProviderWrite(loose(c), ctx, c.req.query('scope'));
+          if ('response' in target) return target.response;
           try {
-            await ctx.storage.delete({ orgId: ctx.orgId, providerId: id });
-            onCustomProvidersChanged({ orgId: ctx.orgId });
+            if (!(await ctx.storage.delete({ owner: target.owner, providerId: id }))) {
+              const { status, error, message } = CUSTOM_PROVIDER_REFUSALS.not_found;
+              return c.json({ error, message }, status);
+            }
+            customProvidersChanged(target.owner.orgId);
             return c.json({ ok: true });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
@@ -910,7 +1715,90 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         },
       }),
 
-      // ── Available models ────────────────────────────────────────────────────
+      // Calls an endpoint the way a session would, without running one. Checks
+      // follow the write permission of the list they address, because a check
+      // sends that list's saved key and headers.
+      registerApiRoute('/web/config/custom-providers/check', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async c => {
+          const ctx = await resolveCustomProvidersContext({
+            c: loose(c),
+            auth,
+            customProviders: options.customProviders,
+          });
+          if ('response' in ctx) return ctx.response;
+          let body: unknown;
+          try {
+            body = await c.req.json();
+          } catch {
+            return c.json({ error: 'Invalid JSON body' }, 400);
+          }
+          const parsed = parseCustomProviderCheckBody(body);
+          if ('error' in parsed) return c.json(parsed, 400);
+          const target = await resolveCustomProviderWrite(loose(c), ctx, parsed.scope);
+          if ('response' in target) return target.response;
+          try {
+            const saved = parsed.previousId
+              ? await ctx.storage.get({ owner: target.owner, providerId: parsed.previousId })
+              : null;
+            if (parsed.previousId && !saved) {
+              const { status, body: refusal } = customProviderRefusal({ refused: 'not_found' });
+              return c.json(refusal, status);
+            }
+            // Without a draft the saved row is checked as stored: its own URL
+            // keeps every saved setting. Such a request always names a row,
+            // and a missing one was answered with a 404 above.
+            const draft = parsed.kind === 'draft' ? parsed.draft : { url: saved!.url };
+            // A row saved before this rule may still hold such a URL. It stays as
+            // saved, but is never called.
+            if (hasQueryOrFragment(draft.url)) return c.json({ error: QUERY_OR_FRAGMENT_REFUSED }, 400);
+            const urlProblem = customEndpointUrlProblem(draft.url);
+            if (urlProblem) return c.json({ error: 'custom_endpoint_url_refused', message: urlProblem }, 400);
+            const resolved = customProviderConnection(saved, draft);
+            if ('refused' in resolved) {
+              const { status, body: refusal } = customProviderRefusal(resolved);
+              return c.json(refusal, status);
+            }
+            const checkOptions = customProviderCheckOptions();
+            const [models, reply] = await Promise.all([
+              listCustomProviderModels(resolved.connection, checkOptions),
+              parsed.model
+                ? testCustomProviderModel(
+                    {
+                      providerId: saved?.providerId ?? 'custom-endpoint',
+                      connection: resolved.connection,
+                      modelId: parsed.model,
+                    },
+                    checkOptions,
+                  )
+                : undefined,
+            ]);
+            let provider: CustomProviderInfo | undefined;
+            if (parsed.kind === 'saved' && saved) {
+              const recorded = await ctx.storage.recordCheck({
+                owner: target.owner,
+                providerId: saved.providerId,
+                checked: saved,
+                lastCheck: {
+                  at: new Date().toISOString(),
+                  ok: models.ok,
+                  ...(models.ok ? {} : { message: models.failure.message }),
+                },
+              });
+              if (recorded) provider = toCustomProviderInfo({ record: recorded, scope: target.scope });
+            }
+            return c.json({
+              ok: true,
+              check: { models, ...(reply ? { reply } : {}) },
+              ...(provider ? { provider } : {}),
+            } satisfies CustomProviderCheckResponse);
+          } catch (error) {
+            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+          }
+        },
+      }),
+
       // Session-independent model catalog for settings pickers (Factory default
       // model, pack editors). Only models whose provider has a credential are
       // returned — the same filter the session-scoped hook applies client-side.
@@ -920,420 +1808,114 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         requiresAuth: false,
         handler: async c => {
           try {
-            const tenantCredentials = await listTenantCredentialsForRequest({
+            const allTenantCredentials = await listTenantCredentialsForRequest({
               c: loose(c),
               auth,
               credentials: options.modelCredentials,
             });
-            const [models, access] = await Promise.all([
-              controller.listAvailableModels(),
-              buildProviderAccess({
-                controller,
-                authStorage: tenantCredentials ? undefined : authStorage,
-                tenantCredentials,
-              }),
-            ]);
-            const catalog = models
-              .filter(m => canUseModelProvider(access, m.provider) && typeof m.id === 'string')
-              .map(m => ({ id: m.id!, provider: m.provider, modelName: m.modelName, hasApiKey: true }));
-            // Append the caller's custom provider models (DB-backed, org rows in
-            // tenant mode / sentinel `local` org in no-auth mode). The boot-time
-            // gateway catalog only carries the local list, so tenant callers get
-            // theirs here. Dedupe against ids already present.
-            if (options.customProviders) {
-              try {
-                const ctx = await resolveCustomProvidersContext({
-                  c: loose(c),
-                  auth,
-                  customProviders: options.customProviders,
+            const factoryProjectId = c.req.query('factoryId') || undefined;
+            const tenant = auth.tenant(c);
+            let tenantCredentials = allTenantCredentials;
+            let sessionPolicy: Omit<SessionModelPolicy, 'models'> | SessionModelPackSelection | undefined;
+            let credentialTenant: CredentialTenant | undefined;
+            let sessionTenant: CredentialTenant | undefined;
+            const resourceId = c.req.query('resourceId');
+            const threadId = c.req.query('threadId');
+            const sessionId = c.req.query('sessionId');
+            if (resourceId !== undefined || threadId !== undefined || sessionId !== undefined) {
+              // A caller that names no session addresses it by the resource, which is
+              // the session id for sessions that run under their own resource.
+              const address = sessionAddressSchema.safeParse({ resourceId, threadId, sessionId });
+              if (!address.success) return c.json({ error: 'invalid_session_context' }, 400);
+              const context = await resolveSessionModelContext(c, address.data);
+              if (context && 'response' in context) return context.response;
+              const packs = await resolveSessionModelPacks(options, c, address.data);
+              const packSelection: SessionModelPackSelection = {
+                modelPacks: packs.modelPackSet.modelPacks,
+                defaultModelPackId: packs.modelPackSet.defaultModelPackId,
+                modelSelection: await readSessionModelSelection(controller, address.data, packs),
+              };
+              sessionPolicy = packSelection;
+              if (context) {
+                tenantCredentials = context.tenantCredentials;
+                sessionTenant = context.credentialTenant;
+                sessionPolicy = {
+                  ...packSelection,
+                  modelScope: context.modelScope,
+                  defaultModelId: context.defaultModelId,
+                  personalThinkingLevel: context.personalThinkingLevel,
+                };
+              }
+            } else if (c.req.query('scope') !== undefined) {
+              // Explicit settings scopes never override a live thread's owner and policy above.
+              const scope = z.enum(['org', 'user']).safeParse(c.req.query('scope'));
+              if (!scope.success) return c.json({ error: 'invalid_model_scope' }, 400);
+              tenantCredentials = allTenantCredentials?.filter(record => record.scope === scope.data);
+              if (tenant) {
+                credentialTenant = {
+                  orgId: tenantOrgId(tenant),
+                  userId: tenant.userId,
+                  credentialScope: runScopeFor(scope.data),
+                };
+              }
+            } else if (allTenantCredentials && factoryProjectId && tenant) {
+              if (!options.factoryProjects) return c.json({ error: 'factory_unavailable' }, 503);
+              await options.factoryProjects.ensureReady();
+              const project = await options.factoryProjects.get({ orgId: tenantOrgId(tenant), id: factoryProjectId });
+              if (!project) return c.json({ error: 'factory_project_not_found' }, 404);
+              const storedScope = project.modelScope === 'user' ? 'user' : 'org';
+              tenantCredentials = allTenantCredentials.filter(record => record.scope === storedScope);
+              credentialTenant = {
+                orgId: tenantOrgId(tenant),
+                userId: tenant.userId,
+                credentialScope: runScopeFor(storedScope),
+              };
+            }
+            const customProviders = options.customProviders;
+            const listCustomProviders = customProviders
+              ? () =>
+                  listCustomProvidersInEffect({
+                    c: loose(c),
+                    auth,
+                    customProviders,
+                    tenant: sessionTenant ?? credentialTenant,
+                  })
+              : undefined;
+            const models = await buildModelCatalog({
+              controller,
+              authStorage,
+              tenantCredentials,
+              deploymentProviders,
+              listCustomProviders,
+            });
+            if (!credentialTenant) return c.json({ ...sessionPolicy, models });
+            const modeModelId = controller.getDefaultMode?.().defaultModelId;
+            const candidate =
+              (await resolveTenantProviderDefaultModel(credentialTenant, modeModelId).catch(error => {
+                console.warn('[Factory Config] Failed to resolve a provider default model', {
+                  error: error instanceof Error ? error.message : String(error),
                 });
-                if (!('response' in ctx)) {
-                  const known = new Set(catalog.map(m => m.id));
-                  for (const record of await ctx.storage.list({ orgId: ctx.orgId })) {
-                    for (const model of record.models) {
-                      const id = `${record.providerId}/${model}`;
-                      if (known.has(id)) continue;
-                      known.add(id);
-                      catalog.push({ id, provider: record.providerId, modelName: model, hasApiKey: true });
-                    }
-                  }
-                }
-              } catch {
-                // Fail soft: the catalog still serves the built-in models.
-              }
-            }
-            return c.json({
-              models: catalog.sort((a, b) =>
-                a.provider === b.provider ? a.id.localeCompare(b.id) : a.provider.localeCompare(b.provider),
-              ),
-            });
+                return undefined;
+              })) ?? modeModelId;
+            const fallbackModelId = models.find(model => model.id === candidate)?.id ?? null;
+            return c.json({ fallbackModelId, models });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
         },
       }),
 
-      // ── Model packs ─────────────────────────────────────────────────────────
-      // Custom pack definitions are organization-scoped. Each user can choose a
-      // default for new interactive chats, while a thread-specific activation
-      // takes precedence. Factory work sessions use the project default model.
-
-      registerApiRoute('/web/config/model-packs', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          const packContext = await resolvePackContext({ c: loose(c), auth, modelPacks: options.modelPacks });
-          if ('response' in packContext) return packContext.response;
-          const resourceId = c.req.query('resourceId');
-          const scope = c.req.query('scope') || undefined;
-          try {
-            const activePack = await packContext.storage.getActive({
-              orgId: packContext.orgId,
-              userId: packContext.userId,
-            });
-            const activePackId = activePack?.packId ?? null;
-            if (resourceId) {
-              const unauthorized = await authorizePackSession({
-                c: loose(c),
-                auth,
-                sessions: options.sourceControlSessions,
-                packContext,
-                resourceId,
-                scope,
-              });
-              if (unauthorized) return unauthorized;
-            }
-            const session = resourceId ? await controller.getSessionByResource?.(resourceId, scope) : undefined;
-            const sessionPackId = await resolveSessionModelPackId(session);
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
-            return c.json({
-              packs: await listModelPacks({
-                controller,
-                authStorage: tenantCredentials ? undefined : authStorage,
-                tenantCredentials,
-                packContext,
-                activePackId,
-              }),
-              activePackId,
-              sessionPackId,
-            });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/model-packs', {
-        method: 'POST',
-        requiresAuth: false,
-        handler: async c => {
-          const packContext = await resolvePackContext({ c: loose(c), auth, modelPacks: options.modelPacks });
-          if ('response' in packContext) return packContext.response;
-          let body: { name?: unknown; models?: unknown };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const name = typeof body.name === 'string' ? body.name.trim() : '';
-          if (!name) return c.json({ error: 'Missing required field: name' }, 400);
-          const m = (body.models ?? {}) as Record<string, unknown>;
-          const build = typeof m.build === 'string' ? m.build.trim() : '';
-          const plan = typeof m.plan === 'string' ? m.plan.trim() : '';
-          const fast = typeof m.fast === 'string' ? m.fast.trim() : '';
-          if (!build || !plan || !fast) {
-            return c.json({ error: 'models.build, models.plan and models.fast are required' }, 400);
-          }
-          try {
-            const record = await packContext.storage.upsert({
-              orgId: packContext.orgId,
-              userId: packContext.userId,
-              input: { name, models: { build, plan, fast } },
-            });
-            return c.json({ ok: true, pack: recordToModePack(record) });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/model-packs/active', {
-        method: 'DELETE',
-        requiresAuth: false,
-        handler: async c => {
-          const packContext = await resolvePackContext({ c: loose(c), auth, modelPacks: options.modelPacks });
-          if ('response' in packContext) return packContext.response;
-          try {
-            await packContext.storage.clearActive({ orgId: packContext.orgId, userId: packContext.userId });
-            return c.json({ ok: true, activePackId: null });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/model-packs/:id', {
-        method: 'DELETE',
-        requiresAuth: false,
-        handler: async c => {
-          const packContext = await resolvePackContext({ c: loose(c), auth, modelPacks: options.modelPacks });
-          if ('response' in packContext) return packContext.response;
-          const id = decodeURIComponent(c.req.param('id'));
-          try {
-            const recordId = id.startsWith('custom:') ? id.slice('custom:'.length) : id;
-            const deleted = await packContext.storage.delete({ orgId: packContext.orgId, id: recordId });
-            return deleted ? c.json({ ok: true }) : c.json({ error: `Unknown pack "${id}"` }, 404);
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/model-packs/:id/activate', {
-        method: 'POST',
-        requiresAuth: false,
-        handler: async c => {
-          const packContext = await resolvePackContext({ c: loose(c), auth, modelPacks: options.modelPacks });
-          if ('response' in packContext) return packContext.response;
-          const id = decodeURIComponent(c.req.param('id'));
-          let body: { resourceId?: unknown; scope?: unknown; target?: unknown };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const target = body.target ?? 'default';
-          if (target !== 'default' && target !== 'session') {
-            return c.json({ error: 'target must be "default" or "session"' }, 400);
-          }
-          const resourceId = typeof body.resourceId === 'string' && body.resourceId ? body.resourceId : undefined;
-          const scope = typeof body.scope === 'string' && body.scope ? body.scope : undefined;
-          if (target === 'session' && !resourceId) {
-            return c.json({ error: 'Missing required field for session activation: resourceId' }, 400);
-          }
-          try {
-            if (target === 'session' && resourceId) {
-              const unauthorized = await authorizePackSession({
-                c: loose(c),
-                auth,
-                sessions: options.sourceControlSessions,
-                packContext,
-                resourceId,
-                scope,
-              });
-              if (unauthorized) return unauthorized;
-            }
-            const session =
-              target === 'session' && resourceId
-                ? await controller.getSessionByResource?.(resourceId, scope)
-                : undefined;
-            if (target === 'session' && !session) {
-              return c.json({ error: `No session for resourceId "${resourceId}"` }, 404);
-            }
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
-            const packs = await listModelPacks({
-              controller,
-              authStorage: tenantCredentials ? undefined : authStorage,
-              tenantCredentials,
-              packContext,
-            });
-            const pack = packs.find(p => p.id === id);
-            if (!pack) return c.json({ error: `Unknown pack "${id}"` }, 404);
-            if (target === 'default') {
-              await packContext.storage.setActive({
-                orgId: packContext.orgId,
-                userId: packContext.userId,
-                packId: pack.id,
-                models: pack.models,
-              });
-              return c.json({ ok: true, target, activePackId: pack.id });
-            }
-            if (session) {
-              await applyActiveModelPack(session, { packId: pack.id, models: pack.models });
-            }
-            return c.json({ ok: true, target, sessionPackId: pack.id });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      // ── Thinking (reasoning-effort) defaults ─────────────────────────────────
-      // Deployment-scoped defaults stored in the server's settings.json: the
-      // global `preferences.thinkingLevel` plus per-mode
-      // `models.modeThinkingDefaults`. These are what request-time resolution
-      // falls back to when a session carries no explicit override — including
-      // automated (rule-driven) Factory runs nobody opens interactively. In
-      // tenant mode, writes are disabled because the settings file is shared
-      // deployment-wide rather than scoped to an organization.
-
-      registerApiRoute('/web/config/thinking', {
-        method: 'GET',
-        requiresAuth: false,
-        handler: async c => {
-          try {
-            const settings = loadSettings(options.settingsPath);
-            const modes = controller.listModes?.().map(mode => mode.id) ?? [];
-            return c.json({
-              levels: THINKING_LEVEL_VALUES,
-              globalDefault: settings.preferences.thinkingLevel,
-              modeDefaults: settings.models.modeThinkingDefaults,
-              modes,
-              editable: !auth.enabled(),
-            });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/thinking', {
-        method: 'PUT',
-        requiresAuth: false,
-        handler: async c => {
-          if (auth.enabled()) {
-            return c.json(
-              {
-                error:
-                  'Deployment thinking defaults are shared by the whole deployment, so they cannot be changed while authentication is enabled',
-              },
-              403,
-            );
-          }
-          let body: { globalDefault?: unknown; modeDefaults?: unknown };
-          try {
-            const parsed: unknown = await c.req.json();
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-              return c.json({ error: 'Request body must be a JSON object' }, 400);
-            }
-            body = parsed as { globalDefault?: unknown; modeDefaults?: unknown };
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          if (body.globalDefault === undefined && body.modeDefaults === undefined) {
-            return c.json({ error: 'Provide globalDefault and/or modeDefaults' }, 400);
-          }
-          if (body.globalDefault !== undefined && !isThinkingLevelSetting(body.globalDefault)) {
-            return c.json(
-              { error: `Invalid globalDefault — expected one of: ${THINKING_LEVEL_VALUES.join(', ')}` },
-              400,
-            );
-          }
-          // Per-mode patch semantics: a valid level sets the mode's default,
-          // `null` clears it (back to the global default).
-          const modePatch: Record<string, ThinkingLevelSetting | null> = {};
-          if (body.modeDefaults !== undefined) {
-            if (!body.modeDefaults || typeof body.modeDefaults !== 'object' || Array.isArray(body.modeDefaults)) {
-              return c.json({ error: 'modeDefaults must be an object of mode → level (or null to clear)' }, 400);
-            }
-            const knownModes = new Set(controller.listModes?.().map(mode => mode.id) ?? []);
-            for (const [mode, level] of Object.entries(body.modeDefaults as Record<string, unknown>)) {
-              if (!knownModes.has(mode)) {
-                return c.json({ error: `Unknown mode "${mode}"` }, 400);
-              }
-              if (level === null) {
-                modePatch[mode] = null;
-              } else if (isThinkingLevelSetting(level)) {
-                modePatch[mode] = level;
-              } else {
-                return c.json(
-                  { error: `Invalid level for mode "${mode}" — expected one of: ${THINKING_LEVEL_VALUES.join(', ')}` },
-                  400,
-                );
-              }
-            }
-          }
-          try {
-            const settings = loadSettings(options.settingsPath);
-            if (body.globalDefault !== undefined && isThinkingLevelSetting(body.globalDefault)) {
-              settings.preferences.thinkingLevel = body.globalDefault;
-            }
-            for (const [mode, level] of Object.entries(modePatch)) {
-              if (level === null) delete settings.models.modeThinkingDefaults[mode];
-              else settings.models.modeThinkingDefaults[mode] = level;
-            }
-            saveSettings(settings, options.settingsPath);
-            return c.json({
-              ok: true,
-              globalDefault: settings.preferences.thinkingLevel,
-              modeDefaults: settings.models.modeThinkingDefaults,
-            });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      registerApiRoute('/web/config/om/provider-defaults', {
-        method: 'POST',
-        requiresAuth: false,
-        handler: async c => {
-          let body: { providerId?: unknown; factoryModelId?: unknown; factoryId?: unknown };
-          try {
-            body = await c.req.json();
-          } catch {
-            return c.json({ error: 'Invalid JSON body' }, 400);
-          }
-          const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : '';
-          const factoryModelId = typeof body.factoryModelId === 'string' ? body.factoryModelId.trim() : '';
-          const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
-          if (!providerId) return c.json({ error: 'Missing required field: providerId' }, 400);
-
-          const context = await resolveMemorySettingsContext({
-            c: loose(c),
-            auth,
-            memorySettings: options.memorySettings,
-            factoryProjectId,
-            factoryProjects: options.factoryProjects,
-          });
-          if ('response' in context) return context.response;
-
-          try {
-            const tenantCredentials = await listTenantCredentialsForRequest({
-              c: loose(c),
-              auth,
-              credentials: options.modelCredentials,
-            });
-            const access = await buildProviderAccess({
-              controller,
-              authStorage: tenantCredentials ? undefined : authStorage,
-              tenantCredentials,
-            });
-            if (!access[providerId]) return c.json({ error: `Provider "${providerId}" is not configured` }, 400);
-
-            const modelId = resolveProviderOMDefault(providerId, factoryModelId).modelId;
-            const record = await context.storage.patch({
-              orgId: context.orgId,
-              userId: context.userId,
-              patch: {},
-              fillIfUnset: { observerModelId: modelId, reflectorModelId: modelId },
-            });
-            return c.json({ ok: true, config: readStoredOMConfig(record) });
-          } catch (error) {
-            return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
-          }
-        },
-      }),
-
-      // ── Observational memory ──────────────────────────────────────────────────
       // Mirrors the TUI's /om command. All five knobs are durably stored in the
-      // per-(org, user) `memory-settings` app table — never settings.json. When a
-      // session is supplied, changes are also applied to its state and thread.
+      // per-(org, user) `memory-settings` app table — never settings.json or
+      // mutable session state.
 
       registerApiRoute('/web/config/om', {
         method: 'GET',
         requiresAuth: false,
         handler: async c => {
+          const sessionId = c.req.query('sessionId');
+          const threadId = c.req.query('threadId');
           const resourceId = c.req.query('resourceId');
-          const scope = c.req.query('scope') || undefined;
           const factoryProjectId = c.req.query('factoryId') || undefined;
           const context = await resolveMemorySettingsContext({
             c: loose(c),
@@ -1346,16 +1928,23 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           try {
             const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
             const fallback = await factoryOmFallback(factoryProjectId);
-            if (!resourceId) return c.json({ config: readStoredOMConfig(record, fallback) });
-
-            // Session sync is best-effort: the stored row is authoritative and
-            // new sessions hydrate from it, so a resourceId without a live
-            // session (e.g. settings page after a restart) still reads the
-            // stored config instead of failing.
-            const session = await controller.getSessionByResource?.(resourceId, scope);
-            if (!session) return c.json({ config: readStoredOMConfig(record, fallback) });
-            await applyStoredMemorySettings(session, record, fallback);
-            return c.json({ config: readOMConfig(session) });
+            const responseContext = await resolveOMResponseContext(loose(c), {
+              sessionId,
+              threadId,
+              resourceId,
+              factoryProjectId,
+            });
+            if ('response' in responseContext) return responseContext.response;
+            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
+            const sessionModelId = session?.model.get();
+            return c.json({
+              config: readStoredOMConfig(
+                record,
+                sessionModelId || fallback,
+                sessionModelId ? 'live-session' : 'configured-default',
+                responseContext.availableProviders,
+              ),
+            });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
@@ -1370,17 +1959,29 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           if (role !== 'observer' && role !== 'reflector') {
             return c.json({ error: `Unknown OM role "${role}"` }, 400);
           }
-          let body: { resourceId?: unknown; modelId?: unknown; scope?: unknown; factoryId?: unknown };
+          let body: {
+            sessionId?: unknown;
+            threadId?: unknown;
+            resourceId?: unknown;
+            modelId?: unknown;
+            factoryId?: unknown;
+          };
           try {
             body = await c.req.json();
           } catch {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : '';
-          const scope = typeof body.scope === 'string' && body.scope ? body.scope : undefined;
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
+          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
           const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
-          const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
-          if (!modelId) return c.json({ error: 'Missing required field: modelId' }, 400);
+          const model = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+          if (!model) {
+            return c.json({ error: 'Missing required field: modelId' }, 400);
+          }
+          // `'auto'` is selection intent, not a model ID: store null so the role
+          // follows the active main model instead of pinning a model named "auto".
+          const wantsAuto = model === 'auto';
           const context = await resolveMemorySettingsContext({
             c: loose(c),
             auth,
@@ -1389,30 +1990,28 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             factoryProjects: options.factoryProjects,
           });
           if ('response' in context) return context.response;
+          // Resolve the response context before persisting: a provider-enumeration
+          // failure must not report 500 for a write that already succeeded.
+          const responseContext = await resolveOMResponseContext(loose(c), {
+            sessionId,
+            threadId,
+            resourceId,
+            factoryProjectId,
+          });
+          if ('response' in responseContext) return responseContext.response;
           try {
-            // Best-effort session sync: persist regardless, apply to the live
-            // session only when one exists for the resourceId.
-            const session = resourceId ? await controller.getSessionByResource?.(resourceId, scope) : undefined;
-            const otherRole = session ? (role === 'observer' ? session.om.reflector : session.om.observer) : undefined;
-            const otherRoleCurrentModelId = otherRole?.modelId() ?? null;
-            await session?.om[role].switchModel({ modelId });
-            // Pin the other role's current model too, so a later restart
-            // doesn't drift it once this role is explicitly overridden. The
-            // "only if still unset" check runs inside the storage layer's
-            // atomic update, so a concurrent explicit switch of the other
-            // role is never clobbered by this fill.
-            const otherKey = role === 'observer' ? 'reflectorModelId' : 'observerModelId';
-            await persistMemorySettings(
-              context,
-              { [role === 'observer' ? 'observerModelId' : 'reflectorModelId']: modelId },
-              otherRoleCurrentModelId ? { [otherKey]: otherRoleCurrentModelId } : undefined,
+            await persistMemorySettings(context, {
+              [role === 'observer' ? 'observerModelId' : 'reflectorModelId']: wantsAuto ? null : model,
+            });
+            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
+            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
+            const sessionModelId = session?.model.get();
+            const config = readStoredOMConfig(
+              record,
+              sessionModelId || (await factoryOmFallback(factoryProjectId)),
+              sessionModelId ? 'live-session' : 'configured-default',
+              responseContext.availableProviders,
             );
-            const config = session
-              ? readOMConfig(session)
-              : readStoredOMConfig(
-                  await context.storage.get({ orgId: context.orgId, userId: context.userId }),
-                  await factoryOmFallback(factoryProjectId),
-                );
             return c.json({ ok: true, config });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
@@ -1425,10 +2024,11 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         requiresAuth: false,
         handler: async c => {
           let body: {
+            sessionId?: unknown;
+            threadId?: unknown;
             resourceId?: unknown;
             observationThreshold?: unknown;
             reflectionThreshold?: unknown;
-            scope?: unknown;
             factoryId?: unknown;
           };
           try {
@@ -1436,8 +2036,9 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           } catch {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : '';
-          const scope = typeof body.scope === 'string' && body.scope ? body.scope : undefined;
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
+          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
           const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
           const observation =
             typeof body.observationThreshold === 'number' && body.observationThreshold > 0
@@ -1450,6 +2051,12 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
           if (observation === undefined && reflection === undefined) {
             return c.json({ error: 'Provide observationThreshold and/or reflectionThreshold (positive numbers)' }, 400);
           }
+          if (observation !== undefined && observation < MIN_OBSERVATION_THRESHOLD) {
+            return c.json(
+              { error: `observationThreshold must be greater than ${MIN_OBSERVATION_THRESHOLD - 1} tokens` },
+              400,
+            );
+          }
           const context = await resolveMemorySettingsContext({
             c: loose(c),
             auth,
@@ -1458,28 +2065,27 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             factoryProjects: options.factoryProjects,
           });
           if ('response' in context) return context.response;
+          const responseContext = await resolveOMResponseContext(loose(c), {
+            sessionId,
+            threadId,
+            resourceId,
+            factoryProjectId,
+          });
+          if ('response' in responseContext) return responseContext.response;
           try {
-            // Best-effort session sync: persist regardless, apply to the live
-            // session only when one exists for the resourceId.
-            const session = resourceId ? await controller.getSessionByResource?.(resourceId, scope) : undefined;
-            if (observation !== undefined && session) {
-              await session.state.set({ observationThreshold: observation });
-              await session.thread.setSetting({ key: 'observationThreshold', value: observation });
-            }
-            if (reflection !== undefined && session) {
-              await session.state.set({ reflectionThreshold: reflection });
-              await session.thread.setSetting({ key: 'reflectionThreshold', value: reflection });
-            }
             await persistMemorySettings(context, {
               ...(observation !== undefined ? { observationThreshold: observation } : {}),
               ...(reflection !== undefined ? { reflectionThreshold: reflection } : {}),
             });
-            const config = session
-              ? readOMConfig(session)
-              : readStoredOMConfig(
-                  await context.storage.get({ orgId: context.orgId, userId: context.userId }),
-                  await factoryOmFallback(factoryProjectId),
-                );
+            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
+            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
+            const sessionModelId = session?.model.get();
+            const config = readStoredOMConfig(
+              record,
+              sessionModelId || (await factoryOmFallback(factoryProjectId)),
+              sessionModelId ? 'live-session' : 'configured-default',
+              responseContext.availableProviders,
+            );
             return c.json({ ok: true, config });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
@@ -1491,14 +2097,21 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         method: 'PUT',
         requiresAuth: false,
         handler: async c => {
-          let body: { resourceId?: unknown; value?: unknown; scope?: unknown; factoryId?: unknown };
+          let body: {
+            sessionId?: unknown;
+            threadId?: unknown;
+            resourceId?: unknown;
+            value?: unknown;
+            factoryId?: unknown;
+          };
           try {
             body = await c.req.json();
           } catch {
             return c.json({ error: 'Invalid JSON body' }, 400);
           }
-          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : '';
-          const scope = typeof body.scope === 'string' && body.scope ? body.scope : undefined;
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+          const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
+          const resourceId = typeof body.resourceId === 'string' ? body.resourceId : undefined;
           const factoryProjectId = typeof body.factoryId === 'string' && body.factoryId ? body.factoryId : undefined;
           const raw = body.value;
           const value: 'auto' | boolean = raw === 'auto' || raw === true || raw === false ? raw : 'auto';
@@ -1513,21 +2126,24 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             factoryProjects: options.factoryProjects,
           });
           if ('response' in context) return context.response;
+          const responseContext = await resolveOMResponseContext(loose(c), {
+            sessionId,
+            threadId,
+            resourceId,
+            factoryProjectId,
+          });
+          if ('response' in responseContext) return responseContext.response;
           try {
-            // Best-effort session sync: persist regardless, apply to the live
-            // session only when one exists for the resourceId.
-            const session = resourceId ? await controller.getSessionByResource?.(resourceId, scope) : undefined;
-            if (session) {
-              await session.state.set({ observeAttachments: value });
-              await session.thread.setSetting({ key: 'observeAttachments', value });
-            }
             await persistMemorySettings(context, { observeAttachments: value });
-            const config = session
-              ? readOMConfig(session)
-              : readStoredOMConfig(
-                  await context.storage.get({ orgId: context.orgId, userId: context.userId }),
-                  await factoryOmFallback(factoryProjectId),
-                );
+            const record = await context.storage.get({ orgId: context.orgId, userId: context.userId });
+            const session = sessionId ? await controller.getSession?.(sessionId) : undefined;
+            const sessionModelId = session?.model.get();
+            const config = readStoredOMConfig(
+              record,
+              sessionModelId || (await factoryOmFallback(factoryProjectId)),
+              sessionModelId ? 'live-session' : 'configured-default',
+              responseContext.availableProviders,
+            );
             return c.json({ ok: true, config });
           } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);

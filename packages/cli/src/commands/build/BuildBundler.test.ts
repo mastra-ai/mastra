@@ -67,22 +67,6 @@ describe('BuildBundler', () => {
       const entry = (bundler as any).getEntry();
       expect(entry).toContain('studio: false');
     });
-
-    it('should set studio to true when provided', async () => {
-      const { BuildBundler } = await import('./BuildBundler');
-      const bundler = new BuildBundler({ studio: true });
-
-      const entry = (bundler as any).getEntry();
-      expect(entry).toContain('studio: true');
-    });
-
-    it('should set studio to false when explicitly provided', async () => {
-      const { BuildBundler } = await import('./BuildBundler');
-      const bundler = new BuildBundler({ studio: false });
-
-      const entry = (bundler as any).getEntry();
-      expect(entry).toContain('studio: false');
-    });
   });
 
   describe('getEnvFiles', () => {
@@ -98,9 +82,11 @@ describe('BuildBundler', () => {
       const { BuildBundler } = await import('./BuildBundler');
       const entry = (new BuildBundler() as any).getEntry();
 
-      expect(entry).toContain('await mastra.restartAllActiveWorkflowRuns()');
+      expect(entry).toContain("mastra.recoveryConfig?.workflows !== 'off'");
+      expect(entry).toContain('mastra.restartAllActiveWorkflowRuns()');
       expect(entry).toContain("mastra.recoveryConfig?.durableAgents === 'auto'");
-      expect(entry).toContain('await mastra.recoverAllDurableAgents()');
+      expect(entry).toContain('mastra.recoverAllDurableAgents()');
+      expect(entry).toContain('await Promise.all(recoveries)');
     });
   });
 
@@ -157,11 +143,11 @@ describe('BuildBundler', () => {
       });
     });
 
-    it('preserves an explicit externals list and dynamic packages', async () => {
+    it('preserves configured externals and dynamic packages for additive externalization', async () => {
       const { Bundler } = await import('@mastra/deployer/bundler');
       vi.spyOn(Bundler.prototype as any, 'getUserBundlerOptions').mockResolvedValueOnce({
         externals: ['@duckdb/node-bindings', 'existing-package'],
-        dynamicPackages: ['dynamic-package'],
+        dynamicPackages: ['existing-package', 'dynamic-package'],
       });
       const { BuildBundler } = await import('./BuildBundler');
       const bundler = new BuildBundler();
@@ -170,7 +156,7 @@ describe('BuildBundler', () => {
 
       expect(options).toEqual({
         externals: ['@duckdb/node-bindings', 'existing-package'],
-        dynamicPackages: ['dynamic-package'],
+        dynamicPackages: ['existing-package', 'dynamic-package'],
       });
     });
 

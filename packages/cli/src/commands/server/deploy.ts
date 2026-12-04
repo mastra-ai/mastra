@@ -9,6 +9,7 @@ import { config } from 'dotenv';
 
 import { bucketApiHost, getAnalytics } from '../../analytics/index.js';
 import type { CLI_ORIGIN } from '../../analytics/index.js';
+import { checkBundleSize } from '../../utils/deploy-bundle-size.js';
 import { deployDashboardUrl, printDeployFailure } from '../../utils/deploy-failure-output.js';
 import { createLogCollector } from '../../utils/deploy-log-format.js';
 import { detectProjectType } from '../../utils/detect-project-type.js';
@@ -19,6 +20,7 @@ import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
 import { mergePreflightEnvVars, preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
+import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
 import {
   fetchServerProjects,
@@ -322,7 +324,7 @@ async function resolveProject(
     }
 
     const CREATE_NEW = '__create_new__';
-    const initialValue = nameMatches.length === 1 ? nameMatches[0]!.id : existing[0]!.id;
+    const initialValue = nameMatches.length === 1 ? nameMatches[0]!.id : CREATE_NEW;
     const selected = await p.select({
       message: 'Select a project to deploy to',
       initialValue,
@@ -426,7 +428,7 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   const { orgId, orgName } = await resolveOrg(token, projectConfig, opts.org);
 
   // Step 4: Resolve project
-  const { projectId, projectName, projectSlug } = await resolveProject(
+  const resolved = await resolveProject(
     token,
     orgId,
     projectConfig,
@@ -435,6 +437,11 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
     autoAccept,
     isFactoryProject,
   );
+  const { projectId, projectSlug } = resolved;
+  // Warn on a stale local name; show the platform name.
+  const projectName =
+    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, targetDir, configFile: opts.config })) ??
+    resolved.projectName;
 
   // Step 5: Confirmation
   const isAlreadyLinked = projectConfig?.projectId === projectId && projectConfig?.organizationId === orgId;
@@ -571,8 +578,14 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   const sizeLabel = sizeKB > 1024 ? `${(sizeKB / 1024).toFixed(1)}MB` : `${sizeKB.toFixed(1)}KB`;
   s.stop(`Created ${sizeLabel} archive`);
 
-  s.start('Uploading...');
   const zipBuffer = await readFile(zipPath);
+  await checkBundleSize({
+    artifactBytes: zipBuffer.byteLength,
+    outputDir: join(targetDir, '.mastra', 'output'),
+    warn: message => p.log.warn(message),
+  });
+
+  s.start('Uploading...');
   const deployResult = await uploadServerDeploy(token, orgId, projectId, zipBuffer, {
     projectName,
     envVars: envCount > 0 ? envVars : undefined,

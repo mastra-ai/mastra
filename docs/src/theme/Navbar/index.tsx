@@ -8,21 +8,22 @@ import { type ReactNode } from 'react'
 import { AskAI } from './ask-ai'
 import { Logo } from './logo'
 import { TabSwitcher } from './tab-switcher'
+import PlatformCta from '@site/src/components/platform-cta'
 
 function NavbarContentDesktop() {
   return (
-    <div className="@container mx-auto flex h-(--ifm-navbar-height) w-full items-center justify-between px-4">
+    <div className="@container mx-auto flex h-(--ifm-navbar-height) w-full items-center justify-between px-4 max-sm:px-2">
       <div className="flex items-center gap-2">
-        <Link href="/docs" aria-label="mastra.ai, Back to docs homepage">
+        <Link href="/docs" aria-label="mastra.ai, Back to docs homepage" className="max-[430px]:[&_svg]:w-24">
           <Logo />
         </Link>
         <div className="hidden lg:block">
-          <TabSwitcher />
+          <TabSwitcher className="lg:max-xl:px-1 lg:max-xl:[&_.tab]:gap-4" />
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 max-sm:gap-1">
+        <div className="flex items-center gap-2 max-sm:gap-0">
           <SearchBar />
           <div className="hidden lg:block">
             <AskAI />
@@ -32,6 +33,7 @@ function NavbarContentDesktop() {
           </div>
           <ThemeSwitcher />
         </div>
+        <PlatformCta placement="header" />
         <NavbarMobileSidebarToggle />
       </div>
     </div>

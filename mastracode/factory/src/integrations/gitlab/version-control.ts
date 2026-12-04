@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
-
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
+  CommitCheckStatus,
   PullRequest,
   PullRequestComment,
   RequestedReviewers,
@@ -18,6 +17,7 @@ import {
 } from './api.js';
 import type {
   GitLabApiClient,
+  GitLabCommitStatusState,
   GitLabDiscussionNote,
   GitLabDiscussionPosition,
   GitLabMember,
@@ -36,7 +36,10 @@ export interface GitLabVersionControlContext {
 
 export interface GitLabVersionControlDependencies {
   contextForConnection(connection: IntegrationConnection): Promise<GitLabVersionControlContext>;
-  contextForStoredInstallation?(connection: IntegrationConnection, host: string | undefined): Promise<GitLabVersionControlContext>;
+  contextForStoredInstallation?(
+    connection: IntegrationConnection,
+    host: string | undefined,
+  ): Promise<GitLabVersionControlContext>;
 }
 
 export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies): VersionControl {
@@ -54,7 +57,10 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const mergeRequests = await context.api.listMergeRequests(input.sourceId, { page, state });
     return {
       pullRequests: mergeRequests
-        .filter(mergeRequest => input.state !== 'closed' || mergeRequest.state === 'closed' || mergeRequest.state === 'merged')
+        .filter(
+          mergeRequest =>
+            input.state !== 'closed' || mergeRequest.state === 'closed' || mergeRequest.state === 'merged',
+        )
         .filter(mergeRequest => input.includeDrafts !== false || !isDraft(mergeRequest))
         .map(toPullRequest),
       nextCursor: mergeRequests.length === GITLAB_MERGE_REQUESTS_PAGE_SIZE ? String(page + 1) : null,
@@ -173,7 +179,11 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
     const approvalPrefix = `${mergeRequestIid}:approval`;
     const commentPrefix = `${mergeRequestIid}:comment:`;
-    if (input.reviewId !== approvalPrefix && !input.reviewId.startsWith(`${approvalPrefix}:`) && !input.reviewId.startsWith(commentPrefix)) {
+    if (
+      input.reviewId !== approvalPrefix &&
+      !input.reviewId.startsWith(`${approvalPrefix}:`) &&
+      !input.reviewId.startsWith(commentPrefix)
+    ) {
       return null;
     }
     const context = await deps.contextForConnection(input.connection);
@@ -182,12 +192,14 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       if (reviewerKey === '') return null;
       const currentUser = reviewerKey === null ? await context.api.getCurrentUser() : null;
       const approvals = await context.api.getMergeRequestApprovals(input.sourceId, mergeRequestIid);
-      const user = (approvals.approved_by ?? []).map(entry => entry.user).find(candidate =>
-        reviewerKey === null
-          ? (currentUser?.id !== undefined && candidate.id === currentUser.id) ||
-            candidate.username === currentUser?.username
-          : String(candidate.id ?? candidate.username) === reviewerKey,
-      );
+      const user = (approvals.approved_by ?? [])
+        .map(entry => entry.user)
+        .find(candidate =>
+          reviewerKey === null
+            ? (currentUser?.id !== undefined && candidate.id === currentUser.id) ||
+              candidate.username === currentUser?.username
+            : String(candidate.id ?? candidate.username) === reviewerKey,
+        );
       return user ? toApprovalReview(webBaseUrl(context), input.sourceId, mergeRequestIid, user) : null;
     }
     const noteId = parsePositiveInteger(input.reviewId.slice(commentPrefix.length));
@@ -323,8 +335,8 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       ...(input.startLine !== undefined && input.startSide
         ? {
             line_range: {
-              start: discussionLine(path, input.startLine, input.startSide),
-              end: discussionLine(path, line, side),
+              start: await discussionLine(path, input.startLine, input.startSide),
+              end: await discussionLine(path, line, side),
             },
           }
         : {}),
@@ -391,6 +403,29 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     );
   };
 
+  const publishCommitCheck: NonNullable<VersionControl['publishCommitCheck']> = async input => {
+    const context = await deps.contextForConnection(input.connection);
+    const body = {
+      state: GITLAB_COMMIT_STATUS_STATE[input.status],
+      name: input.name,
+      ...(input.ref !== undefined ? { ref: input.ref } : {}),
+      // GitLab commit statuses carry a single short description, so the title is the only text published.
+      description: input.title.slice(0, GITLAB_COMMIT_STATUS_DESCRIPTION_LIMIT),
+    };
+    // GitLab answers 409 when two updates to the same status race; a short bounded retry settles it.
+    let status;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        status = await context.api.setCommitStatus(input.sourceId, input.headSha, body);
+        break;
+      } catch (error) {
+        if (attempt >= 3 || (error as { status?: number } | null)?.status !== 409) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+      }
+    }
+    return { id: String(status.id), name: status.name, headSha: status.sha, status: input.status, url: status.target_url };
+  };
+
   const listRequestedReviewers: VersionControl['listRequestedReviewers'] = async input => {
     const context = await deps.contextForConnection(input.connection);
     const mergeRequest = await context.api.getMergeRequest(
@@ -436,6 +471,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         throw new GitLabApiError('GitLab installation metadata must include a valid connection.', 400);
       }
       const context = await deps.contextForConnection(requestedConnection);
+      // Re-registering must not move repositories already linked on one
+      // instance over to another; the same-instance checks rely on this host.
+      const existing = await sourceControlStorage().installations.findByExternalId({
+        orgId,
+        externalId: installation.externalId,
+      });
+      assertSameInstance(existing?.providerMetadata.host, context.host);
       return sourceControlStorage().installations.upsert({
         orgId,
         connectedByUserId: userId,
@@ -483,6 +525,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         connection,
         typeof installation.providerMetadata.host === 'string' ? installation.providerMetadata.host : undefined,
       );
+      assertSameInstance(installation.providerMetadata.host, context.host);
       // The API uses GitLab's immutable numeric project ID because Platform's
       // proxy normalizes encoded path slashes; retain the slug for browser URLs.
       return { connection: context.connection, sourceId: `${repository.externalId}:${repository.slug}` };
@@ -501,6 +544,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         connection,
         typeof installation.providerMetadata.host === 'string' ? installation.providerMetadata.host : undefined,
       );
+      assertSameInstance(installation.providerMetadata.host, context.host);
       if (!context.repositoryAccessToken) {
         throw notSupported('This GitLab connection does not expose credentials for repository cloning.');
       }
@@ -537,8 +581,21 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     listRequestedReviewers,
     requestReviewers,
     removeRequestedReviewers,
+    publishCommitCheck,
   };
 }
+
+const GITLAB_COMMIT_STATUS_DESCRIPTION_LIMIT = 255;
+
+// GitLab has no neutral state; an informational result is reported as skipped rather than as a pass.
+const GITLAB_COMMIT_STATUS_STATE: Record<CommitCheckStatus, GitLabCommitStatusState> = {
+  'in-progress': 'running',
+  success: 'success',
+  failure: 'failed',
+  neutral: 'skipped',
+  cancelled: 'canceled',
+  skipped: 'skipped',
+};
 
 async function submitReviewAction(
   deps: GitLabVersionControlDependencies,
@@ -650,7 +707,8 @@ function webBaseUrl(context: GitLabVersionControlContext): string {
   } catch {
     throw new GitLabApiError('GitLab web base URL is invalid.', 400);
   }
-  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+  const loopback =
+    url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
   if (
     url.host !== host ||
     (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) ||
@@ -716,8 +774,10 @@ function discussionPosition(notes: GitLabDiscussionNote[]): GitLabDiscussionPosi
   return notes.find(note => note.position)?.position ?? undefined;
 }
 
-function discussionLine(path: string, line: number, side: 'left' | 'right') {
-  const pathHash = createHash('sha1').update(path).digest('hex');
+async function discussionLine(path: string, line: number, side: 'left' | 'right') {
+  const pathHash = Buffer.from(await globalThis.crypto.subtle.digest('SHA-1', new TextEncoder().encode(path))).toString(
+    'hex',
+  );
   const oldLine = side === 'left' ? line : undefined;
   const newLine = side === 'right' ? line : undefined;
   return {
@@ -749,9 +809,7 @@ async function resolveMember(api: GitLabApiClient, sourceId: string, username: s
 }
 
 async function reviewerIds(api: GitLabApiClient, sourceId: string, users: GitLabUser[]): Promise<number[]> {
-  return Promise.all(
-    users.map(async user => user.id ?? (await resolveMember(api, sourceId, user.username)).id),
-  );
+  return Promise.all(users.map(async user => user.id ?? (await resolveMember(api, sourceId, user.username)).id));
 }
 
 function rejectTeamReviewers(teams: string[] | undefined): void {
@@ -863,6 +921,15 @@ function parseConnection(value: unknown): IntegrationConnection | null {
     return { type: 'app-installation', installationId: Number(connection.installationId) };
   }
   return null;
+}
+
+/** Repositories belong to the instance they were linked on; refuse to reach or re-register them through a connection that now points elsewhere. */
+function assertSameInstance(linkedHost: unknown, connectionHost: string): void {
+  if (typeof linkedHost !== 'string' || normalizeHost(linkedHost) === normalizeHost(connectionHost)) return;
+  throw new GitLabApiError(
+    `This repository was linked on ${normalizeHost(linkedHost)}, but its GitLab connection now points at ${normalizeHost(connectionHost)}. Link it again from the new instance.`,
+    409,
+  );
 }
 
 function normalizeHost(value: string): string {

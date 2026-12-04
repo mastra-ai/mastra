@@ -21,6 +21,7 @@ function createAgentMock() {
       mastra = nextMastra;
     }),
     __registerPrimitives: vi.fn(),
+    __registerExecutionEnginePolicy: vi.fn(),
     getConfiguredProcessorWorkflows: vi.fn(async () => []),
     listScorers: vi.fn(async () => []),
     getChannels: vi.fn(() => null),
@@ -43,6 +44,7 @@ describe('AgentController notification signals', () => {
       workspace: createMockWorkspace(),
       id: 'controller-1',
       resourceId: 'resource-1',
+      maxSteps: 100,
       modes: [{ id: 'default', name: 'Default', default: true, agent: agent as any }],
     });
     await controller.init();
@@ -59,7 +61,12 @@ describe('AgentController notification signals', () => {
     expect(threadId).toBeTruthy();
     expect(result).toMatchObject({ decision: { action: 'deliver' }, record: { id: 'notification-1', threadId } });
     expect(agent.subscribeToThread).toHaveBeenCalledTimes(1);
-    expect(agent.subscribeToThread).toHaveBeenCalledWith({ resourceId: 'resource-1', threadId });
+    expect(agent.subscribeToThread).toHaveBeenCalledWith({
+      resourceId: 'resource-1',
+      threadId,
+      withInitialHistory: true,
+      requestContext: expect.anything(),
+    });
     expect(agent.sendNotificationSignal).toHaveBeenCalledTimes(1);
     expect(agent.sendNotificationSignal).toHaveBeenCalledWith(
       {
@@ -74,7 +81,7 @@ describe('AgentController notification signals', () => {
         ifIdle: expect.objectContaining({
           streamOptions: expect.objectContaining({
             memory: expect.objectContaining({ resource: 'resource-1', thread: threadId }),
-            maxSteps: 1000,
+            maxSteps: 100,
             savePerStep: false,
           }),
         }),

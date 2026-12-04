@@ -1,7 +1,28 @@
 import { createClient } from '@libsql/client';
 import { describe, expect, it, vi } from 'vitest';
 
-import { gateSingleConnectionClient, isSingleConnectionDatabase } from './single-connection-client';
+import {
+  gateSingleConnectionClient,
+  isInMemoryDatabaseUrl,
+  isSingleConnectionDatabase,
+} from './single-connection-client';
+
+describe('isInMemoryDatabaseUrl', () => {
+  // The forms `@libsql/client` opens as an in-memory database, after decoding the path.
+  it.each([
+    [':memory:', true],
+    ['file::memory:', true],
+    ['file::memory:?cache=shared', true],
+    ['file:%3Amemory%3A', true],
+    ['file::memory:%3Fcache=shared', true],
+    ['file:my%3Amemory%3A.db', false],
+    ['file::memory:x', false],
+    ['file:local.db', false],
+    ['libsql://x.turso.io', false],
+  ])('%s is in memory: %s', (url, inMemory) => {
+    expect(isInMemoryDatabaseUrl(url)).toBe(inMemory);
+  });
+});
 
 describe('isSingleConnectionDatabase', () => {
   it('is true for in-memory urls and embedded replicas only', () => {
@@ -118,6 +139,22 @@ describe('gateSingleConnectionClient', () => {
 
     const rows = await client.execute('SELECT v FROM t');
     expect(rows.rows.map(r => r.v).sort()).toEqual(['batch', 'in-tx', 'multi']);
+    client.close();
+  });
+
+  it('queues sync behind an open transaction', async () => {
+    const raw = createClient({ url: ':memory:' });
+    const client = gateSingleConnectionClient(raw);
+    const syncSpy = vi.spyOn(raw, 'sync').mockResolvedValue(undefined);
+    const tx = await client.transaction('write');
+
+    const sync = client.sync();
+    await new Promise<void>(resolve => queueMicrotask(resolve));
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    await tx.commit();
+    await sync;
+    expect(syncSpy).toHaveBeenCalledOnce();
     client.close();
   });
 

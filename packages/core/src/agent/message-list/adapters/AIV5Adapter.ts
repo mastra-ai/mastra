@@ -7,8 +7,12 @@ import {
   categorizeFileData,
   createDataUri,
   imageContentToString,
+  isAbsoluteUrl,
+  isBase64DataUri,
+  isBase64Like,
   parseDataUri,
   resolveFilePartMediaTypeAndData,
+  toBase64DataUri,
 } from '../prompt/image-utils';
 import type {
   MastraDBMessage,
@@ -19,8 +23,38 @@ import type {
 } from '../state/types';
 import type { AIV5Type } from '../types';
 import { findToolCallArgs } from '../utils/provider-compat';
+import { hasReplayableReasoningMetadata } from '../utils/reasoning-metadata';
 import { preserveResponseItemIdsOnMerge } from '../utils/response-item-metadata';
 import { sanitizeToolName } from '../utils/tool-name';
+import { normalizeToolOutput, unwrapLegacyToolOutput } from '../utils/unwrap-legacy-tool-output';
+
+type AIV5AssistantModelMessage = Extract<AIV5Type.ModelMessage, { role: 'assistant' }>;
+type AIV5AssistantContentPart = Exclude<AIV5AssistantModelMessage['content'], string>[number];
+
+type ProviderCustomModelPart = {
+  type: 'custom';
+  kind: string;
+  providerMetadata?: AIV5Type.ProviderMetadata;
+  providerOptions?: AIV5Type.ProviderMetadata;
+};
+
+type ProviderCustomAssistantModelMessage = Omit<AIV5AssistantModelMessage, 'content'> & {
+  content: Array<AIV5AssistantContentPart | ProviderCustomModelPart>;
+};
+
+function getProviderCustomModelPart(part: unknown): ProviderCustomModelPart | undefined {
+  if (!part || typeof part !== 'object') return undefined;
+  if (
+    !('type' in part) ||
+    part.type !== 'custom' ||
+    !('kind' in part) ||
+    typeof part.kind !== 'string' ||
+    part.kind.length === 0
+  ) {
+    return undefined;
+  }
+  return part as ProviderCustomModelPart;
+}
 
 /**
  * Compact malformed entries and filter out empty text parts from message parts arrays.
@@ -382,7 +416,10 @@ export class AIV5Adapter {
               return p;
             }, '') ??
               '');
-          if (text || part.details?.length) {
+          // Signed-but-empty reasoning (Anthropic thinking with no visible text) still has to
+          // reach the model prompt: dropping it here loses the signature before the provider
+          // conversion ever sees it (GRWTH-1919).
+          if (text || part.details?.length || hasReplayableReasoningMetadata(part.providerMetadata)) {
             const v5UIPart: AIV5Type.ReasoningUIPart = {
               type: 'reasoning' as const,
               text: text || '',
@@ -418,8 +455,14 @@ export class AIV5Adapter {
               : { type: 'raw' as const, mimeType: fileMimeType, data: fileData };
 
           // Provider file IDs (e.g. OpenAI "file-...") ride the url branch untouched so
-          // @ai-sdk/openai can forward them as { file_id: "file-..." } to the API.
-          if ((categorized.type === 'url' || categorized.type === 'providerFileId') && typeof fileData === 'string') {
+          // @ai-sdk/openai can forward them as { file_id: "file-..." } to the API. So do raw
+          // strings that aren't base64 (relative paths), instead of becoming undecodable data URLs.
+          if (
+            typeof fileData === 'string' &&
+            (categorized.type === 'url' ||
+              categorized.type === 'providerFileId' ||
+              (categorized.type === 'raw' && !isBase64Like(fileData)))
+          ) {
             const v5UIPart: AIV5Type.FileUIPart = {
               type: 'file' as const,
               url: fileData,
@@ -435,7 +478,11 @@ export class AIV5Adapter {
             if (typeof fileData === 'string') {
               const parsed = parseDataUri(fileData);
 
-              if (parsed.isDataUri) {
+              if (parsed.isDataUri && !isBase64DataUri(fileData)) {
+                // Percent-encoded data URLs (`data:image/svg+xml,%3Csvg...`) are converted to
+                // base64 rather than having their payload re-wrapped as if it already were.
+                filePartData = toBase64DataUri(fileData) ?? fileData;
+              } else if (parsed.isDataUri) {
                 filePartData = parsed.base64Content;
                 if (parsed.mimeType) {
                   extractedMimeType = extractedMimeType || parsed.mimeType;
@@ -478,7 +525,15 @@ export class AIV5Adapter {
 
           parts.push(v5UIPart);
         } else if (part.type === 'source-document') {
-          continue;
+          const v5UIPart: AIV5Type.SourceDocumentUIPart = {
+            type: 'source-document' as const,
+            sourceId: part.sourceId,
+            mediaType: part.mediaType,
+            title: part.title,
+            ...(part.filename ? { filename: part.filename } : {}),
+          };
+          v5UIPart.providerMetadata = mergeMastraCreatedAt(part.providerMetadata, part.createdAt);
+          parts.push(v5UIPart);
         } else if (part.type === 'text') {
           const v5UIPart: AIV5Type.TextUIPart = {
             type: 'text' as const,
@@ -496,6 +551,11 @@ export class AIV5Adapter {
               transformToolPayloads,
             ),
           });
+        } else if (part.type === 'custom') {
+          // AI SDK v5's UIMessage part type predates provider custom parts, even
+          // though newer providers emit and consume them at runtime.
+          parts.push(part as unknown as AIV5Type.UIMessage['parts'][number]);
+          hasNonToolReasoningParts = true;
         } else if (part.type === 'error') {
           // Mastra-only record of a terminal failure. Preserved for DB/UI history
           // (see sanitizeV5UIMessages, which strips it from provider prompts).
@@ -627,10 +687,7 @@ export class AIV5Adapter {
         if (p.state === 'output-available') {
           return {
             args: p.input,
-            result:
-              typeof p.output === 'object' && p.output && 'value' in p.output
-                ? (p.output as { value: unknown }).value
-                : p.output,
+            result: unwrapLegacyToolOutput(p.output),
             toolCallId: p.toolCallId,
             toolName,
             state: 'result',
@@ -668,6 +725,15 @@ export class AIV5Adapter {
     // Build V2-compatible parts array
     const v2Parts = parts
       .map(p => {
+        const providerCustomPart = getProviderCustomModelPart(p);
+        if (providerCustomPart) {
+          return {
+            type: 'custom' as const,
+            kind: providerCustomPart.kind,
+            providerMetadata: providerCustomPart.providerMetadata,
+          };
+        }
+
         // Convert AIV5 UI parts to V2 parts
         if (AIV5.isToolUIPart(p)) {
           const toolName = getToolName(p);
@@ -682,10 +748,7 @@ export class AIV5Adapter {
                 toolCallId: p.toolCallId,
                 toolName,
                 args: p.input,
-                result:
-                  typeof p.output === 'object' && p.output && 'value' in p.output
-                    ? (p.output as { value: unknown }).value
-                    : p.output,
+                result: unwrapLegacyToolOutput(p.output),
                 state: 'result' as const,
               },
               providerMetadata: callProviderMetadata,
@@ -764,9 +827,22 @@ export class AIV5Adapter {
             source: {
               url: p.url,
               sourceType: 'url',
-              id: p.url,
+              id: p.sourceId ?? p.url,
+              ...(p.title ? { title: p.title } : {}),
               providerMetadata: p.providerMetadata,
             },
+            providerMetadata: p.providerMetadata,
+            createdAt: getMastraCreatedAt(p.providerMetadata),
+          };
+        }
+
+        if (p.type === 'source-document') {
+          return {
+            type: 'source-document' as const,
+            sourceId: p.sourceId,
+            mediaType: p.mediaType,
+            title: p.title,
+            ...(p.filename ? { filename: p.filename } : {}),
             providerMetadata: p.providerMetadata,
             createdAt: getMastraCreatedAt(p.providerMetadata),
           };
@@ -803,7 +879,7 @@ export class AIV5Adapter {
         if (typeof p.type === 'string' && p.type.startsWith('data-')) {
           return {
             type: p.type,
-            data: 'data' in p ? (p as any).data : undefined,
+            data: 'data' in p ? p.data : undefined,
           };
         }
 
@@ -858,35 +934,72 @@ export class AIV5Adapter {
       });
     }
 
-    if (data instanceof URL) {
-      return data.toString();
-    } else {
-      if (data instanceof Buffer) {
-        const base64 = data.toString('base64');
-        return `data:${mimeType};base64,${base64}`;
-      } else if (typeof data === 'string') {
-        // OpenAI Files API file IDs (e.g. "file-abc123") must pass through as-is so
-        // @ai-sdk/openai can forward them as { file_id: "file-..." } to the API.
-        return data.startsWith('data:') || data.startsWith('http') || data.startsWith('file-')
-          ? data
-          : `data:${mimeType};base64,${data}`;
-      } else if (data instanceof Uint8Array) {
-        const base64 = Buffer.from(data).toString('base64');
-        return `data:${mimeType};base64,${base64}`;
-      } else if (data instanceof ArrayBuffer) {
-        const base64 = Buffer.from(data).toString('base64');
-        return `data:${mimeType};base64,${base64}`;
+    if (
+      data &&
+      typeof data === 'object' &&
+      !(data instanceof URL) &&
+      !(data instanceof Uint8Array) &&
+      !(data instanceof ArrayBuffer) &&
+      typeof (data as { type?: unknown }).type === 'string'
+    ) {
+      // AI SDK v7 tagged FileData: { type: 'url' | 'data' | 'text' | 'reference', ... }
+      const tagged = data as { type: string; url?: unknown; data?: unknown; text?: unknown };
+      if (tagged.type === 'url' && (typeof tagged.url === 'string' || tagged.url instanceof URL)) {
+        data = tagged.url;
+      } else if (tagged.type === 'data' && tagged.data != null) {
+        data = tagged.data as typeof data;
+      } else if (tagged.type === 'text' && typeof tagged.text === 'string') {
+        return `data:${mimeType};base64,${Buffer.from(tagged.text, 'utf8').toString('base64')}`;
       } else {
-        return '';
+        throw new MastraError({
+          id: 'MASTRA_AIV5_DATA_PART_INVALID',
+          domain: ErrorDomain.AGENT,
+          category: ErrorCategory.USER,
+          text:
+            tagged.type === 'reference'
+              ? 'Provider file references are not supported as message input.'
+              : `Invalid "${tagged.type}" file data in message part.`,
+          details: { type: tagged.type },
+        });
       }
     }
+
+    if (data instanceof URL) {
+      return data.toString();
+    } else if (data instanceof Buffer) {
+      const base64 = data.toString('base64');
+      return `data:${mimeType};base64,${base64}`;
+    } else if (typeof data === 'string') {
+      // Absolute URLs of any scheme (https:, gs:, s3:, ...) pass through. So do OpenAI
+      // Files API file IDs (e.g. "file-abc123"), which @ai-sdk/openai forwards as
+      // { file_id: "file-..." }. Only base64 is wrapped as a data URL; anything else
+      // (e.g. a relative path) is kept as-is, and the prompt build treats it as an
+      // attachment that can't be downloaded.
+      if (data.startsWith('data:') || data.startsWith('file-') || isAbsoluteUrl(data) || !isBase64Like(data)) {
+        return data;
+      }
+      return `data:${mimeType};base64,${data}`;
+    } else if (data instanceof Uint8Array) {
+      const base64 = Buffer.from(data).toString('base64');
+      return `data:${mimeType};base64,${base64}`;
+    } else if (data instanceof ArrayBuffer) {
+      const base64 = Buffer.from(data).toString('base64');
+      return `data:${mimeType};base64,${base64}`;
+    }
+    throw new MastraError({
+      id: 'MASTRA_AIV5_DATA_PART_INVALID',
+      domain: ErrorDomain.AGENT,
+      category: ErrorCategory.USER,
+      text: 'Unrecognized file data in message part',
+      details: { dataType: typeof data },
+    });
   }
 
   /**
    * Direct conversion from AIV5 ModelMessage to MastraDBMessage
    */
   static fromModelMessage(
-    modelMsg: AIV5Type.ModelMessage,
+    modelMsg: AIV5Type.ModelMessage | ProviderCustomAssistantModelMessage,
     _messageSource?: MessageSource,
     context: { dbMessages?: MastraDBMessage[] } = {},
   ): MastraDBMessage {
@@ -902,6 +1015,7 @@ export class AIV5Adapter {
     const experimental_attachments: NonNullable<MastraDBMessage['content']['experimental_attachments']> = [];
 
     for (const part of content) {
+      const providerCustomPart = getProviderCustomModelPart(part);
       if (part.type === 'text') {
         const textPart: MastraDBMessage['content']['parts'][number] = {
           type: 'text' as const,
@@ -954,11 +1068,13 @@ export class AIV5Adapter {
         );
 
         const updateMatchingCallInvocationResult = (toolResultPart: AIV5Type.ToolResultPart, matchingCall: any) => {
-          matchingCall.state = 'result';
-          matchingCall.result =
-            typeof toolResultPart.output === 'object' && toolResultPart.output && 'value' in toolResultPart.output
-              ? toolResultPart.output.value
-              : toolResultPart.output;
+          const normalized = normalizeToolOutput(toolResultPart.output);
+          matchingCall.state = normalized.isError ? 'output-error' : 'result';
+          matchingCall.result = normalized.output;
+          if (normalized.isError) {
+            matchingCall.errorText =
+              typeof normalized.output === 'string' ? normalized.output : JSON.stringify(normalized.output);
+          }
         };
 
         // When the matching tool-call isn't in this same model message (e.g. the
@@ -1037,6 +1153,12 @@ export class AIV5Adapter {
         }
         mastraDBParts.push(v2ReasoningPart);
         reasoningParts.push(part.text);
+      } else if (providerCustomPart) {
+        mastraDBParts.push({
+          type: 'custom',
+          kind: providerCustomPart.kind,
+          providerMetadata: providerCustomPart.providerMetadata ?? providerCustomPart.providerOptions,
+        });
       } else if (part.type === 'image') {
         const imagePart = part;
         const mimeType = imagePart.mediaType || 'image/jpeg';

@@ -9,7 +9,6 @@
  * - Linux: Uses bubblewrap (bwrap) for namespace isolation
  */
 
-import * as crypto from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -91,6 +90,12 @@ export interface LocalSandboxOptions extends Omit<MastraSandboxOptions, 'process
   /** Working directory for command execution */
   workingDirectory?: string;
   /**
+   * Explicit shell for non-isolated Unix execution. Use an absolute executable path.
+   * Set nativePipefail only if known for this exact executable when invoked with -c;
+   * the capability must remain valid if the executable or its startup configuration changes.
+   */
+  shell?: { path: string; nativePipefail?: boolean };
+  /**
    * Environment variables to set for command execution.
    * PATH is included by default unless overridden (needed for finding executables).
    * Other host environment variables are not inherited unless explicitly passed.
@@ -108,7 +113,15 @@ export interface LocalSandboxOptions extends Omit<MastraSandboxOptions, 'process
    * ```
    */
   env?: NodeJS.ProcessEnv;
-  /** Default timeout for operations in ms (default: 30000) */
+  /**
+   * Encoding used to decode command stdout/stderr (any WHATWG encoding label, e.g. 'gbk').
+   * Useful on Windows systems whose native commands emit a legacy code page. Default: 'utf-8'.
+   */
+  outputEncoding?: string;
+  /**
+   * Default timeout for executeCommand in ms (default: 30000).
+   * Use 0 to disable. Does not apply to processes.spawn.
+   */
   timeout?: number;
   /**
    * Isolation backend for sandboxed execution.
@@ -189,6 +202,8 @@ export class LocalSandbox extends MastraSandbox<string> {
   declare readonly processes: LocalProcessManager;
   declare readonly mounts: MountManager;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly _outputEncoding?: string;
+  private readonly timeout: number;
   private _nativeSandboxConfig: NativeSandboxConfig;
   /**
    * SBPL the user wrote, read from `seatbeltProfilePath` at start. Set only when that file
@@ -205,10 +220,12 @@ export class LocalSandbox extends MastraSandbox<string> {
   private _activeMountPaths: Set<string> = new Set();
   /** Snapshot of `readWritePaths` from ctor; entries here are never removed on unmount. */
   private readonly _initialReadWritePaths: Set<string>;
-  /** Refcount for isolation paths added by mounts (not present in `_initialReadWritePaths`). */
+  /** Snapshot of `denyWritePaths` from ctor; entries here are never removed on unmount. */
+  private readonly _initialDenyWritePaths: Set<string>;
+  /** Refcount for isolation paths added by mounts, keyed by `<list>:<path>`. */
   private _mountIsolationRefCount = new Map<string, number>();
-  /** Normalized mount path → canonical isolation path recorded for that mount. */
-  private _mountPathToIsolationPath = new Map<string, string>();
+  /** Normalized mount path → canonical isolation path and the list it was added to. */
+  private _mountPathToIsolationPath = new Map<string, { path: string; list: 'readWritePaths' | 'denyWritePaths' }>();
   /** Named checkpoint to seed from on start and persist to on snapshot. */
   private readonly _checkpointName?: string;
   /** Boot-only fallback checkpoint used when `_checkpointName` has no state. */
@@ -227,9 +244,18 @@ export class LocalSandbox extends MastraSandbox<string> {
     return this._workingDirectory!;
   }
 
+  readonly commandShell?: string;
+  readonly nativePipefail?: boolean;
+
   constructor(options: LocalSandboxOptions = {}) {
     // Validate isolation backend before super (fail fast)
     const requestedIsolation = options.isolation ?? 'none';
+    if (
+      options.shell &&
+      (process.platform === 'win32' || requestedIsolation !== 'none' || !path.isAbsolute(options.shell.path))
+    ) {
+      throw new Error('LocalSandbox shell requires an absolute path and non-isolated Unix execution.');
+    }
     if (requestedIsolation === 'seatbelt' && process.platform === 'win32') {
       throw new IsolationUnavailableError('seatbelt', 'Seatbelt isolation is only supported on macOS, not Windows.');
     }
@@ -241,20 +267,28 @@ export class LocalSandbox extends MastraSandbox<string> {
     super({
       ...options,
       name: 'LocalSandbox',
-      processes: new LocalProcessManager({ env: options.env ?? {} }),
+      processes: new LocalProcessManager({ env: options.env ?? {}, outputEncoding: options.outputEncoding }),
     });
+
+    this.timeout = options.timeout ?? 30_000;
+    this.defaultCommandTimeout = this.timeout;
 
     this.id = options.id ?? this.generateId();
     this._createdAt = new Date();
     this.setWorkingDirectory(expandTilde(options.workingDirectory ?? path.join(process.cwd(), '.sandbox')));
     this.env = options.env ?? {};
+    this._outputEncoding = options.outputEncoding;
     this._nativeSandboxConfig = {
       ...options.nativeSandbox,
       readWritePaths: [...(options.nativeSandbox?.readWritePaths ?? [])],
       readOnlyPaths: [...(options.nativeSandbox?.readOnlyPaths ?? [])],
+      denyWritePaths: [...(options.nativeSandbox?.denyWritePaths ?? [])],
     };
     this._initialReadWritePaths = new Set(this._nativeSandboxConfig.readWritePaths ?? []);
+    this._initialDenyWritePaths = new Set(this._nativeSandboxConfig.denyWritePaths ?? []);
     this.isolation = requestedIsolation;
+    this.commandShell = options.shell?.path;
+    this.nativePipefail = options.shell?.nativePipefail;
     this._instructionsOverride = options.instructions;
     this._checkpointName = options.checkpointName;
     this._seedCheckpointName = options.seedCheckpointName;
@@ -282,11 +316,15 @@ export class LocalSandbox extends MastraSandbox<string> {
       ...(options.id !== undefined && { id: options.id }),
       workingDirectory: options.workingDirectory ?? this.workingDirectory,
       env: options.env ?? this.env,
+      timeout: this.timeout,
       isolation: this.isolation,
+      shell: this.commandShell ? { path: this.commandShell, nativePipefail: this.nativePipefail } : undefined,
+      outputEncoding: this._outputEncoding,
       nativeSandbox: {
         ...this._nativeSandboxConfig,
         readWritePaths: [...this._initialReadWritePaths],
         readOnlyPaths: [...(this._nativeSandboxConfig.readOnlyPaths ?? [])],
+        denyWritePaths: [...this._initialDenyWritePaths],
       },
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
       ...((options.checkpointName ?? this._checkpointName) !== undefined && {
@@ -386,11 +424,13 @@ export class LocalSandbox extends MastraSandbox<string> {
 
         // Generate a deterministic hash from workspace path and config
         // This allows identical sandboxes to share profiles while preventing collisions
-        const configHash = crypto
-          .createHash('sha256')
-          .update(this.workingDirectory)
-          .update(JSON.stringify(this._nativeSandboxConfig))
-          .digest('hex')
+        const configHash = Buffer.from(
+          await globalThis.crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(this.workingDirectory + JSON.stringify(this._nativeSandboxConfig)),
+          ),
+        )
+          .toString('hex')
           .slice(0, 8);
 
         // Write profile to .sandbox-profiles/ in cwd (outside working directory)
@@ -435,9 +475,9 @@ export class LocalSandbox extends MastraSandbox<string> {
     const candidates = [this._checkpointName, this._seedCheckpointName].filter(
       (name): name is string => name !== undefined,
     );
-    for (const name of candidates) {
+    candidates: for (const name of candidates) {
       const checkpointDir = this._checkpointPath(name);
-      if (!(await this._checkpointReadable(checkpointDir))) {
+      if (!(await this._checkpointIdentity(checkpointDir))) {
         // Missing checkpoint → try the next candidate (same contract as provider 404).
         continue;
       }
@@ -446,39 +486,45 @@ export class LocalSandbox extends MastraSandbox<string> {
         checkpointName: name,
         checkpointDir,
       });
-      try {
-        await fs.cp(checkpointDir, this.workingDirectory, { recursive: true });
-      } catch (error) {
-        // The checkpoint was swapped away mid-copy by a concurrent
-        // `_captureCheckpoint`. Wait for the replacement and copy that instead.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        await fs.rm(this.workingDirectory, { recursive: true, force: true }).catch(() => {});
+      // `fs.cp` is not a point-in-time copy: a concurrent `_captureCheckpoint`
+      // can swap the checkpoint directory mid-copy, mixing one version's entry
+      // list with another's file contents. Pin the directory's identity and
+      // retry the whole copy until it stays unchanged across it.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const before = await this._checkpointIdentity(checkpointDir);
+        if (!before) continue candidates;
+        try {
+          await fs.cp(checkpointDir, this.workingDirectory, { recursive: true });
+          if ((await this._checkpointIdentity(checkpointDir)) === before) return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        // A failed wipe must throw: copying over leftovers would pass the identity check with mixed contents.
+        await fs.rm(this.workingDirectory, { recursive: true, force: true });
         await fs.mkdir(this.workingDirectory, { recursive: true });
-        if (!(await this._checkpointReadable(checkpointDir))) continue;
-        await fs.cp(checkpointDir, this.workingDirectory, { recursive: true });
       }
-      return;
+      throw new Error(`Checkpoint "${name}" kept changing while seeding the working directory`);
     }
   }
 
   /**
-   * Check that a checkpoint directory exists, retrying briefly to cover the
-   * instant in `_captureCheckpoint` where the old checkpoint has been renamed
-   * away but the replacement has not yet been renamed into place. The window
-   * is two atomic renames, so a couple of short retries close it.
+   * Identity of the directory currently at `checkpointDir`, or undefined if no
+   * directory is there. Retries briefly to cover the instant in
+   * `_captureCheckpoint` where the old checkpoint has been renamed away but the
+   * replacement has not yet been renamed into place. The window is two atomic
+   * renames, so a couple of short retries close it.
    */
-  private async _checkpointReadable(checkpointDir: string): Promise<boolean> {
+  private async _checkpointIdentity(checkpointDir: string): Promise<string | undefined> {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 25));
       try {
-        const stat = await fs.stat(checkpointDir);
-        if (stat.isDirectory()) return true;
-        return false;
+        const stat = await fs.stat(checkpointDir, { bigint: true });
+        return stat.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.ctimeNs}` : undefined;
       } catch {
         // Missing right now — may be mid-swap; retry.
       }
     }
-    return false;
+    return undefined;
   }
 
   /**
@@ -628,6 +674,7 @@ export class LocalSandbox extends MastraSandbox<string> {
                 allowNetwork: this._nativeSandboxConfig.allowNetwork ?? false,
                 readOnlyPaths: this._nativeSandboxConfig.readOnlyPaths,
                 readWritePaths: this._nativeSandboxConfig.readWritePaths,
+                denyWritePaths: this._nativeSandboxConfig.denyWritePaths,
               }
             : undefined,
       },
@@ -704,7 +751,10 @@ export class LocalSandbox extends MastraSandbox<string> {
       });
       this.mounts.set(mountPath, { filesystem, state: 'mounted', config });
       this._activeMountPaths.add(mountPath);
-      this.addMountPathToIsolation(mountPath, hostPath);
+      const isolationError = this.addMountPathToIsolation(mountPath, hostPath, filesystem.readOnly === true);
+      if (isolationError) {
+        return this.failMountIsolation(filesystem, mountPath, config, isolationError);
+      }
       return { success: true, mountPath };
     } else if (existingMount === 'foreign') {
       // Something is already mounted/symlinked here but we didn't create it — refuse to touch it
@@ -776,7 +826,10 @@ export class LocalSandbox extends MastraSandbox<string> {
     await this.writeMarkerFile(mountPath, hostPath);
 
     // Dynamically add host path to isolation allowlist
-    this.addMountPathToIsolation(mountPath, hostPath);
+    const isolationError = this.addMountPathToIsolation(mountPath, hostPath, filesystem.readOnly === true);
+    if (isolationError) {
+      return this.failMountIsolation(filesystem, mountPath, config, isolationError);
+    }
 
     this.logger.debug('Mounted', { mountPath, hostPath });
     return { success: true, mountPath };
@@ -935,69 +988,102 @@ export class LocalSandbox extends MastraSandbox<string> {
   }
 
   /**
-   * Dynamically add a mount path to the sandbox isolation allowlist.
+   * Dynamically add a mount path to the sandbox isolation config.
    *
-   * - Seatbelt: pushes to readWritePaths (wrapCommand reads config each call)
-   * - Bwrap: pushes to readWritePaths (buildBwrapCommand reads config each call)
+   * Read-write mounts go to `readWritePaths`; mounts whose filesystem is
+   * `readOnly` go to `denyWritePaths` so subprocesses can read but never write
+   * them, matching what file tools enforce. Both backends read the config on
+   * every wrapCommand() call, so the change takes effect immediately.
    *
    * Local mounts are symlinks under `workingDirectory`. Bubblewrap cannot
    * `--bind` a symlink (it fails with "Unable to mount source on destination"),
    * so we store the canonical path (`realpath`) of the mount point — the same
    * directory the symlink refers to.
+   *
+   * Returns an error when a read-only mount can't be resolved: a write denial on
+   * the unresolved symlink wouldn't cover the directory writes actually land in.
    */
-  private addMountPathToIsolation(mountPath: string, hostPath: string): void {
+  private addMountPathToIsolation(mountPath: string, hostPath: string, readOnly: boolean): string | undefined {
     if (this.isolation === 'none') return;
 
     const normMount = normalizeMountPath(mountPath);
-    if (this._mountPathToIsolationPath.has(normMount)) {
+    const list = readOnly ? 'denyWritePaths' : 'readWritePaths';
+    const existing = this._mountPathToIsolationPath.get(normMount);
+    if (existing?.list === list) {
       return;
+    }
+    if (existing) {
+      // Re-mounted with a different readOnly flag (the mount config itself
+      // matched, so mount() skipped the unmount): drop the stale grant/deny.
+      this.removeMountIsolationForPath(normMount);
     }
 
     let isolationPath = hostPath;
     try {
       isolationPath = realpathSync(hostPath);
     } catch {
+      if (readOnly) {
+        return `Cannot mount read-only filesystem at ${hostPath}: its source could not be resolved, so writes to it can't be denied to sandboxed commands.`;
+      }
       // Symlink not visible yet or race; keep literal path for best-effort allowlist
+      this.logger.warn('Could not resolve mount path for isolation; using unresolved path', { hostPath });
     }
 
-    if (!this._nativeSandboxConfig.readWritePaths) {
-      this._nativeSandboxConfig = { ...this._nativeSandboxConfig, readWritePaths: [] };
+    if (!this._nativeSandboxConfig[list]) {
+      this._nativeSandboxConfig = { ...this._nativeSandboxConfig, [list]: [] };
     }
-    const paths = this._nativeSandboxConfig.readWritePaths!;
+    const paths = this._nativeSandboxConfig[list]!;
 
     if (!paths.includes(isolationPath)) {
       paths.push(isolationPath);
     }
-    if (!this._initialReadWritePaths.has(isolationPath)) {
-      this._mountIsolationRefCount.set(isolationPath, (this._mountIsolationRefCount.get(isolationPath) ?? 0) + 1);
+    const initial = readOnly ? this._initialDenyWritePaths : this._initialReadWritePaths;
+    if (!initial.has(isolationPath)) {
+      const key = `${list}:${isolationPath}`;
+      this._mountIsolationRefCount.set(key, (this._mountIsolationRefCount.get(key) ?? 0) + 1);
     }
-    this._mountPathToIsolationPath.set(normMount, isolationPath);
-    // Both backends read config.readWritePaths on every wrapCommand() call, so no extra work needed
+    this._mountPathToIsolationPath.set(normMount, { path: isolationPath, list });
+  }
+
+  /** Undo a mount whose isolation couldn't be applied and record it as failed. */
+  private async failMountIsolation(
+    filesystem: WorkspaceFilesystem,
+    mountPath: string,
+    config: FilesystemMountConfig,
+    error: string,
+  ): Promise<MountResult> {
+    this.logger.error('Could not apply mount isolation', { mountPath, error });
+    await this.unmount(mountPath);
+    this.mounts.set(mountPath, { filesystem, state: 'error', config, error });
+    return { success: false, mountPath, error };
   }
 
   /**
-   * Reverse {@link addMountPathToIsolation}: drop refcounted paths from the allowlist on unmount
-   * while preserving user-provided `readWritePaths` from construction.
+   * Reverse {@link addMountPathToIsolation}: drop refcounted paths from the isolation
+   * config on unmount while preserving user-provided paths from construction.
    */
   private removeMountIsolationForPath(mountPath: string): void {
     if (this.isolation === 'none') return;
 
     const normMount = normalizeMountPath(mountPath);
-    const isolationPath = this._mountPathToIsolationPath.get(normMount);
-    if (isolationPath === undefined) {
+    const entry = this._mountPathToIsolationPath.get(normMount);
+    if (entry === undefined) {
       return;
     }
     this._mountPathToIsolationPath.delete(normMount);
+    const { path: isolationPath, list } = entry;
 
-    if (this._initialReadWritePaths.has(isolationPath)) {
+    const initial = list === 'denyWritePaths' ? this._initialDenyWritePaths : this._initialReadWritePaths;
+    if (initial.has(isolationPath)) {
       return;
     }
 
-    const prev = this._mountIsolationRefCount.get(isolationPath) ?? 0;
+    const key = `${list}:${isolationPath}`;
+    const prev = this._mountIsolationRefCount.get(key) ?? 0;
     const next = prev - 1;
     if (next <= 0) {
-      this._mountIsolationRefCount.delete(isolationPath);
-      const paths = this._nativeSandboxConfig.readWritePaths;
+      this._mountIsolationRefCount.delete(key);
+      const paths = this._nativeSandboxConfig[list];
       if (paths) {
         const idx = paths.indexOf(isolationPath);
         if (idx !== -1) {
@@ -1005,7 +1091,7 @@ export class LocalSandbox extends MastraSandbox<string> {
         }
       }
     } else {
-      this._mountIsolationRefCount.set(isolationPath, next);
+      this._mountIsolationRefCount.set(key, next);
     }
   }
 

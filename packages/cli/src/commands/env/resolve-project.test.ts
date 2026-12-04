@@ -35,9 +35,20 @@ describe('resolveProject', () => {
     expect((await resolveProject('t', 'org', 'my-app')).id).toBe('proj-1');
   });
 
-  it('prefers MASTRA_PROJECT_ID over the flag', async () => {
+  it('prefers the explicit --project flag over MASTRA_PROJECT_ID', async () => {
     process.env.MASTRA_PROJECT_ID = 'proj-2';
-    expect((await resolveProject('t', 'org', 'my-app')).id).toBe('proj-2');
+    expect((await resolveProject('t', 'org', 'my-app')).id).toBe('proj-1');
+  });
+
+  it('uses MASTRA_PROJECT_ID when no flag is passed', async () => {
+    process.env.MASTRA_PROJECT_ID = 'proj-2';
+    expect((await resolveProject('t', 'org')).id).toBe('proj-2');
+  });
+
+  it('prefers MASTRA_PROJECT_ID over the linked .mastra-project.json', async () => {
+    process.env.MASTRA_PROJECT_ID = 'proj-2';
+    vi.mocked(loadProjectConfig).mockResolvedValue({ projectId: 'proj-1' } as never);
+    expect((await resolveProject('t', 'org')).id).toBe('proj-2');
   });
 
   it('falls back to the linked .mastra-project.json', async () => {
@@ -53,5 +64,21 @@ describe('resolveProject', () => {
     await expect(resolveProject('t', 'org')).rejects.toThrow(
       'Pass --project <name|slug|id>, set MASTRA_PROJECT_ID, or run from a directory with a linked .mastra-project.json.',
     );
+  });
+
+  it("prefers a slug over another project's identical name", async () => {
+    vi.mocked(fetchProjects).mockResolvedValue([
+      { id: 'proj-a', name: 'shared', slug: 'a' },
+      { id: 'proj-b', name: 'b', slug: 'shared' },
+    ] as never);
+    expect((await resolveProject('t', 'org', 'shared')).id).toBe('proj-b');
+  });
+
+  it('refuses a name more than one project has, instead of guessing', async () => {
+    vi.mocked(fetchProjects).mockResolvedValue([
+      { id: 'proj-a', name: 'twin', slug: 'twin-a' },
+      { id: 'proj-b', name: 'twin', slug: 'twin-b' },
+    ] as never);
+    await expect(resolveProject('t', 'org', 'twin')).rejects.toThrow('More than one project is named "twin"');
   });
 });

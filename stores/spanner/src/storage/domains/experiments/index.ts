@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { Database, Transaction } from '@google-cloud/spanner';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
@@ -58,6 +57,7 @@ function rowToExperiment(row: Record<string, any>): Experiment {
     targetType: t.targetType ?? null,
     targetId: t.targetId == null ? null : String(t.targetId),
     scorerIds: t.scorerIds ?? null,
+    scorerVersions: t.scorerVersions ?? null,
     status: t.status,
     totalItems: Number(t.totalItems ?? 0),
     succeededCount: Number(t.succeededCount ?? 0),
@@ -191,6 +191,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
         'variantId',
         'trialIndex',
         'scorerIds',
+        'scorerVersions',
       ],
     });
     await this.db.alterTable({
@@ -263,7 +264,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
   async createExperiment(input: CreateExperimentInput): Promise<Experiment> {
     try {
       const now = new Date();
-      const id = input.id ?? randomUUID();
+      const id = input.id ?? globalThis.crypto.randomUUID();
       const experiment: Experiment = {
         id,
         name: input.name ?? undefined,
@@ -282,6 +283,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
         targetType: input.targetType ?? null,
         targetId: input.targetId ?? null,
         scorerIds: input.scorerIds ?? null,
+        scorerVersions: input.scorerVersions ?? null,
         status: 'pending',
         totalItems: input.totalItems,
         succeededCount: 0,
@@ -313,6 +315,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
           targetType: experiment.targetType,
           targetId: experiment.targetId,
           scorerIds: experiment.scorerIds,
+          scorerVersions: experiment.scorerVersions,
           status: experiment.status,
           totalItems: experiment.totalItems,
           succeededCount: 0,
@@ -597,7 +600,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
   async addExperimentResult(input: AddExperimentResultInput): Promise<ExperimentResult> {
     try {
       const now = new Date();
-      const id = input.id ?? randomUUID();
+      const id = input.id ?? globalThis.crypto.randomUUID();
       return await this.#withPurgeBarrier(input.experimentId, input.itemId, async (tx, marker) => {
         const result: ExperimentResult = {
           id,
@@ -701,7 +704,7 @@ export class ExperimentsSpanner extends ExperimentsStorage {
 
         if (!existingRow) {
           const result: ExperimentResult = {
-            id: randomUUID(),
+            id: globalThis.crypto.randomUUID(),
             experimentId: input.experimentId,
             itemId: input.itemId,
             ...values,

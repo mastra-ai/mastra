@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import type { Agent, MastraDBMessage } from '@mastra/core/agent';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { Mastra } from '@mastra/core/mastra';
+import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { MastraFGAPermissions } from '../fga-permissions';
@@ -43,7 +44,7 @@ import type {
   ThreadExecutionContext,
   UsageLike,
 } from './responses.storage';
-import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId } from './utils';
+import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId, getServerlessOptions } from './utils';
 
 type AgentExecutionInput = Parameters<Agent['generate']>[0];
 type ResolvedAgentModel = Awaited<ReturnType<Agent['getModel']>>;
@@ -230,7 +231,7 @@ async function resolveThreadExecutionContext({
       return null;
     }
 
-    const threadId = randomUUID();
+    const threadId = globalThis.crypto.randomUUID();
     const createdThread = await memory.createThread({
       threadId,
       resourceId: effectiveResourceId ?? threadId,
@@ -293,9 +294,11 @@ function createExecutionMemory(threadContext: ThreadExecutionContext | null) {
 async function resolveResponseAgent({
   mastra,
   agentId,
+  requestContext,
 }: {
   mastra: Mastra | undefined;
   agentId?: string;
+  requestContext: RequestContext;
 }): Promise<Agent<any, any, any, any>> {
   if (!agentId) {
     throw new HTTPException(400, {
@@ -307,7 +310,7 @@ async function resolveResponseAgent({
     throw new HTTPException(500, { message: 'Mastra instance is required for agent-backed responses' });
   }
 
-  return getAgentFromSystem({ mastra, agentId });
+  return getAgentFromSystem({ mastra, agentId, requestContext });
 }
 
 async function resolveAgentMemoryStore({
@@ -340,6 +343,7 @@ async function executeGenerate({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -351,9 +355,11 @@ async function executeGenerate({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
+  stripClientAuthoredTurnMarks(input);
   const structuredOutput = createStructuredOutput(text);
   const modelOption = modelOverride ? { model: modelOverride } : {};
   const commonOptions = {
@@ -364,6 +370,7 @@ async function executeGenerate({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -406,6 +413,7 @@ async function executeStream({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -417,9 +425,11 @@ async function executeStream({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
+  stripClientAuthoredTurnMarks(input);
   const structuredOutput = createStructuredOutput(text);
   const modelOption = modelOverride ? { model: modelOverride } : {};
   const commonOptions = {
@@ -430,6 +440,7 @@ async function executeStream({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -641,7 +652,7 @@ async function prepareCreateResponseRequest({
 
   if (body.previous_response_id) {
     if (body.agent_id) {
-      resolvedAgent = await resolveResponseAgent({ mastra, agentId: body.agent_id });
+      resolvedAgent = await resolveResponseAgent({ mastra, agentId: body.agent_id, requestContext });
       previousResponseTurnRecord = await findResponseTurnRecord({
         agent: resolvedAgent,
         responseId: body.previous_response_id,
@@ -691,6 +702,7 @@ async function prepareCreateResponseRequest({
     (await resolveResponseAgent({
       mastra,
       agentId: body.agent_id ?? previousResponseTurnRecord?.metadata.agentId,
+      requestContext,
     }));
   const resolvedModel = await agent.getModel({
     requestContext,
@@ -920,7 +932,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
   tags: ['Responses'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, requestContext, abortSignal, ...body }) => {
+  handler: async ({ mastra, requestContext, abortSignal, waitUntil, ...body }) => {
     try {
       const {
         agent,
@@ -948,6 +960,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
           input: executionInput,
           requestContext,
           abortSignal,
+          waitUntil,
           threadContext,
         });
 
@@ -980,6 +993,7 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
         input: executionInput,
         requestContext,
         abortSignal,
+        waitUntil,
         threadContext,
       });
 

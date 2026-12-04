@@ -18,16 +18,6 @@ You can also retrieve message history to display past conversations in your UI.
 Each message belongs to a thread (the conversation) and a resource (the user or entity it's associated with). See [Threads and resources](#threads-and-resources) for more detail.
 :::
 
-:::warning
-When you use memory with a client application, send **only the new message** from the client instead of the full conversation history.
-
-Sending the full history is redundant because Mastra loads messages from storage. Mastra filters client-echoed history before loading stored messages and uses the stored copy as the base when message IDs match, preserving stored timestamps and provider metadata while retaining new tool results.
-
-If you assemble the request input yourself and need it processed exactly as sent, set `retainFullInput: true` on `memory.options` for that call, or in the memory constructor options to apply it agent-wide. This disables the filtering described above. History still loads underneath. Every input message that isn't already stored is saved to the thread, including few-shot examples.
-
-For an AI SDK example, see [Using Mastra Memory](/integrations/agentic-ui/ai-sdk-ui#using-mastra-memory).
-:::
-
 ## Threads and resources
 
 Mastra organizes conversations using two identifiers:
@@ -45,21 +35,7 @@ Install the Mastra memory module along with a [storage adapter](/docs/storage#su
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-Message history requires a storage adapter to persist conversations. Configure storage on your Mastra instance if you haven't already:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { LibSQLStore } from '@mastra/libsql'
-
-export const mastra = new Mastra({
-  storage: new LibSQLStore({
-    id: 'mastra-storage',
-    url: 'file:./mastra.db',
-  }),
-})
-```
-
-Instantiate a [`Memory`](/reference/memory/memory-class) instance in your agent:
+Create an agent with a [`Memory`](/reference/memory/memory-class) instance. Set `OPENAI_API_KEY` to run this example or choose a model from another [configured provider](/models/environment-variables).
 
 ```typescript title="src/mastra/agents/test-agent.ts"
 import { Memory } from '@mastra/memory'
@@ -67,6 +43,9 @@ import { Agent } from '@mastra/core/agent'
 
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       lastMessages: 10,
@@ -75,7 +54,23 @@ export const agent = new Agent({
 })
 ```
 
-When you call the agent, messages are automatically saved to the database. You can specify a `threadId`, `resourceId`, and optional `metadata`:
+Register the agent on your Mastra instance and configure a storage adapter to persist conversations:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+import { agent } from './agents/test-agent'
+
+export const mastra = new Mastra({
+  agents: { agent },
+  storage: new LibSQLStore({
+    id: 'mastra-storage',
+    url: 'file:./mastra.db',
+  }),
+})
+```
+
+Get the registered agent with `mastra.getAgent("agent")`. When you call it with a thread and resource, Mastra saves the messages to the database:
 
 <Tabs>
   <TabItem value="generate" label=".generate()">
@@ -122,17 +117,37 @@ You can use this history in two ways:
 
 :::note
 
-`lastMessages` counts every stored message, including tool calls, tool results, and [signals](/docs/harness/signals) of any kind, so a single turn can add several messages to the count. The window also slides forward on every request: once a thread grows past the limit, the oldest message leaves context on each turn, which changes the start of the prompt and invalidates the provider prompt cache. For long-running conversations, use [Observational Memory](/docs/memory/observational-memory), which keeps the prompt prefix stable.
+`lastMessages` counts every stored message, including tool calls, tool results, and [signals](/docs/signals/sending-signals) of any kind, so a single turn can add several messages to the count. The window also slides forward on every request: once a thread grows past the limit, the oldest message leaves context on each turn, which changes the start of the prompt and invalidates the provider prompt cache. For long-running conversations, use [Observational Memory](/docs/memory/observational-memory), which keeps the prompt prefix stable.
 
 :::
+
+### Sending messages from a client
+
+When you use memory with a client application, send **only the new message** instead of the full conversation history. Mastra loads previous messages from storage.
+
+For an AI SDK example, see [Using Mastra Memory](/integrations/agentic-ui/ai-sdk-ui#using-mastra-memory).
+
+<details>
+  <summary>Passing a full input history</summary>
+
+  Mastra filters client-echoed history before loading stored messages. When message IDs match, it uses the stored copy as the base, preserving stored timestamps and provider metadata while retaining new tool results.
+
+  If you assemble the request input yourself and need it processed exactly as sent, set `retainFullInput: true` on `memory.options` for that call, or in the memory constructor options to apply it agent-wide. This disables input filtering, but stored history still loads. Every input message that isn't already stored is saved to the thread, including few-shot examples.
+</details>
 
 ### Limit history by tokens
 
 Message count is a poor proxy for context size: a tool result can be a few tokens or thousands. Use `messageHistory` to keep recent history within a token budget instead:
 
 ```typescript title="src/mastra/agents/test-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
 export const agent = new Agent({
   id: 'test-agent',
+  name: 'Test Agent',
+  instructions: 'Help the user and remember details they share.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
       messageHistory: { maxTokens: 8_000, atMaxRemoveTokens: 2_000 },
@@ -146,6 +161,31 @@ Mastra counts the complete prompt against `maxTokens`, including remembered hist
 System messages, context, the current turn's input, and the agent's responses are never trimmed. Linked tool calls and results are removed together. If protected content alone exceeds `maxTokens`, Mastra removes all remembered history but keeps the protected content.
 
 Trimmed messages stay in storage. During agent runs, Mastra persists a per-thread boundary so they're excluded from later turns. Setting `messageHistory` without `lastMessages` disables the default 10-message cap. Set both to combine a count cap with a token budget. Set `maxTokens` to `0` to disable message history.
+
+### OpenAI Responses compaction
+
+OpenAI Responses models can compact provider context during long-running conversations. Enable compaction for a call with `providerOptions.openai.contextManagement`:
+
+```typescript
+await agent.stream('Continue the conversation', {
+  memory: {
+    thread: 'thread-123',
+    resource: 'user-456',
+  },
+  providerOptions: {
+    openai: {
+      store: false,
+      contextManagement: [{ type: 'compaction', compactThreshold: 10_000 }],
+    },
+  },
+})
+```
+
+When OpenAI returns a compaction item, Mastra stores it with the thread and replays it across tool loops and later agent calls. With `store: false`, Mastra retains the encrypted compaction content. With stored Responses, an item with an OpenAI item ID can replay as an `item_reference`.
+
+Compaction state is provider-specific. Mastra removes OpenAI compaction items when a thread switches to an incompatible provider. Other stored messages remain unchanged.
+
+When the selected history contains a compaction checkpoint, Mastra keeps the full conversation in Memory but sends OpenAI only the latest checkpoint, system instructions, and messages after that checkpoint. Memory's `lastMessages` and `messageHistory` controls still determine which stored messages are selected before compaction is applied.
 
 :::tip
 
@@ -175,6 +215,8 @@ export const supportAgent = new Agent({
 ```
 
 Title generation runs asynchronously after the agent responds and doesn't affect response time.
+
+On serverless runtimes, the platform can stop a request as soon as the response is sent, which cancels background work. Mastra's server passes the platform's `waitUntil` to agent runs so title generation finishes: Cloudflare Workers, Netlify, and Vercel deployments handle this automatically. When you call an agent directly inside your own serverless handler, pass `serverless: { waitUntil }` in the execution options.
 
 ### Streaming the generated title
 
@@ -231,7 +273,7 @@ export const supportAgent = new Agent({
   memory: new Memory({
     options: {
       generateTitle: {
-        model: '__GATEWAY_OPENAI_MODEL_MINI__',
+        model: '__GATEWAY_OPENAI_MODEL_LUNA__',
         instructions: 'Generate a one-word title.',
       },
     },
@@ -404,7 +446,7 @@ Message queries return `MastraDBMessage[]` format. To display messages in a fron
 
 ## Thread cloning
 
-Thread cloning creates a copy of an existing thread with its messages. This is useful for branching conversations or creating checkpoints before a potentially destructive operation, or alternatively testing variations of a conversation.
+Thread cloning creates a copy of an existing thread with its messages. This is useful for branching conversations or creating checkpoints before a destructive operation, or alternatively testing variations of a conversation.
 
 ```typescript
 const { thread, clonedMessages } = await memory.cloneThread({

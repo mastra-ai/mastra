@@ -24,9 +24,10 @@ import type {
   ListSkillVersionsOutput,
 } from '@mastra/core/storage/domains/skills';
 import { skillSnapshotFieldValuesEqual } from '@mastra/core/storage/domains/skills';
-import { parseSqlIdentifier } from '@mastra/core/utils';
+import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { getTableName, getSchemaName, parseJsonResilient } from '../utils';
 
@@ -63,19 +64,19 @@ export class SkillsPG extends SkillsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_skill_versions_skill_version`,
         table: TABLE_SKILL_VERSIONS,
         columns: ['skillId', 'versionNumber'],
         unique: true,
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {
     const statements: string[] = [];
-    const parsedSchema = schemaName ? parseSqlIdentifier(schemaName, 'schema name') : '';
+    const parsedSchema = schemaName ? schemaNamePrefix(schemaName) : '';
     const schemaPrefix = parsedSchema && parsedSchema !== 'public' ? `${parsedSchema}_` : '';
 
     for (const tableName of SkillsPG.MANAGED_TABLES) {
@@ -97,7 +98,7 @@ export class SkillsPG extends SkillsStorage {
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
-    const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
     return SkillsPG.getDefaultIndexDefs(schemaPrefix);
   }
 
@@ -194,6 +195,7 @@ export class SkillsPG extends SkillsStorage {
 
   async create(input: { skill: StorageCreateSkillInput }): Promise<StorageSkillType> {
     const { skill } = input;
+    let draftInserted = false;
     try {
       const tableName = getTableName({ indexName: TABLE_SKILLS, schemaName: getSchemaName(this.#schema) });
       const now = new Date();
@@ -209,6 +211,7 @@ export class SkillsPG extends SkillsStorage {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
         [skill.id, 'draft', null, skill.authorId ?? null, visibility ?? null, 0, nowIso, nowIso, nowIso, nowIso],
       );
+      draftInserted = true;
 
       // 2. Extract snapshot fields and create version 1
       const { id: _id, authorId: _authorId, visibility: _visibility, ...snapshotConfig } = skill;
@@ -233,18 +236,21 @@ export class SkillsPG extends SkillsStorage {
         updatedAt: now,
       };
     } catch (error) {
-      // Best-effort cleanup
-      try {
-        const tableName = getTableName({
-          indexName: TABLE_SKILLS,
-          schemaName: getSchemaName(this.#schema),
-        });
-        await this.#db.client.none(
-          `DELETE FROM ${tableName} WHERE id = $1 AND status = 'draft' AND "activeVersionId" IS NULL`,
-          [skill.id],
-        );
-      } catch {
-        // Ignore cleanup errors
+      // Best-effort cleanup, only for a draft this call inserted. If our INSERT failed
+      // (e.g. duplicate id), the row belongs to a concurrent creator and must be kept.
+      if (draftInserted) {
+        try {
+          const tableName = getTableName({
+            indexName: TABLE_SKILLS,
+            schemaName: getSchemaName(this.#schema),
+          });
+          await this.#db.client.none(
+            `DELETE FROM ${tableName} WHERE id = $1 AND status = 'draft' AND "activeVersionId" IS NULL`,
+            [skill.id],
+          );
+        } catch {
+          // Ignore cleanup errors
+        }
       }
 
       if (error instanceof MastraError) throw error;
@@ -376,13 +382,7 @@ export class SkillsPG extends SkillsStorage {
 
       values.push(id);
 
-      if (setClauses.length > 2 || versionCreated) {
-        // More than just updatedAt and updatedAtZ, or a new version was created
-        await this.#db.client.none(
-          `UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE id = $${paramIndex}`,
-          values,
-        );
-      }
+      await this.#db.client.none(`UPDATE ${tableName} SET ${setClauses.join(', ')} WHERE id = $${paramIndex}`, values);
 
       const updatedSkill = await this.#getById(this.#db.client, id);
       if (!updatedSkill) {
@@ -439,6 +439,7 @@ export class SkillsPG extends SkillsStorage {
       entityIds,
       pinFavoritedFor,
       favoritedOnly,
+      metadata,
     } = args || {};
     const { field, direction } = this.parseOrderBy(orderBy);
 
@@ -497,6 +498,22 @@ export class SkillsPG extends SkillsStorage {
       if (visibility !== undefined) {
         conditions.push(`s.visibility = $${paramIdx++}`);
         queryParams.push(visibility);
+      }
+
+      if (metadata && Object.keys(metadata).length > 0) {
+        // Metadata lives on version rows; match against the resolved version
+        // (active, falling back to latest; latest when listing drafts).
+        const versionsTable = getTableName({
+          indexName: TABLE_SKILL_VERSIONS,
+          schemaName: getSchemaName(this.#schema),
+        });
+        const latestVersionId = `(SELECT lv.id FROM ${versionsTable} lv WHERE lv."skillId" = s.id ORDER BY lv."versionNumber" DESC LIMIT 1)`;
+        const resolvedVersionId =
+          status === 'draft' ? latestVersionId : `COALESCE(s."activeVersionId", ${latestVersionId})`;
+        conditions.push(
+          `EXISTS (SELECT 1 FROM ${versionsTable} mv WHERE mv."skillId" = s.id AND mv.id = ${resolvedVersionId} AND mv.metadata @> $${paramIdx++}::jsonb)`,
+        );
+        queryParams.push(toPgJson(metadata));
       }
 
       if (entityIds && entityIds.length > 0) {

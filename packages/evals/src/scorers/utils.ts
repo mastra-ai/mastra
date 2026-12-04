@@ -67,7 +67,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
     return content;
   }
   if (Array.isArray(content)) {
-    const textParts = content.filter(p => p.type === 'text');
+    const textParts = content.filter(p => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   if (typeof content?.content === 'string' && content.content !== '') {
@@ -78,7 +78,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
   }
   if (content?.parts && Array.isArray(content.parts)) {
     // Return only the last text part like AI SDK does
-    const textParts = content.parts.filter((p: any) => p.type === 'text');
+    const textParts = content.parts.filter((p: any) => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   return '';
@@ -1016,7 +1016,7 @@ export type ToolResultInfo = {
  *
  * @example
  * ```ts
- * import { extractToolResults } from '@mastra/evals/scorers';
+ * import { extractToolResults } from '@mastra/evals/scorers/utils';
  * import { createHallucinationScorer } from '@mastra/evals/scorers/prebuilt';
  *
  * const scorer = createHallucinationScorer({
@@ -1059,12 +1059,35 @@ export function extractToolResults(output: ScorerRunOutputForAgent): ToolResultI
 export { extractTrajectory } from '@mastra/core/evals';
 
 /**
+ * Returns the tool-level view of one sibling list of trajectory steps.
+ *
+ * Trace-derived trajectories (`extractTrajectoryFromTrace`) wrap tool calls in
+ * `model_generation` steps and interleave `processor_run` steps, while message-derived
+ * trajectories list tool calls flat. This drops `processor_run` steps and replaces each
+ * `model_generation` step with its (recursively flattened) children, so both shapes yield
+ * the same list. Other steps are returned as the same objects, with their children untouched.
+ */
+export function toToolLevelSteps(steps: TrajectoryStep[]): TrajectoryStep[] {
+  const result: TrajectoryStep[] = [];
+  for (const step of steps) {
+    if (step.stepType === 'processor_run') continue;
+    if (step.stepType === 'model_generation') {
+      if (step.children?.length) result.push(...toToolLevelSteps(step.children));
+      continue;
+    }
+    result.push(step);
+  }
+  return result;
+}
+
+/**
  * Compares two trajectories and returns detailed comparison results.
  *
  * This is the core comparison logic used by trajectory scorers. It supports
  * strict and non-strict ordering, optional step data comparison, and loop detection.
  *
- * @param actual - The trajectory the agent actually took
+ * @param rawActual - The trajectory the agent actually took. Trace-derived trajectories are
+ *   compared at tool level (see {@link toToolLevelSteps}).
  * @param expected - The expected trajectory to compare against
  * @param options - Comparison configuration options
  * @returns Detailed comparison results including match scores and diagnostics
@@ -1080,7 +1103,7 @@ export { extractTrajectory } from '@mastra/core/evals';
  * ```
  */
 export function compareTrajectories(
-  actual: Trajectory,
+  rawActual: Trajectory,
   expected: Trajectory | { steps: ExpectedStep[] },
   options: {
     ordering?: 'strict' | 'relaxed' | 'unordered';
@@ -1092,10 +1115,26 @@ export function compareTrajectories(
   // Normalize expected to ExpectedStep[]. TrajectoryStep and ExpectedStep share
   // the same field names, so TrajectoryStep[] can be used directly as ExpectedStep[].
   // The only structural difference is `children` (TrajectoryStep[] vs TrajectoryExpectation),
-  // but compareTrajectories doesn't recurse into children.
+  // but compareTrajectories doesn't recurse into expected children.
   const normalizedExpected: { steps: ExpectedStep[] } = {
     steps: expected.steps as ExpectedStep[],
   };
+
+  // Compare against the tool-level view so trace-derived trajectories match message-derived
+  // ones, unless the expectation targets model_generation/processor_run steps (by stepType,
+  // or by the name of such a step in the actual trajectory).
+  const containerNames = new Set(
+    rawActual.steps.filter(s => s.stepType === 'model_generation' || s.stepType === 'processor_run').map(s => s.name),
+  );
+  const expectsContainerSteps = normalizedExpected.steps.some(
+    s =>
+      s.stepType === 'model_generation' ||
+      s.stepType === 'processor_run' ||
+      (!s.stepType && containerNames.has(s.name)),
+  );
+  const actual: Trajectory = expectsContainerSteps
+    ? rawActual
+    : { ...rawActual, steps: toToolLevelSteps(rawActual.steps) };
 
   if (normalizedExpected.steps.length === 0) {
     return {
@@ -1223,46 +1262,36 @@ function compareRelaxedOrder(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
-  // Relaxed: expected steps must appear in order but extra steps are allowed
-  let matchedSteps = 0;
-  let lastMatchedIndex = -1;
-  const outOfOrderSteps: string[] = [];
-  const matchedExpectedIndices = new Set<number>();
-
-  for (let i = 0; i < expectedNames.length; i++) {
-    const expectedName = expectedNames[i];
-    let found = false;
-
-    for (let j = lastMatchedIndex + 1; j < actualNames.length; j++) {
-      if (actualNames[j] === expectedName) {
-        if (actual.steps[j] && expected.steps[i]) {
-          if (expectedStepMatches(actual.steps[j]!, expected.steps[i]!)) {
-            matchedSteps++;
-            lastMatchedIndex = j;
-            matchedExpectedIndices.add(i);
-            found = true;
-            break;
-          }
-        } else {
-          matchedSteps++;
-          lastMatchedIndex = j;
-          matchedExpectedIndices.add(i);
-          found = true;
-          break;
-        }
-      }
-    }
-
-    if (!found) {
-      // Check if the step exists but is out of order
-      if (actualNames.includes(expectedName!)) {
-        outOfOrderSteps.push(expectedName!);
-      }
+  // Relaxed: the most expected steps that appear in order (longest common subsequence), extra steps are allowed
+  const n = expected.steps.length;
+  const m = actual.steps.length;
+  const matches = (i: number, j: number) => expectedStepMatches(actual.steps[j]!, expected.steps[i]!);
+  const best: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      best[i]![j] = matches(i, j) ? best[i + 1]![j + 1]! + 1 : Math.max(best[i + 1]![j]!, best[i]![j + 1]!);
     }
   }
 
+  // Earlier expected steps win ties
+  const matchedExpectedIndices = new Set<number>();
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (matches(i, j)) {
+      matchedExpectedIndices.add(i);
+      i++;
+      j++;
+    } else if (best[i]![j] === best[i]![j + 1]) {
+      j++;
+    } else {
+      i++;
+    }
+  }
+  const matchedSteps = matchedExpectedIndices.size;
+
   // Missing steps = expected steps that were not matched (by name + stepType + data, not just name)
   const missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
+  // Out-of-order steps = missing steps that the actual trajectory has by name
+  const outOfOrderSteps = missingSteps.filter(name => actualNames.includes(name));
   const expectedSet = new Set(expectedNames);
   const extraSteps = actualNames.filter(name => !expectedSet.has(name));
 
@@ -1292,6 +1321,7 @@ function compareRelaxedOrder(
 const COMPARABLE_FIELDS_BY_TYPE: Record<string, string[]> = {
   tool_call: ['toolArgs', 'toolResult', 'success'],
   mcp_tool_call: ['toolArgs', 'toolResult', 'mcpServer', 'success'],
+  provider_tool_call: ['toolArgs', 'toolResult', 'success'],
   model_generation: ['modelId', 'promptTokens', 'completionTokens', 'finishReason'],
   agent_run: ['agentId'],
   workflow_step: ['stepId', 'status', 'output'],
@@ -1304,12 +1334,38 @@ const COMPARABLE_FIELDS_BY_TYPE: Record<string, string[]> = {
   processor_run: ['processorId'],
 };
 
+const BOXED_PRIMITIVE_TAGS = new Set(['[object Number]', '[object String]', '[object Boolean]', '[object BigInt]']);
+
+/**
+ * `JSON.stringify` with object keys sorted at every depth. Arrays keep their order.
+ * Boxed primitives such as `new Number(1)` stay as they are, because `JSON.stringify`
+ * unboxes them only after the replacer runs.
+ */
+function stableStringify(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, val) =>
+    val &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    !BOXED_PRIMITIVE_TAGS.has(Object.prototype.toString.call(val))
+      ? Object.fromEntries(
+          Object.keys(val)
+            .sort()
+            .map(key => [key, val[key]]),
+        )
+      : val,
+  );
+}
+
 /**
  * Check if an actual TrajectoryStep matches an ExpectedStep.
  * Matches by name, optionally by stepType, and auto-compares any variant-specific
  * fields that are present on the expected step.
  */
-function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): boolean {
+function expectedStepMatches(
+  actual: TrajectoryStep,
+  expected: ExpectedStep,
+  serialize: (value: unknown) => string | undefined = stableStringify,
+): boolean {
   if (actual.name !== expected.name) return false;
   if (expected.stepType && actual.stepType !== expected.stepType) return false;
 
@@ -1321,7 +1377,7 @@ function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): bo
       const actualVal = (actual as any)[field];
       if (actualVal === undefined) return false;
       try {
-        if (JSON.stringify(actualVal) !== JSON.stringify(expectedVal)) return false;
+        if (serialize(actualVal) !== serialize(expectedVal)) return false;
       } catch {
         return false;
       }
@@ -1339,23 +1395,84 @@ function compareUnorderedPresence(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
-  let matchedSteps = 0;
-  const matchedExpectedIndices = new Set<number>();
-  const usedIndices = new Set<number>();
+  // The search below can compare the same steps many times, so serialize each value only once
+  const serialized = new Map<unknown, string | undefined>();
+  const serialize = (value: unknown) => {
+    if (!serialized.has(value)) serialized.set(value, stableStringify(value));
+    return serialized.get(value);
+  };
+  const matches = (step: TrajectoryStep, i: number) => expectedStepMatches(step, expected.steps[i]!, serialize);
+
+  // Give each expected step the first free actual step it matches
+  const expectedByActual = new Array<number>(actual.steps.length).fill(-1);
   for (let i = 0; i < expected.steps.length; i++) {
-    const expectedStep = expected.steps[i]!;
-    for (let j = 0; j < actual.steps.length; j++) {
-      if (!usedIndices.has(j) && expectedStepMatches(actual.steps[j]!, expectedStep)) {
-        matchedSteps++;
-        matchedExpectedIndices.add(i);
-        usedIndices.add(j);
-        break;
-      }
-    }
+    const j = actual.steps.findIndex((step, j) => expectedByActual[j] === -1 && matches(step, i));
+    if (j !== -1) expectedByActual[j] = i;
   }
 
+  // A loose expected step can take the only actual step a specific one matches. For each expected step
+  // still unmatched, move earlier ones to other actual steps they match when that frees one (augmenting
+  // paths), so the most expected steps match and their order does not change the score.
+  // Expected steps with the same name, type, and compared field values match the same actual steps,
+  // so they share one list of matches and one search
+  const groups: string[] = [];
+  const groupOf = (i: number): string => {
+    if (groups[i] === undefined) {
+      const step = expected.steps[i]!;
+      const fields = step.stepType ? (COMPARABLE_FIELDS_BY_TYPE[step.stepType] ?? []) : [];
+      try {
+        const values = fields.map(field =>
+          (step as any)[field] === undefined ? 0 : [serialize((step as any)[field])],
+        );
+        groups[i] = JSON.stringify([step.name, step.stepType, ...values]);
+      } catch {
+        groups[i] = `#${i}`;
+      }
+    }
+    return groups[i];
+  };
+  const matchesByGroup = new Map<string, number[]>();
+  const reassign = (i: number, tried: Set<number>, searched: Set<string>): boolean => {
+    const group = groupOf(i);
+    if (searched.has(group)) return false;
+    searched.add(group);
+    let candidates = matchesByGroup.get(group);
+    if (!candidates) {
+      candidates = actual.steps.flatMap((step, j) => (matches(step, i) ? [j] : []));
+      matchesByGroup.set(group, candidates);
+    }
+    const free = candidates.find(j => expectedByActual[j] === -1);
+    if (free !== undefined) {
+      expectedByActual[free] = i;
+      return true;
+    }
+    for (const j of candidates) {
+      if (tried.has(j)) continue;
+      tried.add(j);
+      if (reassign(expectedByActual[j]!, tried, searched)) {
+        expectedByActual[j] = i;
+        return true;
+      }
+    }
+    return false;
+  };
+  // A failed search changes no pairing, so what it tried cannot help until a search succeeds
+  let tried = new Set<number>();
+  let searched = new Set<string>();
+  for (let i = 0; i < expected.steps.length; i++) {
+    if (expectedByActual.includes(i)) continue;
+    // Every step on a reassignment path has this name, so the path must end at a free actual step with it
+    const name = expected.steps[i]!.name;
+    if (!actual.steps.some((step, j) => expectedByActual[j] === -1 && step.name === name)) continue;
+    if (reassign(i, tried, searched)) {
+      tried = new Set();
+      searched = new Set();
+    }
+  }
+  const matchedSteps = expectedByActual.filter(i => i !== -1).length;
+
   // Missing steps = expected steps that were not matched (accounts for stepType/data mismatches)
-  const missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
+  const missingSteps = expectedNames.filter((_, i) => !expectedByActual.includes(i));
   const expectedSet = new Set(expectedNames);
   const extraSteps = actualNames.filter(name => !expectedSet.has(name));
 
@@ -1425,7 +1542,8 @@ export function checkTrajectoryEfficiency(
     }
   }
 
-  const totalSteps = trajectory.steps.length;
+  // Count tool-level steps so trace-derived and message-derived trajectories agree.
+  const totalSteps = toToolLevelSteps(trajectory.steps).length;
 
   // Count each model generation, including nested agents, without counting container aggregates.
   let totalTokens = 0;
@@ -1468,11 +1586,19 @@ export function checkTrajectoryEfficiency(
 
   // Detect redundant calls (same tool name + same args in consecutive calls)
   const redundantCalls: Array<{ name: string; index: number }> = [];
-  if (noRedundantCalls) {
-    for (let i = 1; i < trajectory.steps.length; i++) {
-      const prev = trajectory.steps[i - 1]!;
-      const curr = trajectory.steps[i]!;
+  const siblingLists: TrajectoryStep[][] = noRedundantCalls ? [trajectory.steps] : [];
+  while (siblingLists.length > 0) {
+    // Tool-level view, so processor_run and model_generation steps interleaved in
+    // trace-derived trajectories don't break adjacency.
+    const steps = toToolLevelSteps(siblingLists.pop()!);
+    for (const step of steps) {
+      if (step.children?.length) siblingLists.push(step.children);
+    }
+    let prev: TrajectoryStep | undefined;
+    for (let i = 0; i < steps.length; i++) {
+      const curr = steps[i]!;
       if (
+        prev &&
         prev.name === curr.name &&
         prev.stepType === curr.stepType &&
         (prev.stepType === 'tool_call' || prev.stepType === 'mcp_tool_call')
@@ -1480,13 +1606,14 @@ export function checkTrajectoryEfficiency(
         const prevArgs = (prev as TrajectoryStep & { toolArgs?: Record<string, unknown> }).toolArgs;
         const currArgs = (curr as TrajectoryStep & { toolArgs?: Record<string, unknown> }).toolArgs;
         try {
-          if (JSON.stringify(prevArgs) === JSON.stringify(currArgs)) {
+          if (stableStringify(prevArgs) === stableStringify(currArgs)) {
             redundantCalls.push({ name: curr.name, index: i });
           }
         } catch {
           // If serialization fails, don't flag as redundant
         }
       }
+      prev = curr;
     }
   }
 
@@ -1555,30 +1682,52 @@ export function checkTrajectoryBlacklist(
   const violatedTools: string[] = [];
   const violatedSequences: string[][] = [];
 
-  const stepNames = trajectory.steps.map(s => s.name);
+  // Collect every step name at any depth
+  const allNames = new Set<string>();
+  const pending: TrajectoryStep[] = [...trajectory.steps];
+  while (pending.length > 0) {
+    const step = pending.pop()!;
+    allNames.add(step.name);
+    if (step.children?.length) pending.push(...step.children);
+  }
 
-  // Check blacklisted tools
+  // Collect every tool-level sibling list (top level plus each nested `children` list), so
+  // processor_run and model_generation steps in trace-derived trajectories don't break sequences
+  const siblingLists: string[][] = [];
+  const pendingLists: TrajectoryStep[][] = [trajectory.steps];
+  while (pendingLists.length > 0) {
+    const steps = toToolLevelSteps(pendingLists.pop()!);
+    siblingLists.push(steps.map(s => s.name));
+    for (const step of steps) {
+      if (step.children?.length) pendingLists.push(step.children);
+    }
+  }
+
+  // Check blacklisted tools at any depth
   for (const forbidden of blacklistedTools) {
-    if (stepNames.includes(forbidden)) {
+    if (allNames.has(forbidden)) {
       violatedTools.push(forbidden);
     }
   }
 
-  // Check blacklisted sequences (contiguous subsequences)
-  for (const sequence of blacklistedSequences) {
-    if (sequence.length === 0) continue;
-    for (let i = 0; i <= stepNames.length - sequence.length; i++) {
+  // Check blacklisted sequences (contiguous subsequences within one sibling list)
+  const containsSequence = (names: string[], sequence: string[]) => {
+    for (let i = 0; i <= names.length - sequence.length; i++) {
       let match = true;
       for (let j = 0; j < sequence.length; j++) {
-        if (stepNames[i + j] !== sequence[j]) {
+        if (names[i + j] !== sequence[j]) {
           match = false;
           break;
         }
       }
-      if (match) {
-        violatedSequences.push(sequence);
-        break; // Only report each sequence once
-      }
+      if (match) return true;
+    }
+    return false;
+  };
+  for (const sequence of blacklistedSequences) {
+    if (sequence.length === 0) continue;
+    if (siblingLists.some(names => containsSequence(names, sequence))) {
+      violatedSequences.push(sequence); // Only report each sequence once
     }
   }
 
@@ -1635,59 +1784,69 @@ export function analyzeToolFailures(
   const { maxRetriesPerTool = 2 } = options;
   const patterns: ToolFailurePattern[] = [];
   let totalRetries = 0;
+  let totalToolCalls = 0;
 
-  const toolCallSteps = trajectory.steps.filter(s => s.stepType === 'tool_call' || s.stepType === 'mcp_tool_call');
+  // Walk every tool-level sibling list (top level first, then nested `children` lists). Tool calls
+  // under model_generation are hoisted into their parent list and processor_run steps are dropped,
+  // so trace-derived trajectories group retries the same way as message-derived ones.
+  const pending: TrajectoryStep[][] = [trajectory.steps];
+  while (pending.length > 0) {
+    const steps = toToolLevelSteps(pending.shift()!);
+    for (const step of steps) {
+      if (step.children?.length) pending.push(step.children);
+    }
 
-  if (toolCallSteps.length === 0) {
-    return { score: 1, patterns: [], totalRetries: 0, excessiveRetryTools: [] };
+    const toolCallSteps = steps.filter(s => s.stepType === 'tool_call' || s.stepType === 'mcp_tool_call');
+    totalToolCalls += toolCallSteps.length;
+
+    // Group consecutive calls to the same tool as potential retry sequences
+    let i = 0;
+    while (i < toolCallSteps.length) {
+      const currentTool = toolCallSteps[i]!;
+      let retryCount = 0;
+      let j = i + 1;
+
+      // Count consecutive calls to the same tool
+      // (toolCallSteps is pre-filtered to tool_call/mcp_tool_call, so no stepType checks needed)
+      while (j < toolCallSteps.length && toolCallSteps[j]!.name === currentTool.name) {
+        const prevStep = toolCallSteps[j - 1]! as TrajectoryStep & { success?: boolean };
+        if (prevStep.success === false) {
+          retryCount++;
+        }
+        j++;
+      }
+
+      if (retryCount > 0) {
+        // Check if agent fell back to a different tool after retries
+        const nextDifferentTool = j < toolCallSteps.length ? toolCallSteps[j] : undefined;
+        const lastRetry = toolCallSteps[j - 1]! as TrajectoryStep & { success?: boolean };
+        const lastSuccess = lastRetry.success !== false;
+
+        patterns.push({
+          toolName: currentTool.name,
+          retryCount,
+          fellBackToAlternative: nextDifferentTool !== undefined && !lastSuccess,
+          alternativeTool: nextDifferentTool !== undefined && !lastSuccess ? nextDifferentTool.name : undefined,
+          eventuallySucceeded: lastSuccess,
+        });
+
+        totalRetries += retryCount;
+      }
+
+      i = j;
+    }
   }
 
-  // Group consecutive calls to the same tool as potential retry sequences
-  let i = 0;
-  while (i < toolCallSteps.length) {
-    const currentTool = toolCallSteps[i]!;
-    let retryCount = 0;
-    let j = i + 1;
-
-    // Count consecutive calls to the same tool
-    // (toolCallSteps is pre-filtered to tool_call/mcp_tool_call, so no stepType checks needed)
-    while (j < toolCallSteps.length && toolCallSteps[j]!.name === currentTool.name) {
-      const prevStep = toolCallSteps[j - 1]! as TrajectoryStep & { success?: boolean };
-      if (prevStep.success === false) {
-        retryCount++;
-      }
-      j++;
-    }
-
-    if (retryCount > 0) {
-      // Check if agent fell back to a different tool after retries
-      const nextDifferentTool = j < toolCallSteps.length ? toolCallSteps[j] : undefined;
-      const lastRetry = toolCallSteps[j - 1]! as TrajectoryStep & { success?: boolean };
-      const lastSuccess = lastRetry.success !== false;
-
-      patterns.push({
-        toolName: currentTool.name,
-        retryCount,
-        fellBackToAlternative: nextDifferentTool !== undefined && !lastSuccess,
-        alternativeTool: nextDifferentTool !== undefined && !lastSuccess ? nextDifferentTool.name : undefined,
-        eventuallySucceeded: lastSuccess,
-      });
-
-      totalRetries += retryCount;
-    }
-
-    i = j;
+  if (totalToolCalls === 0) {
+    return { score: 1, patterns: [], totalRetries: 0, excessiveRetryTools: [] };
   }
 
   // Score: penalize excessive retries
   const excessiveRetryTools = patterns.filter(p => p.retryCount > maxRetriesPerTool).map(p => p.toolName);
 
-  let score = 1;
-  if (toolCallSteps.length > 0) {
-    // Each retry beyond the threshold costs more
-    const excessRetries = patterns.reduce((sum, p) => sum + Math.max(0, p.retryCount - maxRetriesPerTool), 0);
-    score = Math.max(0, 1 - excessRetries * 0.2);
-  }
+  // Each retry beyond the threshold costs more
+  const excessRetries = patterns.reduce((sum, p) => sum + Math.max(0, p.retryCount - maxRetriesPerTool), 0);
+  const score = Math.max(0, 1 - excessRetries * 0.2);
 
   return {
     score: roundToTwoDecimals(Math.max(0, Math.min(1, score))),

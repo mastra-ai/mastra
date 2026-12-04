@@ -1,16 +1,13 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { ReactNode, Ref } from 'react';
-import { useLocation } from 'react-router';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 
 const PAGE_TITLES: Record<string, string> = {
-  audit: 'Audit log',
+  activity: 'Activity',
   knowledge: 'Knowledge',
   new: 'New session',
-  'new-factory': 'New factory',
-  overview: 'Overview',
   review: 'Review',
   rules: 'Rules',
-  supervisor: 'Supervisor',
   work: 'Work',
 };
 
@@ -33,10 +30,10 @@ export function MobilePageTitle({
   ref?: Ref<HTMLElement>;
   tabIndex?: number;
 }) {
-  const { pathname } = useLocation();
+  const { pathname } = useSessionHost().location;
 
   return (
-    <Txt as="h1" variant="heading" ref={ref} tabIndex={tabIndex} className="text-foreground min-w-0 truncate md:hidden">
+    <Txt tone="ink" as="h1" variant="heading" ref={ref} tabIndex={tabIndex} className="min-w-0 truncate md:hidden">
       {children ?? routeTitle(pathname)}
     </Txt>
   );

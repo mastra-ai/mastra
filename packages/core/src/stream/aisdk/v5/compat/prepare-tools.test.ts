@@ -204,10 +204,18 @@ describe('prepareToolsAndToolChoice', () => {
       });
     });
 
-    it('should pass strict through for v3 function tools', () => {
+    it.each([
+      ['should pass strict through for v3 function tools', 'strict-tool', 'A strict test tool', 'v3'],
+      [
+        'should preserve strict in prepared v2 function tools for downstream router handoff',
+        'strict-tool-v2',
+        'A strict test tool for v2',
+        'v2',
+      ],
+    ] as const)('%s', (_title, id, description, targetVersion) => {
       const strictTool = createTool({
-        id: 'strict-tool',
-        description: 'A strict test tool',
+        id,
+        description,
         strict: true,
         inputSchema: z.object({
           query: z.string(),
@@ -219,32 +227,7 @@ describe('prepareToolsAndToolChoice', () => {
         tools: { strictTool: strictTool as any },
         toolChoice: undefined,
         activeTools: undefined,
-        targetVersion: 'v3',
-      });
-
-      expect(result.tools![0]).toMatchObject({
-        type: 'function',
-        name: 'strictTool',
-        strict: true,
-      });
-    });
-
-    it('should preserve strict in prepared v2 function tools for downstream router handoff', () => {
-      const strictTool = createTool({
-        id: 'strict-tool-v2',
-        description: 'A strict test tool for v2',
-        strict: true,
-        inputSchema: z.object({
-          query: z.string(),
-        }),
-        execute: async ({ query }) => `Result for: ${query}`,
-      });
-
-      const result = prepareToolsAndToolChoice({
-        tools: { strictTool: strictTool as any },
-        toolChoice: undefined,
-        activeTools: undefined,
-        targetVersion: 'v2',
+        targetVersion,
       });
 
       expect(result.tools![0]).toMatchObject({
@@ -363,28 +346,19 @@ describe('prepareToolsAndToolChoice', () => {
   });
 
   describe('toolChoice handling', () => {
-    it('should default to auto when toolChoice is undefined but tools exist', () => {
+    it.each([
+      ['should default to auto when toolChoice is undefined but tools exist', undefined, 'auto'],
+      ['should handle string toolChoice values', 'required', 'required'],
+    ] as const)('%s', (_title, toolChoice, type) => {
       const providerTool = { id: 'openai.web_search', type: 'provider-defined', args: {} };
 
       const result = prepareToolsAndToolChoice({
         tools: { search: providerTool as any },
-        toolChoice: undefined,
+        toolChoice,
         activeTools: undefined,
       });
 
-      expect(result.toolChoice).toEqual({ type: 'auto' });
-    });
-
-    it('should handle string toolChoice values', () => {
-      const providerTool = { id: 'openai.web_search', type: 'provider-defined', args: {} };
-
-      const result = prepareToolsAndToolChoice({
-        tools: { search: providerTool as any },
-        toolChoice: 'required',
-        activeTools: undefined,
-      });
-
-      expect(result.toolChoice).toEqual({ type: 'required' });
+      expect(result.toolChoice).toEqual({ type });
     });
 
     it('should handle specific tool choice', () => {
@@ -444,10 +418,9 @@ describe('prepareToolsAndToolChoice', () => {
       expect(result.tools).toBeUndefined();
       expect(result.toolChoice).toEqual({ type: 'none' });
     });
-    it('should strip tools when toolChoice is "none" even when tools are non-empty (#14459)', () => {
-      // Regression test: workflow tools injected via listWorkflowTools() were still
-      // being serialized in the HTTP request even when toolChoice was set to none.
-      // Gemini rejects requests combining tools + structured output (response_format: json_schema).
+    it('should strip tools when toolChoice is "none" and stripToolsWhenNone is set (#14459)', () => {
+      // Regression test: Gemini rejects requests combining tools + structured output
+      // (response_format: json_schema), so callers sending a schema strip tools.
       const workflowTool = createTool({
         id: 'workflow-tool',
         description: 'A workflow tool injected by listWorkflowTools()',
@@ -458,8 +431,48 @@ describe('prepareToolsAndToolChoice', () => {
         tools: { workflowTool },
         toolChoice: 'none',
         activeTools: undefined,
+        stripToolsWhenNone: true,
       });
       expect(result.tools).toBeUndefined();
+      expect(result.toolChoice).toEqual({ type: 'none' });
+    });
+  });
+
+  describe("toolChoice 'none' keeps tools (#25908)", () => {
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'Look something up',
+      inputSchema: z.object({ q: z.string() }),
+      execute: async () => 'ok',
+    });
+    const other = createTool({
+      id: 'other',
+      description: 'Another tool',
+      inputSchema: z.object({}),
+      execute: async () => 'ok',
+    });
+
+    it.each(['v2', 'v3'] as const)('sends tools with toolChoice none for %s models', targetVersion => {
+      const result = prepareToolsAndToolChoice({
+        tools: { lookup },
+        toolChoice: 'none',
+        activeTools: undefined,
+        targetVersion,
+      });
+
+      expect(result.tools).toHaveLength(1);
+      expect(result.tools![0]).toMatchObject({ type: 'function', name: 'lookup' });
+      expect(result.toolChoice).toEqual({ type: 'none' });
+    });
+
+    it('still applies activeTools filtering', () => {
+      const result = prepareToolsAndToolChoice({
+        tools: { lookup, other },
+        toolChoice: 'none',
+        activeTools: ['other'],
+      });
+
+      expect(result.tools?.map(tool => tool.name)).toEqual(['other']);
       expect(result.toolChoice).toEqual({ type: 'none' });
     });
   });
@@ -620,6 +633,26 @@ describe('getToolDefinitionsForTracing', () => {
     expect(result).toEqual([{ type: 'provider-defined', name: 'search', id: 'openai.web_search' }]);
   });
 
+  it.each(['v3', 'v4'])('uses the provider tool type sent to %s models', specificationVersion => {
+    const tools = { search: { id: 'openai.web_search', type: 'provider-defined', args: {} } as any };
+
+    const result = getToolDefinitionsForTracing({
+      tools,
+      toolChoice: undefined,
+      activeTools: undefined,
+      specificationVersion,
+    });
+    const sent = prepareToolsAndToolChoice({
+      tools,
+      toolChoice: undefined,
+      activeTools: undefined,
+      targetVersion: specificationVersion as 'v3' | 'v4',
+    });
+
+    expect(result).toEqual([{ type: 'provider', name: 'search', id: 'openai.web_search' }]);
+    expect(result![0]!.type).toBe(sent.tools![0]!.type);
+  });
+
   it('applies activeTools filtering', () => {
     const makeTool = (id: string) =>
       createTool({
@@ -646,7 +679,7 @@ describe('getToolDefinitionsForTracing', () => {
     expect(getToolDefinitionsForTracing({ tools: {}, toolChoice: undefined, activeTools: undefined })).toBeUndefined();
   });
 
-  it("returns undefined when toolChoice is 'none' (tools are stripped from the request)", () => {
+  it("reports tools when toolChoice is 'none' (tools are still sent to the model)", () => {
     const weatherTool = createTool({
       id: 'get_weather',
       description: 'Get the weather for a city',
@@ -658,6 +691,24 @@ describe('getToolDefinitionsForTracing', () => {
       tools: { get_weather: weatherTool as any },
       toolChoice: 'none',
       activeTools: undefined,
+    });
+
+    expect(result?.map(tool => tool.name)).toEqual(['get_weather']);
+  });
+
+  it("returns undefined when toolChoice is 'none' and tools are stripped for structured output", () => {
+    const weatherTool = createTool({
+      id: 'get_weather',
+      description: 'Get the weather for a city',
+      inputSchema: z.object({ city: z.string() }),
+      execute: async () => 'sunny',
+    });
+
+    const result = getToolDefinitionsForTracing({
+      tools: { get_weather: weatherTool as any },
+      toolChoice: 'none',
+      activeTools: undefined,
+      stripToolsWhenNone: true,
     });
 
     expect(result).toBeUndefined();

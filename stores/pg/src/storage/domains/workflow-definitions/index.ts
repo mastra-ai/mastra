@@ -8,8 +8,10 @@ import type {
   WorkflowDefinition,
 } from '@mastra/core/storage';
 
-import { PgDB, resolvePgConfig, generateTableSQL } from '../../db';
+import { schemaNamePrefix } from '../../../shared/schema-name';
+import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { DbClient, PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getSchemaName, getTableName, parseJsonResilient } from '../utils';
 
 function rowToDefinition(row: Record<string, unknown>): WorkflowDefinition {
@@ -63,7 +65,18 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
     );
   }
 
+  static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
+    return normalizeDefaultIndexNames([
+      {
+        name: `${schemaPrefix}idx_workflow_definitions_status`,
+        table: TABLE_WORKFLOW_DEFINITIONS,
+        columns: ['status'],
+      },
+    ]);
+  }
+
   static getExportDDL(schemaName?: string): string[] {
+    const schemaPrefix = schemaName && schemaName !== 'public' ? `${schemaNamePrefix(schemaName)}_` : '';
     return [
       generateTableSQL({
         tableName: TABLE_WORKFLOW_DEFINITIONS,
@@ -71,18 +84,15 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
         schemaName,
         includeAllConstraints: true,
       }),
+      ...WorkflowDefinitionsPG.getDefaultIndexDefs(schemaPrefix).map(indexDef =>
+        generateIndexSQL(indexDef, schemaName),
+      ),
     ];
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
-    const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
-    return [
-      {
-        name: `${schemaPrefix}idx_workflow_definitions_status`,
-        table: TABLE_WORKFLOW_DEFINITIONS,
-        columns: ['status'],
-      },
-    ];
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
+    return WorkflowDefinitionsPG.getDefaultIndexDefs(schemaPrefix);
   }
 
   async createDefaultIndexes(): Promise<void> {
@@ -173,7 +183,7 @@ export class WorkflowDefinitionsPG extends WorkflowDefinitionsStorage {
     input: CreateWorkflowDefinitionInput | UpdateWorkflowDefinitionInput,
     now: Date,
   ): Promise<WorkflowDefinition> {
-    const data: Record<string, any> = { updatedAt: now };
+    const data: Record<string, any> = { updatedAt: now, updatedAtZ: now };
     if ('description' in input && input.description !== undefined) data.description = input.description;
     if ('metadata' in input && input.metadata !== undefined) data.metadata = input.metadata;
     if ('inputSchema' in input && input.inputSchema !== undefined) data.inputSchema = input.inputSchema;

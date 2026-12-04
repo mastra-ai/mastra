@@ -52,6 +52,10 @@ export async function mockPanelRequests(page: Page) {
     url => url.pathname === '/api/experiments',
     route => route.fulfill({ json: experimentsResponse }),
   );
+  await page.route(
+    url => url.pathname === `/api/experiments/${experiment.id}`,
+    route => route.fulfill({ json: experiment }),
+  );
   await page.route(`**/api/datasets/${dataset.id}`, route => route.fulfill({ json: dataset }));
   await page.route(`**/api/datasets/${dataset.id}/items?*`, route => route.fulfill({ json: panelItems }));
   await page.route(`**/api/datasets/${dataset.id}/items/*`, route => {
@@ -72,6 +76,11 @@ export async function mockPanelRequests(page: Page) {
   );
   await page.route(`**/api/scores/run/${experiment.id}?*`, route => route.fulfill({ json: emptyScoresResponse }));
   await page.route('**/api/observability/traces/*/light', route => route.fulfill({ json: experimentTraceSpans }));
+  // The trace drawer lists the full trace's spans.
+  await page.route(
+    url => url.pathname === `/api/observability/traces/${experimentTraceSpans.traceId}`,
+    route => route.fulfill({ json: experimentTraceSpans }),
+  );
   await page.route('**/api/observability/traces/*/spans/*', route => {
     const id = new URL(route.request().url()).pathname.split('/').at(-1) ?? '';
     return route.fulfill({ json: experimentSpanDetailById[id] });

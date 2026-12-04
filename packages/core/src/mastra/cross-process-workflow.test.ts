@@ -60,10 +60,14 @@ function makeNoopWorkflow(id: string) {
 }
 
 describe('cross-process workflow event guard', () => {
+  // Instances on a push-only pubsub consume `workflows` in one group, so each
+  // event reaches one of them. These cases make the non-owning instance the
+  // only consumer, so the event lands on it the way it would in a process
+  // that does not own the run.
   it('skips events for internal workflows not owned by this instance', async () => {
     const sharedPubSub = new PushOnlyPubSub();
 
-    // Instance A: owns the internal workflow
+    // Instance A: owns the internal workflow but consumes no events here
     const mastraA = new Mastra({
       logger: false,
       storage: new MockStore(),
@@ -81,14 +85,13 @@ describe('cross-process workflow event guard', () => {
 
     mastraA.__registerInternalWorkflow(makeNoopWorkflow('execution-workflow') as any, 'run-1');
 
-    await mastraA.startWorkers();
     await mastraB.startWorkers();
 
-    const spyA = vi.spyOn(mastraA, 'handleWorkflowEvent');
     const spyB = vi.spyOn(mastraB, 'handleWorkflowEvent');
 
     await sharedPubSub.publish('workflows', makeStartEvent('execution-workflow', 'run-1'));
-    await vi.waitFor(() => expect(spyA).toHaveBeenCalled(), { timeout: 1000, interval: 10 });
+    // Allow async event processing to settle
+    await new Promise(r => setTimeout(r, 50));
     // Instance B should NOT process any events (guard skips all of them)
     expect(spyB).not.toHaveBeenCalled();
 
@@ -96,7 +99,7 @@ describe('cross-process workflow event guard', () => {
     await mastraB.shutdown();
   });
 
-  it('still processes events for public workflows on all instances', async () => {
+  it('handles each event for a public workflow on one instance only', async () => {
     const sharedPubSub = new PushOnlyPubSub();
 
     const publicWf = makeNoopWorkflow('my-public-workflow');
@@ -120,15 +123,17 @@ describe('cross-process workflow event guard', () => {
 
     const spyA = vi.spyOn(mastraA, 'handleWorkflowEvent');
     const spyB = vi.spyOn(mastraB, 'handleWorkflowEvent');
+    const handled = () => [...spyA.mock.calls, ...spyB.mock.calls].map(([event]) => event as Event);
 
     await sharedPubSub.publish('workflows', makeStartEvent('my-public-workflow', 'run-pub'));
-    await vi.waitFor(
-      () => {
-        expect(spyA).toHaveBeenCalled();
-        expect(spyB).toHaveBeenCalled();
-      },
-      { timeout: 1000, interval: 10 },
-    );
+    await vi.waitFor(() => expect(handled().some(e => e.type === 'workflow.end' && e.runId === 'run-pub')).toBe(true), {
+      timeout: 2000,
+      interval: 10,
+    });
+
+    expect(handled().filter(e => e.type === 'workflow.start')).toHaveLength(1);
+    const ids = handled().map(e => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
 
     await mastraA.shutdown();
     await mastraB.shutdown();
@@ -152,7 +157,6 @@ describe('cross-process workflow event guard', () => {
 
     mastraOwner.__registerInternalWorkflow(makeNoopWorkflow('execution-workflow') as any, 'run-2');
 
-    await mastraOwner.startWorkers();
     await mastraOther.startWorkers();
 
     // Collect all workflow.fail events on the shared pubsub
@@ -189,10 +193,8 @@ describe('cross-process workflow event guard', () => {
 
     mastraOwner.__registerInternalWorkflow(makeNoopWorkflow('execution-workflow') as any, 'run-owner');
 
-    await mastraOwner.startWorkers();
     await mastraOther.startWorkers();
 
-    const spyOwner = vi.spyOn(mastraOwner, 'handleWorkflowEvent');
     const spyOther = vi.spyOn(mastraOther, 'handleWorkflowEvent');
 
     // Simulate a nested workflow event (agentic-loop inside execution-workflow)
@@ -215,13 +217,13 @@ describe('cross-process workflow event guard', () => {
           stepResults: {},
           resume: false,
           stepId: 'stream',
-          stepGraph: [],
         },
       },
     } as Event;
 
     await sharedPubSub.publish('workflows', nestedEvent);
-    await vi.waitFor(() => expect(spyOwner).toHaveBeenCalled(), { timeout: 1000, interval: 10 });
+    // Allow async event processing to settle
+    await new Promise(r => setTimeout(r, 50));
     // The non-owning instance must NOT process nested events
     expect(spyOther).not.toHaveBeenCalled();
 
@@ -413,6 +415,111 @@ describe('mastra.pubsub proxy localOnly tagging', () => {
     } as Event);
 
     expect(pubsub.calls[0]!.localOnly).toBe(true);
+    await mastra.shutdown();
+  });
+
+  it('does NOT tag events for a distributed workflow as localOnly when this process has no workers', async () => {
+    const pubsub = new RecordingPushOnlyPubSub();
+    const mastra = new Mastra({ logger: false, storage: new MockStore(), workflows: {} as any, pubsub });
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(false);
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('durable-agentic-loop') as any, undefined, {
+      distributed: true,
+    });
+
+    await mastra.pubsub.publish('workflows', makeStartEvent('durable-agentic-loop', 'run-1'));
+    await mastra.pubsub.publish('workflows-finish', {
+      type: 'workflow.end',
+      runId: 'run-1',
+      data: { workflowId: 'durable-agentic-loop', runId: 'run-1' },
+    } as Event);
+    // Nested runs under the distributed loop travel cross-process too.
+    await mastra.pubsub.publish(
+      'workflows',
+      makeStepRunEvent('nested', 'nested-run', { workflowId: 'durable-agentic-loop', runId: 'run-1' }),
+    );
+
+    expect(pubsub.calls.map(c => c.localOnly)).toEqual([false, false, false]);
+    await mastra.shutdown();
+  });
+
+  it('keeps a distributed workflow pinned while this process runs workers, but sends finish events across', async () => {
+    const pubsub = new RecordingPushOnlyPubSub();
+    const mastra = new Mastra({ logger: false, storage: new MockStore(), workflows: {} as any, pubsub });
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('durable-agentic-loop') as any, undefined, {
+      distributed: true,
+    });
+    await mastra.startWorkers();
+    expect(mastra.__hasLocalWorkflowExecution()).toBe(true);
+    pubsub.calls.length = 0;
+
+    await mastra.pubsub.publish('workflows', makeStartEvent('durable-agentic-loop', 'run-1'));
+    await mastra.pubsub.publish(
+      'workflows',
+      makeStepRunEvent('nested', 'nested-run', { workflowId: 'durable-agentic-loop', runId: 'run-1' }),
+    );
+    // The caller waiting on the result may be another process, so finish always crosses.
+    await mastra.pubsub.publish('workflows-finish', {
+      type: 'workflow.end',
+      runId: 'run-1',
+      data: { workflowId: 'durable-agentic-loop', runId: 'run-1' },
+    } as Event);
+
+    expect(
+      pubsub.calls
+        .filter(
+          c =>
+            (c.topic === 'workflows' || c.topic === 'workflows-finish') &&
+            (c.event.runId === 'run-1' || c.event.runId === 'nested-run'),
+        )
+        .map(c => [c.topic, c.localOnly]),
+    ).toEqual([
+      ['workflows', true],
+      ['workflows', true],
+      ['workflows-finish', false],
+    ]);
+    await mastra.shutdown();
+  });
+
+  it('keeps tagging unscoped non-distributed internal workflows as localOnly', async () => {
+    const pubsub = new RecordingPushOnlyPubSub();
+    const mastra = new Mastra({ logger: false, storage: new MockStore(), workflows: {} as any, pubsub });
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('__background-task') as any);
+
+    await mastra.pubsub.publish('workflows', makeStartEvent('__background-task', 'run-1'));
+
+    expect(pubsub.calls[0]!.localOnly).toBe(true);
+    await mastra.shutdown();
+  });
+
+  it('keeps tagging run-scoped registrations as localOnly even when the id is also distributed', async () => {
+    const pubsub = new RecordingPushOnlyPubSub();
+    const mastra = new Mastra({ logger: false, storage: new MockStore(), workflows: {} as any, pubsub });
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('wf') as any, undefined, { distributed: true });
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('wf') as any, 'scoped-run');
+
+    await mastra.pubsub.publish('workflows', makeStartEvent('wf', 'scoped-run'));
+    await mastra.pubsub.publish('workflows', makeStartEvent('wf', 'other-run'));
+
+    expect(pubsub.calls.map(c => c.localOnly)).toEqual([true, false]);
+    await mastra.shutdown();
+  });
+
+  it('warns once when a localOnly workflow event is published by a process without workers', async () => {
+    const pubsub = new RecordingPushOnlyPubSub();
+    const mastra = new Mastra({ storage: new MockStore(), workflows: {} as any, pubsub, workers: false });
+    const warn = vi.spyOn(mastra.getLogger(), 'warn');
+    mastra.__registerInternalWorkflow(makeNoopWorkflow('execution-workflow') as any, 'run-1');
+
+    await mastra.pubsub.publish('workflows', makeStartEvent('execution-workflow', 'run-1'));
+    await mastra.pubsub.publish('workflows', makeStartEvent('execution-workflow', 'run-1'));
+
+    const stranded = warn.mock.calls.filter(([msg]) => String(msg).includes('no running workflow workers'));
+    expect(stranded).toHaveLength(1);
+
+    // stopWorkers() resets the warn-once state, so a later stranding warns again.
+    await mastra.stopWorkers();
+    await mastra.pubsub.publish('workflows', makeStartEvent('execution-workflow', 'run-1'));
+    expect(warn.mock.calls.filter(([msg]) => String(msg).includes('no running workflow workers'))).toHaveLength(2);
     await mastra.shutdown();
   });
 

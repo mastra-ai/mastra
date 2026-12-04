@@ -102,7 +102,10 @@ describe('resolveInstructionBlocks', () => {
     expect(result).toBe('');
   });
 
-  it('should include a prompt_block_ref when rules pass', async () => {
+  it.each([
+    ['should include a prompt_block_ref when rules pass', 'admin', 'You have admin privileges.'],
+    ['should exclude a prompt_block_ref when rules fail', 'viewer', ''],
+  ] as const)('%s', async (_title, role, expected) => {
     await storage.create({
       promptBlock: {
         id: 'admin-block',
@@ -117,35 +120,130 @@ describe('resolveInstructionBlocks', () => {
     await storage.update({ id: 'admin-block', status: 'published' });
 
     const blocks: AgentInstructionBlock[] = [{ type: 'prompt_block_ref', id: 'admin-block' }];
-    const result = await resolveInstructionBlocks(
-      blocks,
-      { user: { role: 'admin' } },
-      { promptBlocksStorage: storage },
-    );
-    expect(result).toBe('You have admin privileges.');
+    const result = await resolveInstructionBlocks(blocks, { user: { role } }, { promptBlocksStorage: storage });
+    expect(result).toBe(expected);
   });
 
-  it('should exclude a prompt_block_ref when rules fail', async () => {
-    await storage.create({
-      promptBlock: {
-        id: 'admin-block',
-        name: 'Admin instructions',
-        content: 'You have admin privileges.',
+  describe('per-usage rules on prompt_block_ref', () => {
+    // Runtime slot with a shared stored default as fallback. The stored block has no rules of its own.
+    // An empty userPrompt counts as missing.
+    const slotWithFallback: AgentInstructionBlock[] = [
+      { type: 'text', content: 'Follow the platform safety policy.' },
+      {
+        type: 'prompt_block',
+        content: '{{userPrompt}}',
         rules: {
           operator: 'AND',
-          conditions: [{ field: 'user.role', operator: 'equals', value: 'admin' }],
+          conditions: [
+            { field: 'userPrompt', operator: 'exists' },
+            { field: 'userPrompt', operator: 'not_equals', value: '' },
+          ],
         },
       },
-    });
-    await storage.update({ id: 'admin-block', status: 'published' });
+      {
+        type: 'prompt_block_ref',
+        id: 'shared-default-user-prompt',
+        rules: {
+          operator: 'OR',
+          conditions: [
+            { field: 'userPrompt', operator: 'not_exists' },
+            { field: 'userPrompt', operator: 'equals', value: '' },
+          ],
+        },
+      },
+    ];
 
-    const blocks: AgentInstructionBlock[] = [{ type: 'prompt_block_ref', id: 'admin-block' }];
-    const result = await resolveInstructionBlocks(
-      blocks,
-      { user: { role: 'viewer' } },
-      { promptBlocksStorage: storage },
-    );
-    expect(result).toBe('');
+    beforeEach(async () => {
+      await storage.create({
+        promptBlock: {
+          id: 'shared-default-user-prompt',
+          name: 'Default user prompt',
+          content: 'Answer in a friendly, balanced style.',
+        },
+      });
+      await storage.update({ id: 'shared-default-user-prompt', status: 'published' });
+    });
+
+    it.each([
+      [
+        'uses the runtime slot and skips the fallback ref when userPrompt is present',
+        'Please answer in a concise engineering-review style.',
+        'Follow the platform safety policy.\n\nPlease answer in a concise engineering-review style.',
+      ],
+      [
+        'uses the fallback ref when userPrompt is an empty string',
+        '',
+        'Follow the platform safety policy.\n\nAnswer in a friendly, balanced style.',
+      ],
+    ] as const)('%s', async (_title, userPrompt, expected) => {
+      const result = await resolveInstructionBlocks(slotWithFallback, { userPrompt }, { promptBlocksStorage: storage });
+      expect(result).toBe(expected);
+    });
+
+    it('uses the fallback ref when userPrompt is absent', async () => {
+      const result = await resolveInstructionBlocks(slotWithFallback, {}, { promptBlocksStorage: storage });
+      expect(result).toBe('Follow the platform safety policy.\n\nAnswer in a friendly, balanced style.');
+    });
+
+    it('does not fetch a reference whose own rules fail', async () => {
+      const getByIdResolved = storage.getByIdResolved.bind(storage);
+      storage.getByIdResolved = async (id, options) => {
+        if (id === 'unreachable') throw new Error('storage unavailable');
+        return getByIdResolved(id, options);
+      };
+      const blocks: AgentInstructionBlock[] = [
+        { type: 'text', content: 'Base.' },
+        {
+          type: 'prompt_block_ref',
+          id: 'unreachable',
+          rules: { operator: 'AND', conditions: [{ field: 'beta', operator: 'equals', value: true }] },
+        },
+        { type: 'prompt_block_ref', id: 'shared-default-user-prompt' },
+      ];
+
+      const result = await resolveInstructionBlocks(blocks, { beta: false }, { promptBlocksStorage: storage });
+      expect(result).toBe('Base.\n\nAnswer in a friendly, balanced style.');
+    });
+
+    it('requires both the ref rules and the stored block rules to pass', async () => {
+      await storage.create({
+        promptBlock: {
+          id: 'admin-only',
+          name: 'Admin only',
+          content: 'Admin tools are enabled.',
+          rules: { operator: 'AND', conditions: [{ field: 'role', operator: 'equals', value: 'admin' }] },
+        },
+      });
+      await storage.update({ id: 'admin-only', status: 'published' });
+
+      const blocks: AgentInstructionBlock[] = [
+        {
+          type: 'prompt_block_ref',
+          id: 'admin-only',
+          rules: { operator: 'AND', conditions: [{ field: 'beta', operator: 'equals', value: true }] },
+        },
+      ];
+      const deps = { promptBlocksStorage: storage };
+
+      expect(await resolveInstructionBlocks(blocks, { role: 'admin', beta: true }, deps)).toBe(
+        'Admin tools are enabled.',
+      );
+      expect(await resolveInstructionBlocks(blocks, { role: 'admin', beta: false }, deps)).toBe('');
+      expect(await resolveInstructionBlocks(blocks, { role: 'viewer', beta: true }, deps)).toBe('');
+    });
+
+    it('applies rules per usage when the same block is referenced twice', async () => {
+      const blocks: AgentInstructionBlock[] = [
+        {
+          type: 'prompt_block_ref',
+          id: 'shared-default-user-prompt',
+          rules: { operator: 'AND', conditions: [{ field: 'tier', operator: 'equals', value: 'free' }] },
+        },
+        { type: 'prompt_block_ref', id: 'shared-default-user-prompt' },
+      ];
+      const result = await resolveInstructionBlocks(blocks, { tier: 'pro' }, { promptBlocksStorage: storage });
+      expect(result).toBe('Answer in a friendly, balanced style.');
+    });
   });
 
   it('should mix text and prompt_block_ref references', async () => {
@@ -189,7 +287,10 @@ describe('resolveInstructionBlocks', () => {
     expect(result).toBe('Welcome Eve, your tier is gold.');
   });
 
-  it('should include an inline prompt_block when rules pass', async () => {
+  it.each([
+    ['should include an inline prompt_block when rules pass', true, 'You have premium access.'],
+    ['should exclude an inline prompt_block when rules fail', false, ''],
+  ] as const)('%s', async (_title, isPremium, expected) => {
     const blocks: AgentInstructionBlock[] = [
       {
         type: 'prompt_block',
@@ -200,31 +301,8 @@ describe('resolveInstructionBlocks', () => {
         },
       },
     ];
-    const result = await resolveInstructionBlocks(
-      blocks,
-      { user: { isPremium: true } },
-      { promptBlocksStorage: storage },
-    );
-    expect(result).toBe('You have premium access.');
-  });
-
-  it('should exclude an inline prompt_block when rules fail', async () => {
-    const blocks: AgentInstructionBlock[] = [
-      {
-        type: 'prompt_block',
-        content: 'You have premium access.',
-        rules: {
-          operator: 'AND',
-          conditions: [{ field: 'user.isPremium', operator: 'equals', value: true }],
-        },
-      },
-    ];
-    const result = await resolveInstructionBlocks(
-      blocks,
-      { user: { isPremium: false } },
-      { promptBlocksStorage: storage },
-    );
-    expect(result).toBe('');
+    const result = await resolveInstructionBlocks(blocks, { user: { isPremium } }, { promptBlocksStorage: storage });
+    expect(result).toBe(expected);
   });
 
   it('should mix text, prompt_block_ref, and inline prompt_block', async () => {
@@ -245,7 +323,7 @@ describe('resolveInstructionBlocks', () => {
         content: 'User language: {{language}}.',
         rules: {
           operator: 'AND',
-          conditions: [{ field: 'language', operator: 'exists', value: null }],
+          conditions: [{ field: 'language', operator: 'exists' }],
         },
       },
     ];

@@ -41,14 +41,14 @@ const researchAgent = new Agent({
   id: 'research-agent',
   // highlight-next-line
   description: 'Gathers factual information and returns bullet-point summaries.',
-  model: '__GATEWAY_OPENAI_MODEL_MINI__',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
 })
 
 const writingAgent = new Agent({
   id: 'writing-agent',
   // highlight-next-line
   description: 'Transforms research into well-structured articles.',
-  model: '__GATEWAY_OPENAI_MODEL_MINI__',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
 })
 
 // highlight-start
@@ -73,6 +73,30 @@ for await (const chunk of stream.textStream) {
 }
 ```
 
+## Delegate to workflows
+
+A parent agent can also delegate to workflows. Add them to the [`workflows`](/reference/agents/agent#constructor-parameters) option next to `agents`. Mastra converts each workflow to a `workflow-<key>` tool, the same way it converts each subagent to an `agent-<key>` tool. The model calls the tool with `inputData` that matches the workflow's `inputSchema`, plus `initialState` when the workflow defines a `stateSchema`. The tool starts a new run and returns its `runId` with the workflow `result`. When the run finishes with a failed status, the tool returns the `runId` with an `error` message instead, and the model can read it. When the workflow throws during execution, the tool call fails with an `AGENT_WORKFLOW_TOOL_EXECUTION_FAILED` error. Give each workflow a `description` so the parent agent knows when to use it.
+
+A delegation doesn't always finish in one call. When a workflow step suspends, the tool call suspends too, and the parent agent emits a `tool-call-suspended` chunk with the step's `suspendPayload`. Resuming the tool call resumes the same workflow run, not a new one. See [use `suspend()` in supervisor agents](/docs/agents/human-in-the-loop#use-suspend-in-supervisor-agents).
+
+```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { researchWorkflow } from '../workflows/research-workflow'
+
+// researchAgent and writingAgent are defined in this file, as in the Quickstart
+
+const parentAgent = new Agent({
+  id: 'parent-agent',
+  instructions: 'You coordinate research and writing using specialized agents and workflows.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  agents: { researchAgent, writingAgent },
+  // highlight-next-line
+  workflows: { researchWorkflow }, // tool name: "workflow-researchWorkflow"
+})
+```
+
+The delegation hooks below run for subagents only. For more on workflow tools, see [Workflows as tools](/docs/agents/tools#workflows-as-tools).
+
 ## Delegation hooks
 
 Delegation hooks let you intercept, modify, or reject delegations as they happen. Configure them under the `delegation` option, either in the agent's `defaultOptions` or per-call.
@@ -84,7 +108,12 @@ Called before the parent agent delegates to a subagent. Return an object to cont
 - `proceed: true`: Allow the delegation (default behavior)
 - `proceed: false`: Reject the delegation with a `rejectionReason`
 - `modifiedPrompt`: Rewrite the prompt sent to the subagent
-- `modifiedMaxSteps`: Limit the subagent's iteration count
+- `modifiedMaxSteps`: Set the subagent's iteration budget. This overrides the cap on the model-supplied `maxSteps`, so it can raise the budget as well as lower it
+- `threadMetadata`: Attach metadata (for example a `tenantId`) to the subagent's thread when it's created, so you can filter threads with `memory.listThreads({ filter: { metadata } })`
+
+:::note
+When the supervisor model passes `maxSteps` to a delegation, Mastra caps it at the subagent's `defaultOptions.maxSteps`. The model can lower the subagent's budget that way, but not raise it. `modifiedMaxSteps` is applied after that cap and replaces the capped value, so it can raise the budget above the subagent's default. Use it to stop a supervisor model from cutting a subagent short.
+:::
 
 ```typescript title="src/mastra/agents/parent-agent.ts"
 const stream = await parentAgent.stream('Research AI trends', {
@@ -178,7 +207,7 @@ The `context` object includes:
 | Property | Description |
 | - | - |
 | `primitiveId` | The ID of the subagent that ran |
-| `result` | The subagent's response, including `text`, `usage`, `finishReason`, `subAgentToolResults`, `subAgentThreadId`, and `subAgentResourceId` when available |
+| `result` | The subagent's response, including `text`, `usage`, `finishReason`, `subAgentToolResults`, `subAgentPendingToolCalls`, `subAgentThreadId`, and `subAgentResourceId` when available |
 | `success` | Whether the delegation succeeded |
 | `error` | The original error if the delegation failed |
 | `messages` | The collected subagent transcript, including partial messages when available |
@@ -232,6 +261,8 @@ const stream = await parentAgent.stream('Research AI trends', {
 Either way, every hook failure is recorded on the run's request context under `__mastra_delegationHookErrors` as a list of `{ hook, primitiveId, toolCallId, runId, name, message }` entries, so you can detect a hook failure programmatically:
 
 ```typescript title="src/mastra/agents/parent-agent.ts"
+import { RequestContext } from '@mastra/core/request-context'
+
 const requestContext = new RequestContext()
 
 await parentAgent.generate('Research AI trends', { maxSteps: 10, requestContext })
@@ -272,6 +303,8 @@ When a subagent completes, the parent agent's model receives the subagent's text
 Application code and UI integrations can still inspect `subAgentToolResults` and the rest of the raw delegation result in the tool result payload.
 
 This keeps debugging and display data available without sending nested tool arguments or outputs back into the parent agent's next model call.
+
+Subagents can't run client tools (tools without an `execute` function). If a subagent calls one, its run stops at that step with `finishReason: 'tool-calls'`. The delegation result lists the unresolved calls in `subAgentPendingToolCalls`, the parent agent's model is told which tools were never run, and Mastra logs a warning. Give client tools to the parent agent, or use [`suspend()`](/docs/agents/human-in-the-loop#use-suspend-in-supervisor-agents) in the subagent's tool when it needs input from the user.
 
 Set `includeSubAgentToolResultsInModelContext` to include the full subagent result, including nested tool results and subagent metadata, in the parent agent's model context.
 
@@ -448,7 +481,7 @@ const parentAgent = new Agent({
 })
 
 const rubricScorer = createRubricScorer({
-  model: '__GATEWAY_OPENAI_MODEL_MINI__',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   criteria: [
     { description: 'The response includes an analysis section' },
     { description: 'The response includes concrete recommendations' },
@@ -504,6 +537,8 @@ Subagent invocations are dispatched as tool calls, so they can run as [backgroun
 Enable the [backgroundTasks manager](/reference/configuration#backgroundtasks) on the Mastra instance, then opt subagents in on the parent agent:
 
 ```typescript title="src/mastra/agents/parent-agent.ts"
+import { Agent } from '@mastra/core/agent'
+
 const parentAgent = new Agent({
   id: 'parent-agent',
   instructions: 'Coordinate research and writing using the available agents.',

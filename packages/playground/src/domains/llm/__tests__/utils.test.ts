@@ -1,27 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { cleanProviderId, findProviderById } from '../utils';
-
-describe('cleanProviderId', () => {
-  it('should remove .chat suffix', () => {
-    expect(cleanProviderId('openai.chat')).toBe('openai');
-  });
-
-  it('should remove .messages suffix', () => {
-    expect(cleanProviderId('anthropic.messages')).toBe('anthropic');
-  });
-
-  it('should remove .responses suffix', () => {
-    expect(cleanProviderId('openai.responses')).toBe('openai');
-  });
-
-  it('should return unchanged if no dot suffix', () => {
-    expect(cleanProviderId('openai')).toBe('openai');
-  });
-
-  it('should return unchanged for gateway/provider format', () => {
-    expect(cleanProviderId('acme/custom')).toBe('acme/custom');
-  });
-});
+import { findProviderById } from '../utils';
 
 describe('findProviderById', () => {
   const providers = [
@@ -33,19 +11,13 @@ describe('findProviderById', () => {
   ];
 
   describe('direct match', () => {
-    it('should find provider by exact id', () => {
-      const result = findProviderById(providers, 'openai');
-      expect(result?.id).toBe('openai');
-    });
-
-    it('should find gateway provider by exact id', () => {
-      const result = findProviderById(providers, 'acme/custom');
-      expect(result?.id).toBe('acme/custom');
-    });
-
-    it('should handle .chat suffix in lookup', () => {
-      const result = findProviderById(providers, 'openai.chat');
-      expect(result?.id).toBe('openai');
+    it.each([
+      ['should find provider by exact id', 'openai', 'openai'],
+      ['should find gateway provider by exact id', 'acme/custom', 'acme/custom'],
+      ['should handle .chat suffix in lookup', 'openai.chat', 'openai'],
+    ] as const)('%s', (_title, input, expected) => {
+      const result = findProviderById(providers, input);
+      expect(result?.id).toBe(expected);
     });
   });
 

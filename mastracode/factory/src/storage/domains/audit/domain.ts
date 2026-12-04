@@ -1,28 +1,36 @@
+import {
+  auditActionsInNamespaces,
+  isAuditAction,
+  isAuditNamespace,
+  isHumanActorId,
+  toWireAuditEvent,
+} from '@internal/factory-contract';
+import type {
+  AuditAction,
+  AuditContext,
+  AuditEventRow,
+  AuditTarget,
+  WireAuditActor,
+  WireAuditPage,
+} from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, IUserProvider } from '@mastra/core/server';
+
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
-
 import { getFactoryAuthUser } from '../../../auth.js';
+import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { FactoryProjectsStorage } from '../projects/base.js';
-import { auditActionsInNamespaces, isAuditNamespace } from './actions.js';
-import type { AuditAction } from './actions.js';
-import { isHumanActorId } from './actors.js';
-import { ACTOR_PROFILE_METADATA_KEY, auditActorProfile, auditAgentName } from './base.js';
+import { ACTOR_PROFILE_METADATA_KEY, auditActorProfile } from './base.js';
 import type {
   AuditActorProfileInput,
-  AuditContext,
   AuditEventPage,
-  AuditEventRow,
   AuditStorage,
-  AuditTarget,
   ListAuditEventsInput,
   RecordAuditEventInput,
 } from './base.js';
-import { toWireAuditEvent } from './wire.js';
-import type { WireAuditActor, WireAuditPage } from './wire.js';
 
 export interface EmitAuditInput {
   action: AuditAction;
@@ -46,7 +54,7 @@ export interface AuditAgentEmitter {
   emitAgent(args: { requestContext: RequestContext; input: EmitAgentAuditInput }): Promise<void>;
 }
 
-/** Records with an explicit actor, for the paths that have no request: rule transitions, run starts, run ends, supervisor tools. */
+/** Records with an explicit actor, for the paths that have no request: rule transitions, run starts, run ends. */
 export type AuditRecorder = Pick<AuditDomain, 'record'>;
 
 /** Best-effort destination for locally persisted audit events (e.g. an integration's audit log). */
@@ -89,10 +97,6 @@ export interface AuditDomainOptions {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_ACTOR_PROFILES = 100;
 
-function loose(c: unknown): Context {
-  return c as Context;
-}
-
 /** The actions a `namespaces=` query names: none when it names only unknown ones, `undefined` when it names nothing. */
 function actionsInRequestedNamespaces(raw: string | undefined): string[] | undefined {
   if (!raw) return undefined;
@@ -102,6 +106,14 @@ function actionsInRequestedNamespaces(raw: string | undefined): string[] | undef
       .map(namespace => namespace.trim())
       .filter(isAuditNamespace),
   );
+}
+
+function requestedActions(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  return raw
+    .split(',')
+    .map(action => action.trim())
+    .filter(isAuditAction);
 }
 
 function parseActorIdsParam(raw: string | undefined): string[] {
@@ -239,7 +251,6 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
       const state = context?.getState();
       if (!orgId || !userId || !threadId || !state?.factoryProjectId) return;
 
-      const modeId = context.session.modeId?.trim();
       const modelId = context.session.modelId?.trim();
       await this.record({
         orgId,
@@ -250,7 +261,6 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
         metadata: {
           ...input.metadata,
           startedBy: userId,
-          ...(modeId ? { agentName: auditAgentName(modeId) } : {}),
           ...(modelId ? { modelId } : {}),
         },
         factoryProjectId: state.factoryProjectId,
@@ -281,8 +291,8 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
 
     // Prefer the profile stamped into event metadata at record time: it works
     // regardless of the auth provider's ability to resolve a user by id
-    // (MastraAuthStudio's getUser() always returns null, WorkOS looks up by
-    // id but every provider stamps here uniformly).
+    // (MastraAuthStudio needs a platform credential to list org members, and
+    // former members never resolve), and every provider stamps it uniformly.
     const profiles: Record<string, WireAuditActor> = {};
     for (const event of events) {
       if (event.actorType !== 'human') continue;
@@ -337,8 +347,12 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
           const project = await this.#projects.get({ orgId: tenant.orgId, id: projectId });
           if (!project) return c.json({ error: 'Project not found' }, 404);
 
-          const actions = actionsInRequestedNamespaces(c.req.query('namespaces'));
-          if (actions?.length === 0) return c.json({ error: 'unknown_namespaces' }, 400);
+          const inNamespaces = actionsInRequestedNamespaces(c.req.query('namespaces'));
+          if (inNamespaces?.length === 0) return c.json({ error: 'unknown_namespaces' }, 400);
+          const named = requestedActions(c.req.query('actions'));
+          const actions =
+            named && inNamespaces ? named.filter(action => inNamespaces.includes(action)) : (named ?? inNamespaces);
+          if (actions?.length === 0) return c.json({ error: 'unknown_actions' }, 400);
 
           const page = await this.list({
             orgId: tenant.orgId,

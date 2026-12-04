@@ -4,6 +4,7 @@ import type { EmbeddingModel } from 'ai';
 import { describe, it, expect, vi } from 'vitest';
 
 import { MDocument } from './document';
+import { RecursiveJsonTransformer } from './transformers/json';
 import { Language } from './types';
 
 const sampleMarkdown = `
@@ -184,25 +185,6 @@ describe('MDocument', () => {
       });
 
       expect(doc.getText().join(' ')).toBe('Hello world How are you');
-    });
-
-    it('should keep separator when specified', async () => {
-      const text = 'Hello\n\nWorld';
-
-      const doc = MDocument.fromText(text, { meta: 'data' });
-
-      await doc.chunk({
-        strategy: 'character',
-        separator: '\n\n',
-        isSeparatorRegex: false,
-        maxSize: 50,
-        overlap: 5,
-        separatorPosition: 'end',
-      });
-      const chunks = doc.getText();
-
-      expect(chunks[0]).toBe('Hello\n\n');
-      expect(chunks[1]).toBe('World');
     });
 
     describe('separator handling', () => {
@@ -488,6 +470,241 @@ describe('MDocument', () => {
           const commonText = findCommonSubstring(prevChunk, currentChunk);
           expect(commonText.length).toBeGreaterThan(0);
         }
+      }
+    });
+  });
+
+  describe('addStartIndex', () => {
+    const text = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
+
+    const expectCorrectStartIndexes = (
+      chunks: { text: string; metadata: Record<string, any> }[],
+      source: string = text,
+    ) => {
+      expect(chunks.length).toBeGreaterThan(1);
+      let previous = -1;
+      for (const chunk of chunks) {
+        const startIndex = chunk.metadata.startIndex;
+        expect(startIndex).toBeGreaterThan(previous);
+        expect(source.slice(startIndex).startsWith(chunk.text)).toBe(true);
+        previous = startIndex;
+      }
+    };
+
+    // Exact offsets for chunks whose whitespace was normalized, so the chunk text is
+    // intentionally not a literal substring of the source at `startIndex`.
+    const expectStartIndexes = (chunks: { text: string; metadata: Record<string, any> }[], expected: number[]) => {
+      expect(chunks.map(chunk => chunk.metadata.startIndex)).toEqual(expected);
+    };
+
+    it('reports the real start of every chunk with the token strategy and overlap', async () => {
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({ strategy: 'token', maxSize: 50, overlap: 10, addStartIndex: true });
+
+      expectCorrectStartIndexes(chunks);
+      expect(chunks[1]!.metadata.startIndex).toBe(130);
+    });
+
+    it('reports the real start of every chunk with a token-counting lengthFunction', async () => {
+      const { getEncoding } = await import('js-tiktoken');
+      const encoding = getEncoding('cl100k_base');
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({
+        strategy: 'recursive',
+        maxSize: 50,
+        overlap: 10,
+        addStartIndex: true,
+        lengthFunction: t => encoding.encode(t).length,
+      });
+
+      expectCorrectStartIndexes(chunks);
+    });
+
+    it('keeps correct start indexes with the default character length', async () => {
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({ strategy: 'recursive', maxSize: 200, overlap: 40, addStartIndex: true });
+
+      expectCorrectStartIndexes(chunks);
+    });
+
+    it('keeps correct start indexes with the token strategy and no overlap', async () => {
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({ strategy: 'token', maxSize: 50, overlap: 0, addStartIndex: true });
+
+      expectCorrectStartIndexes(chunks);
+    });
+
+    it('reports the real start of every chunk with the token strategy across Unicode scripts', async () => {
+      const unicodeText = 'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪\n'.repeat(12);
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
+    });
+
+    it('reports the real start of every chunk for mixed scripts without repeated sections', async () => {
+      const unicodeText =
+        'English 中文 हिन्दी 日本語 👋🏽🌍🚀🧪 ' +
+        'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ' +
+        '检索增强生成 हिन्दी पाठ 👋🏽🌍 ' +
+        'nu xi omicron pi rho sigma tau upsilon phi chi psi omega ' +
+        '日本語 中文 हिन्दी English 🚀🧪🌍👋🏽 ' +
+        'one two three four five six seven eight nine ten ' +
+        'अल्फा बीटा गामा डेल्टा 中文 日本語 ' +
+        'eleven twelve thirteen fourteen fifteen sixteen seventeen';
+      const doc = MDocument.fromText(unicodeText);
+      const chunks = await doc.chunk({
+        strategy: 'token',
+        encodingName: 'cl100k_base',
+        maxSize: 7,
+        overlap: 2,
+        stripWhitespace: false,
+        addStartIndex: true,
+      });
+
+      expectCorrectStartIndexes(chunks, unicodeText);
+      expect(chunks.filter(chunk => chunk.text.includes('\uFFFD'))).toEqual([]);
+    });
+
+    it('reports source offsets for sentence chunks whose whitespace was normalized', async () => {
+      const source = 'First sentence here.\nSecond sentence here.\nThird one is a bit longer than that.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 60,
+        minSize: 1,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual([
+        'First sentence here. Second sentence here.',
+        'Third one is a bit longer than that.',
+      ]);
+      expectStartIndexes(chunks, [0, 43]);
+    });
+
+    it('reports source offsets for recursive chunks whose blank-line runs were collapsed', async () => {
+      const source = 'First paragraph here.\n\n\n\nSecond paragraph here.\n\nThird paragraph here.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 50,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual([
+        'First paragraph here.\n\nSecond paragraph here.',
+        'Third paragraph here.',
+      ]);
+      expectStartIndexes(chunks, [0, 49]);
+    });
+
+    it('anchors an overlap chunk at the retained repeated sentence, not an earlier duplicate', async () => {
+      const source = 'Alpha.\nBeta.\nAlpha.\nBeta.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 20,
+        minSize: 1,
+        targetSize: 16,
+        overlap: 6,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['Alpha. Beta. Alpha.', 'Alpha. Beta.']);
+      expectStartIndexes(chunks, [0, 13]);
+    });
+
+    it('offsets oversized-sentence word fallback chunks relative to their sentence', async () => {
+      const source = 'aaa\n\nbbb ccc';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'sentence',
+        maxSize: 7,
+        minSize: 1,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['aaa bbb', 'ccc']);
+      expectStartIndexes(chunks, [0, 9]);
+    });
+
+    it('rebases nested recursive chunk offsets against the original source', async () => {
+      const source = 'Intro.\n\naaaa  bbbb cccc\n\nTail.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 11,
+        overlap: 0,
+        addStartIndex: true,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(['Intro.', 'aaaa bbbb', 'cccc', 'Tail.']);
+      expectStartIndexes(chunks, [0, 8, 19, 25]);
+    });
+
+    it('keeps the recursive reproduction offsets with explicit separator positions', async () => {
+      const source = 'First paragraph here.\n\n\n\nSecond paragraph here.\n\nThird paragraph here.';
+      for (const separatorPosition of ['start', 'end'] as const) {
+        const chunks = await MDocument.fromText(source).chunk({
+          strategy: 'recursive',
+          maxSize: 50,
+          overlap: 0,
+          addStartIndex: true,
+          separatorPosition,
+        });
+
+        expectStartIndexes(chunks, [0, 49]);
+      }
+    });
+
+    it('keeps regex-separator offsets aligned with the retained source pieces', async () => {
+      const source = '# Title\n\nFirst paragraph.\n\nSecond paragraph.\n\nThird paragraph.';
+      const chunks = await MDocument.fromText(source).chunk({
+        strategy: 'recursive',
+        maxSize: 22,
+        overlap: 0,
+        addStartIndex: true,
+        isSeparatorRegex: true,
+        separators: ['\n#{1,6} ', '\n\n', '\n', ' ', ''],
+      });
+
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks) {
+        expect(chunk.metadata.startIndex).toBe(source.indexOf(chunk.text));
+      }
+    });
+
+    it('reports the real source start when trimmed whitespace spans collapsed separators', async () => {
+      const cases = [
+        { source: 'Hello', startIndex: 0 },
+        { source: ' Hello', startIndex: 1 },
+        { source: '  \n\nHello', startIndex: 4 },
+        { source: '   \n\nHello', startIndex: 5 },
+        { source: '\n\n\n\nHello', startIndex: 4 },
+        // Reviewed reproduction: a run of blank lines collapses to one '\n\n' separator in the
+        // merged chunk, so the trimmed length (4) is not the source offset of `Hello` (6).
+        { source: '  \n\n\n\nHello', startIndex: 6 },
+        { source: '\t \n\n  \n\nHello', startIndex: 8 },
+      ];
+
+      for (const { source, startIndex } of cases) {
+        const chunks = await MDocument.fromText(source).chunk({
+          strategy: 'recursive',
+          maxSize: 50,
+          overlap: 0,
+          addStartIndex: true,
+        });
+
+        expect(chunks.map(chunk => chunk.text)).toEqual(['Hello']);
+        expectStartIndexes(chunks, [startIndex]);
+        expect(source.slice(startIndex)).toBe('Hello');
       }
     });
   });
@@ -1994,6 +2211,139 @@ describe('MDocument', () => {
   });
 
   describe('chunkJson', () => {
+    it.each([0.5, 20, 20.9])('rejects maxSize %s instead of hanging on long JSON strings (#30166)', async maxSize => {
+      const doc = MDocument.fromJSON(JSON.stringify({ text: 'x'.repeat(100) }));
+
+      await expect(doc.chunk({ strategy: 'json', maxSize })).rejects.toThrow(/maxSize.*21/);
+    });
+
+    it.each([0.5, 20, 20.9])('rejects maxSize %s when constructing the JSON transformer (#30166)', maxSize => {
+      expect(() => new RecursiveJsonTransformer({ maxSize })).toThrow(/maxSize.*21/);
+    });
+
+    it('reconstructs long JSON strings at the smallest supported maxSize (#30166)', async () => {
+      const value = 'x'.repeat(100);
+      const doc = MDocument.fromJSON(JSON.stringify({ text: value }));
+
+      await doc.chunk({ strategy: 'json', maxSize: 21 });
+
+      expect(doc.getText().length).toBeGreaterThan(1);
+      expect(
+        doc
+          .getText()
+          .map(text => JSON.parse(text).text)
+          .join(''),
+      ).toBe(value);
+    });
+
+    describe('long field names and escaped values (#30405)', () => {
+      it('keeps string content when the field name exceeds the fixed split overhead', async () => {
+        const key = 'a_long_document_field_name_that_exceeds_the_fixed_overhead';
+        const value = 'ordinary'.repeat(10);
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: value }));
+
+        await doc.chunk({
+          strategy: 'json',
+          maxSize: 90,
+          minSize: 1,
+          ensureAscii: false,
+        });
+
+        const chunks = doc.getText();
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(chunks.map(chunk => JSON.parse(chunk)[key]).join('')).toBe(value);
+        chunks.forEach(chunk => {
+          expect(chunk.length).toBeLessThanOrEqual(90);
+        });
+      });
+
+      it.each([12, 13, 14, 20, 40])('keeps every character for a %i-character field name', async keyLength => {
+        const key = 'k'.repeat(keyLength);
+        const value = 'x'.repeat(3000);
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: value }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 500 });
+
+        const chunks = doc.getText();
+        expect(chunks.map(chunk => JSON.parse(chunk)[key]).join('')).toBe(value);
+        chunks.forEach(chunk => {
+          expect(chunk.length).toBeLessThanOrEqual(500);
+        });
+      });
+
+      it('keeps string content when JSON escaping expands the value', async () => {
+        const value = '"'.repeat(300);
+        const doc = MDocument.fromJSON(JSON.stringify({ text: value }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 60, ensureAscii: false });
+
+        const chunks = doc.getText();
+        expect(chunks.map(chunk => JSON.parse(chunk).text).join('')).toBe(value);
+        chunks.forEach(chunk => {
+          expect(chunk.length).toBeLessThanOrEqual(60);
+        });
+      });
+
+      it('never splits a surrogate pair', async () => {
+        const value = '🌍'.repeat(50);
+        const doc = MDocument.fromJSON(JSON.stringify({ text: value }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 25, ensureAscii: false });
+
+        const chunks = doc.getText();
+        const pieces = chunks.map(chunk => JSON.parse(chunk).text as string);
+        expect(pieces.join('')).toBe(value);
+        pieces.forEach(piece => {
+          expect(piece.isWellFormed()).toBe(true);
+        });
+        chunks.forEach(chunk => {
+          expect(chunk.length).toBeLessThanOrEqual(25);
+        });
+      });
+
+      it('keeps a non-string primitive when the field path exceeds maxSize', async () => {
+        const key = 'k'.repeat(60);
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: 12345 }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 30 });
+
+        const chunks = doc.getText();
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(chunks.map(chunk => JSON.parse(chunk)[key])).toContain(12345);
+      });
+
+      it('keeps the remainder as an oversized chunk when the field path leaves no room', async () => {
+        const key = 'k'.repeat(40);
+        const value = 'y'.repeat(200);
+        const doc = MDocument.fromJSON(JSON.stringify({ [key]: value }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 21 });
+
+        const chunks = doc.getText();
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(chunks.map(chunk => JSON.parse(chunk)[key]).join('')).toBe(value);
+      });
+
+      it('chunks a very large string in roughly linear time (#30405)', async () => {
+        const value = 'x'.repeat(1_000_000);
+        const doc = MDocument.fromJSON(JSON.stringify({ text: value }));
+
+        const started = performance.now();
+        await doc.chunk({ strategy: 'json', maxSize: 500 });
+        const elapsed = performance.now() - started;
+
+        const chunks = doc.getText();
+        expect(chunks.map(chunk => JSON.parse(chunk).text).join('')).toBe(value);
+        chunks.forEach(chunk => {
+          expect(chunk.length).toBeLessThanOrEqual(500);
+        });
+        // Each piece must search only within maxSize. Searching the whole
+        // remaining value makes this input take seconds instead of tens of
+        // milliseconds.
+        expect(elapsed).toBeLessThan(1000);
+      });
+    });
+
     describe('Unicode handling', () => {
       it('should handle Unicode characters correctly', async () => {
         const input = {
@@ -2011,27 +2361,14 @@ describe('MDocument', () => {
         });
 
         expect(doc.getText().some(chunk => chunk.includes('\\u'))).toBe(true);
+        expect(doc.getText().every(chunk => /^[\x00-\x7F]*$/.test(chunk))).toBe(true);
 
         const combined = doc
           .getText()
-          .map(chunk => {
-            const c = JSON.parse(chunk);
-            const retVal: Record<string, string> = {};
-            Object.entries(c).forEach(([key, value]) => {
-              retVal[key] = JSON.parse(`"${value as string}"`);
-            });
-
-            return retVal;
-          })
+          .map(chunk => JSON.parse(chunk))
           .reduce((acc, curr) => ({ ...acc, ...curr }), {});
 
-        expect(combined?.key1?.charCodeAt(0)).toBe('你'.charCodeAt(0));
-        expect(combined?.key1?.charCodeAt(1)).toBe('好'.charCodeAt(0));
-        expect(combined?.key2?.charCodeAt(0)).toBe('世'.charCodeAt(0));
-        expect(combined?.key2?.charCodeAt(1)).toBe('界'.charCodeAt(0));
-
-        expect(combined?.key1).toBe('你好');
-        expect(combined?.key2).toBe('世界');
+        expect(combined).toEqual(input);
       });
 
       it('should handle non-ASCII without escaping when ensureAscii is false', async () => {
@@ -2058,6 +2395,62 @@ describe('MDocument', () => {
         expect(combined.key1).toBe('你好');
         expect(combined.key2).toBe('世界');
       });
+
+      const roundTripInput = {
+        text: '你好',
+        café: 'clé',
+        emoji: 'Hello 🌍',
+        literal: '\\u00e9 and \\\\u0041',
+        nested: { ключ: ['ü', { deep: '日本' }] },
+      };
+
+      it.each([true, false, undefined])(
+        'should round-trip keys, values, emoji and literal escapes with ensureAscii=%s',
+        async ensureAscii => {
+          const doc = MDocument.fromJSON(JSON.stringify(roundTripInput));
+
+          await doc.chunk({ strategy: 'json', maxSize: 1000, ensureAscii });
+
+          const chunks = doc.getText();
+          const combined = chunks.map(chunk => JSON.parse(chunk)).reduce((acc, curr) => ({ ...acc, ...curr }), {});
+          expect(combined).toEqual(roundTripInput);
+
+          const raw = chunks.join('\n');
+          if (ensureAscii === false) {
+            expect(raw).toContain('你好');
+            expect(raw).toContain('🌍');
+            expect(raw).toContain('ключ');
+          } else {
+            expect(chunks.every(chunk => /^[\x00-\x7F]*$/.test(chunk))).toBe(true);
+            expect(raw).toContain('\\\\u00e9');
+          }
+        },
+      );
+
+      it.each([true, false])(
+        'should round-trip non-ASCII data across multiple chunks with ensureAscii=%s',
+        async ensureAscii => {
+          const input = {
+            名前: '山田太郎',
+            ville: 'Zürich',
+            ключ: 'значение',
+            emoji: '🚀🌍',
+            literal: 'C:\\u0041',
+          };
+          const doc = MDocument.fromJSON(JSON.stringify(input));
+
+          await doc.chunk({ strategy: 'json', maxSize: 30, ensureAscii });
+
+          const chunks = doc.getText();
+          expect(chunks.length).toBeGreaterThan(1);
+          if (ensureAscii) {
+            expect(chunks.every(chunk => /^[\x00-\x7F]*$/.test(chunk))).toBe(true);
+          }
+
+          const combined = chunks.map(chunk => JSON.parse(chunk)).reduce((acc, curr) => ({ ...acc, ...curr }), {});
+          expect(combined).toEqual(input);
+        },
+      );
     });
 
     describe('JSON structure handling', () => {
@@ -2345,6 +2738,7 @@ describe('MDocument', () => {
 
         const asciiChunks = doc.getText();
         expect(asciiChunks[0]).not.toMatch(/[^\x00-\x7F]/);
+        expect(JSON.parse(asciiChunks[0]!).text).toBe('Hello café world 🌍');
 
         // With ensureAscii false
         await doc.chunk({
@@ -2356,6 +2750,7 @@ describe('MDocument', () => {
 
         const unicodeChunks = doc.getText();
         expect(JSON.parse(unicodeChunks[0]).text).toMatch(/[^\x00-\x7F]/);
+        expect(JSON.parse(unicodeChunks[0]!).text).toBe('Hello café world 🌍');
       });
 
       it('should handle deeply nested structures', async () => {
@@ -2477,6 +2872,73 @@ describe('MDocument', () => {
         ).toBe(true);
       });
     });
+
+    describe('minSize does not drop data', () => {
+      it('keeps array items when a completed group is smaller than minSize', async () => {
+        const doc = MDocument.fromJSON(JSON.stringify({ items: ['aaaa', 'bbbb', 'c'] }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 24, minSize: 20 });
+
+        expect(doc.getText().flatMap(text => JSON.parse(text).items)).toEqual(['aaaa', 'bbbb', 'c']);
+      });
+
+      it('keeps nested object fields when a completed chunk is smaller than minSize', async () => {
+        const doc = MDocument.fromJSON(JSON.stringify({ item: { a: 'aaaa', b: 'bbbb', c: 'c' } }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 28, minSize: 25 });
+
+        const merged = doc
+          .getText()
+          .map(text => JSON.parse(text).item)
+          .reduce((acc, curr) => ({ ...acc, ...curr }), {});
+        expect(merged).toEqual({ a: 'aaaa', b: 'bbbb', c: 'c' });
+      });
+
+      it('returns chunks for a nonempty document with the default minSize', async () => {
+        const doc = MDocument.fromJSON(JSON.stringify({ items: ['aaaa', 'bbbb', 'c'] }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 24 });
+
+        expect(doc.getText().length).toBeGreaterThan(0);
+        expect(doc.getText().flatMap(text => JSON.parse(text).items)).toEqual(['aaaa', 'bbbb', 'c']);
+      });
+
+      it('keeps every array item with the default minSize at a typical maxSize', async () => {
+        const items = Array.from({ length: 150 }, (_, i) => ({ id: i, name: `item-${i}` }));
+        const doc = MDocument.fromJSON(JSON.stringify({ items }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 2000 });
+
+        const texts = doc.getText();
+        const ids = texts.flatMap(text => JSON.parse(text).items.map((item: { id: number }) => item.id));
+        expect(ids).toEqual(items.map(item => item.id));
+        for (const text of texts) {
+          expect(text.length).toBeLessThanOrEqual(2000);
+        }
+      });
+
+      it('keeps every array item when minSize is larger than maxSize', async () => {
+        const doc = MDocument.fromJSON(JSON.stringify({ items: ['one', 'two', 'three', 'four', 'five'] }));
+
+        await doc.chunk({ strategy: 'json', maxSize: 30, minSize: 1000 });
+
+        expect(doc.getText().flatMap(text => JSON.parse(text).items)).toEqual(['one', 'two', 'three', 'four', 'five']);
+      });
+
+      it('keys a split array object by its index in the source array', async () => {
+        const doc = MDocument.fromJSON(
+          JSON.stringify({ items: ['a', 'b', { first: 'x'.repeat(20), second: 'y'.repeat(20) }] }),
+        );
+
+        await doc.chunk({ strategy: 'json', maxSize: 50 });
+
+        const chunks = doc.getText().map(text => JSON.parse(text).items);
+        expect(chunks[0]).toEqual(['a', 'b']);
+        const splitFields = chunks.slice(1).reduce((acc, curr) => ({ ...acc, ...curr['2'] }), {});
+        expect(splitFields).toEqual({ first: 'x'.repeat(20), second: 'y'.repeat(20) });
+        expect(chunks.slice(1).every(chunk => Object.keys(chunk).join() === '2')).toBe(true);
+      });
+    });
   });
 
   describe('chunkToken', () => {
@@ -2584,6 +3046,80 @@ describe('MDocument', () => {
 
       expect(chunks.every(chunk => chunk === chunk.trim())).toBe(true);
       expect(chunks.join('')).not.toBe(text);
+    });
+
+    describe('Unicode boundaries (#31721)', () => {
+      const unicodeSamples: Array<[string, string]> = [
+        ['Chinese', '检索增强生成需要保留原始文本。中文分块不应该损坏字符。'],
+        ['Hindi', 'पुनर्प्राप्ति संवर्धित जनरेशन मूल पाठ को सुरक्षित रखता है।'],
+        ['Japanese', '検索拡張生成では元の文字列を保持する必要があります。'],
+        ['emoji', 'Hello 👋🏽 world 🌍! Mastra 🚀 Unicode 🧪. '],
+      ];
+
+      it.each(unicodeSamples)(
+        'rejoins %s text with no overlap and without replacement characters',
+        async (_name, text) => {
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace: false,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+          expect(chunks.join('')).toBe(text);
+        },
+      );
+
+      it.each(unicodeSamples)('keeps overlapping %s chunks free of replacement characters', async (_name, text) => {
+        const doc = MDocument.fromText(text, { meta: 'data' });
+
+        await doc.chunk({
+          strategy: 'token',
+          encodingName: 'cl100k_base',
+          maxSize: 7,
+          overlap: 2,
+          stripWhitespace: false,
+        });
+
+        const chunks = doc.getText();
+
+        expect(chunks.length).toBeGreaterThan(1);
+        expect(chunks.filter(chunk => chunk.includes('\uFFFD'))).toEqual([]);
+        for (const chunk of chunks) {
+          expect(text).toContain(chunk);
+        }
+      });
+
+      it.each([true, false])(
+        'preserves literal replacement characters next to emoji with stripWhitespace: %s',
+        async stripWhitespace => {
+          const text = 'before\uFFFDafter👋🏽'.repeat(12);
+          const doc = MDocument.fromText(text, { meta: 'data' });
+
+          await doc.chunk({
+            strategy: 'token',
+            encodingName: 'cl100k_base',
+            maxSize: 7,
+            overlap: 0,
+            stripWhitespace,
+          });
+
+          const chunks = doc.getText();
+
+          expect(chunks.length).toBeGreaterThan(1);
+          expect(chunks.some(chunk => chunk.includes('\uFFFD'))).toBe(true);
+          for (const chunk of chunks) {
+            expect(text).toContain(chunk);
+          }
+        },
+      );
     });
 
     describe('Error cases', () => {
@@ -3490,6 +4026,80 @@ describe('MDocument', () => {
       expect(allText).not.toContain('2 '); // No broken version number
       expect(allText).not.toContain('3 '); // No broken decimal
     });
+
+    it.each([
+      {
+        name: 'an ordinary ASCII pair',
+        text: 'The project is complete. It shipped on time.',
+        expected: ['The project is complete.', 'It shipped on time.'],
+      },
+      {
+        name: 'an integer year',
+        text: 'It was built in 2020. Then it grew.',
+        expected: ['It was built in 2020.', 'Then it grew.'],
+      },
+      {
+        name: 'a number followed by a question mark',
+        text: 'Do you need 5? Yes, I do.',
+        expected: ['Do you need 5?', 'Yes, I do.'],
+      },
+      {
+        name: 'an initial followed by a question mark',
+        text: 'What about vitamin C? It helps.',
+        expected: ['What about vitamin C?', 'It helps.'],
+      },
+      {
+        name: 'an accented uppercase next start',
+        text: 'Le projet est fini. Été arrive bientôt.',
+        expected: ['Le projet est fini.', 'Été arrive bientôt.'],
+      },
+      {
+        name: 'a Cyrillic uppercase next start',
+        text: 'Компания была основана давно. Она привлекла деньги позже.',
+        expected: ['Компания была основана давно.', 'Она привлекла деньги позже.'],
+      },
+      {
+        name: 'a custom Hindi ender',
+        text: 'कंपनी की स्थापना हुई थी। बाद में उसने पैसा जुटाया।',
+        sentenceEnders: ['।'],
+        expected: ['कंपनी की स्थापना हुई थी।', 'बाद में उसने पैसा जुटाया।'],
+      },
+      {
+        name: 'a no-space CJK ender',
+        text: '第一句话。第二句话。',
+        sentenceEnders: ['。'],
+        expected: ['第一句话。', '第二句话。'],
+      },
+    ])('should split $name through the public MDocument API', async ({ text, sentenceEnders, expected }) => {
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({
+        strategy: 'sentence',
+        maxSize: 200,
+        minSize: 1,
+        targetSize: 1,
+        overlap: 0,
+        ...(sentenceEnders ? { sentenceEnders } : {}),
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual(expected);
+    });
+
+    it('should keep sentence boundaries instead of falling back to word splits for numeric sentences', async () => {
+      const text = 'The company was founded in 2019. It raised money in 2021. It went public in 2024.';
+
+      const doc = MDocument.fromText(text);
+      const chunks = await doc.chunk({
+        strategy: 'sentence',
+        maxSize: 60,
+        minSize: 1,
+        overlap: 0,
+      });
+
+      expect(chunks.map(chunk => chunk.text)).toEqual([
+        'The company was founded in 2019. It raised money in 2021.',
+        'It went public in 2024.',
+      ]);
+    });
   });
 
   describe('chunkSemanticMarkdown', () => {
@@ -4133,6 +4743,45 @@ With some additional content to test the hierarchy.`;
       expect(secondChunk).not.toContain('# Real Header');
       expect(secondChunk).not.toContain('# This is not a real header');
     });
+
+    it('should preserve a heading-only final section at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Empty final section
+`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      // The final heading has no body; it must still be retained. Do not assert
+      // an exact chunk count or heading-marker serialization because merging may
+      // legitimately combine the retained title with a neighbouring chunk.
+      expect(doc.getText().join('\n')).toContain('Empty final section');
+    });
+
+    it('should preserve a final section with a body at EOF', async () => {
+      const text = `# Doc
+Body
+
+## Final section
+Final body.`;
+
+      const doc = MDocument.fromMarkdown(text);
+
+      await doc.chunk({
+        strategy: 'semantic-markdown',
+        joinThreshold: 500,
+      });
+
+      const output = doc.getText().join('\n');
+      expect(output).toContain('Final section');
+      expect(output).toContain('Final body.');
+    });
   });
 });
 
@@ -4152,3 +4801,128 @@ function findCommonSubstring(str1: string, str2: string): string {
 
   return longest;
 }
+
+describe('MDocument.chunk tracing', () => {
+  it('records chunkSize and chunkOverlap on the chunk span', async () => {
+    const spans: any[] = [];
+    const span: any = {
+      createChildSpan: (opts: any) => {
+        spans.push(opts);
+        return span;
+      },
+      end: vi.fn(),
+      error: vi.fn(),
+      update: vi.fn(),
+    };
+    const doc = MDocument.fromText('Hello world. '.repeat(20));
+
+    await doc.chunk(
+      { strategy: 'recursive', maxSize: 50, overlap: 10 },
+      { observabilityContext: { tracingContext: { currentSpan: span } } as any },
+    );
+
+    expect(spans[0].attributes).toMatchObject({
+      action: 'chunk',
+      strategy: 'recursive',
+      chunkSize: 50,
+      chunkOverlap: 10,
+    });
+  });
+});
+
+describe('regex separators with capture groups', () => {
+  const text = ', alpha; beta,; gamma;';
+
+  // Separators attach to the preceding piece for 'end' and the following piece for 'start'.
+  // The character strategy keeps each split; the recursive strategy merges splits up to maxSize.
+  const expectedChunks = {
+    character: {
+      start: [', alpha', '; beta', ',', '; gamma', ';'],
+      end: [', ', 'alpha; ', 'beta,', '; ', 'gamma;'],
+    },
+    recursive: {
+      start: [', alpha', '; beta,', '; gamma;'],
+      end: [', alpha; ', 'beta,; ', 'gamma;'],
+    },
+  } as const;
+
+  async function chunkText(input: string, options: Parameters<MDocument['chunk']>[0]) {
+    const doc = MDocument.fromText(input);
+    await doc.chunk(options);
+    return doc.getText();
+  }
+
+  for (const strategy of ['character', 'recursive'] as const) {
+    for (const separatorPosition of ['start', 'end'] as const) {
+      it(`preserves text for ${strategy} strategy with separatorPosition '${separatorPosition}'`, async () => {
+        const separatorOptions = strategy === 'character' ? { separator: '(,|;)\\s*' } : { separators: ['(,|;)\\s*'] };
+        const chunks = await chunkText(text, {
+          strategy,
+          ...separatorOptions,
+          isSeparatorRegex: true,
+          separatorPosition,
+          maxSize: 12,
+          overlap: 0,
+          stripWhitespace: false,
+        } as Parameters<MDocument['chunk']>[0]);
+
+        expect(chunks).toEqual(expectedChunks[strategy][separatorPosition]);
+        expect(chunks.join('')).toBe(text);
+        expect(chunks.every(chunk => chunk.length > 0)).toBe(true);
+      });
+    }
+  }
+
+  it('preserves numbered backreferences in the separator pattern', async () => {
+    const chunks = await chunkText('a,,b;;c,d', {
+      strategy: 'character',
+      separator: '(,|;)\\1',
+      isSeparatorRegex: true,
+      separatorPosition: 'end',
+      maxSize: 100,
+      overlap: 0,
+      stripWhitespace: false,
+    });
+
+    expect(chunks).toEqual(['a,,', 'b;;', 'c,d']);
+  });
+
+  it('does not throw on unmatched optional captures with the character strategy', async () => {
+    const chunks = await chunkText('alpha, beta; gamma', {
+      strategy: 'character',
+      separator: '(,)?;?\\s+',
+      isSeparatorRegex: true,
+      maxSize: 100,
+      overlap: 0,
+    });
+
+    expect(chunks).toEqual(['alpha', 'beta', 'gamma']);
+  });
+
+  it('does not throw on unmatched optional captures with the recursive strategy', async () => {
+    const chunks = await chunkText('alpha, beta; gamma', {
+      strategy: 'recursive',
+      separators: ['(,)?;?\\s+'],
+      isSeparatorRegex: true,
+      maxSize: 8,
+      overlap: 0,
+    });
+
+    expect(chunks).toEqual(['alpha', 'beta', 'gamma']);
+  });
+
+  it('keeps zero-width separators splitting at match positions', async () => {
+    const options = {
+      strategy: 'character',
+      separator: '(?=#)',
+      isSeparatorRegex: true,
+      maxSize: 100,
+      overlap: 0,
+      stripWhitespace: false,
+    } as const;
+
+    expect(await chunkText('#a#b#c', { ...options, separatorPosition: 'start' })).toEqual(['#a', '#b', '#c']);
+    expect(await chunkText('#a#b#c', { ...options, separatorPosition: 'end' })).toEqual(['#a', '#b', '#c']);
+    expect(await chunkText('#a#b#c', options)).toEqual(['#a', '#b', '#c']);
+  });
+});

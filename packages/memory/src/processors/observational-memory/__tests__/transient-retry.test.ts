@@ -6,14 +6,18 @@
  * agent still produces output normally.
  */
 
+import type { MastraDBMessage } from '@mastra/core/agent';
 import { Agent } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { Memory } from '../../../index';
+import { OmModelExecutionError } from '../error';
+import { ObserverRunner } from '../observer-runner';
 import { RETRY_CONFIG } from '../retry';
+import { anthropicRateLimit, gatewayUpstreamRateLimit, openAiNoCredits, openAiRateLimit } from './provider-errors';
 
 type StreamPart =
   | { type: 'stream-start'; warnings: unknown[] }
@@ -257,6 +261,80 @@ const observationsText = `<observations>
 - 🟢 User greeted and asked for help
 </observations>`;
 
+function createThrowingObserverModel(error: () => Error) {
+  const model = {
+    specificationVersion: 'v2' as const,
+    provider: 'mock-failing-observer',
+    modelId: 'mock-failing-observer-model',
+    supportedUrls: {},
+    calls: 0,
+    async doGenerate(): Promise<never> {
+      model.calls++;
+      throw error();
+    },
+    async doStream(): Promise<never> {
+      model.calls++;
+      throw error();
+    },
+  };
+  return model;
+}
+
+/** An observer that fails with `error` until `recover()` is called, then observes. */
+function createRecoveringObserverModel(error: () => Error) {
+  const working = createFlakyObserverModel(observationsText, 0);
+  const prompts: string[] = [];
+  let failing = true;
+  const model = {
+    ...working,
+    calls: 0,
+    prompts,
+    recover() {
+      failing = false;
+    },
+    async doGenerate(options: { prompt: unknown }) {
+      model.calls++;
+      if (failing) throw error();
+      prompts.push(JSON.stringify(options.prompt));
+      return working.doGenerate();
+    },
+    async doStream(options: { prompt: unknown }) {
+      model.calls++;
+      if (failing) throw error();
+      prompts.push(JSON.stringify(options.prompt));
+      return working.doStream();
+    },
+  };
+  return model;
+}
+
+function createObserverRunner(maxRetries?: number) {
+  return new ObserverRunner({
+    observationConfig: {
+      model: 'mock/model',
+      messageTokens: 1000,
+      bufferTokens: false,
+      previousObserverTokens: 1000,
+      observeAttachments: false,
+      ...(maxRetries === undefined ? {} : { maxRetries }),
+    } as any,
+    observedMessageIds: new Set(),
+    resolveModel: () => ({ model: 'mock/model' as any }),
+    tokenCounter: { countMessages: () => 1 } as any,
+  });
+}
+
+function createMessage(): MastraDBMessage {
+  return {
+    id: 'message-1',
+    threadId: 'thread-1',
+    resourceId: 'resource-1',
+    role: 'user',
+    content: { format: 2, parts: [{ type: 'text', text: 'hello' }] },
+    createdAt: new Date(),
+  } as MastraDBMessage;
+}
+
 describe('OM transient-error retry', { timeout: 30_000 }, () => {
   const originalConfig = { ...RETRY_CONFIG };
 
@@ -271,11 +349,47 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
     Object.assign(RETRY_CONFIG, originalConfig);
   });
 
-  it('retries sync observation past the AI SDK retry budget on transient "terminated" errors', async () => {
-    // AI SDK's pRetry retries 2 times by default → 3 total attempts. Force more
-    // failures than that so the call only succeeds if OM's withRetry layers
-    // additional retries on top.
-    const failuresBeforeSuccess = 5;
+  it.each([
+    { maxRetries: 0, expectedCalls: 1 },
+    { maxRetries: 1, expectedCalls: 2 },
+    { maxRetries: undefined, expectedCalls: 9 },
+  ])('uses $maxRetries retries as $expectedCalls total observer calls', async ({ maxRetries, expectedCalls }) => {
+    const observer = createObserverRunner(maxRetries);
+    const stream = vi.fn().mockRejectedValue(new TypeError('terminated'));
+    vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+      id: 'observational-memory-observer',
+      stream,
+    });
+
+    await expect(observer.call(undefined, [createMessage()])).rejects.toBeInstanceOf(OmModelExecutionError);
+
+    expect(stream).toHaveBeenCalledTimes(expectedCalls);
+  });
+
+  it('succeeds on the configured observer retry', async () => {
+    const observer = createObserverRunner(1);
+    const stream = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('terminated'))
+      .mockResolvedValueOnce({
+        getFullOutput: async () => ({
+          text: observationsText,
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        }),
+      });
+    vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+      id: 'observational-memory-observer',
+      stream,
+    });
+
+    const result = await observer.call(undefined, [createMessage()]);
+
+    expect(result.observations).toContain('User greeted');
+    expect(stream).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the observation retry budget for a transient "terminated" failure', async () => {
+    const failuresBeforeSuccess = 1;
     const store = new InMemoryStore();
     const observerModel = createFlakyObserverModel(observationsText, failuresBeforeSuccess);
 
@@ -287,6 +401,7 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
           observation: {
             model: observerModel as any,
             messageTokens: 20,
+            maxRetries: 1,
             // Disable async buffering — test the synchronous observation path
             // (the path that previously killed the actor on `terminated`).
             bufferTokens: false,
@@ -318,7 +433,6 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
     expect(result.tripwire).toBeFalsy();
     expect(result.text).toBe(longResponseText);
 
-    // We were called more times than the AI SDK retry budget allows on its own.
     expect(observerModel.__observerCallCount).toBeGreaterThan(failuresBeforeSuccess);
   });
 
@@ -341,6 +455,7 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
             model: observerModel as any,
             messageTokens: 20,
             bufferTokens: false,
+            maxRetries: 2,
           },
           reflection: {
             observationTokens: 50_000,
@@ -369,5 +484,83 @@ describe('OM transient-error retry', { timeout: 30_000 }, () => {
     expect(result.tripwire).toBeFalsy();
     expect(result.text).toBe(longResponseText);
     expect(observerModel.__observerCallCount).toBeGreaterThan(failuresBeforeSuccess);
+  });
+
+  it.each([
+    { name: 'an account with no credits left', error: openAiNoCredits, expectedCalls: 1 },
+    { name: 'an OpenAI rate limit', error: openAiRateLimit, expectedCalls: 4 },
+    { name: 'a rate limit', error: anthropicRateLimit, expectedCalls: 4 },
+    { name: 'a gateway rate limit that mentions credits', error: gatewayUpstreamRateLimit, expectedCalls: 4 },
+  ])(
+    'calls the observer model $expectedCalls time(s) on $name, then fails the turn',
+    async ({ error, expectedCalls }) => {
+      const observerModel = createThrowingObserverModel(error);
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            enabled: true,
+            observation: { model: observerModel as any, messageTokens: 20, bufferTokens: false, maxRetries: 3 },
+            reflection: { observationTokens: 50_000 },
+          },
+        },
+      });
+
+      const agent = new Agent({
+        id: 'failing-observer-test-agent',
+        name: 'Failing Observer Test Agent',
+        instructions: 'You are a helpful assistant. Always use the test tool first.',
+        model: createMockActorModel(longResponseText) as any,
+        tools: { test: omTriggerTool },
+        memory,
+      });
+
+      const result = await agent.generate('Hello, I need help.', {
+        memory: { thread: 'failing-observer-thread', resource: 'failing-observer-resource' },
+      });
+
+      expect(observerModel.calls).toBe(expectedCalls);
+      expect(result.tripwire?.reason).toContain(error().message);
+    },
+  );
+
+  it('keeps the unobserved messages after stopping on an account with no credits, and observes them once it works', async () => {
+    const store = new InMemoryStore();
+    const observerModel = createRecoveringObserverModel(openAiNoCredits);
+    const memory = new Memory({
+      storage: store,
+      options: {
+        observationalMemory: {
+          enabled: true,
+          observation: { model: observerModel as any, messageTokens: 20, bufferTokens: false, maxRetries: 3 },
+          reflection: { observationTokens: 50_000 },
+        },
+      },
+    });
+    const agent = new Agent({
+      id: 'recovering-observer-test-agent',
+      name: 'Recovering Observer Test Agent',
+      instructions: 'You are a helpful assistant. Always use the test tool first.',
+      model: createMockActorModel(longResponseText) as any,
+      tools: { test: omTriggerTool },
+      memory,
+    });
+    const thread = { thread: 'recovering-observer-thread', resource: 'recovering-observer-resource' };
+    const memoryStore = (await store.getStore('memory'))!;
+
+    const failed = await agent.generate('First question: what is the capital of France?', { memory: thread });
+    expect(failed.tripwire?.reason).toContain(openAiNoCredits().message);
+    expect(observerModel.calls).toBe(1);
+    const afterFailure = await memoryStore.getObservationalMemory(thread.thread, thread.resource);
+    expect(afterFailure?.activeObservations ?? '').toBe('');
+    expect(afterFailure?.lastObservedAt).toBeFalsy();
+
+    // Credits are added; the next turn observes the window the failed turn left behind.
+    observerModel.recover();
+    const next = await agent.generate('Second question.', { memory: thread });
+    expect(next.tripwire).toBeFalsy();
+    expect(observerModel.prompts.join('\n')).toContain('capital of France');
+    const afterRecovery = await memoryStore.getObservationalMemory(thread.thread, thread.resource);
+    expect(afterRecovery?.activeObservations).toContain('User greeted');
   });
 });

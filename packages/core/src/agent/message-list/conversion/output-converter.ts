@@ -14,6 +14,7 @@ import {
   pairOrphanedToolCalls,
   sanitizeOrphanedToolPairs,
 } from '../utils/provider-compat';
+import { hasReplayableReasoningMetadata } from '../utils/reasoning-metadata';
 import {
   getResponseProviderItemId,
   getResponseProviderItemKey,
@@ -21,6 +22,7 @@ import {
   RESPONSE_ITEM_ID_PROVIDERS,
   RESPONSE_RESULT_ITEM_ID_KEY,
 } from '../utils/response-item-metadata';
+import { normalizeToolOutput } from '../utils/unwrap-legacy-tool-output';
 
 /**
  * Merges text parts that share the same OpenAI-compatible itemId.
@@ -271,10 +273,7 @@ export function sanitizeV5UIMessages(
 
   const getSafeParts = (m: AIV5Type.UIMessage, assistantTurnStillOpen: boolean) =>
     m.parts.filter(p => {
-      // Filter out data-* parts (custom streaming data from writer.custom())
-      // These are Mastra extensions not supported by LLM providers.
-      // If not filtered, convertToModelMessages produces empty content arrays
-      // which causes some models to fail with "must include at least one parts field"
+      // Filter out data-* parts (custom streaming data from writer.custom()).
       if (typeof p.type === 'string' && p.type.startsWith('data-')) {
         return false;
       }
@@ -372,19 +371,10 @@ export function sanitizeV5UIMessages(
           if (AIV5.isToolUIPart(part) && part.state === 'output-available') {
             return {
               ...part,
-              output: (() => {
-                const o = part.output;
-                if (o == null || typeof o !== 'object') return o;
-                const obj = o as Record<string, unknown>;
-                // Preserve { type: 'content', value: [...] } — this is the AI SDK's
-                // native multimodal tool result shape. Unwrapping it here causes
-                // convertToModelMessages to receive a raw array which gets stringified.
-                // See: https://github.com/mastra-ai/mastra/issues/17876
-                if (obj.type === 'content' && Array.isArray(obj.value)) return o;
-                // For other wrapped shapes (legacy), unwrap as before
-                if ('value' in obj) return obj.value;
-                return o;
-              })(),
+              // Preserve the AI SDK's native multimodal content wrapper here.
+              // convertToModelMessages stringifies the raw array if it is unwrapped.
+              // See: https://github.com/mastra-ai/mastra/issues/17876
+              output: normalizeToolOutput(part.output, { unwrapContent: false }).output,
             };
           }
           return part;
@@ -501,6 +491,8 @@ export function aiV4UIMessagesToAIV4CoreMessages(messages: UIMessageV4[]): CoreM
 /**
  * Converts MCP-style tool results (`{ content: [...] }`) to model-native
  * multimodal tool result output without persisting a duplicate modelOutput copy.
+ * Media is emitted in the V2-authored `media` shape; the spec-boundary prompt
+ * converters translate it for V3/V4 models.
  */
 function convertMcpContentToolResultOutput(output: unknown): unknown {
   if (!output || typeof output !== 'object') return undefined;
@@ -524,11 +516,11 @@ function convertMcpContentToolResultOutput(output: unknown): unknown {
           return { type: 'text', text: String(typedPart.text ?? '') };
         case 'image':
           return typeof typedPart.data === 'string'
-            ? { type: 'image-data', data: typedPart.data, mediaType: String(typedPart.mimeType ?? 'image/png') }
+            ? { type: 'media', data: typedPart.data, mediaType: String(typedPart.mimeType ?? 'image/png') }
             : { type: 'text', text: JSON.stringify(typedPart) };
         case 'audio':
           return typeof typedPart.data === 'string'
-            ? { type: 'file-data', data: typedPart.data, mediaType: String(typedPart.mimeType ?? 'audio/wav') }
+            ? { type: 'media', data: typedPart.data, mediaType: String(typedPart.mimeType ?? 'audio/wav') }
             : { type: 'text', text: JSON.stringify(typedPart) };
         default:
           return { type: 'text', text: JSON.stringify(typedPart) };
@@ -588,6 +580,50 @@ function applyMcpContentToolResultOutputs(
       }
       modified = true;
       return { ...part, output: converted } as typeof part;
+    });
+
+    return modified ? ({ ...message, content } as AIV5Type.ModelMessage) : message;
+  });
+}
+
+function collectProviderToolErrorResults(dbMessage: MastraDBMessage | undefined): Map<string, unknown> {
+  const errors = new Map<string, unknown>();
+  if (dbMessage?.content?.format !== 2 || !dbMessage.content.parts) return errors;
+
+  for (const part of dbMessage.content.parts) {
+    if (part.type !== 'tool-invocation' || part.toolInvocation?.state !== 'output-error') continue;
+    if (!part.providerExecuted || part.toolInvocation.result === undefined) continue;
+    errors.set(part.toolInvocation.toolCallId, part.toolInvocation.result);
+  }
+  return errors;
+}
+
+/**
+ * The vendored AI SDK v5 `convertToModelMessages` builds a provider-executed
+ * tool error's `error-json` value from the `errorText` string. Providers expect
+ * the original structured error (e.g. Anthropic `tool_search_tool_result_error`),
+ * so restore the object stored in the tool invocation's `result`. Results are
+ * read from the UI message's own source message so a toolCallId reused in
+ * another turn cannot overwrite this turn's error.
+ */
+function applyProviderToolErrorOutputs(
+  modelMessages: AIV5Type.ModelMessage[],
+  dbMessage: MastraDBMessage | undefined,
+): AIV5Type.ModelMessage[] {
+  const errorResults = collectProviderToolErrorResults(dbMessage);
+  if (errorResults.size === 0) return modelMessages;
+
+  return modelMessages.map(message => {
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
+
+    let modified = false;
+    const content = message.content.map(part => {
+      if (part.type !== 'tool-result' || part.output?.type !== 'error-json') return part;
+      if (!errorResults.has(part.toolCallId)) return part;
+      const value = errorResults.get(part.toolCallId);
+      if (typeof value === 'string') return part;
+      modified = true;
+      return { ...part, output: { type: 'error-json', value: value ?? null } } as typeof part;
     });
 
     return modified ? ({ ...message, content } as AIV5Type.ModelMessage) : message;
@@ -657,6 +693,87 @@ function restoreAssistantFileProviderMetadata(
  */
 export type ToolCallConversionMode = 'response' | 'prompt' | 'prompt-with-suspended';
 
+function isUnforwardableReasoningOnlyMessage(message: AIV5Type.ModelMessage): boolean {
+  if (message.role !== 'assistant' || !Array.isArray(message.content) || message.content.length === 0) return false;
+  return message.content.every(
+    part => part.type === 'reasoning' && !hasReplayableReasoningMetadata(part.providerOptions),
+  );
+}
+
+type ProviderCustomModelPart = {
+  type: 'custom';
+  kind: string;
+  providerOptions?: AIV5Type.ProviderMetadata;
+};
+
+type ProviderCustomModelMessage = {
+  role: 'assistant';
+  content: ProviderCustomModelPart[];
+};
+
+function getProviderCustomUIPart(part: unknown):
+  | {
+      type: 'custom';
+      kind: string;
+      providerMetadata?: AIV5Type.ProviderMetadata;
+    }
+  | undefined {
+  if (!part || typeof part !== 'object') return undefined;
+  if (
+    !('type' in part) ||
+    part.type !== 'custom' ||
+    !('kind' in part) ||
+    typeof part.kind !== 'string' ||
+    part.kind.length === 0
+  ) {
+    return undefined;
+  }
+  return part as {
+    type: 'custom';
+    kind: string;
+    providerMetadata?: AIV5Type.ProviderMetadata;
+  };
+}
+
+function convertUIMessageWithProviderCustomParts(uiMsg: AIV5Type.UIMessage): AIV5Type.ModelMessage[] {
+  const produced: AIV5Type.ModelMessage[] = [];
+  let regularParts: AIV5Type.UIMessage['parts'] = [];
+
+  const flushRegularParts = () => {
+    if (regularParts.length === 0) return;
+    produced.push(...AIV5.convertToModelMessages([{ ...uiMsg, parts: regularParts }]));
+    regularParts = [];
+  };
+
+  for (const part of uiMsg.parts) {
+    const customPart = getProviderCustomUIPart(part);
+    if (!customPart) {
+      regularParts.push(part);
+      continue;
+    }
+
+    flushRegularParts();
+    if (uiMsg.role === 'assistant') {
+      const message: ProviderCustomModelMessage = {
+        role: 'assistant',
+        content: [
+          {
+            type: 'custom',
+            kind: customPart.kind,
+            ...(customPart.providerMetadata ? { providerOptions: customPart.providerMetadata } : {}),
+          },
+        ],
+      };
+      // AI SDK v5's ModelMessage type predates provider custom parts, even though
+      // newer provider specs accept and emit them at runtime.
+      produced.push(message as unknown as AIV5Type.ModelMessage);
+    }
+  }
+
+  flushRegularParts();
+  return produced;
+}
+
 /**
  * Converts AIV5 UI messages to AIV5 Model messages.
  * Handles sanitization, step-start insertion, provider options restoration, and Anthropic compatibility.
@@ -677,8 +794,12 @@ export function aiV5UIMessagesToAIV5ModelMessages(
   // [assistant, tool] model messages, so a batch convert + index-based attach
   // would misplace message-level providerOptions onto the tool message.
   const converted: AIV5Type.ModelMessage[] = [];
+  const dbMessagesById = new Map(dbMessages.map(message => [message.id, message]));
   for (const uiMsg of preprocessed) {
-    const produced = AIV5.convertToModelMessages([uiMsg]);
+    const produced = applyProviderToolErrorOutputs(
+      convertUIMessageWithProviderCustomParts(uiMsg),
+      dbMessagesById.get(uiMsg.id),
+    );
     if (produced.length === 0) continue;
 
     const providerMetadata =
@@ -699,7 +820,10 @@ export function aiV5UIMessagesToAIV5ModelMessages(
       }
     }
 
-    converted.push(...produced);
+    for (const message of produced) {
+      if (mode !== 'response' && isUnforwardableReasoningOnlyMessage(message)) continue;
+      converted.push(message);
+    }
   }
 
   const withSplitItemReferences = splitResponsesToolItemReferences(converted);

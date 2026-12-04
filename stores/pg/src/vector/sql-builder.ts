@@ -23,6 +23,13 @@ type OperatorType =
 type FilterOperator = {
   sql: string;
   needsValue: boolean;
+  /**
+   * When true, the value produced by `transformValue` is an array whose entries
+   * map one-to-one onto the placeholders in `sql` and must be pushed as separate
+   * parameters. Without it a returned array is bound as a single parameter
+   * (e.g. `$n::text[]`).
+   */
+  expandValues?: boolean;
   transformValue?: () => any;
 };
 
@@ -44,18 +51,172 @@ const getJsonExtractExpr = (key: string) => {
   return `metadata#>'{${jsonPathKey}}'`;
 };
 
-const createBasicOperator = (symbol: string) => {
-  return (key: string, paramIndex: number) => {
-    const textExtract = getTextExtractExpr(key);
+/**
+ * JSON scalar types Postgres reports through `jsonb_typeof`. Objects and arrays
+ * are handled separately because they are compared as whole JSONB values rather
+ * than stringified, which is what made `false`/`true`/`0`/`1`/`'false'`/`'1'`
+ * collide: a text extraction turns every scalar into a string.
+ */
+type JsonScalarType = 'string' | 'number' | 'boolean';
+type JsonValueType = JsonScalarType | 'null' | 'array' | 'object';
+
+const resolveJsonType = (value: any): JsonValueType => {
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean') return 'boolean';
+  if (typeof value === 'number') return 'number';
+  if (typeof value === 'string') return 'string';
+  if (Array.isArray(value)) return 'array';
+  return 'object';
+};
+
+interface TypedPredicate {
+  sql: string;
+  /** Whether `sql` contains a placeholder that needs a bound value. */
+  hasParam: boolean;
+  /** Value to bind for the placeholder (ignored when `hasParam` is false). */
+  boundValue: any;
+}
+
+/**
+ * Builds a type-aware equality predicate for one JSONB value.
+ *
+ * - `null` matches only an explicit JSON `null` (`jsonb_typeof(...) = 'null'`),
+ *   keeping it distinct from a missing key, whose `jsonb_typeof` is SQL NULL.
+ * - Strings, booleans and `Date`s (which become ISO 8601 strings) compare through
+ *   the text extraction so a B-tree metadata index on `metadata->>'k'` can still
+ *   be used, behind a `jsonb_typeof` guard that keeps a stored boolean from
+ *   colliding with a string of the same text.
+ * - Numbers compare as JSONB, because equality is by value: a stored `1.0`
+ *   matches a filter of `1` and `0.10` matches `0.1`, which a text extraction
+ *   (comparing the literal spelling) would miss. It is also how `0`/`1` used to
+ *   collide with `'0'`/`'1'`.
+ * - Arrays compare as whole JSONB values, which gives exact deep equality without
+ *   collapsing their elements into text.
+ */
+function buildTypedEquality(jsonExpr: string, textExpr: string, paramIndex: number, rawValue: any): TypedPredicate {
+  const value = rawValue instanceof Date ? rawValue.toISOString() : rawValue;
+  const type = resolveJsonType(value);
+
+  if (type === 'null') {
+    return { sql: `jsonb_typeof(${jsonExpr}) = 'null'`, hasParam: false, boundValue: undefined };
+  }
+
+  if (type === 'string' || type === 'boolean') {
     return {
-      sql: `CASE
-        WHEN $${paramIndex}::text IS NULL THEN ${textExtract} IS ${symbol === '=' ? '' : 'NOT'} NULL
-        ELSE ${textExtract} ${symbol} $${paramIndex}::text
-      END`,
-      needsValue: true,
+      sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${textExpr} = $${paramIndex}::text)`,
+      hasParam: true,
+      boundValue: value,
+    };
+  }
+
+  return {
+    sql: `(jsonb_typeof(${jsonExpr}) = '${type}' AND ${jsonExpr} = $${paramIndex}::jsonb)`,
+    hasParam: true,
+    // Numbers arrive as raw JS values so Postgres casts them to a JSON number
+    // (`1::jsonb`), which compares by value: a stored `1.0` matches `1`. Arrays
+    // and objects bind their JSON text for whole-value equality.
+    boundValue: type === 'number' ? value : JSON.stringify(value),
+  };
+}
+
+/**
+ * True only for keys that exist and hold a non-null JSON value. A missing key
+ * yields SQL NULL for `jsonb_typeof`, which the comparison keeps out of the
+ * result under SQL three-valued logic.
+ */
+const presentNonNullGuard = (jsonExpr: string) => `jsonb_typeof(${jsonExpr}) <> 'null'`;
+
+/**
+ * `$eq` / `$ne` factory. Both delegate to the same typed equality predicate; the
+ * negated form adds an outer present/non-null guard so `$ne: null` matches only
+ * present non-null values (dropping missing keys and explicit `null`).
+ */
+const createBasicOperator = (symbol: '=' | '!=') => {
+  return (key: string, paramIndex: number, value?: any): FilterOperator => {
+    const jsonExpr = getJsonExtractExpr(key);
+    const predicate = buildTypedEquality(jsonExpr, getTextExtractExpr(key), paramIndex, value);
+    const sql = symbol === '=' ? predicate.sql : `(${presentNonNullGuard(jsonExpr)} AND NOT (${predicate.sql}))`;
+    return {
+      sql,
+      needsValue: predicate.hasParam,
+      transformValue: () => predicate.boundValue,
     };
   };
 };
+
+/**
+ * Builds the `$in`/`$nin` predicates for one operand list, reusing the same
+ * placeholders both for a stored scalar and for each element of a stored array.
+ *
+ * The operand list is turned into a bounded number of parameters (at most three:
+ * one `text[]` for the string operands, one `text[]` for the boolean operands and
+ * one `jsonb[]` for the rest) instead of one parameter per operand, so a large
+ * `$in` list cannot exceed Postgres' 65535 bind-parameter limit.
+ *
+ * Strings and booleans keep the text extraction (so a B-tree index on
+ * `metadata->>'k'` can still serve them) behind a `jsonb_typeof` guard; the
+ * remaining types compare as JSONB, where equality is by JSON type and by value,
+ * so `1` matches a stored `1.0`, a boolean `false` never matches the string
+ * `'false'`, and an explicit `null` matches only an explicit `null`.
+ */
+function buildMembershipOperands(
+  jsonExpr: string,
+  textExpr: string,
+  paramIndex: number,
+  value: any,
+): { scalarSql: string; elementSql: string; boundValues: any[] } {
+  const operands = (Array.isArray(value) ? value : [value]).map((operand: any) =>
+    operand instanceof Date ? operand.toISOString() : operand,
+  );
+
+  const strings: string[] = [];
+  const booleans: string[] = [];
+  const jsonOperands: any[] = [];
+  for (const operand of operands) {
+    if (typeof operand === 'string') strings.push(operand);
+    // Booleans keep the text extraction too, so a metadata index on
+    // `metadata->>'k'` can still serve them: their JSON text form (`true`/`false`)
+    // is unambiguous, and the `jsonb_typeof` guard keeps a stored boolean from
+    // matching the same-looking string. They bind as their text form inside the
+    // `text[]` parameter.
+    else if (typeof operand === 'boolean') booleans.push(String(operand));
+    // Numbers keep their raw JS value so they reach `::jsonb` as their numeric
+    // form; arrays and objects are serialized so they compare as whole JSONB
+    // values, and `null` binds as the JSON literal `null` (a JS `null` in a
+    // `jsonb[]` parameter would become SQL NULL and never compare equal).
+    else if (typeof operand === 'number') jsonOperands.push(operand);
+    else jsonOperands.push(JSON.stringify(operand ?? null));
+  }
+
+  const boundValues: any[] = [];
+  const scalarParts: string[] = [];
+  const elementParts: string[] = [];
+
+  /** Type-guarded `text[]` membership for the operands that keep the text form. */
+  const pushTextMembership = (jsonType: 'string' | 'boolean', operands: string[]) => {
+    if (operands.length === 0) return;
+    boundValues.push(operands);
+    const index = paramIndex + boundValues.length - 1;
+    scalarParts.push(`(jsonb_typeof(${jsonExpr}) = '${jsonType}' AND ${textExpr} = ANY($${index}::text[]))`);
+    elementParts.push(`(jsonb_typeof(arr_elem) = '${jsonType}' AND arr_elem #>> '{}' = ANY($${index}::text[]))`);
+  };
+
+  pushTextMembership('string', strings);
+  pushTextMembership('boolean', booleans);
+
+  if (jsonOperands.length > 0) {
+    boundValues.push(jsonOperands);
+    const index = paramIndex + boundValues.length - 1;
+    scalarParts.push(`(${jsonExpr} = ANY($${index}::jsonb[]))`);
+    elementParts.push(`(arr_elem = ANY($${index}::jsonb[]))`);
+  }
+
+  return {
+    scalarSql: `(${scalarParts.join(' OR ')})`,
+    elementSql: `(${elementParts.join(' OR ')})`,
+    boundValues,
+  };
+}
 
 const createNumericOperator = (symbol: string) => {
   return (key: string, paramIndex: number, value?: any) => {
@@ -78,15 +239,30 @@ const createNumericOperator = (symbol: string) => {
         sql: `(CASE WHEN jsonb_typeof(${jsonExtract}) = 'number' THEN (${textExtract})::numeric ${symbol} $${paramIndex}::numeric ELSE NULL END)`,
         needsValue: true,
       };
-    } else {
-      // Use text comparison for strings (including ISO 8601 dates which sort correctly)
-      return {
-        sql: `${textExtract} ${symbol} $${paramIndex}::text`,
-        needsValue: true,
-      };
     }
+    // Use text comparison for strings (including ISO 8601 dates which sort correctly)
+    return {
+      sql: `${textExtract} ${symbol} $${paramIndex}::text`,
+      needsValue: true,
+    };
   };
 };
+
+/**
+ * Pushes an operator's bound value(s) onto the parameter list. Operators with
+ * `expandValues` (membership and `$elemMatch`) contribute one parameter per
+ * entry, matching their per-operand placeholders; everything else binds its
+ * value as a single parameter.
+ */
+function bindOperatorValues(result: FilterOperator, values: any[], fallbackValue: any): void {
+  if (!result.needsValue) return;
+  const transformedValue = result.transformValue ? result.transformValue() : fallbackValue;
+  if (result.expandValues) {
+    values.push(...(transformedValue as any[]));
+  } else {
+    values.push(transformedValue);
+  }
+}
 
 function buildElemMatchConditions(value: any, paramIndex: number): { sql: string; values: any[] } {
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -96,46 +272,49 @@ function buildElemMatchConditions(value: any, paramIndex: number): { sql: string
   const conditions: string[] = [];
   const values: any[] = [];
 
-  Object.entries(value).forEach(([field, val]) => {
-    const nextParamIndex = paramIndex + values.length;
-
-    let paramOperator;
-    let paramKey;
-    let paramValue;
-
-    if (field.startsWith('$')) {
-      paramOperator = field;
-      paramKey = '';
-      paramValue = val;
-    } else if (typeof val === 'object' && !Array.isArray(val)) {
-      const [op, opValue] = Object.entries(val || {})[0] || [];
-      paramOperator = op;
-      paramKey = field;
-      paramValue = opValue;
-    } else {
-      paramOperator = '$eq';
-      paramKey = field;
-      paramValue = val;
+  function buildFieldCondition(field: string, operator: string, operatorValue: any): string {
+    if (operator === '$not') {
+      const nested = Object.entries(operatorValue as Record<string, unknown>);
+      if (nested.length === 0) {
+        throw new Error('$not requires at least one operator');
+      }
+      return `NOT (COALESCE(${nested.map(([nestedOp, nestedValue]) => buildFieldCondition(field, nestedOp, nestedValue)).join(' AND ')}, FALSE))`;
     }
 
-    const operatorFn = FILTER_OPERATORS[paramOperator as OperatorType];
+    const operatorFn = FILTER_OPERATORS[operator as OperatorType];
     if (!operatorFn) {
-      throw new Error(`Invalid operator: ${paramOperator}`);
+      throw new Error(`Invalid operator: ${operator}`);
     }
-    const result = operatorFn(paramKey, nextParamIndex, paramValue);
+    const scalarElement = field.startsWith('$');
+    const result = operatorFn(scalarElement ? '' : field, paramIndex + values.length, operatorValue);
 
-    // Rewrite every column reference to the per-element alias. Order matters:
-    // replace the longer `metadata#>>` / `metadata->>` tokens before `metadata#>` / `metadata->` so the latter
-    // doesn't partially match the former (e.g. the jsonb_typeof guard emitted by
-    // the numeric operators uses the single-arrow `metadata->` / `metadata#>` form).
+    // Rewrite column references to the current element; scalar arrays have no field key.
     const sql = result.sql
       .replaceAll('metadata->>', 'elem->>')
       .replaceAll('metadata->', 'elem->')
       .replaceAll('metadata#>>', 'elem#>>')
-      .replaceAll('metadata#>', 'elem#>');
-    conditions.push(sql);
-    if (result.needsValue) {
-      values.push(paramValue);
+      .replaceAll('metadata#>', 'elem#>')
+      .replaceAll('metadata ?', 'elem ?');
+    const elementSql = scalarElement
+      ? sql.replaceAll("elem->>''", "elem #>> '{}'").replaceAll("elem->''", 'elem')
+      : sql;
+    bindOperatorValues(result, values, operatorValue);
+    return elementSql;
+  }
+
+  Object.entries(value).forEach(([field, val]) => {
+    const operators: [string, any][] = field.startsWith('$')
+      ? [[field, val]]
+      : typeof val === 'object' && val !== null && !Array.isArray(val)
+        ? Object.entries(val)
+        : [['$eq', val]];
+
+    if (operators.length === 0) {
+      throw new Error(`$elemMatch field ${field} requires at least one operator`);
+    }
+
+    for (const [operator, operatorValue] of operators) {
+      conditions.push(buildFieldCondition(field, operator, operatorValue));
     }
   });
 
@@ -155,38 +334,59 @@ const FILTER_OPERATORS: Record<OperatorType, OperatorFn> = {
   $lte: createNumericOperator('<='),
 
   // Array Operators
-  $in: (key, paramIndex) => {
-    const textExtract = getTextExtractExpr(key);
+  $in: (key, paramIndex, value) => {
     const jsonExtract = getJsonExtractExpr(key);
+    const textExtract = getTextExtractExpr(key);
+    const operands = Array.isArray(value) ? value : [value];
+
+    // MongoDB-style `$in: []` matches nothing.
+    if (operands.length === 0) {
+      return { sql: 'FALSE', needsValue: false };
+    }
+
+    const { scalarSql, elementSql, boundValues } = buildMembershipOperands(jsonExtract, textExtract, paramIndex, value);
     return {
       sql: `(
         CASE
           WHEN jsonb_typeof(${jsonExtract}) = 'array' THEN
             EXISTS (
-              SELECT 1 FROM jsonb_array_elements_text(${jsonExtract}) as elem
-              WHERE elem = ANY($${paramIndex}::text[])
+              SELECT 1 FROM jsonb_array_elements(${jsonExtract}) as arr_elem
+              WHERE ${elementSql}
             )
-          ELSE ${textExtract} = ANY($${paramIndex}::text[])
+          ELSE ${scalarSql}
         END
       )`,
-      needsValue: true,
+      needsValue: boundValues.length > 0,
+      expandValues: true,
+      transformValue: () => boundValues,
     };
   },
-  $nin: (key, paramIndex) => {
-    const textExtract = getTextExtractExpr(key);
+  $nin: (key, paramIndex, value) => {
     const jsonExtract = getJsonExtractExpr(key);
+    const textExtract = getTextExtractExpr(key);
+    const operands = Array.isArray(value) ? value : [value];
+
+    // `$nin: []` keeps the existing present-value behavior (matches any present
+    // non-null value), as required by the plan contract.
+    if (operands.length === 0) {
+      return { sql: presentNonNullGuard(jsonExtract), needsValue: false };
+    }
+
+    const { scalarSql, elementSql, boundValues } = buildMembershipOperands(jsonExtract, textExtract, paramIndex, value);
     return {
       sql: `(
         CASE
           WHEN jsonb_typeof(${jsonExtract}) = 'array' THEN
             NOT EXISTS (
-              SELECT 1 FROM jsonb_array_elements_text(${jsonExtract}) as elem
-              WHERE elem = ANY($${paramIndex}::text[])
+              SELECT 1 FROM jsonb_array_elements(${jsonExtract}) as arr_elem
+              WHERE ${elementSql}
             )
-          ELSE ${textExtract} != ALL($${paramIndex}::text[])
+          ELSE (${presentNonNullGuard(jsonExtract)} AND NOT (${scalarSql}))
         END
       )`,
-      needsValue: true,
+      needsValue: boundValues.length > 0,
+      expandValues: true,
+      transformValue: () => boundValues,
     };
   },
   $all: (key, paramIndex) => {
@@ -213,22 +413,19 @@ const FILTER_OPERATORS: Record<OperatorType, OperatorFn> = {
         END
       )`,
       needsValue: true,
+      expandValues: true,
       transformValue: () => values,
     };
   },
   // Element Operators
   $exists: (key, paramIndex, value) => {
-    const jsonPathKey = parseJsonPathKey(key);
-    // If value is false, check that the key does NOT exist
-    if (value === false) {
-      return {
-        sql: `NOT (metadata ? '${jsonPathKey}')`,
-        needsValue: false,
-      };
-    }
-    // Otherwise (true or truthy), check that the key exists
+    // `?` only checks top-level keys. Nested paths use `#>`, which yields SQL NULL only when the path is missing
+    // (a JSON null value still counts as existing, matching `?` semantics).
+    const existsSql = key.includes('.')
+      ? `${getJsonExtractExpr(key)} IS NOT NULL`
+      : `metadata ? '${parseJsonPathKey(key)}'`;
     return {
-      sql: `metadata ? '${jsonPathKey}'`,
+      sql: value === false ? `NOT (${existsSql})` : existsSql,
       needsValue: false,
     };
   },
@@ -319,10 +516,14 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
       return handleLogicalOperator(key as '$and' | '$or' | '$not' | '$nor', value, parentPath);
     }
 
-    // If condition is not a FilterCondition object, assume it's an equality check
+    // If condition is not a FilterCondition object, assume it's an equality check.
+    // Reuse the typed predicate so shorthand, `$eq` and `$ne` all share the same
+    // JSON-type-aware matching (no `false`/`0`/`'false'`/`'1'` collisions, and
+    // `null` stays distinct from a missing key).
     if (!value || typeof value !== 'object') {
-      values.push(value);
-      return `${getTextExtractExpr(key)} = $${values.length}`;
+      const predicate = buildTypedEquality(getJsonExtractExpr(key), getTextExtractExpr(key), values.length + 1, value);
+      if (predicate.hasParam) values.push(predicate.boundValue);
+      return predicate.sql;
     }
 
     // Handle operator conditions
@@ -341,14 +542,7 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
               }
               const operatorFn = FILTER_OPERATORS[nestedOp as OperatorType]!;
               const operatorResult = operatorFn(key, values.length + 1, nestedValue);
-              if (operatorResult.needsValue) {
-                const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : nestedValue;
-                if (Array.isArray(transformedValue) && nestedOp === '$elemMatch') {
-                  values.push(...transformedValue);
-                } else {
-                  values.push(transformedValue);
-                }
-              }
+              bindOperatorValues(operatorResult, values, nestedValue);
               return operatorResult.sql;
             })
             .join(' AND ');
@@ -360,14 +554,7 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
         }
         const operatorFn = FILTER_OPERATORS[operator as OperatorType]!;
         const operatorResult = operatorFn(key, values.length + 1, operatorValue);
-        if (operatorResult.needsValue) {
-          const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : operatorValue;
-          if (Array.isArray(transformedValue) && operator === '$elemMatch') {
-            values.push(...transformedValue);
-          } else {
-            values.push(transformedValue);
-          }
-        }
+        bindOperatorValues(operatorResult, values, operatorValue);
         return operatorResult.sql;
       });
       return conditions.join(' AND ');
@@ -386,14 +573,7 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
           }
           const operatorFn = FILTER_OPERATORS[nestedOp as OperatorType]!;
           const operatorResult = operatorFn(key, values.length + 1, nestedValue);
-          if (operatorResult.needsValue) {
-            const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : nestedValue;
-            if (Array.isArray(transformedValue) && nestedOp === '$elemMatch') {
-              values.push(...transformedValue);
-            } else {
-              values.push(transformedValue);
-            }
-          }
+          bindOperatorValues(operatorResult, values, nestedValue);
           return operatorResult.sql;
         })
         .join(' AND ');
@@ -402,14 +582,7 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
     }
     const operatorFn = FILTER_OPERATORS[operator as OperatorType]!;
     const operatorResult = operatorFn(key, values.length + 1, operatorValue);
-    if (operatorResult.needsValue) {
-      const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : operatorValue;
-      if (Array.isArray(transformedValue) && operator === '$elemMatch') {
-        values.push(...transformedValue);
-      } else {
-        values.push(transformedValue);
-      }
-    }
+    bindOperatorValues(operatorResult, values, operatorValue);
     return operatorResult.sql;
   }
 
@@ -445,11 +618,9 @@ export function buildDeleteFilterQuery(filter: PGVectorFilter): FilterResult {
       const entries = Object.entries(f || {});
       if (entries.length === 0) return '';
 
-      const [firstKey, firstValue] = entries[0] || [];
-      if (['$and', '$or', '$not', '$nor'].includes(firstKey as string)) {
-        return buildCondition(firstKey as string, firstValue, parentPath);
-      }
-      return entries.map(([k, v]) => buildCondition(k, v, parentPath)).join(` ${joinOperator} `);
+      // The keys of one branch are an implicit AND: `{ a: 1, b: 2 }` matches only when both hold.
+      const branchConditions = entries.map(([k, v]) => buildCondition(k, v, parentPath));
+      return branchConditions.length === 1 ? branchConditions[0]! : `(${branchConditions.join(' AND ')})`;
     });
 
     const joined = conditions.join(` ${joinOperator} `);
@@ -478,10 +649,14 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
       return handleLogicalOperator(key as '$and' | '$or' | '$not' | '$nor', value, parentPath);
     }
 
-    // If condition is not a FilterCondition object, assume it's an equality check
+    // If condition is not a FilterCondition object, assume it's an equality check.
+    // Reuse the typed predicate so shorthand, `$eq` and `$ne` all share the same
+    // JSON-type-aware matching (no `false`/`0`/`'false'`/`'1'` collisions, and
+    // `null` stays distinct from a missing key).
     if (!value || typeof value !== 'object') {
-      values.push(value);
-      return `${getTextExtractExpr(key)} = $${values.length}`;
+      const predicate = buildTypedEquality(getJsonExtractExpr(key), getTextExtractExpr(key), values.length + 1, value);
+      if (predicate.hasParam) values.push(predicate.boundValue);
+      return predicate.sql;
     }
 
     // Handle operator conditions
@@ -500,14 +675,7 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
               }
               const operatorFn = FILTER_OPERATORS[nestedOp as OperatorType]!;
               const operatorResult = operatorFn(key, values.length + 1, nestedValue);
-              if (operatorResult.needsValue) {
-                const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : nestedValue;
-                if (Array.isArray(transformedValue) && nestedOp === '$elemMatch') {
-                  values.push(...transformedValue);
-                } else {
-                  values.push(transformedValue);
-                }
-              }
+              bindOperatorValues(operatorResult, values, nestedValue);
               return operatorResult.sql;
             })
             .join(' AND ');
@@ -519,14 +687,7 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
         }
         const operatorFn = FILTER_OPERATORS[operator as OperatorType]!;
         const operatorResult = operatorFn(key, values.length + 1, operatorValue);
-        if (operatorResult.needsValue) {
-          const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : operatorValue;
-          if (Array.isArray(transformedValue) && operator === '$elemMatch') {
-            values.push(...transformedValue);
-          } else {
-            values.push(transformedValue);
-          }
-        }
+        bindOperatorValues(operatorResult, values, operatorValue);
         return operatorResult.sql;
       });
       return conditions.join(' AND ');
@@ -545,14 +706,7 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
           }
           const operatorFn = FILTER_OPERATORS[nestedOp as OperatorType]!;
           const operatorResult = operatorFn(key, values.length + 1, nestedValue);
-          if (operatorResult.needsValue) {
-            const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : nestedValue;
-            if (Array.isArray(transformedValue) && nestedOp === '$elemMatch') {
-              values.push(...transformedValue);
-            } else {
-              values.push(transformedValue);
-            }
-          }
+          bindOperatorValues(operatorResult, values, nestedValue);
           return operatorResult.sql;
         })
         .join(' AND ');
@@ -561,14 +715,7 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
     }
     const operatorFn = FILTER_OPERATORS[operator as OperatorType]!;
     const operatorResult = operatorFn(key, values.length + 1, operatorValue);
-    if (operatorResult.needsValue) {
-      const transformedValue = operatorResult.transformValue ? operatorResult.transformValue() : operatorValue;
-      if (Array.isArray(transformedValue) && operator === '$elemMatch') {
-        values.push(...transformedValue);
-      } else {
-        values.push(transformedValue);
-      }
-    }
+    bindOperatorValues(operatorResult, values, operatorValue);
     return operatorResult.sql;
   }
 
@@ -604,11 +751,9 @@ export function buildFilterQuery(filter: PGVectorFilter, minScore: number, topK:
       const entries = Object.entries(f || {});
       if (entries.length === 0) return '';
 
-      const [firstKey, firstValue] = entries[0] || [];
-      if (['$and', '$or', '$not', '$nor'].includes(firstKey as string)) {
-        return buildCondition(firstKey as string, firstValue, parentPath);
-      }
-      return entries.map(([k, v]) => buildCondition(k, v, parentPath)).join(` ${joinOperator} `);
+      // The keys of one branch are an implicit AND: `{ a: 1, b: 2 }` matches only when both hold.
+      const branchConditions = entries.map(([k, v]) => buildCondition(k, v, parentPath));
+      return branchConditions.length === 1 ? branchConditions[0]! : `(${branchConditions.join(' AND ')})`;
     });
 
     const joined = conditions.join(` ${joinOperator} `);

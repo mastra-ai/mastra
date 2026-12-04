@@ -13,17 +13,13 @@ permissions: {}
 jobs:
   test:
     name: UNIT Test (Shard ${{ matrix.shard }})
-    runs-on: starsling-ubuntu-24.04
+    runs-on: starsling-ubuntu-26.04
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
     # Minimal permissions - read-only access
     permissions:
       contents: read
@@ -34,19 +30,16 @@ jobs:
         timeout-minutes: 20
         with:
           fetch-depth: 0
+          # Partial clone: full history without every historical file version.
+          filter: blob:none
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
 
-      - name: Build packages
-        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
-        env:
-          NODE_OPTIONS: '--max_old_space_size=8192'
-
       - name: Run all tests (Shard ${{ matrix.shard }}/4)
         run: |
           pnpm vitest run \
-            --project 'unit:*' --project 'typecheck:*' \
+            --project 'unit:*' \
             --reporter=blob \
             --reporter=verbose \
             --reporter=github-actions \
@@ -58,7 +51,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vitest-blob-${{ matrix.shard }}
           path: .vitest-reports/
@@ -67,7 +60,7 @@ jobs:
 
   e2e-test:
     name: E2E Test (${{ matrix.project }})
-    runs-on: starsling-ubuntu-24.04
+    runs-on: starsling-ubuntu-26.04
     if: ${{ github.repository == 'mastra-ai/mastra' }}
     timeout-minutes: 30
     strategy:
@@ -76,6 +69,8 @@ jobs:
         project:
           # Core packages
           - packages/*
+          # Client SDKs
+          - client-sdks/*
           # Stores (external API required)
           - stores/*
           # Voice packages
@@ -84,10 +79,6 @@ jobs:
           - workflows/*
           # Pubsub
           - pubsub/*
-    env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
-      TURBO_CACHE: remote:r
     # Minimal permissions - read-only access
     permissions:
       contents: read
@@ -98,14 +89,11 @@ jobs:
         timeout-minutes: 20
         with:
           fetch-depth: 0
+          # Partial clone: full history without every historical file version.
+          filter: blob:none
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
-
-      - name: Build packages
-        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
-        env:
-          NODE_OPTIONS: '--max_old_space_size=8192'
 
       - name: Normalize project name
         id: normalize
@@ -140,17 +128,78 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: vitest-blob-${{ steps.normalize.outputs.project_id }}
           path: .vitest-reports/
           include-hidden-files: true
           retention-days: 1
 
+  # Typecheck projects read built .d.ts files, and vitest.dist-tests.json lists the suites that
+  # test build output; both run here after a build, beside the source jobs above.
+  build-required-test:
+    name: Build-required UNIT Test
+    runs-on: starsling-ubuntu-26.04
+    if: ${{ github.repository == 'mastra-ai/mastra' }}
+    timeout-minutes: 45
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      TURBO_CACHE: remote:r
+      NODE_OPTIONS: '--max_old_space_size=8192'
+    # Minimal permissions - read-only access
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Build packages
+        run: pnpm turbo build --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*"
+
+      - name: Run typecheck tests
+        run: |
+          pnpm vitest run \
+            --project 'typecheck:*' \
+            --reporter=blob \
+            --reporter=verbose \
+            --reporter=github-actions \
+            --outputFile.blob=.vitest-reports/blob-typecheck.json \
+            --passWithNoTests
+
+      - name: Run dist tests
+        if: ${{ !cancelled() }}
+        env:
+          MASTRA_TEST_DIST: '1'
+        run: |
+          mapfile -t test_files < <(jq -r 'keys[]' vitest.dist-tests.json)
+          pnpm vitest run \
+            --project 'unit:*' \
+            --reporter=blob \
+            --reporter=verbose \
+            --reporter=github-actions \
+            --outputFile.blob=.vitest-reports/blob-dist.json \
+            --passWithNoTests \
+            "${test_files[@]}"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vitest-blob-build-required
+          path: .vitest-reports/
+          include-hidden-files: true
+          retention-days: 1
+
   merge-reports:
     name: Merge Test Reports
-    runs-on: starsling-ubuntu-24.04
-    needs: [test, e2e-test]
+    runs-on: starsling-ubuntu-26.04
+    needs: [test, e2e-test, build-required-test]
     if: always()
     # Minimal permissions - read-only access
     permissions:
@@ -165,11 +214,11 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
 
       - name: Download all test results
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: vitest-blob-*
           path: .vitest-reports
           merge-multiple: true
 
       - name: Merge reports
-        run: pnpm vitest --merge-reports --reporter=default --reporter=github-actions --passWithNoTests
+        run: pnpm vitest --merge-reports=.vitest-reports --reporter=default --reporter=github-actions --passWithNoTests

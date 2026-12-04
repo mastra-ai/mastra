@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
-
 import { FactoryStorage, UniqueViolationError } from '@mastra/core/storage';
 import type {
   CollectionColumnSpec,
+  CollectionIndexSpec,
   CollectionListOptions,
   CollectionSchema,
+  CollectionUniqueIndexSpec,
   CollectionValue,
   CollectionWhere,
   FactoryAuthDatabase,
@@ -15,21 +15,37 @@ import type {
 import pg from 'pg';
 import type { Pool, PoolClient } from 'pg';
 
+import { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
 import { toPgJson } from './db/sanitize-json';
 import { PostgresStore } from './index';
 
-export type PgFactoryStorageConfig =
-  | {
-      connectionString: string;
-      /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
-      id?: string;
-      /** Retention config forwarded to the wrapped {@link PostgresStore}. */
-      retention?: RetentionConfig;
-    }
-  | {
-      /** Wrap an existing store; its pool is shared for app-table ops. */
-      store: PostgresStore;
-    };
+export { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
+
+interface PgFactoryStorageOptions {
+  /**
+   * Register collections without creating or altering their tables. For databases whose tables
+   * are kept current elsewhere (migrated at deploy, or behind a schema version the caller checks),
+   * so opening the store costs no DDL round trips or table locks. Domains' own `init()` steps,
+   * such as backfills, still run. Independent of the wrapped store's `disableInit`.
+   * @default false
+   */
+  disableInit?: boolean;
+}
+
+export type PgFactoryStorageConfig = PgFactoryStorageOptions &
+  (
+    | {
+        connectionString: string;
+        /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
+        id?: string;
+        /** Retention config forwarded to the wrapped {@link PostgresStore}. */
+        retention?: RetentionConfig;
+      }
+    | {
+        /** Wrap an existing store; its pool is shared for app-table ops. */
+        store: PostgresStore;
+      }
+  );
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PG_UNIQUE_VIOLATION = '23505';
@@ -43,6 +59,42 @@ const COLUMN_DDL: Record<CollectionColumnSpec['type'], string> = {
   timestamp: 'TIMESTAMPTZ',
   'uuid-pk': 'UUID',
 };
+
+/**
+ * Copies a declared schema by reading each field, so getter-backed schemas copy too
+ * (structuredClone skips prototype getters), and freezes the copy.
+ */
+function snapshotSchema(declared: CollectionSchema): CollectionSchema {
+  // Built from entries, not by assignment, so a column named `__proto__` stays an own key.
+  const columns: Record<string, CollectionColumnSpec> = Object.fromEntries(
+    Object.entries(declared.columns).map(([name, spec]) => [
+      name,
+      Object.freeze({
+        type: spec.type,
+        nullable: spec.nullable,
+        primaryKey: spec.primaryKey,
+        default: spec.default,
+      }),
+    ]),
+  );
+  const uniqueIndexes = declared.uniqueIndexes?.map(index =>
+    Object.freeze({
+      name: index.name,
+      columns: Object.freeze([...index.columns]) as string[],
+      whereNotNull: index.whereNotNull,
+      whereNull: index.whereNull,
+    }),
+  );
+  const indexes = declared.indexes?.map(index =>
+    Object.freeze({ name: index.name, columns: Object.freeze([...index.columns]) as string[] }),
+  );
+  return Object.freeze({
+    name: declared.name,
+    columns: Object.freeze(columns),
+    uniqueIndexes: uniqueIndexes && (Object.freeze(uniqueIndexes) as CollectionUniqueIndexSpec[]),
+    indexes: indexes && (Object.freeze(indexes) as CollectionIndexSpec[]),
+  });
+}
 
 function assertIdentifier(kind: string, name: string): void {
   if (!IDENTIFIER_RE.test(name)) {
@@ -314,7 +366,7 @@ class PgFactoryStorageOps implements FactoryStorageOps {
 
     const values: Record<string, unknown> = { ...row };
     if (schema.columns[pk]!.type === 'uuid-pk' && values[pk] === undefined) {
-      values[pk] = randomUUID();
+      values[pk] = globalThis.crypto.randomUUID();
     }
 
     const columns = Object.keys(values).filter(column => values[column] !== undefined);
@@ -425,18 +477,29 @@ class PgFactoryStorageOps implements FactoryStorageOps {
 
     const pool = this.#queryable as Pool;
     const client = await pool.connect();
+    let releaseError: Error | undefined;
     try {
-      await client.query('BEGIN');
+      try {
+        await client.query('BEGIN');
+      } catch (error) {
+        releaseError = error instanceof Error ? error : new Error(String(error));
+        throw error;
+      }
       try {
         const result = await run(client);
         await client.query('COMMIT');
         return result;
       } catch (error) {
-        await client.query('ROLLBACK');
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          releaseError = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
+          throw new AggregateError([error, rollbackError], 'Factory transaction and rollback both failed');
+        }
         throw error;
       }
     } finally {
-      client.release();
+      client.release(releaseError);
     }
   }
 }
@@ -449,44 +512,6 @@ class PgFactoryStorageOps implements FactoryStorageOps {
  * Supports serializable app-table transactions for cross-replica invariant
  * enforcement and `authDatabase()` exposing the shared pool.
  */
-/**
- * A pool-level `error` listener only covers *idle* clients: pg hands ownership
- * of a client to the borrower for the duration of a checkout and takes its own
- * listener off. So a backend restart or network blip that lands on a client
- * mid-transaction reaches an emitter with no listener, and Node escalates that
- * to an uncaughtException that kills the process — the pool handler logs the
- * idle siblings and the borrowed one still brings everything down.
- *
- * Attach a listener once per physical connection instead. `connect` fires when
- * the pool establishes a client, so the client stays covered for its whole life
- * and there is nothing to remove on release.
- *
- * That listener outlives the checkout, so it also sees the failures the pool is
- * already reporting through its own idle listener. Follow `acquire`/`release`
- * to tell the two apart and stay quiet while the client is idle — otherwise one
- * dropped connection is announced twice, the second time as the wrong thing.
- *
- * The pool still discards the failed connection; this only keeps the failure
- * reportable instead of fatal.
- */
-export function guardCheckedOutClientErrors(pool: Pool, warn = console.warn): void {
-  // pg emits 'connect' from inside the acquire path, so a client is borrowed
-  // from the moment it exists.
-  const borrowed = new WeakSet<object>();
-
-  pool.on('connect', client => {
-    borrowed.add(client);
-    client.on('error', err => {
-      if (!borrowed.has(client)) return; // idle: the pool's own listener reports this one
-      warn(
-        `PgFactoryStorage: client error while checked out (the pool discards this connection): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    });
-  });
-  pool.on('acquire', client => borrowed.add(client));
-  pool.on('release', (_err, client) => borrowed.delete(client));
-}
-
 export class PgFactoryStorage extends FactoryStorage {
   readonly ops: FactoryStorageOps;
 
@@ -547,7 +572,14 @@ export class PgFactoryStorage extends FactoryStorage {
       let transactionOpen = false;
       let releaseError: Error | undefined;
       try {
-        await client.query(options?.isolationLevel === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN');
+        try {
+          await client.query(
+            options?.isolationLevel === 'serializable' ? 'BEGIN ISOLATION LEVEL SERIALIZABLE' : 'BEGIN',
+          );
+        } catch (error) {
+          releaseError = error instanceof Error ? error : new Error(String(error));
+          throw error;
+        }
         transactionOpen = true;
         const result = await fn(new PgFactoryStorageOps(client, this.#schemas, client));
         await client.query('COMMIT');
@@ -574,10 +606,22 @@ export class PgFactoryStorage extends FactoryStorage {
   }
 
   async ensureCollections(schemas: CollectionSchema[]): Promise<void> {
-    for (const schema of schemas) {
-      await this.#ensureCollection(schema);
+    for (const declared of schemas) {
+      // Identifiers are interpolated into SQL here and in every later query, so validate and use
+      // one private copy the caller cannot change once validated.
+      const schema = snapshotSchema(declared);
+      this.#validateCollection(schema);
+      if (!this.#config.disableInit) await this.#ensureCollection(schema);
       this.#schemas.set(schema.name, schema);
     }
+  }
+
+  async collectionExists(name: string): Promise<boolean> {
+    const { rows } = await this.#pool.query(
+      `SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1`,
+      [name],
+    );
+    return rows.length > 0;
   }
 
   async close(): Promise<void> {
@@ -601,10 +645,21 @@ export class PgFactoryStorage extends FactoryStorage {
     return ddl;
   }
 
-  async #ensureCollection(schema: CollectionSchema): Promise<void> {
+  #validateCollection(schema: CollectionSchema): void {
     assertIdentifier('collection', schema.name);
     primaryKeyOf(schema); // validates exactly one pk
+    for (const name of Object.keys(schema.columns)) assertIdentifier('column', name);
+    for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
+      assertIdentifier('index', index.name);
+      index.columns.forEach(column => assertIdentifier('column', column));
+    }
+    for (const index of schema.uniqueIndexes ?? []) {
+      if (index.whereNotNull) assertIdentifier('column', index.whereNotNull);
+      if (index.whereNull) assertIdentifier('column', index.whereNull);
+    }
+  }
 
+  async #ensureCollection(schema: CollectionSchema): Promise<void> {
     const columns = Object.entries(schema.columns).map(([name, spec]) => this.#columnDdl(name, spec));
     await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${schema.name}" (${columns.join(', ')})`);
 
@@ -618,6 +673,27 @@ export class PgFactoryStorage extends FactoryStorage {
     // constraint so inserts of null don't fail on pre-existing databases.
     for (const [name, spec] of Object.entries(schema.columns)) {
       if (!spec.nullable || spec.type === 'uuid-pk' || spec.primaryKey) continue;
+      await this.#pool.query(`ALTER TABLE "${schema.name}" ALTER COLUMN "${name}" DROP NOT NULL`);
+    }
+
+    // Retiring evolution: a column the schema no longer declares stays in the
+    // table with its data, but a NOT NULL on it would fail every insert that
+    // now omits it — drop the constraint. Primary-key columns are left alone.
+    const { rows: required } = await this.#pool.query<{ column_name: string }>(
+      `SELECT c.column_name FROM information_schema.columns c
+        WHERE c.table_schema = current_schema() AND c.table_name = $1 AND c.is_nullable = 'NO'
+          AND NOT EXISTS (
+            SELECT 1 FROM information_schema.table_constraints tc
+            JOIN information_schema.key_column_usage k
+              ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+            WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name
+              AND tc.constraint_type = 'PRIMARY KEY' AND k.column_name = c.column_name
+          )`,
+      [schema.name],
+    );
+    for (const { column_name: name } of required) {
+      // Every column this adapter created is a plain identifier; leave anything else untouched.
+      if (name in schema.columns || !IDENTIFIER_RE.test(name)) continue;
       await this.#pool.query(`ALTER TABLE "${schema.name}" ALTER COLUMN "${name}" DROP NOT NULL`);
     }
 
@@ -635,14 +711,10 @@ export class PgFactoryStorage extends FactoryStorage {
     }
 
     for (const index of schema.uniqueIndexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       let where = '';
       if (index.whereNotNull) {
-        assertIdentifier('column', index.whereNotNull);
         where = ` WHERE "${index.whereNotNull}" IS NOT NULL`;
       } else if (index.whereNull) {
-        assertIdentifier('column', index.whereNull);
         where = ` WHERE "${index.whereNull}" IS NULL`;
       }
       await this.#pool.query(
@@ -652,8 +724,6 @@ export class PgFactoryStorage extends FactoryStorage {
       );
     }
     for (const index of schema.indexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       await this.#pool.query(
         `CREATE INDEX IF NOT EXISTS "${index.name}" ON "${schema.name}" (${index.columns
           .map(c => `"${c}"`)

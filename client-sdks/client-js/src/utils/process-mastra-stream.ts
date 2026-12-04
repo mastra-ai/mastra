@@ -1,33 +1,68 @@
 import type { ChunkType, NetworkChunkType } from '@mastra/core/stream';
+import { createSseEventSplitter } from './sse-event-splitter';
+
+// Cancel reason after a failed onChunk, so sources can tell the SDK's cleanup apart from a consumer detach.
+// Wraps the thrown value so this works whatever onChunk throws.
+class HandlerFailure extends Error {
+  constructor(cause: unknown) {
+    super('onChunk handler failed', { cause });
+    this.name = 'HandlerFailure';
+  }
+}
+export const isHandlerFailure = (reason: unknown) => reason instanceof HandlerFailure;
+
+// Why a stream that sent nothing, comments included, for `idleTimeoutMs` was given up: its connection is taken for dead.
+export class StreamIdleTimeout extends Error {
+  constructor(idleTimeoutMs: number) {
+    super(`The stream sent nothing for ${idleTimeoutMs} ms`);
+    this.name = 'StreamIdleTimeout';
+  }
+}
+
+// The next read, failing with StreamIdleTimeout once nothing arrives for `idleTimeoutMs`.
+async function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, idleTimeoutMs: number | undefined) {
+  if (idleTimeoutMs === undefined) return reader.read();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const idle = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new StreamIdleTimeout(idleTimeoutMs)), idleTimeoutMs);
+  });
+  try {
+    return await Promise.race([reader.read(), idle]);
+  } catch (error) {
+    // The connection is dead: close it so nothing is left waiting on it.
+    if (error instanceof StreamIdleTimeout) void reader.cancel(error).catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function sharedProcessMastraStream({
   stream,
   onChunk,
   signal,
+  idleTimeoutMs,
 }: {
   stream: globalThis.ReadableStream<Uint8Array>;
   onChunk: (chunk: any) => void | Promise<void>;
   signal?: AbortSignal;
+  idleTimeoutMs?: number;
 }) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
-  let buffer = '';
+  const splitEvents = createSseEventSplitter();
   const abort = () => void reader.cancel();
   if (signal?.aborted) abort();
   else signal?.addEventListener('abort', abort, { once: true });
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithin(reader, idleTimeoutMs);
 
       if (done) break;
 
-      // Decode the chunk and add to buffer
-      buffer += decoder.decode(value, { stream: true });
-
-      // Process complete SSE messages
-      const lines = buffer.split('\n\n');
-      buffer = lines.pop() || ''; // Keep incomplete line in buffer
+      // Only complete events are emitted; this reader intentionally does not flush at EOF.
+      const lines = splitEvents(decoder.decode(value, { stream: true }));
 
       for (const line of lines) {
         if (line.startsWith('data: ')) {
@@ -49,6 +84,11 @@ async function sharedProcessMastraStream({
         }
       }
     }
+  } catch (error) {
+    // Releasing the lock alone leaves the source open, so tell the producer to stop.
+    // Not awaited: a cancel that never settles must not hold back the caller's error.
+    if (!signal?.aborted) void reader.cancel(new HandlerFailure(error)).catch(() => {});
+    throw error;
   } finally {
     signal?.removeEventListener('abort', abort);
     reader.releaseLock();
@@ -75,14 +115,18 @@ export async function processMastraStream({
   stream,
   onChunk,
   signal,
+  idleTimeoutMs,
 }: {
   stream: globalThis.ReadableStream<Uint8Array>;
   onChunk: (chunk: ChunkType) => void | Promise<void>;
   signal?: AbortSignal;
+  /** Fails with StreamIdleTimeout when the stream sends nothing, comments included, for this long. */
+  idleTimeoutMs?: number;
 }) {
   return sharedProcessMastraStream({
     stream,
     onChunk,
     signal,
+    idleTimeoutMs,
   });
 }

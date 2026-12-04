@@ -1,28 +1,46 @@
 import type { ModelWithRetries } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
-import type { GatewayLanguageModel, MastraModelGatewayInterface } from '@mastra/core/llm';
-import type { RequestContext } from '@mastra/core/request-context';
+import { ModelRouterLanguageModel } from '@mastra/core/llm';
+import type { GatewayLanguageModel, IdentifiedModelConfig, MastraModelGatewayInterface } from '@mastra/core/llm';
+import type { Mastra } from '@mastra/core/mastra';
+import { MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { readObjective, resolveGoalStore } from '@mastra/core/tools';
 import { getRequestAccountSelection, isRequestAccountRoutingExhausted } from '../auth/account-routing-context.js';
+import type { RequestContextReader } from '../auth/account-routing-context.js';
 import { ProviderAuthRequiredError } from '../auth/provider-auth-error.js';
 import type { CredentialStore, OAuthAccountRecord } from '../auth/types.js';
-import { listBuiltinModePacks, resolveModePackFallbackChain } from '../onboarding/packs.js';
+import { MODEL_ROUTE_MAX_ENTRIES } from '../constants.js';
+import { MODEL_FALLBACK_STATE_KEY, parsePendingModelFallback } from '../model-fallback.js';
+import type { ModelFallback, PendingModelFallback } from '../model-fallback.js';
+import { toMemoryModelId } from '../onboarding/packs.js';
 import {
-  findModePackForModel,
+  getCustomProviderId,
   loadSettings,
+  MASTRA_GATEWAY_PROVIDER,
   resolveDefaultThinkingLevel,
-  resolveModePackModels,
   stripMastraCodeCustomProviderPrefix,
 } from '../onboarding/settings.js';
 import { AMAZON_BEDROCK_GATEWAY_ID, createAmazonBedrockGateway } from '../providers/amazon-bedrock-gateway.js';
+import type { AnthropicPromptCacheScope } from '../providers/anthropic-prompt-cache.js';
+import { GOOGLE_VERTEX_GATEWAY_ID, createGoogleVertexGateway } from '../providers/google-vertex-gateway.js';
+import { findRouteModelIndex, normalizeLegacyModelId, parseCodexModelSelection } from '../providers/model-ids.js';
+import type { ModelRoute, ModelRouteEntry } from '../schema.js';
 import { isThinkingLevelSetting } from '../thinking.js';
 import type { ThinkingLevelSetting } from '../thinking.js';
-import { resolveCredentialStore } from './credential-resolver.js';
+import {
+  hasCredentialTenantResolver,
+  prepareCredentialTenant,
+  resolveCredentialScope,
+  resolveCredentialStore,
+  resolveTenantFromRequestContext,
+} from './credential-resolver.js';
 import { resolveCustomProviders } from './custom-provider-source.js';
 import {
   MASTRA_GATEWAY_PREFIX,
   MASTRACODE_GATEWAY_ID,
   MastraCodeGateway,
   getGlobalAuthStorage,
+  hasProviderEnvironmentKey,
   reloadAuthStorage,
   stripMastraGatewayPrefix,
 } from './mastracode-gateway.js';
@@ -50,7 +68,7 @@ export {
 } from './custom-provider-source.js';
 export type { CustomProvidersSource } from './custom-provider-source.js';
 
-type ResolvedModel = GatewayLanguageModel;
+type ResolvedModel = GatewayLanguageModel | ModelRouterLanguageModel;
 type ModelRequestHeaders = Record<string, string>;
 
 function getAgentControllerHeaders(requestContext?: RequestContext): ModelRequestHeaders | undefined {
@@ -70,7 +88,7 @@ function accountCredential(account: OAuthAccountRecord) {
 
 export function createRequestScopedCredentialStore(
   base: CredentialStore,
-  requestContext?: RequestContext,
+  requestContext?: RequestContextReader,
 ): CredentialStore {
   const selectedId = (providerId: string) => getRequestAccountSelection(requestContext, providerId);
   const selectedAccount = (providerId: string) => {
@@ -156,30 +174,83 @@ export function resolveModelId(modelId: string): string {
  */
 export function resolveModel(
   modelId: string,
-  options?: { thinkingLevel?: ThinkingLevelSetting; remapForCodexOAuth?: boolean; requestContext?: RequestContext },
-): GatewayLanguageModel {
+  options?: {
+    thinkingLevel?: ThinkingLevelSetting;
+    remapForCodexOAuth?: boolean;
+    requestContext?: RequestContext;
+    anthropicPromptCacheScope?: AnthropicPromptCacheScope;
+  },
+): ResolvedModel {
+  if (!hasCredentialTenantResolver()) return resolveModelForRequest(modelId, options);
+  const createRequestModel = () => {
+    const requestContext = options?.requestContext ? new RequestContext(options.requestContext.entries()) : undefined;
+    // The router supplies stable SDK metadata and adapts whichever provider the refreshed policy selects.
+    // Each invocation owns its policy context and model cache, including concurrent OM and subagent calls.
+    return new ModelRouterLanguageModel({ id: `${MASTRACODE_GATEWAY_ID}/${modelId}` }, [
+      {
+        id: MASTRACODE_GATEWAY_ID,
+        name: 'Request-scoped MastraCode',
+        fetchProviders: async () => ({}),
+        buildUrl: () => undefined,
+        getApiKey: async () => '',
+        resolveAuth: () => ({ apiKey: 'request-scoped' }),
+        resolveLanguageModel: async () => {
+          await prepareCredentialTenant(requestContext);
+          return resolveModelForRequest(modelId, { ...options, requestContext });
+        },
+      },
+    ]);
+  };
+  let currentModel = createRequestModel();
+  return new Proxy(currentModel, {
+    get(_target, property) {
+      if (property === 'supportedUrls') return createRequestModel().supportedUrls;
+      if (property === 'doStream' || property === 'doGenerate') {
+        return async (...args: unknown[]) => {
+          const refreshed = createRequestModel();
+          currentModel = refreshed;
+          return Reflect.apply(Reflect.get(refreshed, property), refreshed, args);
+        };
+      }
+      const value = Reflect.get(currentModel, property, currentModel);
+      return typeof value === 'function' ? value.bind(currentModel) : value;
+    },
+  });
+}
+
+/** Whether a model id resolves to a custom provider. A `mastra/...` id never does. */
+function isCustomProviderModel(modelId: string, customProviders: Array<{ name: string }>): boolean {
+  const input = stripMastraCodeCustomProviderPrefix(normalizeLegacyModelId(modelId), customProviders);
+  if (input.startsWith(MASTRA_GATEWAY_PREFIX)) return false;
+  const providerId = input.split('/', 1)[0];
+  return customProviders.some(provider => getCustomProviderId(provider.name) === providerId);
+}
+
+function resolveModelForRequest(modelId: string, options?: Parameters<typeof resolveModel>[1]): GatewayLanguageModel {
   reloadAuthStorage();
   const headers = getAgentControllerHeaders(options?.requestContext);
   const settings = loadSettings();
-  // Bedrock was previously cataloged under the MastraCode gateway namespace
-  // (`mastracode/amazon-bedrock/<model>`). Normalize any legacy saved ids to the
-  // standalone `amazon-bedrock/<model>` form so they resolve through the
-  // dedicated Bedrock gateway.
-  const bedrockLegacyPrefix = `${MASTRACODE_GATEWAY_ID}/amazon-bedrock/`;
-  const bedrockNormalizedInput = modelId.startsWith(bedrockLegacyPrefix)
-    ? modelId.slice(MASTRACODE_GATEWAY_ID.length + 1)
-    : modelId;
   // Deployed web registers a custom providers source (DB-backed, tenant
   // scoped); when registered it is authoritative and settings.json custom
   // providers are ignored. Undefined = local settings-based behavior.
   const customProviders = resolveCustomProviders(options?.requestContext) ?? settings.customProviders;
+  // `:fast` asks for Codex Fast only on the built-in OpenAI provider. A custom
+  // provider named "OpenAI" shares its id, and there the suffix is part of the
+  // model name, so look for a custom provider before reading it.
+  const { modelId: canonicalModelId, codexServiceTier } = isCustomProviderModel(modelId, customProviders)
+    ? { modelId }
+    : parseCodexModelSelection(modelId);
+  // Older versions cataloged Bedrock, Copilot and Kimi under the MastraCode
+  // gateway namespace, and Kimi under its own `kimi-for-coding` provider. Map
+  // already-saved ids (packs, OM settings, thread metadata) to current ids.
+  const legacyNormalizedInput = normalizeLegacyModelId(canonicalModelId);
   // Ids selected from the shared /models catalog were previously persisted in
   // the gateway-qualified `mastracode/<customProviderId>/<model>` form, which
   // parses the provider as `mastracode` and breaks provider config lookup.
   // Normalize at resolution time (in addition to stripping at selection time)
   // so already-saved ids and any surface that persists the raw catalog id
   // still resolve to the custom provider.
-  const normalizedInput = stripMastraCodeCustomProviderPrefix(bedrockNormalizedInput, customProviders);
+  const normalizedInput = stripMastraCodeCustomProviderPrefix(legacyNormalizedInput, customProviders);
   const isMastraGatewayModel = normalizedInput.startsWith(MASTRA_GATEWAY_PREFIX);
   const normalizedModelId = stripMastraGatewayPrefix(normalizedInput);
   const [providerId, ...modelParts] = normalizedModelId.split('/');
@@ -188,7 +259,23 @@ export function resolveModel(
     throw new Error(`Invalid model id: ${modelId}`);
   }
 
+  // Deployed hosts resolve exactly the trusted policy's credential scope.
+  // Only local mode falls back to global AuthStorage.
+  const tenantCredentialStore = resolveCredentialStore(options?.requestContext);
+  const baseCredentialStore = tenantCredentialStore ?? getGlobalAuthStorage();
+
   if (providerId === AMAZON_BEDROCK_GATEWAY_ID) {
+    // Bedrock authenticates through the server process's AWS credential chain,
+    // never a tenant credential. A tenant store only lets it through when the
+    // operator opted the deployment in.
+    if (
+      tenantCredentialStore?.allowEnvironmentFallback === false &&
+      !tenantCredentialStore.allowsDeploymentCredentials?.(AMAZON_BEDROCK_GATEWAY_ID)
+    ) {
+      throw new ProviderAuthRequiredError(
+        'Amazon Bedrock is not enabled for this Factory deployment. The operator must provide AWS credentials to the server and set FACTORY_DEPLOYMENT_MODEL_PROVIDERS=amazon-bedrock.',
+      );
+    }
     const bedrockGateway = createAmazonBedrockGateway();
     const routerId = `${AMAZON_BEDROCK_GATEWAY_ID}/${bareModelId}`;
     const auth = bedrockGateway.resolveAuth({
@@ -205,22 +292,53 @@ export function resolveModel(
     });
   }
 
+  if (providerId === GOOGLE_VERTEX_GATEWAY_ID) {
+    if (
+      tenantCredentialStore?.allowEnvironmentFallback === false &&
+      !tenantCredentialStore.allowsDeploymentCredentials?.(GOOGLE_VERTEX_GATEWAY_ID)
+    ) {
+      throw new ProviderAuthRequiredError(
+        'Google Vertex AI is not enabled for this Factory deployment. The operator must configure Application Default Credentials, GOOGLE_VERTEX_PROJECT, GOOGLE_VERTEX_LOCATION, and FACTORY_DEPLOYMENT_MODEL_PROVIDERS=google-vertex.',
+      );
+    }
+
+    const vertexGateway = createGoogleVertexGateway();
+    const auth = vertexGateway.resolveAuth({
+      gatewayId: GOOGLE_VERTEX_GATEWAY_ID,
+      providerId: GOOGLE_VERTEX_GATEWAY_ID,
+      modelId: bareModelId,
+      routerId: normalizedModelId,
+    });
+    if (!auth) {
+      throw new Error(
+        'Google Vertex ADC requires GOOGLE_VERTEX_PROJECT and GOOGLE_VERTEX_LOCATION. Configure Application Default Credentials in the deployment environment.',
+      );
+    }
+
+    return vertexGateway.resolveLanguageModel({
+      providerId: GOOGLE_VERTEX_GATEWAY_ID,
+      modelId: bareModelId,
+      apiKey: auth.apiKey ?? '',
+      headers,
+    });
+  }
+
   const routerId = `${MASTRACODE_GATEWAY_ID}/${normalizedModelId}`;
 
-  const mgApiKey = MastraCodeGateway.getMastraGatewayApiKey();
+  const mgApiKey = mastraGatewayApiKey(tenantCredentialStore);
   const rawGatewayBase =
     settings.memoryGateway?.baseUrl ?? process.env['MASTRA_GATEWAY_URL'] ?? 'https://gateway-api.mastra.ai';
-  // Deployed web registers a per-tenant credential store provider; when the
-  // request carries an authenticated tenant, resolve credentials through the
-  // caller's own store (user > org > env). Undefined = global AuthStorage.
-  const baseCredentialStore = resolveCredentialStore(options?.requestContext) ?? getGlobalAuthStorage();
   const credentialStore = createRequestScopedCredentialStore(baseCredentialStore, options?.requestContext);
   const gateway = createMastraCodeGateway({
     mastraGatewayBaseUrl: rawGatewayBase.replace(/\/+$/, '').replace(/\/v1$/, ''),
     mastraGatewayApiKey: mgApiKey,
     routeThroughMastraGateway: Boolean(mgApiKey && isMastraGatewayModel),
     thinkingLevel: options?.thinkingLevel,
-    customProviders,
+    anthropicPromptCacheScope: options?.anthropicPromptCacheScope,
+    // A `mastra/...` model was chosen for the gateway. Without a gateway key it
+    // falls back to the built-in provider, never to a custom endpoint that
+    // happens to share the provider id.
+    customProviders: isMastraGatewayModel ? [] : customProviders,
     credentialStore,
   });
 
@@ -232,8 +350,12 @@ export function resolveModel(
   });
 
   if (!auth && credentialStore?.allowEnvironmentFallback === false) {
+    // Scopes are exclusive, so name the one in effect: otherwise a user with a
+    // personal sign-in can't tell why an organization-scoped Factory fails.
     throw new ProviderAuthRequiredError(
-      `No usable ${providerId} credential is configured for this signed-in Factory account. Connect the provider or add an organization credential, then try again.`,
+      resolveCredentialScope(options?.requestContext) === 'factory'
+        ? `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses organization credentials only, so personal provider sign-ins don't apply. Add an organization credential, then try again.`
+        : `No usable ${providerId} credential is available for ${normalizedModelId}. This Factory uses personal credentials only, so organization credentials don't apply. Connect the provider, then try again.`,
     );
   }
 
@@ -242,7 +364,103 @@ export function resolveModel(
     modelId: bareModelId,
     apiKey: auth?.apiKey ?? '',
     headers,
+    codexServiceTier,
   });
+}
+
+/** A tenant's own gateway key wins over the server's, so each org is billed to its own Mastra account. */
+function mastraGatewayApiKey(tenantCredentialStore: CredentialStore | undefined): string | undefined {
+  return (
+    tenantCredentialStore?.getStoredApiKey(MASTRA_GATEWAY_PROVIDER)?.trim() ||
+    MastraCodeGateway.getMastraGatewayApiKey()
+  );
+}
+
+/**
+ * Which provider-executed web search tool fits the transport a model resolves to:
+ * - `anthropic` / `openai`: the native provider API (direct keys, and Claude or
+ *   Codex OAuth, which keep the native API even through the Mastra gateway).
+ * - `mastra-gateway`: a `mastra/` alias with a gateway key and no OAuth, which
+ *   `resolveModelForRequest` sends to the gateway's OpenRouter chat endpoint.
+ * Other providers have no built-in search. Mirrors the routing in
+ * `resolveModelForRequest` and `MastraCodeGateway`, so the registered tool and
+ * the prompt guidance follow the request the model will actually make.
+ */
+export type ProviderWebSearchRoute = 'anthropic' | 'openai' | 'mastra-gateway';
+
+/** Credential ids whose OAuth sign-in keeps the native provider API through the gateway. */
+const NATIVE_OAUTH_CREDENTIAL_IDS = { anthropic: 'anthropic', openai: 'openai-codex' } as const;
+
+/** The provider whose credentials decide a gateway alias's route, or its fixed route otherwise. */
+function classifyWebSearchModel(
+  modelId: string | undefined,
+): { route: ProviderWebSearchRoute | undefined } | { gatewayProvider: keyof typeof NATIVE_OAUTH_CREDENTIAL_IDS } {
+  if (!modelId) return { route: undefined };
+  const normalizedInput = normalizeLegacyModelId(modelId);
+  const providerId = stripMastraGatewayPrefix(normalizedInput).split('/')[0];
+  if (providerId !== 'anthropic' && providerId !== 'openai') return { route: undefined };
+  return normalizedInput.startsWith(MASTRA_GATEWAY_PREFIX) ? { gatewayProvider: providerId } : { route: providerId };
+}
+
+/**
+ * Prepares tenant credential policy when the web search route depends on it and the
+ * request hasn't been prepared yet. Model resolution prepares its own context only when
+ * the model is invoked, after tools and instructions are built. Returns undefined when
+ * there is nothing to prepare, so callers can stay synchronous.
+ */
+export function prepareProviderWebSearchRoute(
+  modelId: string | undefined,
+  options?: { requestContext?: RequestContextReader },
+): Promise<void> | undefined {
+  const requestContext = options?.requestContext;
+  if (!hasCredentialTenantResolver() || !(requestContext instanceof RequestContext)) return undefined;
+  if (resolveTenantFromRequestContext(requestContext)) return undefined;
+  if (!('gatewayProvider' in classifyWebSearchModel(modelId))) return undefined;
+  return prepareCredentialTenant(requestContext);
+}
+
+export function resolveProviderWebSearchRoute(
+  modelId: string | undefined,
+  options?: { requestContext?: RequestContextReader },
+): ProviderWebSearchRoute | undefined {
+  const model = classifyWebSearchModel(modelId);
+  if (!('gatewayProvider' in model)) return model.route;
+  const providerId = model.gatewayProvider;
+
+  reloadAuthStorage();
+  const tenantCredentialStore = resolveCredentialStore(options?.requestContext);
+  const credentialStore = createRequestScopedCredentialStore(
+    tenantCredentialStore ?? getGlobalAuthStorage(),
+    options?.requestContext,
+  );
+  if (credentialStore.get(NATIVE_OAUTH_CREDENTIAL_IDS[providerId])?.type === 'oauth') return providerId;
+  return mastraGatewayApiKey(tenantCredentialStore) ? 'mastra-gateway' : providerId;
+}
+
+/**
+ * Whether `resolveModel` can authenticate a provider for this request, using the
+ * same credential lookup: the tenant store in deployed Factory (no environment
+ * keys), otherwise local auth and then the provider's environment keys.
+ */
+export function canUseProvider(providerId: string, options?: { requestContext?: RequestContext }): boolean {
+  reloadAuthStorage();
+  const baseCredentialStore = resolveCredentialStore(options?.requestContext) ?? getGlobalAuthStorage();
+  const credentialStore = createRequestScopedCredentialStore(baseCredentialStore, options?.requestContext);
+  const gateway = createMastraCodeGateway({
+    mastraGatewayBaseUrl: '',
+    routeThroughMastraGateway: false,
+    customProviders: resolveCustomProviders(options?.requestContext) ?? loadSettings().customProviders,
+    credentialStore,
+  });
+  const auth = gateway.resolveAuth({
+    gatewayId: MASTRACODE_GATEWAY_ID,
+    providerId,
+    modelId: '',
+    routerId: `${MASTRACODE_GATEWAY_ID}/${providerId}`,
+  });
+  if (auth) return true;
+  // resolveModel lets the models.dev gateway read environment keys only when the store allows it.
+  return credentialStore.allowEnvironmentFallback !== false && hasProviderEnvironmentKey(providerId);
 }
 
 export interface ThinkingRequestContext {
@@ -255,86 +473,230 @@ export interface ThinkingRequestContext {
  * Precedence:
  *   1. Session override (`state.thinkingLevel`, set via /think or the session
  *      settings panel).
- *   2. Per-mode default from settings (`models.modeThinkingDefaults[mode]`).
- *   3. Global default (`preferences.thinkingLevel`).
+ *   2. The host's default for this request (`hostDefault`), when the host
+ *      stores thinking defaults itself (the Factory keeps one per Factory).
+ *   3. Per-mode default from settings (`models.modeThinkingDefaults[mode]`),
+ *      only when the context carries a session mode.
+ *   4. Global default (`preferences.thinkingLevel`).
  *
  * Resolved per-request (not seeded at session start) so configuration changes
  * apply to the next request of every session — including automated
  * (rule-driven) Factory runs that nobody ever opens interactively.
  */
-
 export function resolveRequestThinkingLevel(
   agentControllerContext: ThinkingRequestContext | undefined,
   settingsPath?: string,
+  hostDefault?: ThinkingLevelSetting,
 ): ThinkingLevelSetting {
   const override = agentControllerContext?.state?.thinkingLevel;
   if (isThinkingLevelSetting(override)) return override;
+  if (hostDefault) return hostDefault;
   const modeId = agentControllerContext?.session?.modeId;
   return resolveDefaultThinkingLevel(loadSettings(settingsPath), modeId).level;
 }
 
-/** Structural pack shape for fallback resolution (custom pack models are partial by nature). */
-export interface ResolvableModePack {
-  id: string;
-  name: string;
-  models: Record<string, string>;
-}
+const HOST_MODEL_ROUTE_CONTEXT_KEY = 'mastracodeHostModelRoute';
+const HOST_MODEL_ROUTE_START_CONTEXT_KEY = 'mastracodeHostModelRouteStart';
+const HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY = 'mastracodeHostModelRoutePosition';
 
-/** All packs a fallback chain may reference: every builtin plus saved customs. */
-export function listResolvableModePacks(settings: ReturnType<typeof loadSettings>): ResolvableModePack[] {
-  return [
-    ...listBuiltinModePacks(),
-    ...settings.customModelPacks.map(pack => ({
-      id: `custom:${pack.name}`,
-      name: pack.name,
-      models: { ...pack.models },
-    })),
-  ];
+/**
+ * How long a host route keeps starting on the model that served after a fallback.
+ * A rate-limited first model then costs one failed call an hour instead of one a run,
+ * and a session picked up another day starts on its first model again.
+ */
+export const HOST_FALLBACK_STICKY_MS = 60 * 60 * 1000;
+
+export function setHostModelRoute(requestContext: RequestContext, route: readonly ModelFallback[] | undefined): void {
+  requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
+  requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
+  if (!route) {
+    requestContext.delete(HOST_MODEL_ROUTE_CONTEXT_KEY);
+    return;
+  }
+  const [primary, ...fallbacks] = route;
+  const entries = primary
+    ? [primary, ...modelFallbacksToTry(primary.modelId, fallbacks, requestContext)].map(hostRouteEntry)
+    : [];
+  requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, entries);
 }
 
 /**
- * Dynamic model function that reads the current model from controller state.
- * This allows runtime model switching via the /models picker.
- *
- * When the session's model came from a pack with a fallback chain configured
- * (`settings.models.packFallbacks`), returns core's `ModelWithRetries[]`
- * fallback array instead of a bare model: the active pack's model first, then
- * each fallback pack's model for the same mode. Core advances the array when
- * the error processors decline to retry (pool exhausted / persistent outage —
- * see AccountRotationProcessor). Entry ids are unique per occurrence — the
- * one allowed revisit of a pack gets `<packId>#2` — because core re-resolves
- * the active fallback index by id across agentic steps.
+ * Starts the request's host route on the model that served after a fallback on this thread,
+ * when that fallback is less than {@link HOST_FALLBACK_STICKY_MS} old. Call it after
+ * {@link setHostModelRoute}.
+ */
+export async function startHostModelRouteOnRecentFallback(requestContext: RequestContext): Promise<void> {
+  const entries = storedHostModelRoute(requestContext);
+  if (!entries || entries.length < 2) return;
+  // Read from the thread, not from session state: only the thread survives a restart
+  // and is shared by every server instance.
+  const controller = requestContext.get('controller') as
+    | Pick<AgentControllerRequestContext, 'getThreadSetting' | 'threadId'>
+    | undefined;
+  // The record only saves a call to a failing model: when it can't be read, run the route from its start.
+  const stored = await controller?.getThreadSetting?.(MODEL_FALLBACK_STATE_KEY).catch(() => undefined);
+  const pending = parsePendingModelFallback(stored);
+  const start = hostRouteStart(entries, pendingFallbackOfThread(pending, controller?.threadId));
+  if (start > 0) requestContext.set(HOST_MODEL_ROUTE_START_CONTEXT_KEY, start);
+}
+
+function hostRouteStart(entries: ModelRouteEntry[], pending: PendingModelFallback | null): number {
+  const routeEntryIds = pending?.routeEntryIds;
+  if (!routeEntryIds || routeEntryIds.length !== entries.length) return 0;
+  if (!entries.every((entry, index) => entry.id === routeEntryIds[index])) return 0;
+  // Also false for an unreadable date, and for one further ahead than the window (clock skew).
+  if (!(Math.abs(Date.now() - Date.parse(pending.at)) < HOST_FALLBACK_STICKY_MS)) return 0;
+  return Math.max(0, routeEntryIds.indexOf(pending.toEntryId));
+}
+
+function pendingFallbackOfThread(pending: PendingModelFallback | null, threadId: unknown): PendingModelFallback | null {
+  return pending && (pending.threadId === undefined || pending.threadId === threadId) ? pending : null;
+}
+
+/** The request's host route in the host's order, wherever the request starts in it. */
+function storedHostModelRoute(requestContext: RequestContextReader | undefined): ModelRouteEntry[] | undefined {
+  return requestContext?.get(HOST_MODEL_ROUTE_CONTEXT_KEY) as ModelRouteEntry[] | undefined;
+}
+
+function hostModelRoute(requestContext: RequestContextReader | undefined): ModelRouteEntry[] | undefined {
+  const entries = storedHostModelRoute(requestContext);
+  const start = requestContext?.get(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
+  // Turned, not cut: the entries before the start stay reachable when the model that served fails in turn.
+  return entries && typeof start === 'number' ? [...entries.slice(start), ...entries.slice(0, start)] : entries;
+}
+
+export function hostModelRouteEntryIds(requestContext: RequestContextReader | undefined): string[] | undefined {
+  return storedHostModelRoute(requestContext)?.map(entry => entry.id);
+}
+
+export function advanceHostModelRoute(requestContext: RequestContext): void {
+  requestContext.set(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY, hostModelRoutePosition(requestContext) + 1);
+}
+
+function hostModelRoutePosition(requestContext: RequestContextReader | undefined): number {
+  const position = requestContext?.get(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
+  return typeof position === 'number' ? position : 0;
+}
+
+/** The host route's model IDs from the model serving this attempt onward, or `undefined` without a host route. */
+export function activeHostRouteModelIds(requestContext: RequestContextReader | undefined): string[] | undefined {
+  return hostModelRoute(requestContext)
+    ?.slice(hostModelRoutePosition(requestContext))
+    .map(entry => entry.modelId);
+}
+
+export function requestRouteHasNextModel(
+  requestContext: RequestContextReader | undefined,
+  controller: Parameters<typeof requestModelRoute>[1],
+): boolean {
+  const route = requestModelRoute(requestContext, controller);
+  const position = route.host ? hostModelRoutePosition(requestContext) : 0;
+  return route.entries.length - 1 > position;
+}
+
+/** The route entry the request runs on now: a host route's current position, else the route's first entry. */
+export function requestRouteEntry(
+  requestContext: RequestContextReader | undefined,
+  controller: Parameters<typeof requestModelRoute>[1],
+): ModelRouteEntry | undefined {
+  const route = requestModelRoute(requestContext, controller);
+  return route.entries[route.host ? hostModelRoutePosition(requestContext) : 0];
+}
+
+function modelFallbacksToTry(
+  primaryModelId: string,
+  fallbacks: readonly ModelFallback[],
+  requestContext: RequestContext,
+): ModelFallback[] {
+  const usable: ModelFallback[] = [];
+  const seen = new Set([primaryModelId]);
+  for (const fallback of fallbacks) {
+    if (seen.has(fallback.modelId)) continue;
+    seen.add(fallback.modelId);
+    if (canAuthenticateModel(fallback.modelId, requestContext)) usable.push(fallback);
+  }
+  return usable;
+}
+
+function hostRouteEntry({ modelId, thinkingLevel }: ModelFallback): ModelRouteEntry {
+  return { id: modelId, label: modelId, modelId, ...(thinkingLevel ? { thinkingLevel } : {}) };
+}
+
+interface RequestModelRoute {
+  entries: ModelRouteEntry[];
+  host: boolean;
+  modelId: string | undefined;
+  thinkingLevel: ThinkingLevelSetting | undefined;
+}
+
+export function requestModelRoute(
+  requestContext: RequestContextReader | undefined,
+  controller:
+    | { getState?: () => Record<string, unknown> | undefined; threadId?: unknown; session?: { modelId?: unknown } }
+    | undefined,
+): RequestModelRoute {
+  const sessionModelId = typeof controller?.session?.modelId === 'string' ? controller.session.modelId : undefined;
+  const hostRoute = hostModelRoute(requestContext);
+  if (hostRoute) {
+    return {
+      entries: hostRoute,
+      host: true,
+      modelId: hostRoute[0]?.modelId ?? sessionModelId,
+      thinkingLevel: hostRoute[0]?.thinkingLevel,
+    };
+  }
+  const { entries, pending, pendingIndex } = sessionModelRoute(controller?.getState?.(), controller?.threadId);
+  const modelId = pending?.toModelId ?? sessionModelId;
+  const startIndex = pending ? pendingIndex : findRouteModelIndex(entries, modelId);
+  const active = startIndex < 0 ? [] : entries.slice(startIndex);
+  return {
+    entries: findRouteModelIndex(active, modelId) === 0 ? active : [],
+    host: false,
+    modelId,
+    thinkingLevel: undefined,
+  };
+}
+
+function sessionModelRoute(
+  state: { modelRoute?: unknown; [MODEL_FALLBACK_STATE_KEY]?: unknown } | undefined,
+  threadId: unknown,
+) {
+  const route = (state?.modelRoute as ModelRoute | undefined)?.entries;
+  const entries = Array.isArray(route) ? route.slice(0, MODEL_ROUTE_MAX_ENTRIES) : [];
+  const pending = parsePendingModelFallback(state?.[MODEL_FALLBACK_STATE_KEY]);
+  const threadPending = pending?.routeEntryIds ? null : pendingFallbackOfThread(pending, threadId);
+  const pendingIndex = threadPending ? entries.findIndex(entry => entry.id === threadPending.toEntryId) : -1;
+  return { entries, pending: threadPending, pendingIndex };
+}
+
+function canAuthenticateModel(modelId: string, requestContext: RequestContext): boolean {
+  try {
+    resolveModelForRequest(modelId, { requestContext });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Dynamic model function that reads the current model and optional ordered
+ * fallback route from controller state. Route entry ids are opaque host-owned
+ * identifiers; repeated ids receive occurrence suffixes because core tracks the
+ * active fallback index by id across agentic steps.
  */
 export function getDynamicModel(
   { requestContext }: { requestContext: RequestContext },
   settingsPath?: string,
-): ResolvedModel | ModelWithRetries[] {
-  const agentControllerContext = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
-
-  const controllerState = agentControllerContext?.getState?.() as
-    | {
-        activeModelPackId?: unknown;
-        mastracodePendingPackFallback?: { toPackId?: unknown; toModelId?: unknown; threadId?: unknown } | null;
-      }
-    | undefined;
-  const pendingState = controllerState?.mastracodePendingPackFallback;
-  const pendingFallback =
-    pendingState &&
-    (pendingState.threadId === undefined ||
-      (typeof pendingState.threadId === 'string' && pendingState.threadId === agentControllerContext?.threadId))
-      ? pendingState
-      : undefined;
-  const pendingModelId =
-    pendingFallback && typeof pendingFallback.toModelId === 'string' && pendingFallback.toModelId.length > 0
-      ? pendingFallback.toModelId
-      : undefined;
-  const modelId = pendingModelId ?? agentControllerContext?.session?.modelId;
+  { modeless = false, defaultThinkingLevel }: { modeless?: boolean; defaultThinkingLevel?: ThinkingLevelSetting } = {},
+): IdentifiedModelConfig | ModelWithRetries[] {
+  const controller = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
+  const {
+    entries: activeRoute,
+    modelId,
+    thinkingLevel: primaryThinkingLevel,
+  } = requestModelRoute(requestContext, controller);
   if (!modelId) {
-    // A missing controller context means the run was started without session
-    // request context at all (e.g. a signal delivered to an idle thread) —
-    // "use /models" would mislead there, the user's selection was never the
-    // problem.
-    if (!agentControllerContext) {
+    if (!controller) {
       throw new Error(
         'No model available: this run started without a controller session context, so no model selection could be resolved.',
       );
@@ -342,120 +704,104 @@ export function getDynamicModel(
     throw new Error('No model selected. Use /models to select a model first.');
   }
 
-  const thinkingLevel = resolveRequestThinkingLevel(agentControllerContext, settingsPath);
-  const resolveOptions = { thinkingLevel, remapForCodexOAuth: true, requestContext } as const;
-  const primary = resolveModel(modelId, resolveOptions);
-
-  const settings = loadSettings(settingsPath);
-  // `models?` tolerates partial settings mocks; loaded settings always carry it.
-  const fallbacks = settings.models?.packFallbacks ?? {};
-  if (Object.keys(fallbacks).length === 0) return primary;
-
-  const modeId = agentControllerContext?.session?.modeId ?? 'build';
-  const packs = listResolvableModePacks(settings);
-  const pendingPackId =
-    pendingFallback && typeof pendingFallback.toPackId === 'string' && pendingFallback.toPackId.length > 0
-      ? pendingFallback.toPackId
-      : undefined;
-  const statePackId = pendingPackId ?? controllerState?.activeModelPackId ?? settings.models.activeModelPackId;
-  const activePack = findModePackForModel(
-    settings,
-    packs,
-    modelId,
-    modeId,
-    typeof statePackId === 'string' ? statePackId : undefined,
+  const thinkingLevel = resolveRequestThinkingLevel(
+    modeless ? { state: controller?.state } : controller,
+    settingsPath,
+    defaultThinkingLevel,
   );
-  if (!activePack) return primary;
+  const resolveOptions = { thinkingLevel, remapForCodexOAuth: true, requestContext } as const;
+  // Label each resolved model with its full ID: the resolved gateway model only
+  // knows its bare provider model, and Memory's `'auto'` reads this label.
+  const primary = identifyModel(
+    modelId,
+    resolveModel(modelId, { ...resolveOptions, thinkingLevel: primaryThinkingLevel ?? thinkingLevel }),
+  );
+  if (activeRoute.length < 2) return primary;
 
-  const chain = resolveModePackFallbackChain(fallbacks, activePack.id, settings.customModelPacks);
-  if (chain.length < 2) return primary;
+  const firstId =
+    typeof activeRoute[0]?.id === 'string' && activeRoute[0].id.length > 0 ? activeRoute[0].id : undefined;
+  if (!firstId) return primary;
 
-  const entries: ModelWithRetries[] = [{ id: activePack.id, model: primary }];
-  const appearances = new Map<string, number>([[activePack.id, 1]]);
-  for (const packId of chain.slice(1)) {
-    const pack = packs.find(candidate => candidate.id === packId);
-    if (!pack) break;
-    const entryModelId = resolveModePackModels(settings, pack)[modeId];
-    if (!entryModelId) break;
-    // Best-effort resolution: an unresolvable fallback (e.g. unconnected
-    // provider in deployed fail-closed mode) truncates the chain here rather
-    // than failing the request before the primary is ever tried.
+  const entries: ModelWithRetries[] = [{ id: firstId, model: primary }];
+  const appearances = new Map<string, number>([[firstId, 1]]);
+  for (const routeEntry of activeRoute.slice(1)) {
+    if (
+      typeof routeEntry.id !== 'string' ||
+      routeEntry.id.length === 0 ||
+      typeof routeEntry.modelId !== 'string' ||
+      routeEntry.modelId.length === 0
+    ) {
+      break;
+    }
     let entryModel: ResolvedModel;
     try {
-      entryModel = resolveModel(entryModelId, resolveOptions);
+      entryModel = resolveModel(routeEntry.modelId, {
+        ...resolveOptions,
+        thinkingLevel: routeEntry.thinkingLevel ?? thinkingLevel,
+      });
     } catch {
       break;
     }
-    const occurrence = (appearances.get(packId) ?? 0) + 1;
-    appearances.set(packId, occurrence);
+    const occurrence = (appearances.get(routeEntry.id) ?? 0) + 1;
+    appearances.set(routeEntry.id, occurrence);
     entries.push({
-      id: occurrence === 1 ? packId : `${packId}#${occurrence}`,
-      model: entryModel,
+      id: occurrence === 1 ? routeEntry.id : `${routeEntry.id}#${occurrence}`,
+      model: identifyModel(routeEntry.modelId, entryModel),
     });
   }
-  // A chain that truncated to the primary alone is indistinguishable from no
-  // chain — return the bare model so core never sees a one-entry array.
-  if (entries.length < 2) return primary;
-  return entries;
+
+  return entries.length < 2 ? primary : entries;
 }
 
-/** OM fallback-chain entry: a pack's OM model resolved through the gateway. Assignable to `ModelWithRetries`. */
-export type PackMemoryModelChainEntry = { id: string; model: GatewayLanguageModel };
+function identifyModel(modelId: string, model: ResolvedModel): IdentifiedModelConfig {
+  return { model, id: toMemoryModelId(parseCodexModelSelection(modelId).modelId) };
+}
 
 /**
- * Resolve the observational-memory model for the active mode pack, walking the
- * pack's fallback chain (`settings.models.packFallbacks`) and collecting each
- * pack's optional `models.memory` entry. Packs without an OM model are skipped
- * (the field is optional, so absence must not truncate the chain); duplicate
- * model ids collapse so an A⇄B cycle never retries an identical OM model.
- *
- * Returns a bare model for a single entry, a fallback array for multiple
- * entries (OM's internal agents run the same agentic loop, so the array gives
- * OM its own cross-pack failover), or `undefined` when no pack in the chain
- * defines an OM model — callers then fall back to the standalone OM
- * configuration.
+ * The active model route for memory: the session route, starting at a pending
+ * fallback hop captured for this thread.
  */
-export function resolvePackMemoryModelChain(
-  settings: ReturnType<typeof loadSettings>,
-  startPackId: string,
-  resolveOptions: Parameters<typeof resolveModel>[1],
-): GatewayLanguageModel | PackMemoryModelChainEntry[] | undefined {
-  const packs = listResolvableModePacks(settings);
-  if (!packs.some(pack => pack.id === startPackId)) return undefined;
+export function getActiveMemoryRoute(
+  state: { modelRoute?: unknown; [MODEL_FALLBACK_STATE_KEY]?: unknown } | undefined,
+  threadId?: string | null,
+): ModelRouteEntry[] {
+  const { entries, pendingIndex } = sessionModelRoute(state, threadId);
+  return pendingIndex >= 0 ? entries.slice(pendingIndex) : entries;
+}
 
-  const chain = resolveModePackFallbackChain(
-    settings.models?.packFallbacks ?? {},
-    startPackId,
-    settings.customModelPacks,
-  );
-  const seenModelIds = new Set<string>();
-  const entries: PackMemoryModelChainEntry[] = [];
-  for (const packId of chain) {
-    const pack = packs.find(candidate => candidate.id === packId);
-    if (!pack) break;
-    const memoryModelId = resolveModePackModels(settings, pack).memory;
-    if (!memoryModelId || seenModelIds.has(memoryModelId)) continue;
-    seenModelIds.add(memoryModelId);
-    // Best-effort resolution: an unresolvable OM entry (e.g. unconnected
-    // provider in deployed fail-closed mode) truncates the chain here rather
-    // than failing observation before the pack's own OM model is tried.
-    let entryModel: ResolvedModel;
-    try {
-      entryModel = resolveModel(memoryModelId, resolveOptions);
-    } catch {
-      break;
-    }
-    entries.push({ id: `${packId}:memory`, model: entryModel });
+/**
+ * The memory model the active route applies to both OM roles: `'auto'`, the
+ * first concrete memory model, or `undefined` when the route sets none (both
+ * roles then follow their `/om` settings).
+ */
+export function getActiveRouteMemoryModelId(
+  state: Readonly<Record<string, unknown>> | undefined,
+  threadId?: string | null,
+): string | undefined {
+  const route = getActiveMemoryRoute(state, threadId);
+  if (route[0]?.memoryModelId === 'auto') return 'auto';
+  return route.find(
+    candidate =>
+      typeof candidate.memoryModelId === 'string' && candidate.memoryModelId && candidate.memoryModelId !== 'auto',
+  )?.memoryModelId;
+}
+
+// Core asks for the judge before it turns judge failures into a paused goal, so
+// a failed read must not throw: judge with the configured model instead.
+async function readGoal(mastra: Mastra | undefined, threadId: string | undefined) {
+  if (!mastra || !threadId) return undefined;
+  try {
+    return await readObjective(await resolveGoalStore(mastra), threadId);
+  } catch (error) {
+    console.warn('[goal judge] Could not read the goal; judging with the configured goal judge model.', error);
+    return undefined;
   }
-
-  if (entries.length === 0) return undefined;
-  if (entries.length === 1) return entries[0]!.model;
-  return entries;
 }
 
 /**
  * Goal judge model resolver for the agent's `goal.judge` config. Resolves the
- * configured goal judge model through mastracode's gateway so provider
+ * goal's own judge (`judgeModelId`, e.g. a Factory phase goal judged by its
+ * session's model), else the configured goal judge model, through mastracode's gateway so provider
  * credentials (stored in auth storage, not just env) are injected — a bare model
  * id handed to core's default model router would fail to find the API key.
  *
@@ -467,11 +813,13 @@ export function resolvePackMemoryModelChain(
  * custom `settingsPath` a bare `loadSettings()` here could read a different file
  * and silently turn the goal step into a no-op.
  */
-export function getGoalJudgeModel(
-  { requestContext }: { requestContext: RequestContext },
+export async function getGoalJudgeModel(
+  { requestContext, mastra }: { requestContext: RequestContext; mastra?: Mastra },
   settingsPath?: string,
-): ResolvedModel | undefined {
-  const judgeModelId = loadSettings(settingsPath).models.goalJudgeModel;
+): Promise<ResolvedModel | undefined> {
+  const threadId = requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined;
+  const goal = await readGoal(mastra, threadId);
+  const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
 }

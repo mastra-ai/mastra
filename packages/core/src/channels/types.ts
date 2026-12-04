@@ -14,6 +14,7 @@ import type { Mastra } from '../mastra';
 import type { RequestContext } from '../request-context';
 import type { ApiRoute, CorsOptions } from '../server/types';
 import type { InlineLinkEntry } from './inline-media';
+import type { ChannelReplyMode, ChannelThreadLink } from './reply-mode';
 import type { TypingStatusFn } from './typing-status';
 import type { WaitUntilFn, WaitUntilResolver } from './wait-until';
 
@@ -35,6 +36,11 @@ export type { InlineLinkEntry } from './inline-media';
  */
 export type PostableMessage = string | CardElement | { markdown: string };
 
+/** What `formatError` knows about the failure beyond the error itself. */
+export interface ChannelErrorContext {
+  requestContext?: RequestContext;
+}
+
 /** Per-adapter configuration shared across all `toolDisplay` modes. */
 export interface ChannelAdapterBaseConfig {
   adapter: Adapter<any, any>;
@@ -55,10 +61,12 @@ export interface ChannelAdapterBaseConfig {
   /**
    * Override how errors are rendered in the chat.
    * Return a user-friendly message instead of exposing the raw error.
+   * `context.requestContext` is the failed run's request context, so a host can
+   * link the message back to whatever the run belongs to.
    *
    * @default `"❌ Error: <error.message>"`
    */
-  formatError?: (error: Error) => PostableMessage;
+  formatError?: (error: Error, context: ChannelErrorContext) => PostableMessage;
 
   /**
    * Dialect for the agent's final reply text.
@@ -72,6 +80,58 @@ export interface ChannelAdapterBaseConfig {
    * notices are unaffected.
    */
   textFormat?: 'markdown' | 'plain';
+
+  /**
+   * Whether the agent's reply text is posted to the channel.
+   * - `'show'` (default) - reply text streams (or posts) to the thread as it does today.
+   * - `'hidden'` - reply text is never posted. The agent's own messages reach the
+   *   channel only through tools you give it (for example a reply tool that posts to the thread).
+   *
+   * Tool display, approval prompts, error messages, and typing status are unaffected.
+   */
+  textDisplay?: 'show' | 'hidden';
+
+  /**
+   * **Experimental. Slack only; ignored on other adapters.** Let the agent post
+   * Block Kit cards.
+   *
+   * When `true`, runs on the Slack adapter get a `render_card` tool. The agent
+   * calls it with a [json-render](https://json-render.dev) spec (cards, fields,
+   * tables, charts, images, link buttons) and the card is posted to the thread
+   * as Block Kit. Invalid specs come back to the agent as a list of issues so it
+   * can fix them and retry.
+   *
+   * Requires the optional `@json-render/chat` package to be installed.
+   *
+   * @default false
+   */
+  generativeUI?: boolean;
+
+  /**
+   * **Experimental. Tested on Slack only.** Let the agent decide when to post.
+   *
+   * With `'tool'`, reply text and tool calls stay out of the thread
+   * (`textDisplay` and `toolDisplay` default to `'hidden'`), the typing status
+   * names the agent's current step, and the agent posts through a
+   * `reply_in_thread` tool that streams into the thread. The agent is told how
+   * to write for the thread, and nudged to post a status after five quiet
+   * minutes. Runs started elsewhere (web UI, signals) whose thread is linked to
+   * this adapter get the tool too. Pass a config to add host-specific prompt
+   * lines or change the reminder.
+   */
+  replyMode?: ChannelReplyMode;
+
+  /**
+   * Link to the conversation in your app, appended to the agent's first reply
+   * in a new thread. Return `undefined` to skip it. Never saved to memory, so
+   * the model doesn't see its own link on later turns.
+   *
+   * @example
+   * ```ts
+   * threadLink: ({ threadId }) => `https://app.example.com/threads/${threadId}`
+   * ```
+   */
+  threadLink?: ChannelThreadLink;
 
   /**
    * What to do with buffered (not-yet-posted) reply text when a run is aborted.
@@ -95,6 +155,9 @@ export interface ChannelAdapterBaseConfig {
    * @default `true` for Slack, Discord, Teams, Google Chat and Telegram; `false` otherwise.
    */
   approvalButtons?: boolean;
+
+  /** Who may approve or deny a tool call in a shared channel. Defaults to the requester. */
+  toolApprovers?: 'requester' | 'anyone';
 
   /**
    * Show platform typing indicators (and adaptive status text where supported,
@@ -216,6 +279,36 @@ export type ToolDisplayEvent =
       displayName: string;
       argsSummary: string;
       args: unknown;
+    }
+  /**
+   * Fired once after the user approves an approval card. Only `post` results
+   * are honored: the returned message replaces the approval card in place.
+   * Returning nothing (or a blank message) keeps the default "Approved" card.
+   * `byUser` is the approving user's name, or undefined in DMs.
+   */
+  | {
+      kind: 'approved';
+      toolCallId: string;
+      toolName: string;
+      displayName: string;
+      argsSummary: string;
+      args: unknown;
+      byUser?: string;
+    }
+  /**
+   * Fired once after the user denies an approval card. Only `post` results
+   * are honored: the returned message replaces the approval card in place.
+   * Returning nothing (or a blank message) keeps the default "Denied" card.
+   * `byUser` is the denying user's name, or undefined in DMs.
+   */
+  | {
+      kind: 'denied';
+      toolCallId: string;
+      toolName: string;
+      displayName: string;
+      argsSummary: string;
+      args: unknown;
+      byUser?: string;
     };
 
 /** Context about which driver is consuming the function-form result. */
@@ -382,6 +475,15 @@ export interface ChannelHandlerContext {
    * through both idle `wake` and active `deliver` paths.
    */
   readonly signalMetadata: Record<string, unknown>;
+  /**
+   * Earlier messages from the same sender that the Chat SDK batched into this
+   * turn when a `chatOptions.concurrency` strategy such as `burst`, `debounce`,
+   * or `queue` is set, oldest first. Empty when nothing was batched. A batch
+   * spanning several senders is split into one turn per sender; the handler is
+   * called once per turn with its own context, and `defaultHandler` dispatches
+   * that turn.
+   */
+  readonly skipped: readonly Message[];
 }
 
 /**
@@ -424,7 +526,8 @@ export type SlashCommandChannelHandlerConfig = SlashCommandChannelHandler | fals
 /**
  * Handler function for action events (button clicks, select changes).
  * Receives the original Chat SDK event, the default handler implementation
- * (built-in tool approval card handling; a no-op for other action ids), and a
+ * (built-in tool approval cards and `run_continue` retry buttons; a no-op for
+ * other action ids), and a
  * runtime context carrying the resolved Mastra instance.
  */
 export type ActionChannelHandler = (
@@ -450,6 +553,8 @@ export interface ResolveResourceIdContext {
   message: Message;
   /** The built-in default: `${platform}:${message.author.userId}`. Return this to keep current behavior. */
   defaultResourceId: string;
+  /** The per-message request context. Values set by channel handlers before `defaultHandler` runs are visible here. */
+  requestContext: RequestContext;
 }
 
 /**
@@ -474,6 +579,8 @@ export interface ResolveThreadIdContext {
   resourceId: string;
   /** The built-in default: a random UUID. Return this to keep current behavior. */
   defaultThreadId: string;
+  /** The per-message request context. Values set by channel handlers before `defaultHandler` runs are visible here. */
+  requestContext: RequestContext;
 }
 
 /**
@@ -498,6 +605,13 @@ export interface ChannelHandlers {
   onMention?: ChannelHandlerConfig;
 
   /**
+   * Handler for messages that neither mention the bot nor belong to a subscribed thread.
+   * Opt-in: registered only when a function is supplied; omitted or false ignores these messages.
+   * Calling defaultHandler runs the agent, posts the response, and subscribes the thread.
+   */
+  onMessage?: ChannelHandlerConfig;
+
+  /**
    * Handler for messages in subscribed threads.
    * Default: Routes to agent.stream and posts the response.
    */
@@ -512,8 +626,9 @@ export interface ChannelHandlers {
   /**
    * Handler for action events (button clicks, select changes).
    * Default: Handles the built-in tool approval cards
-   * (`tool_approve:<toolCallId>` / `tool_deny:<toolCallId>`) and ignores other action ids.
-   * Setting `false` also disables the built-in tool approval buttons.
+   * (`tool_approve:<toolCallId>` / `tool_deny:<toolCallId>`) and `run_continue` buttons,
+   * which send `Continue.` from the clicker through `onSubscribedMessage`. Ignores other action ids.
+   * Setting `false` also disables these built-in buttons.
    */
   onAction?: ActionChannelHandlerConfig;
 }
@@ -602,6 +717,17 @@ export interface ChannelConfig {
    * ```
    */
   inlineLinks?: InlineLinkEntry[];
+
+  /**
+   * Total bytes of channel attachments the agent may store under
+   * `channel-attachments/` in its workspace. Binary attachments that need an
+   * authenticated download (e.g. Slack files) are saved there so workspace
+   * tools can open them. When saving a file would go over this limit, the
+   * agent gets the attachment URL instead and nothing is written.
+   *
+   * @default 104857600 (100 MiB)
+   */
+  maxAttachmentStorageBytes?: number;
 
   /** State adapter for deduplication, locking, and subscriptions. Defaults to in-memory. */
   state?: StateAdapter;
@@ -901,9 +1027,56 @@ export interface ChannelProvider {
 
   /**
    * List active installations for this platform.
-   * Returns public info only (no secrets).
+   * Returns public info only (no secrets). Must be a pure read — any state
+   * repair belongs in {@link reconcileInstallation}.
    */
   listInstallations?(): Promise<ChannelInstallationInfo[]>;
+
+  /**
+   * Reconcile an agent's installation with external platform state — e.g.
+   * confirm a pending install whose connect flow completed out-of-band, where
+   * the platform offers no callback. May persist changes, but only to this
+   * agent's installation: the server exposes it behind write authorization for
+   * that agent. Returns the (possibly updated) installation's public info, or
+   * `null` when the agent has no installation. Omit on platforms whose
+   * connect flows confirm synchronously or via webhook.
+   */
+  reconcileInstallation?(agentId: string): Promise<ChannelInstallationInfo | null>;
+}
+
+/**
+ * Context passed to a {@link ChannelsResolver} when Mastra invokes it.
+ * Mirrors the callback shape of `DynamicArgument` used for agent tools.
+ */
+export interface ChannelsResolverContext {
+  /** The Mastra instance resolving channels, when available. */
+  mastra?: Mastra;
+  /** Reserved for signature symmetry with per-request dynamic arguments; channel resolution is instance-scoped, not request-scoped. */
+  requestContext?: RequestContext;
+}
+
+/**
+ * A live channel-provider source, accepted by `Mastra({ channels })` in place
+ * of a static record. Lets an external system of record (e.g. the Mastra
+ * platform via `@mastra/connect`'s `channels()`) add or remove channel
+ * providers at runtime without redeploying the app.
+ *
+ * Contract:
+ * - **Callable** — returns the current provider map. Mastra invokes it on
+ *   `resolveChannels()`; the resolver owns freshness (caching/TTL), so calls
+ *   must be cheap when nothing changed.
+ * - **`getRoutes()`** — the union of API routes for *every* provider this
+ *   resolver can ever produce, available synchronously at Mastra
+ *   construction. Routes are mounted once, up front; providers late-bind, so
+ *   a route may exist before its provider has an active connection.
+ * - **Stability** — return the *same* provider instance across calls while
+ *   its underlying connection is unchanged. Mastra attaches and initializes
+ *   each distinct instance exactly once.
+ */
+export interface ChannelsResolver<TChannels extends Record<string, ChannelProvider> = Record<string, ChannelProvider>> {
+  (context?: ChannelsResolverContext): Promise<TChannels>;
+  /** Static route surface for every channel this resolver can produce. */
+  getRoutes(): ApiRoute[];
 }
 
 /**
@@ -952,6 +1125,8 @@ export type ChannelContext = {
   botUserId?: string;
   /** The bot's display name on this platform. */
   botUserName?: string;
+  /** The bot's current profile display name, when the adapter resolves one that differs from `botUserName`. */
+  botDisplayName?: string;
   /** The bot's mention string (e.g. '<@U123>' on Slack/Discord). */
   botMention?: string;
 };

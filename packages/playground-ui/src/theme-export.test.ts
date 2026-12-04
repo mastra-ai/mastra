@@ -36,37 +36,17 @@ const semanticTokens = [
   'card',
   'popover',
   'dialog',
+  'nested',
+  'row',
   'field',
   'field-disabled',
   'muted',
   'foreground',
   'muted-foreground',
+  'subtle-foreground',
   'placeholder',
   'border',
-  'ring',
-  // The only chromatic pair in the contract. Everything else here is neutral.
-  'destructive',
-  'destructive-foreground',
-] as const;
-
-const deferredSemanticTokens = [
-  'card-foreground',
-  'popover-foreground',
-  'tertiary-foreground',
-  'disabled-foreground',
-  'contrast-foreground',
-  'secondary',
-  'secondary-foreground',
-  'accent',
-  'accent-foreground',
-  'input',
-  'sidebar-foreground',
-  'sidebar-accent',
-  'sidebar-accent-foreground',
-  'sidebar-border',
-  'sidebar-ring',
-  'sidebar-divider',
-  'selected',
+  'border-focus',
 ] as const;
 
 const semanticAliases = {
@@ -77,8 +57,8 @@ const semanticAliases = {
   muted: 'gray-1',
   foreground: 'gray-10',
   'muted-foreground': 'gray-8',
+  'subtle-foreground': 'gray-7',
   placeholder: 'gray-7',
-  ring: 'border-focus',
 } as const;
 
 const parseVariables = (css: string) => {
@@ -159,6 +139,53 @@ const wcagContrast = (foreground: number, background: number) => {
   return (lighter + 0.05) / (darker + 0.05);
 };
 
+// Chromatic colours, for contrast over tinted fills: oklch → linear sRGB, then sRGB-gamma compositing (how a browser
+// paints a translucent fill over its surface).
+type Rgb = [number, number, number];
+
+const parseOklch = (value: string): Rgb => {
+  const parts = value.match(/^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?/);
+  if (!parts) throw new Error(`Expected an oklch value, received ${value}`);
+  const [, l = '0', percent, c = '0', h = '0'] = parts;
+  const lightness = percent ? Number(l) / 100 : Number(l);
+  const hue = (Number(h) * Math.PI) / 180;
+  const [a, b] = [Number(c) * Math.cos(hue), Number(c) * Math.sin(hue)];
+  const lms = [
+    (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3,
+    (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3,
+    (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3,
+  ] as const;
+  const linear: Rgb = [
+    4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2],
+    -1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2],
+    -0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.707614701 * lms[2],
+  ];
+  return linear.map(channel => Math.min(1, Math.max(0, channel))) as Rgb;
+};
+
+const toGamma = (channel: number) => (channel <= 0.0031308 ? channel * 12.92 : 1.055 * channel ** (1 / 2.4) - 0.055);
+const toLinear = (channel: number) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+
+/** A badge fill is `color-mix(in oklab, <colour> N%, transparent)`: that colour at N% alpha over the surface. */
+const compositeFill = (fill: string, surface: Rgb): Rgb => {
+  const mix = fill.match(/^color-mix\(in oklab, (oklch\([^)]*\)) ([\d.]+)%, transparent\)$/);
+  if (!mix) throw new Error(`Expected a translucent badge fill, received ${fill}`);
+  const [, color = '', percent = '0'] = mix;
+  const alpha = Number(percent) / 100;
+  const rgb = parseOklch(color);
+  return rgb.map((channel, index) =>
+    toLinear(alpha * toGamma(channel) + (1 - alpha) * toGamma(surface[index] ?? 0)),
+  ) as Rgb;
+};
+
+const relativeLuminance = ([r, g, b]: Rgb) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+const rgbContrast = (foreground: Rgb, background: Rgb) => {
+  const [lighter = 0, darker = 0] = [relativeLuminance(foreground), relativeLuminance(background)].sort(
+    (left, right) => right - left,
+  );
+  return (lighter + 0.05) / (darker + 0.05);
+};
+
 const apcaContrast = (foreground: number, background: number) => {
   const clamp = (value: number) => (value < 0.022 ? value + (0.022 - value) ** 1.414 : value);
   const foregroundY = clamp(luminance(foreground));
@@ -187,30 +214,60 @@ describe('theme.css export', () => {
     expect(themeCss).not.toMatch(/\.bg-sidebar\b/);
   });
 
-  it('overrides the green palette the native v4 way (initial + remap)', () => {
-    expect(themeCss).toContain('--color-green-*: initial;');
-    expect(themeCss).toContain('--color-green-500: var(--brand-green-500);');
+  it('keeps the Mastra brand palette fixed across theme modes', () => {
+    const brand = parseVariables(blocksOf(themeCss, '@theme static'));
+    for (const hue of ['green', 'orange', 'pink', 'purple', 'blue', 'red', 'yellow']) {
+      expect(brand.get(`color-brand-${hue}`)).toMatch(/^#[0-9a-f]{6}$/);
+    }
+    expect(lightTheme).not.toMatch(/--color-brand-/);
+  });
+
+  it('generates the badge and status utilities', async () => {
+    const compiler = await compileStylesheet("@import 'tailwindcss'; @import './theme.css';", pkgRoot);
+    const css = compiler.build(['text-badge-green-foreground', 'bg-success-subtle']);
+    for (const name of ['text-badge-green-foreground', 'bg-success-subtle']) expect(css).toContain(`.${name}`);
+  });
+
+  it('generates named chromatic utilities from the shared palette', async () => {
+    const compiler = await compileStylesheet("@import 'tailwindcss'; @import './theme.css';", pkgRoot);
+    const css = compiler.build([
+      'text-span-agent',
+      'bg-chart-blue',
+      'stroke-chart-orange',
+      'fill-span-tool',
+      'bg-purple-300',
+    ]);
+    for (const [utility, property, token] of [
+      ['text-span-agent', 'color', 'span-agent'],
+      ['bg-chart-blue', 'background-color', 'chart-blue'],
+      ['stroke-chart-orange', 'stroke', 'chart-orange'],
+      ['fill-span-tool', 'fill', 'span-tool'],
+      ['bg-purple-300', 'background-color', 'purple-300'],
+    ]) {
+      expect(css).toContain(`.${utility}`);
+      expect(css).toContain(`${property}: var(--${token})`);
+    }
   });
 
   it('exposes the background and gray foundation scales', () => {
     const darkColors = [
-      ['background-1', 'oklch(0.1382 0 0)'],
-      ['background-2', 'oklch(0.1591 0 0)'],
-      ['background-3', 'oklch(0.1913 0 0)'],
-      ['gray-1', 'oklch(0.2178 0 0)'],
-      ['gray-2', 'oklch(0.2435 0 0)'],
-      ['gray-3', 'oklch(0.2686 0 0)'],
-      ['gray-4', 'oklch(0.3092 0 0)'],
-      ['gray-5', 'oklch(0.3715 0 0)'],
-      ['gray-6', 'oklch(0.4495 0 0)'],
-      ['gray-7', 'oklch(0.5208 0 0)'],
-      ['gray-8', 'oklch(0.65 0 0)'],
-      ['gray-9', 'oklch(0.7699 0 0)'],
-      ['gray-10', 'oklch(0.9851 0 0)'],
+      ['background-1', 'oklch(0.173 0 0)'],
+      ['background-2', 'oklch(0.1913 0 0)'],
+      ['background-3', 'oklch(0.2393 0 0)'],
+      ['gray-1', 'oklch(0.2931 0 0)'],
+      ['gray-2', 'oklch(0.3211 0 0)'],
+      ['gray-3', 'oklch(0.3485 0 0)'],
+      ['gray-4', 'oklch(0.4 0 0)'],
+      ['gray-5', 'oklch(0.47 0 0)'],
+      ['gray-6', 'oklch(0.56 0 0)'],
+      ['gray-7', 'oklch(0.7187 0 0)'],
+      ['gray-8', 'oklch(0.7984 0 0)'],
+      ['gray-9', 'oklch(0.8545 0 0)'],
+      ['gray-10', 'oklch(0.9702 0 0)'],
     ];
     const lightColors = [
-      ['background-1', 'oklch(0.9642 0 0)'],
-      ['background-2', 'oklch(0.9851 0 0)'],
+      ['background-1', 'oklch(0.9521 0 0)'],
+      ['background-2', 'oklch(0.9821 0 0)'],
       ['background-3', 'oklch(1 0 0)'],
       ['gray-1', 'oklch(0.9431 0 0)'],
       ['gray-2', 'oklch(0.9189 0 0)'],
@@ -218,10 +275,10 @@ describe('theme.css export', () => {
       ['gray-4', 'oklch(0.8452 0 0)'],
       ['gray-5', 'oklch(0.7604 0 0)'],
       ['gray-6', 'oklch(0.6201 0 0)'],
-      ['gray-7', 'oklch(0.5486 0 0)'],
-      ['gray-8', 'oklch(0.4459 0 0)'],
-      ['gray-9', 'oklch(0.3092 0 0)'],
-      ['gray-10', 'oklch(0.1286 0 0)'],
+      ['gray-7', 'oklch(0.5521 0 0)'],
+      ['gray-8', 'oklch(0.4568 0 0)'],
+      ['gray-9', 'oklch(0.3867 0 0)'],
+      ['gray-10', 'oklch(0.2264 0 0)'],
     ];
 
     for (const [token, value] of darkColors) {
@@ -268,17 +325,19 @@ describe('theme.css export', () => {
     }
   });
 
-  it('declares one interaction ladder for both themes, flipped by the tint alone', () => {
+  it('declares one interaction ladder for both themes, drawn from the tint', () => {
     const ladder = ['fill-subtle', 'fill', 'fill-hover', 'fill-active', 'fill-strong'];
     const boundaries = ['border', 'border-strong', 'border-hover'];
 
     for (const token of [...ladder, ...boundaries]) {
       expect(darkTheme).toContain(`--${token}: oklch(var(--fill-tint)`);
-      expect(lightTheme).not.toContain(`--${token}:`);
     }
+    // Fills take their own alphas in light, boundaries don't.
+    for (const token of ladder) expect(lightTheme).toContain(`--${token}: oklch(var(--fill-tint)`);
+    for (const token of boundaries) expect(lightTheme).not.toContain(`--${token}:`);
 
-    expect(darkTheme).toContain('--fill-tint: 100%');
-    expect(lightTheme).toContain('--fill-tint: 20.5%');
+    expect(darkTheme).toContain('--fill-tint: 97.02%');
+    expect(lightTheme).toContain('--fill-tint: 22.64%');
 
     // Focus is the one rung that may not follow the tint: it is pinned to a
     // contrast floor, and shade at dark's alpha falls under it (see below).
@@ -309,12 +368,27 @@ describe('theme.css export', () => {
     expect(declared.toSorted()).toEqual([...TextRoles].toSorted());
   });
 
-  it('generates the field and dialog fill utilities', async () => {
-    const compiler = await compileStylesheet(productionCss, resolve(pkgRoot, 'src'));
-    const output = compiler.build(['bg-field', 'bg-field-disabled', 'bg-dialog']);
+  it('keeps display-lg a complete fixed-size role without changing display', () => {
+    const variables = parseVariables(themeCss);
+    expect(variables.get('text-display-lg')).toBe('1.75rem');
+    expect(variables.get('text-display-lg--line-height')).toBe('2.25rem');
+    expect(variables.get('text-display-lg--font-weight')).toBe('var(--font-weight-medium)');
+    expect(variables.get('text-display-lg--letter-spacing')).toBe('-0.01em');
+    expect(variables.get('text-display')).toBe('1.375rem');
+    expect(variables.get('text-display--line-height')).toBe('1.75rem');
+    expect(variables.get('text-display--font-weight')).toBe('var(--font-weight-medium)');
+    expect(variables.get('text-display--letter-spacing')).toBe('-0.01em');
+  });
 
-    for (const token of ['field', 'field-disabled', 'dialog']) {
-      expect(output).toContain(`.bg-${token} {`);
+  it('gives text roles two weights, regular 465 and strong 515', () => {
+    const variables = parseVariables(themeCss);
+    expect(variables.get('font-weight-normal')).toBe('465');
+    expect(variables.get('font-weight-medium')).toBe('515');
+    for (const role of ['body', 'body-sm', 'caption', 'lead', 'menu']) {
+      expect(variables.get(`text-${role}--font-weight`), role).toBe('var(--font-weight-normal)');
+    }
+    for (const role of ['label', 'column', 'eyebrow', 'meta', 'subheading', 'heading', 'title']) {
+      expect(variables.get(`text-${role}--font-weight`), role).toBe('var(--font-weight-medium)');
     }
   });
 
@@ -326,22 +400,19 @@ describe('theme.css export', () => {
     const compiler = await compileStylesheet(productionCss, resolve(pkgRoot, 'src'));
     const output = compiler.build(['shadow-raised', 'shadow-overlay']);
 
-    for (const elevation of ['raised', 'overlay']) {
-      const rim = 'inset 0 0 0 1px var(--surface-rim)';
+    for (const [elevation, rimToken] of [
+      ['raised', 'surface-rim'],
+      ['overlay', 'overlay-rim'],
+    ]) {
+      const rim = `inset 0 0 0 1px var(--${rimToken})`;
       const tint = 'inset 0 0 0 9999px var(--surface-tint)';
-      expect(output).toContain(`box-shadow: var(--elevation-lip), ${rim}, ${tint}, var(--elevation-${elevation});`);
+      expect(output).toContain(`box-shadow: ${rim}, ${tint}, var(--elevation-${elevation});`);
       for (const theme of [darkTheme, lightTheme]) {
         expect(theme).toMatch(new RegExp(`--elevation-${elevation}:`));
       }
     }
 
-    // The rim sits below the divider in both themes: a boundary between two
-    // surfaces needs less than a line drawn inside one.
-    for (const theme of [darkTheme, lightTheme]) {
-      expect(theme).toMatch(/--surface-rim:/);
-      expect(theme).toMatch(/--surface-rim-focus:/);
-      expect(theme).toMatch(/--elevation-lip:/);
-    }
+    for (const token of ['surface-rim', 'overlay-rim']) expect(darkTheme).toContain(`--${token}:`);
   });
 
   it('exports semantic tokens to TypeScript consumers', () => {
@@ -349,16 +420,6 @@ describe('theme.css export', () => {
 
     for (const token of semanticTokens) {
       expect(exportedColors[token]).toBe(`var(--${token})`);
-    }
-  });
-
-  it('keeps unproven semantic roles out of the contract', () => {
-    const exportedColors = { ...Colors, ...BorderColors };
-
-    for (const token of deferredSemanticTokens) {
-      expect(themeCss).not.toContain(`--${token}:`);
-      expect(themeCss).not.toContain(`--color-${token}:`);
-      expect(Object.hasOwn(exportedColors, token)).toBe(false);
     }
   });
 
@@ -399,6 +460,16 @@ describe('theme.css export', () => {
     }
   });
 
+  it('floors typed text at 16px on touch screens only, over any role or variant on the field', async () => {
+    const compiler = await compileStylesheet(productionCss, resolve(pkgRoot, 'src'));
+    const output = compiler.build(['zoom-safe-text']);
+
+    expect(output).toMatch(
+      /@media \(pointer: coarse\) \{\s*\.zoom-safe-text \{\s*font-size: 16px !important;\s*\}\s*\}/,
+    );
+    expect(output.match(/\.zoom-safe-text \{/g)).toHaveLength(1);
+  });
+
   it('registers semantic utilities and their :root defaults in the shared bundle', async () => {
     const compiler = await compileStylesheet(productionCss, resolve(pkgRoot, 'src'));
     const output = compiler.build(semanticTokens.map(token => `bg-${token}`));
@@ -413,7 +484,7 @@ describe('theme.css export', () => {
     const { darkVariables, lightVariables } = getThemeVariables(themeCss);
 
     for (const variables of [darkVariables, lightVariables]) {
-      const ring = resolveToken('ring', variables);
+      const ring = resolveToken('border-focus', variables);
       for (const background of ['sidebar', 'background', 'card', 'muted']) {
         const backgroundLightness = oklchLightness(resolveToken(background, variables));
         const ringLightness = compositeLightness(ring, backgroundLightness);
@@ -496,15 +567,8 @@ describe('theme.css export', () => {
     expect(references.size).toBeGreaterThan(100);
   });
 
-  // Two tiers, because the two tones do different jobs. Ink carries the content and is held
-  // to APCA's body-text level (Lc 60). Supporting text is a deliberate step back from ink —
-  // at Lc 60 it reads as a second ink and the hierarchy collapses — so it is gated at Lc 40:
-  // `--gray-8` measures Lc 45.0 on light and 43.7 on dark. That is under APCA's Lc 45 spot
-  // reading for 13px text and is accepted knowingly: it clears WCAG AA for normal text on
-  // every product surface, and it is the level Linear's own sidebar label sits at
-  // (`lch(37.78)` light, `oklch(0.647)` dark). Supporting text never carries a fact that is
-  // not also in the ink beside it.
-  const apcaFloor: Record<string, number> = { foreground: 60, 'muted-foreground': 40 };
+  // Both tones carry content at 12-13px, so both are held to APCA's body-text level (Lc 60).
+  const apcaFloor: Record<string, number> = { foreground: 60, 'muted-foreground': 60 };
 
   it('meets text contrast gates on every neutral product surface', () => {
     const { darkVariables, lightVariables } = getThemeVariables(themeCss);
@@ -535,6 +599,88 @@ describe('theme.css export', () => {
     }
   });
 
+  it('resolves chromatic roles to opaque values in both themes', () => {
+    const { darkVariables, lightVariables } = getThemeVariables(themeCss);
+    const roles =
+      /^(?:destructive|warning|success|info)-(?:subtle|edge|indicator|subtle-foreground)$|^product-|^chart-(?:blue|blue-deep|amber|green|purple|orange|pink|red|sequential-[1-5])$|^span-(?!type-)|^syntax-(?:string|keyword|literal|name|link)$/;
+
+    for (const variables of [darkVariables, lightVariables]) {
+      const tokens = [...variables.keys()].filter(name => roles.test(name));
+      expect(tokens.length).toBe(63);
+      for (const token of tokens) {
+        const value = resolveToken(token, variables);
+        // A tint mixed into a surface is opaque when every colour in the mix is.
+        const colors = value.startsWith('color-mix(') ? [...value.matchAll(/oklch\([^)]*\)/g)].map(m => m[0]) : [value];
+        expect(value).not.toContain('transparent');
+        expect(colors.length).toBeGreaterThan(0);
+        for (const color of colors) {
+          expect(color).toMatch(/^oklch\(/);
+          expect(oklchAlpha(color)).toBe(1);
+        }
+      }
+    }
+    expect(resolveToken('success-subtle', darkVariables)).not.toBe(resolveToken('success-subtle', lightVariables));
+    expect(resolveToken('chart-blue', darkVariables)).not.toBe(resolveToken('chart-blue', lightVariables));
+    expect(resolveToken('syntax-string', darkVariables)).not.toBe(resolveToken('syntax-string', lightVariables));
+  });
+
+  it('keeps the brand green indicator readable as text on light surfaces', () => {
+    const { lightVariables } = getThemeVariables(themeCss);
+    const brandGreen = resolveToken('brand-green-indicator', lightVariables);
+    const brandLightness = Number(brandGreen.match(/^oklch\(([\d.]+)\s/)?.[1]);
+
+    expect(oklchAlpha(brandGreen)).toBe(1);
+    for (const background of ['background', 'card']) {
+      const backgroundLightness = oklchLightness(resolveToken(background, lightVariables));
+      expect(wcagContrast(brandLightness, backgroundLightness)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('keeps every badge label at 4.5:1 over its fill, on the page and on a card, in both themes', () => {
+    const { darkVariables, lightVariables } = getThemeVariables(themeCss);
+    // Each badge fill with the label token drawn on it (see Badge.tsx): the hue's own ink, and for amber also the
+    // warning ink that `variant="warning"` uses.
+    const pairs = [
+      ...['green', 'red', 'amber', 'blue', 'purple', 'orange', 'cyan', 'pink'].map(hue => [
+        hue,
+        `badge-${hue}-foreground`,
+      ]),
+      ['amber', 'warning-foreground'],
+    ];
+
+    for (const variables of [darkVariables, lightVariables]) {
+      for (const [hue, ink] of pairs) {
+        const foreground = parseOklch(resolveToken(ink, variables));
+        for (const surface of ['background', 'card']) {
+          const surfaceRgb = parseOklch(resolveToken(surface, variables));
+          for (const emphasis of ['subtle', 'strong']) {
+            const fill = compositeFill(resolveToken(`badge-${hue}-${emphasis}`, variables), surfaceRgb);
+            expect(
+              rgbContrast(foreground, fill),
+              `${ink} on badge-${hue}-${emphasis} over ${surface}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps status inks that are set as text at 4.5:1 on the page and on a card, in both themes', () => {
+    const { darkVariables, lightVariables } = getThemeVariables(themeCss);
+    // Field errors, warning copy, and success/info icons that double as inline status text.
+    const inks = ['destructive-foreground', 'warning-foreground', 'success-indicator', 'info-indicator'];
+
+    for (const variables of [darkVariables, lightVariables]) {
+      for (const ink of inks) {
+        const foreground = parseOklch(resolveToken(ink, variables));
+        for (const surface of ['background', 'card']) {
+          const background = parseOklch(resolveToken(surface, variables));
+          expect(rgbContrast(foreground, background), `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
   it('registers every @theme color with tailwind-merge, so cn() can resolve a conflict between two of them', () => {
     const exported = new Set(Object.keys({ ...Colors, ...BorderColors }));
     const themed = [...themeCss.matchAll(/--color-([\w-]+):/g)]
@@ -559,5 +705,51 @@ describe('theme.css export', () => {
       expect(existsSync(resolve(pkgRoot, layer))).toBe(true);
       expect(pkg.files.some((entry: string) => layer.startsWith(`${entry}/`) || layer === entry)).toBe(true);
     }
+  });
+
+  it('ships a sources entry that points a consumer Tailwind build at the compiled components', async () => {
+    expect(pkg.exports['./sources.css']).toBe('./sources.css');
+    expect(pkg.files).toContain('sources.css');
+
+    const compiler = await compileStylesheet("@import 'tailwindcss'; @import './sources.css';", pkgRoot);
+    const scannedPatterns = compiler.sources.map(source => resolve(source.base, source.pattern));
+
+    expect(scannedPatterns).toContain(resolve(pkgRoot, 'dist/**/*.js'));
+    expect(pkg.files).toContain('dist');
+  });
+
+  // One file feeds both the library build (`src/index.css`) and an app compiling its own
+  // sheet, so a rule can only land in both. It must not scan `dist` itself: the library
+  // build would then watch its own output. The plugin and the animation sheet resolve
+  // from this package's dependencies, which is what an app's Tailwind sees in node_modules.
+  it('ships the components entry raw, shared with the library build, with every file it imports', async () => {
+    expect(pkg.exports['./components.css']).toBe('./components.css');
+    expect(pkg.files).toContain('components.css');
+    expect(productionCss.trim().split('\n')).toEqual(["@import 'tailwindcss';", "@import '../components.css';"]);
+
+    const componentsEntry = readFileSync(resolve(pkgRoot, 'components.css'), 'utf8');
+    const imports = [...componentsEntry.matchAll(/@import\s+'\.\/([^']+)';/g)].map(([, path = '']) => path);
+
+    expect(imports).toContain('theme.css');
+    expect(imports).not.toContain('sources.css');
+    for (const path of imports) {
+      expect(existsSync(resolve(pkgRoot, path))).toBe(true);
+      expect(pkg.files.some((entry: string) => path.startsWith(`${entry}/`) || path === entry)).toBe(true);
+    }
+    for (const dependency of ['@tailwindcss/typography', 'tw-animate-css']) {
+      expect(pkg.dependencies[dependency]).toBeDefined();
+    }
+
+    const compiler = await compileStylesheet("@import 'tailwindcss'; @import './components.css';", pkgRoot);
+    const output = compiler.build(['shadow-raised', 'state-layer', 'prose', 'animate-in', 'bg-field', 'dark:invert']);
+
+    expect(compiler.sources).toEqual([]);
+    for (const utility of ['shadow-raised', 'prose', 'animate-in', 'bg-field']) {
+      expect(output).toContain(`.${utility} {`);
+    }
+    // Only states, no resting rule.
+    expect(output).toMatch(/\.state-layer:not\([^)]*\):hover/);
+    expect(output).toContain('.dark\\:invert:is(.dark *)');
+    expect(output).toContain('--syntax-string: var(--green-300)');
   });
 });

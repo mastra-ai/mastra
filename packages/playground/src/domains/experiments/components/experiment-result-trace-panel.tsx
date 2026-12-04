@@ -1,122 +1,51 @@
-'use client';
+import type { ClientScoreRowData } from '@mastra/client-js';
+import type { ExperimentResultDetailState } from '@mastra/playground-ui/domains/experiments';
+import { OpenSpanFeedback } from '@/domains/traces/components/open-span-feedback';
+import { OpenTraceFeedback } from '@/domains/traces/components/open-trace-feedback';
+import { OpenTraceScores } from '@/domains/traces/components/open-trace-scores';
+import { StudioTraceSide } from '@/domains/traces/components/studio-trace-side';
+import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 
-import { Button } from '@mastra/playground-ui/components/Button';
-import { Column } from '@mastra/playground-ui/components/Columns';
-import { MainHeader } from '@mastra/playground-ui/components/MainHeader';
-import { getShortId } from '@mastra/playground-ui/components/Text';
-import { EyeIcon, XIcon } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { useExperimentTrace } from '../hooks/use-experiment-trace';
-import { formatTraceSpans } from '../utils/format-trace-spans';
-import { ExperimentTraceTimeline } from './experiment-trace-timeline';
-import { ExperimentTraceTimelineTools } from './experiment-trace-timeline-tools';
+export interface ExperimentResultTracePanelProps {
+  state: ExperimentResultDetailState;
+  scores?: ClientScoreRowData[];
+  /** Shows the Feedback tabs and fetches their feedback. */
+  withFeedback: boolean;
+}
 
-export type ExperimentResultTracePanelProps = {
-  traceId: string;
-  selectedSpanId?: string;
-  onSpanSelect?: (spanId: string | undefined) => void;
-  onClose: () => void;
-};
-
-export function ExperimentResultTracePanel({
-  traceId,
-  selectedSpanId,
-  onSpanSelect,
-  onClose,
-}: ExperimentResultTracePanelProps) {
-  const { data: traceData, isLoading } = useExperimentTrace(traceId);
-  const traceSpans = traceData?.spans ?? [];
-
-  const [searchPhrase, setSearchPhrase] = useState('');
-  const [fadedSpanTypes, setFadedSpanTypes] = useState<string[]>([]);
-  const [featuredSpanIds, setFeaturedSpanIds] = useState<string[]>([]);
-  const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>([]);
-
-  const hierarchicalSpans = useMemo(() => {
-    return formatTraceSpans(traceSpans);
-  }, [traceSpans]);
-
-  useEffect(() => {
-    if (searchPhrase.trim() === '') {
-      setFeaturedSpanIds([]);
-      return;
-    }
-
-    const lowerCaseSearch = searchPhrase.toLowerCase();
-    const newFeaturedSpanIds = traceSpans
-      .filter(span => span.name.toLowerCase().includes(lowerCaseSearch))
-      .map(span => span.spanId);
-
-    setFeaturedSpanIds(newFeaturedSpanIds);
-  }, [searchPhrase, traceSpans]);
-
-  // Reset local state when traceId changes
-  useEffect(() => {
-    setSearchPhrase('');
-    setFadedSpanTypes([]);
-    setFeaturedSpanIds([]);
-    setExpandedSpanIds([]);
-  }, [traceId]);
-
-  const handleSpanClick = (id: string) => {
-    if (selectedSpanId === id) {
-      onSpanSelect?.(undefined);
-    } else {
-      onSpanSelect?.(id);
-    }
-  };
-
-  const handleLegendClick = (type: string) => {
-    setFadedSpanTypes(prev => {
-      if (prev.includes(type)) {
-        return prev.filter(t => t !== type);
-      }
-      return [...prev, type];
-    });
-  };
-
-  const handleLegendReset = () => {
-    setFadedSpanTypes([]);
-  };
+/** Trace of an experiment result, for `ExperimentResultDetail`'s `tracePanel` slot. */
+export function ExperimentResultTracePanel({ state, scores, withFeedback }: ExperimentResultTracePanelProps) {
+  const { featuredTraceId, setFeaturedTraceId, featuredSpanId, setFeaturedSpanId, setFeaturedScoreId } = state;
 
   return (
-    <>
-      <Column.Toolbar>
-        <Button onClick={onClose} aria-label="Close trace panel">
-          <XIcon />
-        </Button>
-      </Column.Toolbar>
-
-      <Column.Content>
-        <MainHeader withMargins={false}>
-          <MainHeader.Column>
-            <MainHeader.Title>
-              <EyeIcon /> Trace {getShortId(traceId)}
-            </MainHeader.Title>
-          </MainHeader.Column>
-        </MainHeader>
-
-        <ExperimentTraceTimelineTools
-          spans={traceSpans}
-          fadedTypes={fadedSpanTypes}
-          onLegendClick={handleLegendClick}
-          onLegendReset={handleLegendReset}
-          searchPhrase={searchPhrase}
-          onSearchPhraseChange={setSearchPhrase}
-          traceId={traceId}
+    <TraceSpanPanel
+      size="wide"
+      depth={2}
+      traceId={featuredTraceId ?? undefined}
+      selectedSpanId={featuredSpanId ?? null}
+      onClose={() => {
+        setFeaturedTraceId(null);
+        setFeaturedSpanId(undefined);
+      }}
+      onSpanSelect={setFeaturedSpanId}
+      traceHref={featuredTraceId ? `/traces?traceId=${encodeURIComponent(featuredTraceId)}` : undefined}
+      side={
+        <StudioTraceSide
+          feedback={withFeedback && <OpenTraceFeedback />}
+          scores={
+            <OpenTraceScores
+              onScoreSelect={scoreId => {
+                // Only the experiment's own scores open in its score drawer.
+                if (!scores?.some(score => score.id === scoreId)) return;
+                setFeaturedTraceId(null);
+                setFeaturedSpanId(undefined);
+                setFeaturedScoreId(scoreId);
+              }}
+            />
+          }
         />
-
-        <ExperimentTraceTimeline
-          hierarchicalSpans={hierarchicalSpans}
-          onSpanClick={handleSpanClick}
-          selectedSpanId={selectedSpanId}
-          isLoading={isLoading}
-          fadedTypes={fadedSpanTypes}
-          expandedSpanIds={expandedSpanIds}
-          setExpandedSpanIds={setExpandedSpanIds}
-          featuredSpanIds={featuredSpanIds}
-        />
-      </Column.Content>
-    </>
+      }
+      spanFeedback={withFeedback && <OpenSpanFeedback />}
+    />
   );
 }

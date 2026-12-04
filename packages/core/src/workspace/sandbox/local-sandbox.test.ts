@@ -9,6 +9,20 @@ import { RequestContext } from '../../request-context';
 import type { WorkspaceFilesystem } from '../filesystem/filesystem';
 import { IsolationUnavailableError } from './errors';
 import { LocalSandbox, getMarkerDir } from './local-sandbox';
+
+const cpHook = vi.hoisted(() => ({
+  afterCopy: undefined as ((src: unknown, dest: unknown) => Promise<void>) | undefined,
+}));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    cp: async (...args: Parameters<typeof actual.cp>) => {
+      await actual.cp(...args);
+      await cpHook.afterCopy?.(args[0], args[1]);
+    },
+  };
+});
 import type { MastraSandbox } from './mastra-sandbox';
 import {
   detectIsolation,
@@ -108,6 +122,70 @@ describe('LocalSandbox explicit sh argv', () => {
       await sandbox._destroy();
       await fs.rm(workingDirectory, { recursive: true, force: true });
     }
+  });
+});
+
+describe('LocalSandbox outputEncoding', () => {
+  let tempDir: string;
+  const sandboxes: LocalSandbox[] = [];
+
+  beforeEach(async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mastra-local-sandbox-enc-'));
+  });
+
+  afterEach(async () => {
+    await Promise.all(sandboxes.splice(0).map(s => s._destroy().catch(() => {})));
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
+
+  const create = (outputEncoding?: string) => {
+    const s = new LocalSandbox({ workingDirectory: tempDir, env: process.env, outputEncoding });
+    sandboxes.push(s);
+    return s;
+  };
+
+  // GBK bytes for "中文" on stdout and "中" on stderr
+  const gbkScript =
+    'process.stdout.write(Buffer.from([0xd6,0xd0,0xce,0xc4]));process.stderr.write(Buffer.from([0xd6,0xd0]))';
+
+  it('decodes GBK output from executeCommand', async () => {
+    const result = await create('gbk').executeCommand(process.execPath, ['-e', gbkScript]);
+    expect(result.stdout).toBe('中文');
+    expect(result.stderr).toBe('中');
+  });
+
+  it('decodes GBK output from background processes', async () => {
+    const sandbox = create('gbk');
+    await sandbox._start();
+    const handle = await sandbox.processes!.spawn(`"${process.execPath}" -e "${gbkScript}"`);
+    const result = await handle.wait();
+    expect(result.stdout).toBe('中文');
+    expect(result.stderr).toBe('中');
+  });
+
+  it('decodes multi-byte characters split across chunks', async () => {
+    const script =
+      'process.stdout.write(Buffer.from([0xd6]));setTimeout(()=>process.stdout.write(Buffer.from([0xd0])),50)';
+    const result = await create('gbk').executeCommand(process.execPath, ['-e', script]);
+    expect(result.stdout).toBe('中');
+  });
+
+  it('preserves outputEncoding when cloned', async () => {
+    const clone = create('gbk').clone();
+    sandboxes.push(clone);
+    const result = await clone.executeCommand(process.execPath, ['-e', gbkScript]);
+    expect(result.stdout).toBe('中文');
+  });
+
+  it('defaults to UTF-8', async () => {
+    const result = await create().executeCommand(process.execPath, ['-e', gbkScript]);
+    expect(result.stdout).not.toBe('中文');
+    const utf8 = await create().executeCommand(process.execPath, ['-e', 'process.stdout.write("中文")']);
+    expect(utf8.stdout).toBe('中文');
+  });
+
+  it('rejects unsupported encodings at construction', () => {
+    expect(() => new LocalSandbox({ workingDirectory: tempDir, outputEncoding: 'not-an-encoding' })).toThrow();
   });
 });
 
@@ -346,21 +424,6 @@ describe('LocalSandbox', () => {
   });
 
   // ===========================================================================
-  // env overlay (setEnv)
-  // ===========================================================================
-  describe('env overlay (setEnv)', () => {
-    it('makes setEnv values visible to real processes and supports rotation', async () => {
-      sandbox.setEnv(env => ({ ...env, DEMO_TOKEN: 'tok_first' }));
-      const first = await sandbox.executeCommand('printenv', ['DEMO_TOKEN']);
-      expect(first.stdout.trim()).toBe('tok_first');
-
-      sandbox.setEnv(env => ({ ...env, DEMO_TOKEN: 'tok_rotated' }));
-      const rotated = await sandbox.executeCommand('printenv', ['DEMO_TOKEN']);
-      expect(rotated.stdout.trim()).toBe('tok_rotated');
-    });
-  });
-
-  // ===========================================================================
   // getInfo
   // ===========================================================================
   describe('getInfo', () => {
@@ -390,20 +453,15 @@ describe('LocalSandbox', () => {
       expect(instructions).toContain(tempDir);
     });
 
-    it('should return custom instructions when override is provided', () => {
+    it.each([
+      ['should return custom instructions when override is provided', 'Custom sandbox instructions.'],
+      ['should return empty string when override is empty string', ''],
+    ] as const)('%s', (_title, instructions) => {
       const sb = new LocalSandbox({
         workingDirectory: tempDir,
-        instructions: 'Custom sandbox instructions.',
+        instructions,
       });
-      expect(sb.getInstructions()).toBe('Custom sandbox instructions.');
-    });
-
-    it('should return empty string when override is empty string', () => {
-      const sb = new LocalSandbox({
-        workingDirectory: tempDir,
-        instructions: '',
-      });
-      expect(sb.getInstructions()).toBe('');
+      expect(sb.getInstructions()).toBe(instructions);
     });
 
     it('should return auto-generated instructions when no override', () => {
@@ -946,6 +1004,37 @@ describe('LocalSandbox', () => {
         expect(foundBindFalse).toBe(true);
       });
 
+      it('should emit denyWritePaths as --ro-bind after the workspace and readWritePaths binds', () => {
+        const workspacePath = '/path/to/workspace';
+        const denied = '/path/to/workspace/ro-mount';
+        const rw = '/other/rw';
+        const { args } = buildBwrapCommand('echo 1', workspacePath, { readWritePaths: [rw], denyWritePaths: [denied] });
+
+        const indexOfBind = (flag: string, target: string) =>
+          args.findIndex((a, i) => a === flag && args[i + 1] === target && args[i + 2] === target);
+        const denyIdx = indexOfBind('--ro-bind', denied);
+        expect(denyIdx).toBeGreaterThan(indexOfBind('--bind', workspacePath));
+        expect(denyIdx).toBeGreaterThan(indexOfBind('--bind', rw));
+        // Must still precede --dev so it does not shadow the device mount
+        expect(denyIdx).toBeLessThan(args.indexOf('--dev'));
+      });
+
+      it('should emit a seatbelt deny for denyWritePaths after every write allow', () => {
+        const workspacePath = '/path/to/workspace';
+        const denied = '/path/to/workspace/ro-mount';
+        const profile = generateSeatbeltProfile(workspacePath, {
+          readWritePaths: ['/other/rw'],
+          denyWritePaths: [denied],
+        });
+
+        const denyLine = `(deny file-write* (subpath "${denied}"))`;
+        expect(profile).toContain(denyLine);
+        const lines = profile.split('\n');
+        const denyIdx = lines.indexOf(denyLine);
+        const lastAllowWriteIdx = lines.reduce((acc, l, i) => (l.startsWith('(allow file-write*') ? i : acc), -1);
+        expect(denyIdx).toBeGreaterThan(lastAllowWriteIdx);
+      });
+
       it('should exclude a read-only workspace from broad temp directory write permissions', () => {
         const workspacePath = '/private/var/folders/path/to/workspace';
         const profile = generateSeatbeltProfile(workspacePath, { readOnly: true });
@@ -1020,6 +1109,7 @@ describe('LocalSandbox', () => {
   describe('seatbelt isolation (macOS)', () => {
     beforeEach(async () => {
       if (os.platform() !== 'darwin' || !isSeatbeltAvailable()) {
+        // oxlint-disable-next-line no-useless-return -- Keep the platform availability probe in the shared setup.
         return;
       }
     });
@@ -1041,7 +1131,7 @@ describe('LocalSandbox', () => {
       const configHash = crypto
         .createHash('sha256')
         .update(tempDir)
-        .update(JSON.stringify({ readWritePaths: [], readOnlyPaths: [] }))
+        .update(JSON.stringify({ readWritePaths: [], readOnlyPaths: [], denyWritePaths: [] }))
         .digest('hex')
         .slice(0, 8);
       const profilePath = path.join(process.cwd(), '.sandbox-profiles', `seatbelt-${configHash}.sb`);
@@ -1220,7 +1310,7 @@ describe('LocalSandbox', () => {
       const configHash = crypto
         .createHash('sha256')
         .update(tempDir)
-        .update(JSON.stringify({ readWritePaths: [], readOnlyPaths: [] }))
+        .update(JSON.stringify({ readWritePaths: [], readOnlyPaths: [], denyWritePaths: [] }))
         .digest('hex')
         .slice(0, 8);
       const profilePath = path.join(process.cwd(), '.sandbox-profiles', `seatbelt-${configHash}.sb`);
@@ -2086,6 +2176,174 @@ describe('LocalSandbox', () => {
       await seatbeltSandbox._destroy();
     });
 
+    it('should reject a readOnly mount whose source cannot be resolved instead of denying writes to the symlink only', async () => {
+      if (os.platform() !== 'darwin') return;
+
+      const seatbeltSandbox = new LocalSandbox({ workingDirectory: mountDir, isolation: 'seatbelt' });
+      await seatbeltSandbox._start();
+
+      const missingSource = path.join(mountDir, 'seatbelt-missing-ro-source');
+      const result = await seatbeltSandbox.mount(makeMockLocalFs(missingSource, { readOnly: true }), '/missing-ro');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('could not be resolved');
+      expect(seatbeltSandbox.mounts.get('/missing-ro')?.state).toBe('error');
+      // The dangling symlink is removed, so nothing can later write through it.
+      await expect(fs.lstat(path.join(mountDir, 'missing-ro'))).rejects.toMatchObject({ code: 'ENOENT' });
+      const isoConfig = (await seatbeltSandbox.getInfo()).metadata?.isolationConfig as { denyWritePaths?: string[] };
+      expect(isoConfig.denyWritePaths ?? []).not.toContain(path.join(mountDir, 'missing-ro'));
+
+      // A read-write mount of a missing source keeps its best-effort behavior.
+      const rwResult = await seatbeltSandbox.mount(makeMockLocalFs(missingSource), '/missing-rw');
+      expect(rwResult.success).toBe(true);
+
+      await seatbeltSandbox._destroy();
+    });
+
+    it('should route a readOnly filesystem mount to denyWritePaths instead of readWritePaths', async () => {
+      if (os.platform() !== 'darwin') return;
+
+      const seatbeltSandbox = new LocalSandbox({ workingDirectory: mountDir, isolation: 'seatbelt' });
+      await seatbeltSandbox._start();
+
+      const source = path.join(mountDir, 'seatbelt-ro-source');
+      await fs.mkdir(source, { recursive: true });
+      const resolvedSource = await fs.realpath(source);
+
+      await seatbeltSandbox.mount(makeMockLocalFs(source, { readOnly: true }), '/ro');
+
+      let info = await seatbeltSandbox.getInfo();
+      let isoConfig = info.metadata?.isolationConfig as { readWritePaths?: string[]; denyWritePaths?: string[] };
+      expect(isoConfig.denyWritePaths).toEqual(expect.arrayContaining([resolvedSource]));
+      expect(isoConfig.readWritePaths).not.toContain(resolvedSource);
+
+      await seatbeltSandbox.unmount('/ro');
+      info = await seatbeltSandbox.getInfo();
+      isoConfig = info.metadata?.isolationConfig as { readWritePaths?: string[]; denyWritePaths?: string[] };
+      expect(isoConfig.denyWritePaths).not.toContain(resolvedSource);
+
+      await seatbeltSandbox._destroy();
+    });
+
+    it('should move the isolation entry when the same path is re-mounted with a different readOnly flag', async () => {
+      if (os.platform() !== 'darwin') return;
+
+      const seatbeltSandbox = new LocalSandbox({ workingDirectory: mountDir, isolation: 'seatbelt' });
+      await seatbeltSandbox._start();
+
+      const source = path.join(mountDir, 'seatbelt-remount-source');
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(path.join(source, 'file.txt'), 'original');
+      const resolvedSource = await fs.realpath(source);
+      const readConfig = async () =>
+        (await seatbeltSandbox.getInfo()).metadata?.isolationConfig as {
+          readWritePaths?: string[];
+          denyWritePaths?: string[];
+        };
+
+      // Mount config (basePath) is identical, so mount() takes the "already mounted" path.
+      await seatbeltSandbox.mount(makeMockLocalFs(source), '/data');
+      expect((await readConfig()).readWritePaths).toContain(resolvedSource);
+
+      await seatbeltSandbox.mount(makeMockLocalFs(source, { readOnly: true }), '/data');
+      let isoConfig = await readConfig();
+      expect(isoConfig.readWritePaths).not.toContain(resolvedSource);
+      expect(isoConfig.denyWritePaths).toContain(resolvedSource);
+
+      const target = path.join(mountDir, 'data', 'file.txt');
+      const write = await seatbeltSandbox.executeCommand('sh', ['-c', `echo changed > '${target}'`]);
+      expect(write.success).toBe(false);
+      expect(await fs.readFile(path.join(source, 'file.txt'), 'utf-8')).toBe('original');
+
+      await seatbeltSandbox.mount(makeMockLocalFs(source), '/data');
+      isoConfig = await readConfig();
+      expect(isoConfig.denyWritePaths).not.toContain(resolvedSource);
+      expect(isoConfig.readWritePaths).toContain(resolvedSource);
+
+      await seatbeltSandbox._destroy();
+    });
+
+    it('should deny shell writes to a readOnly mount under seatbelt even though it is inside the workspace', async () => {
+      if (os.platform() !== 'darwin') return;
+
+      // Mount target lives under the (writable) working directory, so only an
+      // explicit deny — not the absence of an allow — can make it read-only.
+      const source = path.join(mountDir, 'seatbelt-ro-target');
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(path.join(source, 'existing.txt'), 'readable');
+
+      const seatbeltSandbox = new LocalSandbox({ workingDirectory: mountDir, isolation: 'seatbelt' });
+      await seatbeltSandbox._start();
+      try {
+        await seatbeltSandbox.mount(makeMockLocalFs(source, { readOnly: true }), '/ro');
+        const viaMount = path.join(mountDir, 'ro');
+
+        const readResult = await seatbeltSandbox.executeCommand('cat', [path.join(viaMount, 'existing.txt')]);
+        expect(readResult.success).toBe(true);
+        expect(readResult.stdout.trim()).toBe('readable');
+
+        const writeResult = await seatbeltSandbox.executeCommand('sh', [
+          '-c',
+          `echo nope > "${path.join(viaMount, 'new.txt')}"`,
+        ]);
+        expect(writeResult.success).toBe(false);
+        expect(writeResult.stderr).toContain('Operation not permitted');
+        await expect(fs.access(path.join(source, 'new.txt'))).rejects.toThrow();
+
+        const overwriteResult = await seatbeltSandbox.executeCommand('sh', [
+          '-c',
+          `echo nope > "${path.join(viaMount, 'existing.txt')}"`,
+        ]);
+        expect(overwriteResult.success).toBe(false);
+        await expect(fs.readFile(path.join(source, 'existing.txt'), 'utf8')).resolves.toBe('readable');
+
+        // The rest of the workspace is still writable
+        const wsResult = await seatbeltSandbox.executeCommand('sh', [
+          '-c',
+          `echo ok > "${path.join(mountDir, 'still-writable.txt')}"`,
+        ]);
+        expect(wsResult.success).toBe(true);
+      } finally {
+        await seatbeltSandbox._destroy();
+      }
+    });
+
+    it('should deny shell writes to a readOnly mount under bwrap', async () => {
+      if (os.platform() !== 'linux' || !isBwrapAvailable()) return;
+
+      const bwrapRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mastra-bwrap-ro-mount-'));
+      const source = path.join(bwrapRoot, 'ro-target');
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(path.join(source, 'existing.txt'), 'readable');
+
+      const bwrapSandbox = new LocalSandbox({ workingDirectory: bwrapRoot, isolation: 'bwrap' });
+      await bwrapSandbox._start();
+      try {
+        await bwrapSandbox.mount(makeMockLocalFs(source, { readOnly: true }), '/ro');
+        const viaMount = path.join(bwrapRoot, 'ro');
+
+        const readResult = await bwrapSandbox.executeCommand('cat', [path.join(viaMount, 'existing.txt')]);
+        expect(readResult.success).toBe(true);
+        expect(readResult.stdout.trim()).toBe('readable');
+
+        const writeResult = await bwrapSandbox.executeCommand('sh', [
+          '-c',
+          `echo nope > "${path.join(viaMount, 'new.txt')}"`,
+        ]);
+        expect(writeResult.success).toBe(false);
+        await expect(fs.access(path.join(source, 'new.txt'))).rejects.toThrow();
+
+        const wsResult = await bwrapSandbox.executeCommand('sh', [
+          '-c',
+          `echo ok > "${path.join(bwrapRoot, 'still-writable.txt')}"`,
+        ]);
+        expect(wsResult.success).toBe(true);
+      } finally {
+        await bwrapSandbox._destroy();
+        await fs.rm(bwrapRoot, { recursive: true, force: true });
+      }
+    });
+
     it('should add resolved symlink target to bwrap readWritePaths (not the symlink path)', async () => {
       if (os.platform() !== 'linux' || !isBwrapAvailable()) {
         return;
@@ -2248,6 +2506,38 @@ describe('LocalSandbox', () => {
       await restore;
 
       expect(await fs.readFile(path.join(otherDir, 'data.txt'), 'utf-8')).toBe('v2');
+    });
+
+    it('re-seeds when the checkpoint is replaced while it is being copied', async () => {
+      const sb = makeSandbox({ checkpointName: 'repo-abc' });
+      await sb.start();
+      await fs.writeFile(path.join(workDir, 'a.txt'), 'v1-a');
+      await fs.writeFile(path.join(workDir, 'b.txt'), 'v1-b');
+      await sb.snapshot();
+
+      // Swap in v2 right after the reader's first copy completes, as a
+      // concurrent snapshot() finishing mid-seed would. Content mixing depends
+      // on fs.cp's internal timing, so the swap-after-copy is what's asserted.
+      await fs.writeFile(path.join(workDir, 'b.txt'), 'v2-b');
+      await fs.writeFile(path.join(workDir, 'c.txt'), 'v2-c');
+      let swapped = false;
+      cpHook.afterCopy = async (src, dest) => {
+        if (swapped || !String(src).endsWith(path.join('.checkpoints', 'repo-abc'))) return;
+        swapped = true;
+        await fs.writeFile(path.join(String(dest), 'b.txt'), 'v2-b'); // mixed state
+        await sb.snapshot();
+      };
+
+      const otherDir = path.join(tempDir, 'work-mid-copy');
+      const reader = makeSandbox({ checkpointName: 'repo-abc', workingDirectory: otherDir });
+      try {
+        await reader.start();
+      } finally {
+        cpHook.afterCopy = undefined;
+      }
+
+      expect((await fs.readdir(otherDir)).sort()).toEqual(['a.txt', 'b.txt', 'c.txt']);
+      expect(await fs.readFile(path.join(otherDir, 'b.txt'), 'utf-8')).toBe('v2-b');
     });
 
     it('re-snapshot atomically replaces the previous checkpoint', async () => {

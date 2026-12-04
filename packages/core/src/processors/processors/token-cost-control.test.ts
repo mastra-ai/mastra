@@ -31,9 +31,14 @@ function createMockObservabilityStorage(options?: {
   inputCost?: number;
   outputCost?: number;
   costUnit?: string;
+  incomplete?: boolean;
 }): ObservabilityStorage {
   return {
-    getMetricAggregate: vi.fn().mockImplementation(async (args: { name: string[] }) => {
+    getMetricAggregate: vi.fn().mockImplementation(async (args: { name: string[]; aggregation: string }) => {
+      if (args.aggregation === 'count') {
+        return { value: options?.incomplete ? 1 : 0, estimatedCost: null, costUnit: null };
+      }
+
       // The guard queries both token totals in one call; sum the configured costs.
       let estimatedCost: number | null = null;
       if (args.name.includes('mastra_model_total_input_tokens') && options?.inputCost !== undefined) {
@@ -160,6 +165,30 @@ describe('TokenCostControl', () => {
 
       // Total: 0.08 < 1.00
       await expect(guard.processInputStep(args)).resolves.toBeUndefined();
+    });
+
+    it('allows incomplete usage when the known lower-bound cost is under maxCost', async () => {
+      const obsStorage = createMockObservabilityStorage({
+        inputCost: 0.25,
+        outputCost: 0.15,
+        costUnit: 'usd',
+        incomplete: true,
+      });
+      const guard = new TokenCostControl({ maxCost: 0.5, scope: 'run' });
+      guard.__registerMastra(createMockMastra(obsStorage));
+
+      const args = createInputStepArgs({
+        stepNumber: 2,
+        tracing: createMockTracing('trace-incomplete') as any,
+      });
+
+      await expect(guard.processInputStep(args)).resolves.toBeUndefined();
+      expect(obsStorage.getMetricAggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          aggregation: 'count',
+          filters: expect.objectContaining({ labels: { usageIncomplete: 'true' } }),
+        }),
+      );
     });
 
     it('queries with traceId filter for run scope', async () => {
@@ -968,7 +997,10 @@ describe('TokenCostControl', () => {
       );
     });
 
-    it('thread scope includes correct scopeKey from MastraMemory', async () => {
+    it.each([
+      ['thread scope includes correct scopeKey from MastraMemory', 'thread', 'thread:scoped-thread'],
+      ['resource scope includes correct scopeKey from MastraMemory', 'resource', 'resource:scoped-resource'],
+    ] as const)('%s', async (_title, scope, scopeKey) => {
       const obsStorage = createMockObservabilityStorage({
         inputCost: 1.0,
         outputCost: 1.0,
@@ -977,7 +1009,7 @@ describe('TokenCostControl', () => {
 
       const guard = new TokenCostControl({
         maxCost: 1.0,
-        scope: 'thread',
+        scope,
       });
       (guard as any).observabilityStorage = obsStorage;
 
@@ -998,44 +1030,8 @@ describe('TokenCostControl', () => {
       } catch (error) {
         const tripwire = error as TripWire<any>;
         expect(tripwire.options.metadata).toMatchObject({
-          scope: 'thread',
-          scopeKey: 'thread:scoped-thread',
-        });
-      }
-    });
-
-    it('resource scope includes correct scopeKey from MastraMemory', async () => {
-      const obsStorage = createMockObservabilityStorage({
-        inputCost: 1.0,
-        outputCost: 1.0,
-        costUnit: 'usd',
-      });
-
-      const guard = new TokenCostControl({
-        maxCost: 1.0,
-        scope: 'resource',
-      });
-      (guard as any).observabilityStorage = obsStorage;
-
-      const requestContext = new RequestContext();
-      requestContext.set('MastraMemory', {
-        thread: { id: 'scoped-thread' },
-        resourceId: 'scoped-resource',
-      });
-
-      const args = createInputStepArgs({
-        stepNumber: 1,
-        requestContext,
-      });
-
-      try {
-        await guard.processInputStep(args);
-        expect.fail('Expected TripWire to be thrown');
-      } catch (error) {
-        const tripwire = error as TripWire<any>;
-        expect(tripwire.options.metadata).toMatchObject({
-          scope: 'resource',
-          scopeKey: 'resource:scoped-resource',
+          scope,
+          scopeKey,
         });
       }
     });
@@ -1126,8 +1122,41 @@ describe('TokenCostControl', () => {
       expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('80%'));
     });
 
-    it('soft threshold fires onViolation with threshold soft and does not abort (warn strategy)', async () => {
-      const obsStorage = createMockObservabilityStorage({ inputCost: 0.25, outputCost: 0.2, costUnit: 'usd' });
+    it('soft threshold evaluates the known lower-bound cost when usage is incomplete', async () => {
+      const obsStorage = createMockObservabilityStorage({
+        inputCost: 0.25,
+        outputCost: 0.2,
+        costUnit: 'usd',
+        incomplete: true,
+      });
+      const guard = new TokenCostControl({ maxCost: 0.5, scope: 'run', strategy: 'block', warnAtPercent: 80 });
+      guard.__registerMastra(createMockMastra(obsStorage));
+      const onViolation = vi.fn();
+      guard.onViolation = onViolation;
+
+      const args = createInputStepArgs({
+        stepNumber: 1,
+        tracing: createMockTracing('trace-soft-incomplete') as any,
+      });
+
+      await expect(guard.processInputStep(args)).resolves.toBeUndefined();
+      expect(onViolation).toHaveBeenCalledTimes(1);
+      expect(onViolation.mock.calls[0]![0].detail).toMatchObject({
+        threshold: 'soft',
+        totalUsage: { incomplete: true },
+      });
+    });
+
+    it.each([
+      [
+        'soft threshold fires onViolation with threshold soft and does not abort (warn strategy)',
+        0.25,
+        'trace-soft-warn',
+        'soft',
+      ],
+      ['at exactly maxCost only the hard path fires', 0.3, 'trace-exact-limit', 'hard'],
+    ] as const)('%s', async (_title, inputCost, input, expected) => {
+      const obsStorage = createMockObservabilityStorage({ inputCost, outputCost: 0.2, costUnit: 'usd' });
       const guard = new TokenCostControl({ maxCost: 0.5, scope: 'run', strategy: 'warn', warnAtPercent: 80 });
       guard.__registerMastra(createMockMastra(obsStorage));
       const onViolation = vi.fn();
@@ -1135,12 +1164,12 @@ describe('TokenCostControl', () => {
 
       const args = createInputStepArgs({
         stepNumber: 1,
-        tracing: createMockTracing('trace-soft-warn') as any,
+        tracing: createMockTracing(input) as any,
       });
 
       await expect(guard.processInputStep(args)).resolves.toBeUndefined();
       expect(onViolation).toHaveBeenCalledTimes(1);
-      expect(onViolation.mock.calls[0]![0].detail.threshold).toBe('soft');
+      expect(onViolation.mock.calls[0]![0].detail.threshold).toBe(expected);
     });
 
     it('soft warning fires once across multiple steps sharing the same state object', async () => {
@@ -1205,23 +1234,6 @@ describe('TokenCostControl', () => {
       await expect(guard.processInputStep(args)).resolves.toBeUndefined();
       expect(onViolation).not.toHaveBeenCalled();
       expect(mockLogger.warn).not.toHaveBeenCalled();
-    });
-
-    it('at exactly maxCost only the hard path fires', async () => {
-      const obsStorage = createMockObservabilityStorage({ inputCost: 0.3, outputCost: 0.2, costUnit: 'usd' });
-      const guard = new TokenCostControl({ maxCost: 0.5, scope: 'run', strategy: 'warn', warnAtPercent: 80 });
-      guard.__registerMastra(createMockMastra(obsStorage));
-      const onViolation = vi.fn();
-      guard.onViolation = onViolation;
-
-      const args = createInputStepArgs({
-        stepNumber: 1,
-        tracing: createMockTracing('trace-exact-limit') as any,
-      });
-
-      await expect(guard.processInputStep(args)).resolves.toBeUndefined();
-      expect(onViolation).toHaveBeenCalledTimes(1);
-      expect(onViolation.mock.calls[0]![0].detail.threshold).toBe('hard');
     });
   });
 
@@ -1676,8 +1688,8 @@ describe('TokenCostControl', () => {
     });
   });
 
-  describe('hardening (single query, logger, precision)', () => {
-    it('queries both token metric names in a single getMetricAggregate call', async () => {
+  describe('hardening (queries, logger, precision)', () => {
+    it('queries cost and incomplete usage for both token metric names', async () => {
       const obsStorage = createMockObservabilityStorage({ inputCost: 0.1, outputCost: 0.1, costUnit: 'usd' });
       const guard = createRunScopeGuard(10.0, obsStorage);
 
@@ -1688,11 +1700,18 @@ describe('TokenCostControl', () => {
 
       await guard.processInputStep(args);
 
-      expect(obsStorage.getMetricAggregate).toHaveBeenCalledTimes(1);
+      expect(obsStorage.getMetricAggregate).toHaveBeenCalledTimes(2);
       expect(obsStorage.getMetricAggregate).toHaveBeenCalledWith(
         expect.objectContaining({
           name: ['mastra_model_total_input_tokens', 'mastra_model_total_output_tokens'],
           aggregation: 'sum',
+        }),
+      );
+      expect(obsStorage.getMetricAggregate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: ['mastra_model_total_input_tokens', 'mastra_model_total_output_tokens'],
+          aggregation: 'count',
+          filters: expect.objectContaining({ labels: { usageIncomplete: 'true' } }),
         }),
       );
     });

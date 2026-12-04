@@ -2,7 +2,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import { TranscriptEntries } from '../Transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 import { toolApproval } from './fixtures/tool-approval';
 
 describe('transcript approvals', () => {
@@ -29,7 +29,7 @@ describe('transcript approvals', () => {
         <TranscriptEntries entries={[toolApproval]} isSubmitting onApprove={onApprove} onRespond={vi.fn()} />,
       );
 
-      for (const button of screen.getAllByRole('button')) {
+      for (const button of screen.getAllByRole('button', { name: /^(Approve|Decline) write_file$/ })) {
         expect(button).toBeDisabled();
         fireEvent.click(button);
       }

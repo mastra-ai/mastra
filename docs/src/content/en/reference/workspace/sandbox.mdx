@@ -29,6 +29,13 @@ The `WorkspaceSandbox` interface defines how workspaces execute commands and man
       "Computer-use (desktop) capability. If not implemented, computer tools won't be available. See [Computer capability](#computer-capability).",
     isOptional: true,
   },
+  {
+    name: 'filesystem',
+    type: 'WorkspaceFilesystem',
+    description:
+      "Direct access to the sandbox's disk through the provider's file API, one request per operation instead of a shell command. See [Native filesystem](#native-filesystem).",
+    isOptional: true,
+  },
 ]}
 />
 
@@ -94,7 +101,7 @@ new E2BSandbox({
 
 Semantics:
 
-- A thrown error is fatal: `start()` rejects with the hook's error and the sandbox is marked `error`, so a caller never observes a running sandbox whose setup hook failed. Nothing is latched, and the next `start()` (including the one triggered by the next lazy command) retries the hook. `onStop` and `onDestroy` remain non-fatal observers, because teardown proceeds best-effort.
+- A thrown error is fatal: `start()` rejects with the hook's error and the sandbox is marked `error`. A caller never observes a running sandbox whose setup hook failed. Nothing is latched, and the next `start()` (including the one triggered by the next lazy command) retries the hook. `onStop` and `onDestroy` remain non-fatal observers, because teardown proceeds best-effort.
 - `outcome` distinguishes the branches: `'created'` means this start provisioned a fresh VM (run setup), `'connected'` means it reconnected or resumed (setup normally already ran, so probe when the hook must self-heal a crash between create and setup-complete). `undefined` means the provider doesn't report.
 - Keep setup work idempotent. A hook re-runs whenever a probe decides it should, and a checkpoint-recovered fresh VM reports `outcome: 'created'`.
 - The sandbox status flips to `running` before the hook executes (the hook runs commands through the sandbox's own command path), so commands issued concurrently through `ensureRunning()` can interleave with it. Callers awaiting the original `start()` always observe a sandbox whose hook finished.
@@ -153,6 +160,20 @@ Clean up sandbox resources. Called by `workspace.destroy()`.
 ```typescript
 await sandbox.destroy()
 ```
+
+### `_reset(options?)`
+
+Replace the sandbox's environment while keeping the instance usable. Use it to recover from an environment that stopped responding. Sandboxes built on `MastraSandbox` have it.
+
+`_reset()` calls the provider's `destroy()`, then leaves the instance `stopped`. The next command starts a fresh environment, and `onStart` runs again. Unlike `_destroy()`, it releases the environment before waiting on an in-flight start. A start hung on the dead environment then fails fast instead of blocking the reset. It also doesn't mark the instance destroyed. An environment that's already gone (a 410, or a 404 with no code or `not_found`) counts as released. Everything in the old environment that isn't saved elsewhere is lost.
+
+```typescript
+await sandbox._reset({ timeoutMs: 30_000 })
+```
+
+`_reset()` rejects if the destroy or a start in flight doesn't settle within `timeoutMs` (default 30 seconds), or if the sandbox is already destroyed. It also rejects if, after those waits, the sandbox is `destroying` or `destroyed`, for example because `_destroy()` ran during the reset.
+
+**Returns:** `Promise<void>`
 
 ### `snapshot()`
 
@@ -264,7 +285,7 @@ The runtime environment applies to commands executed through the sandbox rather 
 
 ### `getEnv()`
 
-Returns a copy of the sandbox's current runtime environment; because mutations to the returned object don't change the sandbox, use `setEnv()` for updates.
+Available on `MastraSandbox`, not declared on the `WorkspaceSandbox` interface. Returns a copy of the sandbox's current runtime environment; because mutations to the returned object don't change the sandbox, use `setEnv()` for updates.
 
 ```typescript
 const token = sandbox.getEnv().GH_TOKEN
@@ -304,6 +325,20 @@ const instructions = sandbox.getInstructions?.()
 />
 
 **Returns:** `string`
+
+## Native filesystem
+
+Sandboxes whose provider has a file API expose it on the optional `filesystem` property. Reads, writes, and listings take one request each, where the same work through `executeCommand()` takes a command per step. Paths are absolute inside the sandbox.
+
+The provider owns containment: `filesystem` doesn't confine paths or symlinks to a workspace root. Fall back to `executeCommand()` when the property is absent:
+
+```typescript
+const pkg = sandbox.filesystem
+  ? await sandbox.filesystem.readFile('/workspace/app/package.json', { encoding: 'utf-8' })
+  : (await sandbox.executeCommand?.('cat', ['/workspace/app/package.json']))?.stdout
+```
+
+`E2BSandbox` always exposes `filesystem`. With `PlatformSandbox`, the property is available only when the provider is `e2b` and returns `undefined` otherwise. To use it in a `Workspace`, pass it explicitly as the workspace `filesystem`, or call it directly.
 
 ## Computer capability
 

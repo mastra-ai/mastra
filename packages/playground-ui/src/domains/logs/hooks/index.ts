@@ -1,4 +1,3 @@
-export { useLogs } from './use-logs';
 export {
   useLogsUrlState,
   type UseLogsUrlStateResult,

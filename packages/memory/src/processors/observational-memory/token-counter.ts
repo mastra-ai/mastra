@@ -5,7 +5,11 @@ import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
 import { estimateTokenCount } from 'tokenx';
 
 import { measureImageBuffer } from './measure-image-buffer';
-import { resolveToolResultValue, serializeToolResultForTokenCounting } from './tool-result-helpers';
+import {
+  resolveToolResultValue,
+  serializeToolResultForTokenCounting,
+  toolErrorTextToString,
+} from './tool-result-helpers';
 
 type TokenEstimateCacheEntry = {
   v: number;
@@ -52,7 +56,7 @@ const IMAGE_FILE_EXTENSIONS = new Set([
   'avif',
 ]);
 
-const TOKEN_ESTIMATE_CACHE_VERSION = 7;
+const TOKEN_ESTIMATE_CACHE_VERSION = 8;
 
 /**
  * Cache `source` marker for token estimates supplied by the caller via
@@ -170,6 +174,15 @@ function resolveEstimatorId(): string {
   return 'tokenx';
 }
 
+const ATTACHMENT_CONTENT_PART_TYPES = new Set(['image', 'image-data', 'media', 'audio', 'file-data']);
+
+/** Mirrors the parts countMultimodalToolResultContent counts as attachments. */
+function isAttachmentContentPart(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const contentPart = item as Record<string, unknown>;
+  return ATTACHMENT_CONTENT_PART_TYPES.has(contentPart.type as string) && typeof contentPart.data === 'string';
+}
+
 function isTokenEstimateEntry(value: unknown): value is TokenEstimateCacheEntry {
   if (!value || typeof value !== 'object') return false;
   const entry = value as Partial<TokenEstimateCacheEntry>;
@@ -221,9 +234,31 @@ function getPartCacheEntry(part: CacheablePart, key: string): TokenEstimateCache
   return getCacheEntry(getPartMastraMetadata(part)?.tokenEstimate, key);
 }
 
+/**
+ * Parts this process gave a new stored count. A part loaded from storage with its count is never in here,
+ * so a message holding one of these parts has a count storage does not have yet.
+ */
+const partsWithUnsavedCount = new WeakSet<object>();
+
+/** Whether `part` gained a stored count in this process that has not been handed to a save yet. */
+export function hasUnsavedTokenEstimate(part: unknown): boolean {
+  return typeof part === 'object' && part !== null && partsWithUnsavedCount.has(part);
+}
+
+/** Note that `part`'s count is on its way to storage, so later steps do not save it again. */
+export function markTokenEstimateSaved(part: unknown): void {
+  if (typeof part === 'object' && part !== null) partsWithUnsavedCount.delete(part);
+}
+
+const partCountMemo = new WeakMap<
+  object,
+  Map<string, { owner: TokenCounter; refs: readonly unknown[]; tokens: number }>
+>();
+
 function setPartCacheEntry(part: CacheablePart, key: string, entry: TokenEstimateCacheEntry): void {
   const mastraMetadata = ensurePartMastraMetadata(part);
   mastraMetadata.tokenEstimate = mergeCacheEntry(mastraMetadata.tokenEstimate, key, entry);
+  partsWithUnsavedCount.add(part);
 }
 
 /**
@@ -350,6 +385,11 @@ function isValidCacheEntry(
   );
 }
 
+// Shared across all TokenCounter instances on purpose: on async_hooks-based ALS (Node < 24), every
+// AsyncLocalStorage that has run() is registered process-wide forever and taxes every async resource
+// creation. A per-instance ALS therefore degrades CPU linearly when Memory/OM is constructed per request.
+const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, TokenCounterModelContext | undefined>>();
+
 function parseModelContext(model?: string | TokenCounterModelContext): TokenCounterModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
@@ -417,7 +457,7 @@ function getFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-function isHttpUrlString(value: unknown): boolean {
+export function isHttpUrlString(value: unknown): boolean {
   return typeof value === 'string' && /^https?:\/\//i.test(value);
 }
 
@@ -440,7 +480,11 @@ function isLikelyBase64Content(value: string): boolean {
   return /^[A-Za-z0-9+/]+={0,2}$/.test(value);
 }
 
-function decodeImageBuffer(value: unknown): Buffer | undefined {
+/**
+ * Decodes a stored attachment payload (data URI, raw base64, Buffer, or typed array) into bytes.
+ * Returns undefined for remote URLs, filesystem paths, and anything that isn't a decodable payload.
+ */
+export function decodeImageBuffer(value: unknown): Buffer | undefined {
   if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) {
     return value;
   }
@@ -1217,9 +1261,16 @@ async function fetchGoogleAttachmentTokenEstimate(modelId: string, part: Cacheab
  * undercounted as generic JSON blobs.
  */
 export class TokenCounter {
-  private readonly cacheSource: string;
+  /**
+   * Stored counts belong to the stock estimator. A subclass or instance that overrides `countString`
+   * reads and writes its own namespace, so it never reuses a count the stock estimator saved.
+   */
+  private get cacheSource(): string {
+    return this.countString === TokenCounter.prototype.countString
+      ? `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`
+      : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
+  }
   private readonly defaultModelContext?: TokenCounterModelContext;
-  private readonly modelContextStorage = new AsyncLocalStorage<TokenCounterModelContext | undefined>();
   private readonly inFlightAttachmentCounts = new Map<string, Promise<number | undefined>>();
   private readonly multimodalToolResultCounts = new WeakMap<object, { resultKey: string; tokens: number }>();
 
@@ -1230,16 +1281,17 @@ export class TokenCounter {
   private static readonly TOKENS_PER_CONVERSATION = 24;
 
   constructor(options?: TokenCounterOptions) {
-    this.cacheSource = `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`;
     this.defaultModelContext = parseModelContext(options?.model);
   }
 
   runWithModelContext<T>(model: string | TokenCounterModelContext | undefined, fn: () => T): T {
-    return this.modelContextStorage.run(parseModelContext(model), fn);
+    const contexts = new Map(modelContextStorage.getStore());
+    contexts.set(this, parseModelContext(model));
+    return modelContextStorage.run(contexts, fn);
   }
 
   private getModelContext(): TokenCounterModelContext | undefined {
-    return this.modelContextStorage.getStore() ?? this.defaultModelContext;
+    return modelContextStorage.getStore()?.get(this) ?? this.defaultModelContext;
   }
 
   /**
@@ -1265,6 +1317,38 @@ export class TokenCounter {
       tokens,
     });
 
+    return tokens;
+  }
+
+  /**
+   * Count one content-only piece of a part (its text, a tool's args or result) the same way as
+   * {@link readOrPersistPartEstimate}: a stored count is reused only when its content hash matches.
+   * `refs` are the values the payload is built from. While the same part object still holds the same
+   * refs, the count from the last call is returned without serializing or hashing again, so a part
+   * counted by `getStatus` and then by the next step is hashed once per process.
+   * Only string refs are memoized (object payloads are hashed every time, since they can change in place).
+   */
+  private readOrPersistMemoizedPartEstimate(
+    part: CacheablePart,
+    kind: string,
+    refs: readonly unknown[],
+    getPayload: () => string,
+  ): number {
+    // Only string refs are safe to compare by identity: an object payload can change in place.
+    if (!refs.every(ref => typeof ref === 'string')) return this.readOrPersistPartEstimate(part, kind, getPayload());
+    let byKind = partCountMemo.get(part);
+    const memo = byKind?.get(kind);
+    if (
+      memo &&
+      memo.owner === this &&
+      memo.refs.length === refs.length &&
+      memo.refs.every((ref, i) => ref === refs[i])
+    ) {
+      return memo.tokens;
+    }
+    const tokens = this.readOrPersistPartEstimate(part, kind, getPayload());
+    if (!byKind) partCountMemo.set(part, (byKind = new Map()));
+    byKind.set(kind, { owner: this, refs, tokens });
     return tokens;
   }
 
@@ -1315,16 +1399,18 @@ export class TokenCounter {
       return undefined;
     }
 
+    const output = toolResult as Record<string, unknown>;
+    const content = output.type === 'content' && Array.isArray(output.value) ? output.value : output.content;
+    // Only results carrying attachment data are counted here. Check the shape before hashing so
+    // plain JSON results don't pay a full serialization on every count just to be ruled out.
+    if (!Array.isArray(content) || !content.some(isAttachmentContentPart)) {
+      return undefined;
+    }
+
     const resultKey = buildEstimateKey('tool-result-multimodal-content-source', JSON.stringify(toolResult));
     const cached = this.multimodalToolResultCounts.get(part);
     if (cached?.resultKey === resultKey) {
       return cached.tokens;
-    }
-
-    const output = toolResult as Record<string, unknown>;
-    const content = output.type === 'content' && Array.isArray(output.value) ? output.value : output.content;
-    if (!Array.isArray(content)) {
-      return undefined;
     }
 
     let hasAttachment = false;
@@ -1710,8 +1796,8 @@ export class TokenCounter {
   /**
    * Count the name and the arguments of a tool call. Every state before the tool produces an
    * output holds the same call signature in the context window, so all of those states share
-   * these cache kinds. `buildEstimateKey` hashes the text, so a shared kind stays correct and
-   * keeps the estimate warm while the invocation moves from one state to the next.
+   * these cache kinds, and the estimate stays warm while the invocation moves from one state to
+   * the next. Name and args don't change across those states once the call stops streaming.
    */
   private countToolCallSignature(
     part: CacheablePart,
@@ -1719,16 +1805,23 @@ export class TokenCounter {
   ): { tokens: number; overheadDelta: number } {
     let tokens = 0;
     let overheadDelta = 0;
+    // Args of a call that is still streaming grow in place, so they keep the payload-keyed count.
+    const storable = invocation.state !== 'partial-call';
+    const count = (kind: string, ref: unknown, getPayload: () => string) =>
+      storable
+        ? this.readOrPersistMemoizedPartEstimate(part, kind, [ref], getPayload)
+        : this.readOrPersistPartEstimate(part, kind, getPayload());
 
     if (invocation.toolName) {
-      tokens += this.readOrPersistPartEstimate(part, 'tool-call-name', invocation.toolName);
+      const toolName = invocation.toolName;
+      tokens += count('tool-call-name', toolName, () => toolName);
     }
     if (invocation.args !== undefined) {
-      if (typeof invocation.args === 'string') {
-        tokens += this.readOrPersistPartEstimate(part, 'tool-call-args', invocation.args);
+      const args = invocation.args;
+      if (typeof args === 'string') {
+        tokens += count('tool-call-args', args, () => args);
       } else {
-        const argsJson = JSON.stringify(invocation.args);
-        tokens += this.readOrPersistPartEstimate(part, 'tool-call-args-json', argsJson);
+        tokens += count('tool-call-args-json', args, () => JSON.stringify(args));
         overheadDelta -= 12;
       }
     }
@@ -1746,7 +1839,12 @@ export class TokenCounter {
     let extraMessageDelta = 0;
 
     if (part.type === 'text') {
-      return { tokens: this.readOrPersistPartEstimate(part, 'text', part.text), overheadDelta, extraMessageDelta };
+      const text = part.text;
+      return {
+        tokens: this.readOrPersistMemoizedPartEstimate(part, 'text', [text], () => text),
+        overheadDelta,
+        extraMessageDelta,
+      };
     }
 
     if (part.type === 'tool-invocation') {
@@ -1772,7 +1870,7 @@ export class TokenCounter {
         overheadDelta += signature.overheadDelta;
         const reason = invocation.approval?.reason;
         if (reason) {
-          tokens += this.readOrPersistPartEstimate(part, 'tool-approval-reason', reason);
+          tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-approval-reason', [reason], () => reason);
         }
         return { tokens, overheadDelta, extraMessageDelta };
       }
@@ -1796,11 +1894,11 @@ export class TokenCounter {
           if (contentTokens !== undefined) {
             tokens += contentTokens;
           } else {
-            const formattedResult = serializeToolResultForTokenCounting(resultForCounting);
-            tokens += this.readOrPersistPartEstimate(
+            tokens += this.readOrPersistMemoizedPartEstimate(
               part,
               usingStoredModelOutput ? 'tool-result-model-output-json' : 'tool-result-json',
-              formattedResult,
+              [resultForCounting],
+              () => serializeToolResultForTokenCounting(resultForCounting),
             );
           }
 
@@ -1808,15 +1906,17 @@ export class TokenCounter {
             overheadDelta -= 12;
           }
         } else {
+          const errorText = toolErrorTextToString(invocation.errorText);
           const fallback = invocation.isError
-            ? invocation.errorText?.trim()
-              ? invocation.errorText
+            ? errorText.trim()
+              ? errorText
               : 'Tool execution failed'
             : '[empty result]';
-          tokens += this.readOrPersistPartEstimate(
+          tokens += this.readOrPersistMemoizedPartEstimate(
             part,
             invocation.isError ? 'tool-result-error' : 'tool-result-json',
-            fallback,
+            [fallback],
+            () => fallback,
           );
         }
 
@@ -1833,7 +1933,7 @@ export class TokenCounter {
         const reason = invocation.approval?.reason?.trim()
           ? invocation.approval.reason
           : 'Tool call was not approved by the user';
-        tokens += this.readOrPersistPartEstimate(part, 'tool-result-denied', reason);
+        tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-result-denied', [reason], () => reason);
         return { tokens, overheadDelta, extraMessageDelta };
       }
 
@@ -1842,8 +1942,9 @@ export class TokenCounter {
         const signature = this.countToolCallSignature(part, invocation);
         tokens += signature.tokens;
         overheadDelta += signature.overheadDelta;
-        const errorMessage = invocation.errorText?.trim() ? invocation.errorText : 'Tool execution failed';
-        tokens += this.readOrPersistPartEstimate(part, 'tool-result-error', errorMessage);
+        const errorText = toolErrorTextToString(invocation.errorText);
+        const errorMessage = errorText.trim() ? errorText : 'Tool execution failed';
+        tokens += this.readOrPersistMemoizedPartEstimate(part, 'tool-result-error', [errorMessage], () => errorMessage);
         return { tokens, overheadDelta, extraMessageDelta };
       }
 
@@ -1855,6 +1956,11 @@ export class TokenCounter {
     }
 
     if (typeof part.type === 'string' && part.type.startsWith('data-')) {
+      return { tokens: 0, overheadDelta, extraMessageDelta };
+    }
+
+    // step-start is a step boundary marker; it carries no model tokens.
+    if (part.type === 'step-start') {
       return { tokens: 0, overheadDelta, extraMessageDelta };
     }
 

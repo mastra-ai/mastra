@@ -93,12 +93,6 @@ describe('joinModelId', () => {
 });
 
 describe('splitModelId / joinModelId round-trip', () => {
-  it('round-trips a simple id', () => {
-    const id = 'openai/gpt-4';
-    const split = splitModelId(id);
-    expect(joinModelId(split)).toBe(id);
-  });
-
   it('round-trips an id with nested slash', () => {
     const id = 'google/models/gemini-2.0';
     const split = splitModelId(id);
@@ -199,6 +193,12 @@ describe('mapInstructionBlocksToApi', () => {
     expect(mapInstructionBlocksToApi(blocks)).toEqual([{ type: 'prompt_block_ref', id: 'saved-block-123' }]);
   });
 
+  it('maps per-usage rules on ref blocks', () => {
+    const rules = { operator: 'AND' as const, conditions: [{ field: 'userPrompt', operator: 'not_exists' as const }] };
+    const blocks = [{ id: 'ui-1', type: 'prompt_block_ref' as const, promptBlockId: 'shared-default', rules }];
+    expect(mapInstructionBlocksToApi(blocks)).toEqual([{ type: 'prompt_block_ref', id: 'shared-default', rules }]);
+  });
+
   it('maps mixed inline and ref blocks', () => {
     const blocks = [
       { id: '1', type: 'prompt_block' as const, content: 'Inline' },
@@ -248,6 +248,14 @@ describe('mapInstructionBlocksFromApi', () => {
     }
   });
 
+  it('preserves per-usage rules on prompt_block_ref instructions', () => {
+    const rules = { operator: 'AND' as const, conditions: [{ field: 'userPrompt', operator: 'not_exists' as const }] };
+    const { instructionBlocks } = mapInstructionBlocksFromApi([
+      { type: 'prompt_block_ref' as const, id: 'shared-default', rules },
+    ]);
+    expect(instructionBlocks[0]).toMatchObject({ type: 'prompt_block_ref', promptBlockId: 'shared-default', rules });
+  });
+
   it('filters out text type blocks', () => {
     const raw = [
       { type: 'prompt_block' as const, content: 'Keep' },
@@ -258,23 +266,16 @@ describe('mapInstructionBlocksFromApi', () => {
     expect(instructionBlocks[0].type).toBe('prompt_block');
   });
 
-  it('handles plain string input', () => {
-    const { instructionsString, instructionBlocks } = mapInstructionBlocksFromApi('Hello');
-    expect(instructionsString).toBe('Hello');
+  it.each([
+    ['handles plain string input', 'Hello', 'Hello'],
+    ['handles undefined input', undefined, ''],
+  ] as const)('%s', (_title, input, expected) => {
+    const { instructionsString, instructionBlocks } = mapInstructionBlocksFromApi(input);
+    expect(instructionsString).toBe(expected);
     expect(instructionBlocks).toHaveLength(1);
     expect(instructionBlocks[0].type).toBe('prompt_block');
     if (instructionBlocks[0].type === 'prompt_block') {
-      expect(instructionBlocks[0].content).toBe('Hello');
-    }
-  });
-
-  it('handles undefined input', () => {
-    const { instructionsString, instructionBlocks } = mapInstructionBlocksFromApi(undefined);
-    expect(instructionsString).toBe('');
-    expect(instructionBlocks).toHaveLength(1);
-    expect(instructionBlocks[0].type).toBe('prompt_block');
-    if (instructionBlocks[0].type === 'prompt_block') {
-      expect(instructionBlocks[0].content).toBe('');
+      expect(instructionBlocks[0].content).toBe(expected);
     }
   });
 
@@ -510,7 +511,7 @@ describe('observational memory round-trip', () => {
     };
 
     const api = buildObservationalMemoryForApi(form);
-    const parsed = parseObservationalMemoryFromApi(api as any)!;
+    const parsed = parseObservationalMemoryFromApi(api)!;
 
     expect(parsed.enabled).toBe(true);
     expect(parsed.model).toEqual(form.model);
@@ -520,12 +521,5 @@ describe('observational memory round-trip', () => {
     expect(parsed.observation!.messageTokens).toBe(form.observation.messageTokens);
     expect(parsed.reflection!.model).toEqual(form.reflection.model);
     expect(parsed.reflection!.observationTokens).toBe(form.reflection.observationTokens);
-  });
-
-  it('build → parse round-trips boolean true', () => {
-    const api = buildObservationalMemoryForApi({ enabled: true });
-    expect(api).toBe(true);
-    const parsed = parseObservationalMemoryFromApi(api as any)!;
-    expect(parsed.enabled).toBe(true);
   });
 });

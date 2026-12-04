@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { MASTRA_USER_AGENT } from './constants.js';
+import { GatewayManager } from './gateway-manager.js';
 import { ModelsDevGateway } from './models-dev.js';
 
 const {
@@ -14,6 +15,7 @@ const {
   createGroqMock,
   createMistralMock,
   createOpenAIMock,
+  createOpenAICompatibleMock,
   createOpenRouterMock,
   createPerplexityMock,
   createTogetherAIMock,
@@ -32,6 +34,7 @@ const {
   createGroqMock: vi.fn(),
   createMistralMock: vi.fn(),
   createOpenAIMock: vi.fn(),
+  createOpenAICompatibleMock: vi.fn(),
   createOpenRouterMock: vi.fn(),
   createPerplexityMock: vi.fn(),
   createTogetherAIMock: vi.fn(),
@@ -41,16 +44,18 @@ const {
 }));
 
 vi.mock('@ai-sdk/anthropic-v6', () => ({ createAnthropic: createAnthropicMock }));
-vi.mock('@ai-sdk/cerebras-v6', () => ({ createCerebras: createCerebrasMock }));
-vi.mock('@ai-sdk/deepinfra-v6', () => ({ createDeepInfra: createDeepInfraMock }));
-vi.mock('@ai-sdk/deepseek-v6', () => ({ createDeepSeek: createDeepSeekMock }));
+vi.mock('@ai-sdk/cerebras-v7', () => ({ createCerebras: createCerebrasMock }));
+vi.mock('@ai-sdk/deepinfra-v7', () => ({ createDeepInfra: createDeepInfraMock }));
+vi.mock('@ai-sdk/deepseek-v7', () => ({ createDeepSeek: createDeepSeekMock }));
 vi.mock('@ai-sdk/google-v6', () => ({ createGoogleGenerativeAI: createGoogleGenerativeAIMock }));
-vi.mock('@ai-sdk/groq-v6', () => ({ createGroq: createGroqMock }));
+vi.mock('@ai-sdk/groq-v7', () => ({ createGroq: createGroqMock }));
 vi.mock('@ai-sdk/mistral-v6', () => ({ createMistral: createMistralMock }));
+vi.mock('@ai-sdk/openai-compatible-v6', () => ({ createOpenAICompatible: createOpenAICompatibleMock }));
 vi.mock('@ai-sdk/openai-v6', () => ({ createOpenAI: createOpenAIMock }));
+vi.mock('@ai-sdk/openai-v7', () => ({ createOpenAI: createOpenAIMock }));
 vi.mock('@ai-sdk/perplexity-v6', () => ({ createPerplexity: createPerplexityMock }));
-vi.mock('@ai-sdk/togetherai-v6', () => ({ createTogetherAI: createTogetherAIMock }));
-vi.mock('@ai-sdk/xai-v6', () => ({ createXai: createXaiMock }));
+vi.mock('@ai-sdk/togetherai-v7', () => ({ createTogetherAI: createTogetherAIMock }));
+vi.mock('@ai-sdk/xai-v7', () => ({ createXai: createXaiMock }));
 vi.mock('@internal/ai-v6', () => ({ createGateway: createGatewayMock }));
 vi.mock('@openrouter/ai-sdk-provider-v6', () => ({ createOpenRouter: createOpenRouterMock }));
 
@@ -60,6 +65,66 @@ global.fetch = mockFetch as any;
 
 describe('ModelsDevGateway', () => {
   let gateway: ModelsDevGateway;
+
+  it.each([
+    {
+      id: 'cloudflare-ai-gateway',
+      npm: 'ai-gateway-provider',
+      key: 'CLOUDFLARE_API_TOKEN',
+      model: 'anthropic/claude-haiku-4.5',
+      template: 'https://gateway.ai.cloudflare.com/v1/${CLOUDFLARE_ACCOUNT_ID}/${CLOUDFLARE_GATEWAY_ID}/compat',
+      url: 'https://gateway.ai.cloudflare.com/v1/account/gateway/compat',
+      env: { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_GATEWAY_ID: 'gateway' },
+    },
+    {
+      id: 'cohere',
+      npm: '@ai-sdk/cohere',
+      key: 'COHERE_API_KEY',
+      model: 'command-a-03-2025',
+      template: 'https://api.cohere.ai/compatibility/v1',
+      url: 'https://api.cohere.ai/compatibility/v1',
+      env: {},
+    },
+  ])(
+    'normalizes $id to the compatible endpoint without SDK hints',
+    async ({ id, npm, key, model, template, url, env }) => {
+      const baseUrlVar = `${id.toUpperCase().replaceAll('-', '_')}_BASE_URL`;
+      vi.stubEnv(baseUrlVar, undefined);
+      mockFetch.mockResolvedValueOnce(
+        Response.json({
+          [id]: {
+            npm,
+            env: [key, ...Object.keys(env)],
+            models: {
+              [model]: { provider: { npm: '@ai-sdk/anthropic', api: 'https://example.test/anthropic' } },
+              another: {},
+            },
+          },
+        }),
+      );
+      const providers = await gateway.fetchProviders();
+      expect(providers[id]).toMatchObject({ url: template, apiKeyEnvVar: key, models: ['another', model] });
+      expect(providers[id]?.npm).toBeUndefined();
+      expect(providers[id]?.modelOverrides).toBeUndefined();
+      const routerId = `${id}/${model}`;
+      expect(gateway.buildUrl(routerId, env)).toBe(url);
+      for (const value of [undefined, '', '   ']) {
+        vi.stubEnv(key, value);
+        expect(() => gateway.getApiKey(routerId)).toThrow(
+          `Could not find API key process.env.${key} for model id ${routerId}`,
+        );
+      }
+      for (const name of Object.keys(env)) {
+        vi.stubEnv(name, undefined);
+        for (const value of [undefined, '', '   ']) {
+          expect(() => gateway.buildUrl(routerId, { ...env, [name]: value })).toThrow(
+            `Missing environment variable ${name} required to build provider URL`,
+          );
+        }
+      }
+      expect(gateway.buildUrl(routerId, { [baseUrlVar]: 'https://proxy.example/v1' })).toBe('https://proxy.example/v1');
+    },
+  );
 
   beforeEach(() => {
     gateway = new ModelsDevGateway();
@@ -75,6 +140,7 @@ describe('ModelsDevGateway', () => {
     createGroqMock.mockReturnValue(callableModelMock);
     createMistralMock.mockReturnValue(callableModelMock);
     createOpenAIMock.mockReturnValue({ responses: openAIResponsesMock });
+    createOpenAICompatibleMock.mockReturnValue({ chatModel: chatModelMock });
     createOpenRouterMock.mockReturnValue(callableModelMock);
     createPerplexityMock.mockReturnValue(callableModelMock);
     createTogetherAIMock.mockReturnValue(callableModelMock);
@@ -89,6 +155,31 @@ describe('ModelsDevGateway', () => {
   });
 
   describe('fetchProviders', () => {
+    it('carries release dates through to the selectable model catalog', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          openai: {
+            id: 'openai',
+            name: 'OpenAI',
+            api: 'https://api.openai.com/v1',
+            npm: '@ai-sdk/openai',
+            models: {
+              'gpt-4o': { id: 'gpt-4o', release_date: '2024-05-13' },
+              'gpt-5': { id: 'gpt-5', release_date: '2025-08-07' },
+              custom: { id: 'custom' },
+            },
+          },
+        }),
+      });
+      const catalog = await new GatewayManager([gateway]).listAvailableModels();
+      expect(catalog.map(({ id, releaseDate }) => ({ id, releaseDate }))).toEqual([
+        { id: 'openai/custom', releaseDate: undefined },
+        { id: 'openai/gpt-4o', releaseDate: '2024-05-13' },
+        { id: 'openai/gpt-5', releaseDate: '2025-08-07' },
+      ]);
+    });
+
     const mockApiResponse = {
       openai: {
         id: 'openai',
@@ -358,6 +449,58 @@ describe('ModelsDevGateway', () => {
       expect(gateway.getStructuredOutputCapabilities().groq).toContain('legacy-model');
     });
 
+    it('keeps each model reasoning options and drops entries it cannot read', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          anthropic: {
+            id: 'anthropic',
+            name: 'Anthropic',
+            models: {
+              'claude-opus-4-6': {
+                reasoning: true,
+                reasoning_options: [
+                  { type: 'effort', values: ['low', 'medium', 'high', 'max'] },
+                  { type: 'budget_tokens', min: 1024 },
+                ],
+              },
+              'claude-sonnet-5': {
+                reasoning: true,
+                reasoning_options: [
+                  { type: 'toggle' },
+                  { type: 'adaptive_v2', values: ['auto'] },
+                  { type: 'effort', values: [] },
+                  { type: 'effort', values: [null] },
+                  { type: 'budget_tokens', min: '1024' },
+                ],
+              },
+              'claude-opus-4-7': {
+                reasoning: true,
+                reasoning_options: [{ type: 'effort', values: [null, 'low', 'medium', 'high'] }],
+              },
+              'claude-haiku-4-5': { reasoning: true, reasoning_options: [] },
+              'claude-3-haiku': { reasoning: false },
+            },
+            env: ['ANTHROPIC_API_KEY'],
+            npm: '@ai-sdk/anthropic',
+          },
+        }),
+      });
+
+      await gateway.fetchProviders();
+
+      expect(gateway.getReasoningCapabilities()).toEqual({
+        anthropic: {
+          'claude-opus-4-6': [
+            { type: 'effort', values: ['low', 'medium', 'high', 'max'] },
+            { type: 'budget_tokens', min: 1024 },
+          ],
+          'claude-sonnet-5': [{ type: 'toggle' }],
+          'claude-opus-4-7': [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+        },
+      });
+    });
+
     it('should extract model IDs from each provider', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
@@ -476,6 +619,50 @@ describe('ModelsDevGateway', () => {
 
     it('should return false for invalid model ID format', () => {
       expect(() => gateway.buildUrl('invalid-format', { OPENAI_API_KEY: 'sk-test' })).toThrow();
+    });
+  });
+
+  describe('buildUrl without a registry url template', () => {
+    const makeGateway = () =>
+      new ModelsDevGateway({
+        google: {
+          apiKeyEnvVar: 'GOOGLE_GENERATIVE_AI_API_KEY',
+          name: 'Google',
+          models: ['gemini-2.5-flash'],
+          gateway: 'models.dev',
+        },
+        'my-provider': {
+          apiKeyEnvVar: 'MY_PROVIDER_API_KEY',
+          name: 'My Provider',
+          models: ['m'],
+          gateway: 'models.dev',
+        },
+      });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('returns undefined when no override is set', () => {
+      vi.stubEnv('GOOGLE_BASE_URL', '');
+      expect(makeGateway().buildUrl('google/gemini-2.5-flash', {})).toBeUndefined();
+    });
+
+    it('honors <PROVIDER>_BASE_URL passed via envVars', () => {
+      expect(
+        makeGateway().buildUrl('google/gemini-2.5-flash', { GOOGLE_BASE_URL: 'https://proxy.example/google' }),
+      ).toBe('https://proxy.example/google');
+    });
+
+    it('honors <PROVIDER>_BASE_URL from process.env', () => {
+      vi.stubEnv('GOOGLE_BASE_URL', 'https://proxy.example/google');
+      expect(makeGateway().buildUrl('google/gemini-2.5-flash')).toBe('https://proxy.example/google');
+    });
+
+    it('maps hyphenated provider ids to underscore env var names', () => {
+      expect(makeGateway().buildUrl('my-provider/m', { MY_PROVIDER_BASE_URL: 'https://proxy.example/mine' })).toBe(
+        'https://proxy.example/mine',
+      );
     });
   });
 
@@ -646,6 +833,110 @@ describe('ModelsDevGateway', () => {
       expect(xAIResponsesMock).toHaveBeenCalledWith('grok-4.3');
       expect(callableModelMock).not.toHaveBeenCalledWith('grok-4.3');
     });
+
+    it('passes XAI_BASE_URL as baseURL when the provider has no registry url template', async () => {
+      gateway = new ModelsDevGateway({
+        xai: {
+          apiKeyEnvVar: 'XAI_API_KEY',
+          name: 'xAI',
+          models: ['grok-4'],
+          gateway: 'models.dev',
+        },
+      });
+      vi.stubEnv('XAI_BASE_URL', 'https://proxy.example/xai');
+
+      await gateway.resolveLanguageModel({ providerId: 'xai', modelId: 'grok-4', apiKey: 'xai-test' });
+
+      expect(createXaiMock).toHaveBeenCalledWith(
+        expect.objectContaining({ apiKey: 'xai-test', baseURL: 'https://proxy.example/xai' }),
+      );
+    });
+  });
+
+  describe('opencode-go session header', () => {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+    const opencodeGoGateway = (modelOverrides?: Record<string, { npm?: string }>) =>
+      new ModelsDevGateway({
+        'opencode-go': {
+          apiKeyEnvVar: 'OPENCODE_API_KEY',
+          name: 'OpenCode Go',
+          models: ['deepseek-v4.1-flash'],
+          gateway: 'models.dev',
+          url: 'https://opencode.ai/inference/go/openai/v1',
+          ...(modelOverrides ? { modelOverrides } : {}),
+        },
+      });
+
+    it('generates a UUID session header and preserves User-Agent when no session or thread header is supplied', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+      });
+
+      const headers = createOpenAICompatibleMock.mock.calls[0]![0].headers;
+      expect(headers['User-Agent']).toBe(MASTRA_USER_AGENT);
+      expect(headers['x-opencode-session']).toMatch(UUID_RE);
+    });
+
+    it('maps x-thread-id to x-opencode-session and keeps the original thread header', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'x-thread-id': 'conversation-123' },
+      });
+
+      expect(createOpenAICompatibleMock.mock.calls[0]![0].headers).toEqual({
+        'User-Agent': MASTRA_USER_AGENT,
+        'x-thread-id': 'conversation-123',
+        'x-opencode-session': 'conversation-123',
+      });
+    });
+
+    it('preserves an explicit session header case variant without adding a lowercase duplicate', async () => {
+      gateway = opencodeGoGateway();
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'X-OpenCode-Session': 'explicit-session' },
+      });
+
+      const headers = createOpenAICompatibleMock.mock.calls[0]![0].headers;
+      expect(headers).toEqual({
+        'User-Agent': MASTRA_USER_AGENT,
+        'X-OpenCode-Session': 'explicit-session',
+      });
+      expect(headers['x-opencode-session']).toBeUndefined();
+    });
+
+    it('maps the session header for opencode-go models routed through an Anthropic override', async () => {
+      gateway = opencodeGoGateway({ 'deepseek-v4.1-flash': { npm: '@ai-sdk/anthropic' } });
+
+      await gateway.resolveLanguageModel({
+        providerId: 'opencode-go',
+        modelId: 'deepseek-v4.1-flash',
+        apiKey: 'sk-test',
+        headers: { 'x-thread-id': 'conversation-123' },
+      });
+
+      expect(createAnthropicMock).toHaveBeenCalledWith({
+        apiKey: 'sk-test',
+        baseURL: 'https://opencode.ai/inference/go/openai/v1',
+        headers: {
+          'User-Agent': MASTRA_USER_AGENT,
+          'x-thread-id': 'conversation-123',
+          'x-opencode-session': 'conversation-123',
+        },
+      });
+    });
   });
 
   describe('per-model provider overrides', () => {
@@ -809,22 +1100,16 @@ describe('ModelsDevGateway', () => {
         },
       });
 
-    it('should prefer Google API key env var over legacy env var', async () => {
-      vi.stubEnv('GOOGLE_API_KEY', 'google-key');
+    it.each([
+      ['should prefer Google API key env var over legacy env var', 'google-key', 'google-key'],
+      ['should fall back to legacy Google Generative AI API key env var', '', 'legacy-google-key'],
+    ] as const)('%s', async (_title, input, expected) => {
+      vi.stubEnv('GOOGLE_API_KEY', input);
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'legacy-google-key');
 
       gateway = createGoogleGateway();
 
-      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe('google-key');
-    });
-
-    it('should fall back to legacy Google Generative AI API key env var', async () => {
-      vi.stubEnv('GOOGLE_API_KEY', '');
-      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'legacy-google-key');
-
-      gateway = createGoogleGateway();
-
-      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe('legacy-google-key');
+      await expect(gateway.getApiKey('google/gemini-3.1-flash-lite')).resolves.toBe(expected);
     });
   });
 });

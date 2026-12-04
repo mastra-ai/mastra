@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getPackageInfo } from 'local-pkg';
 import { z } from 'zod';
 import { logger } from '../logger';
+import { resolveInside } from '../utils';
 
 /**
  * Embedded Docs MCP Tools
@@ -58,11 +59,17 @@ const KNOWN_MASTRA_PACKAGES = [
   '@mastra/codemod',
 ] as const;
 
+const MASTRA_PACKAGE_NAME = /^@mastra\/[a-z0-9][a-z0-9._-]*$/;
+
 // Helper to get package info using local-pkg (works across all package managers)
 async function getPackageRootPath(
   packageName: string,
   projectPath: string,
 ): Promise<{ rootPath: string; version: string } | null> {
+  if (!MASTRA_PACKAGE_NAME.test(packageName)) {
+    return null;
+  }
+
   const cacheKey = `${packageName}:${projectPath}`;
   if (packageInfoCache.has(cacheKey)) {
     return packageInfoCache.get(cacheKey)!;
@@ -149,8 +156,11 @@ async function readSourceMap(packageName: string, projectPath: string): Promise<
       return null;
     }
 
-    const sourceMapPath = path.join(packageInfo.rootPath, 'dist', 'docs', 'SOURCE_MAP.json');
-    const content = await fs.readFile(sourceMapPath, 'utf-8');
+    const docsDir = path.join(packageInfo.rootPath, 'dist', 'docs');
+    // Packages write the map to dist/docs/assets; older releases wrote it to dist/docs.
+    const content = await fs
+      .readFile(path.join(docsDir, 'assets', 'SOURCE_MAP.json'), 'utf-8')
+      .catch(() => fs.readFile(path.join(docsDir, 'SOURCE_MAP.json'), 'utf-8'));
     const sourceMap = JSON.parse(content) as SourceMap;
     sourceMapCache.set(cacheKey, sourceMap);
     return sourceMap;
@@ -195,10 +205,6 @@ export const getMastraHelpTool = {
 
     TOOLS: mastraDocs, mastraBlog, mastraExamples, mastraChanges, mastraMigration
     USE WHEN: Learning concepts, checking latest features, migration help
-
-    ## 🎓 INTERACTIVE COURSE
-    TOOLS: startMastraCourse, getMastraCourseStatus, etc.
-    USE WHEN: User wants guided learning experience
 
     ---
 
@@ -293,14 +299,6 @@ ${packages.map(pkg => `- ${pkg}`).join('\n')}
    Upgrade between versions
 
 ⚠️ **Version Note**: Remote docs show latest published version. For API reference matching YOUR code, use LOCAL tools above.
-
----
-
-## 🎓 INTERACTIVE COURSE
-
-**startMastraCourse**, **getMastraCourseStatus**, **startMastraCourseLesson**, **nextMastraCourseStep**, **clearMastraCourseHistory**
-
-Guided learning experience with hands-on exercises.
 
 ---
 
@@ -508,7 +506,8 @@ Run getMastraExports with package="${args.package}" to see all available exports
 
     if (args.includeTypes !== false) {
       try {
-        const typesPath = path.join(packageInfo.rootPath, exportInfo.types);
+        const typesPath = resolveInside(packageInfo.rootPath, exportInfo.types);
+        if (!typesPath) throw new Error('Path is outside the package');
         const typesContent = await fs.readFile(typesPath, 'utf-8');
         output.push('## Type Definition', '', `\`${exportInfo.types}\``, '', '```typescript');
 
@@ -531,7 +530,8 @@ Run getMastraExports with package="${args.package}" to see all available exports
 
     if (args.includeImplementation) {
       try {
-        const implPath = path.join(packageInfo.rootPath, exportInfo.implementation);
+        const implPath = resolveInside(packageInfo.rootPath, exportInfo.implementation);
+        if (!implPath) throw new Error('Path is outside the package');
         const implContent = await fs.readFile(implPath, 'utf-8');
         const lines = implContent.split('\n');
         const numLines = args.implementationLines || 50;
@@ -635,12 +635,17 @@ Make sure the package is installed and has documentation generated.`;
       ].join('\n');
     }
 
-    const topicPath = path.join(docsPath, args.topic);
+    const topicPath = resolveInside(docsPath, args.topic);
+    if (!topicPath) {
+      return `Topic not found: ${args.topic}`;
+    }
 
     // Read specific file
     if (args.file) {
       try {
-        const content = await fs.readFile(path.join(topicPath, args.file), 'utf-8');
+        const filePath = resolveInside(topicPath, args.file);
+        if (!filePath) throw new Error('Path is outside the topic');
+        const content = await fs.readFile(filePath, 'utf-8');
         return `# ${args.package}/${args.topic}/${args.file}
 
 ${content}

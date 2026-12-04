@@ -1,5 +1,6 @@
 import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
-import { TextFieldBlock } from '@mastra/playground-ui/components/FormFieldBlocks';
+import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/Field';
+import { Input } from '@mastra/playground-ui/components/Input';
 import { useEffect, useState } from 'react';
 
 export interface CopySkillDialogProps {
@@ -35,7 +36,6 @@ export function CopySkillDialog({
 }: CopySkillDialogProps) {
   const [name, setName] = useState('');
 
-  // Re-seed the suggested name whenever the dialog opens for a different source.
   useEffect(() => {
     if (open) setName(suggestCopyName(sourceName, existingNames));
   }, [open, sourceName, existingNames]);
@@ -53,22 +53,24 @@ export function CopySkillDialog({
             Creates a private copy in your skills that you can edit. The original stays untouched.
           </AlertDialog.Description>
         </AlertDialog.Header>
-        <div className="px-4 py-2">
-          <TextFieldBlock
-            name="copy-skill-name"
-            label="New skill name"
-            value={name}
-            onChange={e => setName(e.target.value)}
-            placeholder="my-skill-copy"
-            autoFocus
-            testId="copy-skill-name-input"
-            errorMsg={collides ? `You already have a skill named "${trimmed}".` : undefined}
-          />
-        </div>
+        <AlertDialog.Body>
+          <Field invalid={collides}>
+            <FieldLabel>New skill name</FieldLabel>
+            <Input
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="my-skill-copy"
+              autoFocus
+              data-testid="copy-skill-name-input"
+            />
+            <FieldError>{collides ? `You already have a skill named "${trimmed}".` : undefined}</FieldError>
+          </Field>
+        </AlertDialog.Body>
         <AlertDialog.Footer>
           <AlertDialog.Cancel disabled={isPending}>Cancel</AlertDialog.Cancel>
           <AlertDialog.Action
             disabled={!canSubmit}
+            loading={isPending}
             onClick={e => {
               if (!canSubmit) {
                 e.preventDefault();
@@ -78,7 +80,7 @@ export function CopySkillDialog({
             }}
             data-testid="copy-skill-confirm"
           >
-            {isPending ? 'Copying...' : 'Copy skill'}
+            Copy skill
           </AlertDialog.Action>
         </AlertDialog.Footer>
       </AlertDialog.Content>

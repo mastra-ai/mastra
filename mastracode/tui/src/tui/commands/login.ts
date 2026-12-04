@@ -10,12 +10,23 @@ import { LoginAccountManagerComponent } from '../components/login-account-manage
 import { LoginDialogComponent } from '../components/login-dialog.js';
 import { promptAuthMode } from '../components/login-mode-selector.js';
 import { LoginSelectorComponent } from '../components/login-selector.js';
-import { seedOMDefaultAfterLogin } from '../om-defaults.js';
 import { showModalOverlay } from '../overlay.js';
 import type { SlashCommandContext } from './types.js';
 
-function toManagedAccounts(accounts: OAuthAccountRecord[]) {
-  return accounts.map(account => ({ id: account.id, label: account.label, active: account.active }));
+/** Each account with its owner, unless its name is the owner already, with or without the provider prefix. */
+function toManagedAccounts(providerId: string, accounts: OAuthAccountRecord[]) {
+  const provider = getOAuthProviders().find(p => p.id === providerId);
+  const providerName = provider?.name ?? providerId;
+  return accounts.map(account => {
+    const owner = provider?.getAccountOwner?.(account);
+    const named = owner && (account.label === owner || account.label === withProviderPrefix(providerName, owner));
+    return {
+      id: account.id,
+      label: account.label,
+      active: account.active,
+      ...(owner && !named ? { owner } : {}),
+    };
+  });
 }
 
 function removeAccountRoutingPreferences(accountIds: Iterable<string>): void {
@@ -64,7 +75,7 @@ async function promptForAccountName(
 async function performLogin(
   ctx: SlashCommandContext,
   providerId: string,
-  opts?: { replaceAccountId?: string; activate?: boolean },
+  opts?: { replaceAccountId?: string; activate?: boolean; renewHeld?: boolean },
 ): Promise<void> {
   const provider = getOAuthProviders().find(p => p.id === providerId);
   const providerName = provider?.name || providerId;
@@ -79,6 +90,8 @@ async function performLogin(
     // User cancelled at the mode-selection step.
     return;
   }
+
+  const heldIds = new Set(ctx.authStorage.listAccounts(providerId).map(account => account.id));
 
   return new Promise(resolve => {
     const dialog = new LoginDialogComponent(ctx.state.ui, providerId, (success, message) => {
@@ -113,6 +126,21 @@ async function performLogin(
         opts,
       )
       .then(async account => {
+        // A subscription already held by another account renews that one and adds nothing. When
+        // re-authenticating, the picked account still being there means another one was renewed,
+        // even one a peer added after `heldIds` was read.
+        const renewedOther =
+          account.id !== opts?.replaceAccountId &&
+          (heldIds.has(account.id) ||
+            (opts?.replaceAccountId !== undefined &&
+              (ctx.authStorage?.listAccounts(providerId) ?? []).some(held => held.id === opts.replaceAccountId)));
+        if (renewedOther) {
+          ctx.state.ui.hideOverlay();
+          ctx.state.controller.invalidateAvailableModelsCache();
+          ctx.showInfo(`${account.label} is already signed in. Its sign-in was renewed, and no account was added.`);
+          resolve();
+          return;
+        }
         if (opts?.replaceAccountId) {
           const settings = loadSettings();
           migrateAccountPreferences(settings, opts.replaceAccountId, account.id);
@@ -130,20 +158,21 @@ async function performLogin(
         // neither does re-authenticating an account that stays inactive — the
         // account is registered but not activated in both cases.
         const label = ctx.authStorage?.listAccounts(providerId).find(a => a.id === account.id)?.label ?? account.label;
-        const activated = opts?.activate !== false && account.active !== false;
+        const activated = opts?.replaceAccountId
+          ? account.active === true
+          : opts?.activate !== false && account.active !== false;
         if (!activated) {
           ctx.showInfo(`Added ${label} (not active)`);
         } else {
           const hasSelectedModel = ctx.state.session.model.get() !== '';
           const defaultModel = PROVIDER_DEFAULT_MODELS[providerId as keyof typeof PROVIDER_DEFAULT_MODELS];
           if (defaultModel && !hasSelectedModel) {
-            await ctx.state.session.model.switch({ modelId: defaultModel });
+            await ctx.state.session.model.switch(defaultModel);
             ctx.showInfo(`Logged in to ${providerName} - switched to ${defaultModel}`);
           } else {
             ctx.showInfo(`Successfully logged in to ${providerName}`);
           }
         }
-        await seedOMDefaultAfterLogin(ctx.state, providerId, message => ctx.showInfo(message));
 
         resolve();
       })
@@ -174,7 +203,7 @@ async function openAccountManager(
       resolve();
     };
 
-    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(initialAccounts), {
+    const manager = new LoginAccountManagerComponent(providerName, toManagedAccounts(providerId, initialAccounts), {
       onAddAnother: () => {
         finish();
         // Add-another registers the account without activating it, then
@@ -189,7 +218,8 @@ async function openAccountManager(
       },
       onReauthenticate: accountId => {
         finish();
-        void performLogin(ctx, providerId, { replaceAccountId: accountId });
+        // Signing in with a subscription another account holds renews that one, leaving this one as it was.
+        void performLogin(ctx, providerId, { replaceAccountId: accountId, renewHeld: true, activate: false });
       },
       onRemove: accountId => {
         const label =
@@ -225,6 +255,7 @@ async function openAccountManager(
 }
 
 export async function handleLoginCommand(ctx: SlashCommandContext, mode: 'login' | 'logout'): Promise<void> {
+  ctx.authStorage?.reload();
   const allProviders = getOAuthProviders();
   const loggedInIds = allProviders.filter(p => ctx.authStorage?.isLoggedIn(p.id)).map(p => p.id);
 
@@ -262,6 +293,7 @@ export async function handleLoginCommand(ctx: SlashCommandContext, mode: 'login'
         ctx.state.ui.hideOverlay();
         const provider = providers.find(p => p.id === providerId);
         if (provider) {
+          ctx.authStorage?.reload();
           if (mode === 'login') {
             const accounts = ctx.authStorage?.listAccounts(provider.id) ?? [];
             if (accounts.length > 0) {
@@ -269,16 +301,14 @@ export async function handleLoginCommand(ctx: SlashCommandContext, mode: 'login'
             } else {
               await performLogin(ctx, provider.id);
             }
+          } else if (ctx.authStorage) {
+            const removedAccountIds = ctx.authStorage.listAccounts(provider.id).map(account => account.id);
+            ctx.authStorage.logout(provider.id);
+            removeAccountRoutingPreferences(removedAccountIds);
+            ctx.state.controller.invalidateAvailableModelsCache();
+            ctx.showInfo(`Logged out from ${provider.name}`);
           } else {
-            if (ctx.authStorage) {
-              const removedAccountIds = ctx.authStorage.listAccounts(provider.id).map(account => account.id);
-              ctx.authStorage.logout(provider.id);
-              removeAccountRoutingPreferences(removedAccountIds);
-              ctx.state.controller.invalidateAvailableModelsCache();
-              ctx.showInfo(`Logged out from ${provider.name}`);
-            } else {
-              ctx.showError('Auth storage not configured');
-            }
+            ctx.showError('Auth storage not configured');
           }
         }
         resolve();

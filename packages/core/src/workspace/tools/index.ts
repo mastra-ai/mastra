@@ -8,6 +8,7 @@ export { createWorkspaceTools, resolveToolConfig, type ResolvedToolConfig } from
 export { readFileTool } from './read-file';
 export { writeFileTool } from './write-file';
 export { editFileTool } from './edit-file';
+export { applyPatchTool } from './apply-patch';
 export { listFilesTool } from './list-files';
 export { deleteFileTool } from './delete-file';
 export { fileStatTool } from './file-stat';
@@ -35,6 +36,11 @@ export { computerPressKeyTool } from './computer-press-key';
 export { computerScrollTool } from './computer-scroll';
 export { computerGetScreenInfoTool } from './computer-get-screen-info';
 export { computerWaitTool } from './computer-wait';
+export {
+  createRecreateSandboxTool,
+  RECREATE_SANDBOX_TOOL_ID,
+  type RecreateSandboxToolOptions,
+} from './recreate-sandbox';
 
 // Helpers
 export { requireWorkspace, requireFilesystem, requireSandbox, emitWorkspaceMetadata } from './helpers';

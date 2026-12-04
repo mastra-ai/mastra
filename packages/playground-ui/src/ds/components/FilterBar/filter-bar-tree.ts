@@ -1,4 +1,13 @@
-import type { FilterBarExpression, FilterBarGroup, FilterBarItem, FilterBarLogic, FilterBarNode } from './types';
+import type {
+  FilterBarExpression,
+  FilterBarGroup,
+  FilterBarGroupScope,
+  FilterBarItem,
+  FilterBarLogic,
+  FilterBarNode,
+  FilterBarOperator,
+  FilterBarPlace,
+} from './types';
 import { isFilterBarGroup } from './types';
 
 export type FilterBarValueInput = FilterBarItem[] | FilterBarExpression;
@@ -81,6 +90,12 @@ const mapGroup = (
     return node.id === groupId ? fn(node) : { ...node, nodes: mapGroup(node.nodes, groupId, fn) };
   });
 
+const mapNode = (nodes: FilterBarNode[], id: string, fn: (node: FilterBarNode) => FilterBarNode): FilterBarNode[] =>
+  nodes.map(node => {
+    if (node.id === id) return fn(node);
+    return isFilterBarGroup(node) ? { ...node, nodes: mapNode(node.nodes, id, fn) } : node;
+  });
+
 const mapItems = (nodes: FilterBarNode[], fn: (item: FilterBarItem) => FilterBarItem): FilterBarNode[] =>
   nodes.map(node => (isFilterBarGroup(node) ? { ...node, nodes: mapItems(node.nodes, fn) } : fn(node)));
 
@@ -129,6 +144,28 @@ export const insertItem = (
   return { ...expr, nodes: mapGroup(expr.nodes, groupId, group => ({ ...group, nodes: [...group.nodes, item] })) };
 };
 
+type FilterBarCondition = Pick<FilterBarItem, 'operatorId' | 'value'>;
+
+/**
+ * Folds a new filter into the one its field already holds. Both values join under the `many`
+ * operator they share (`is a` + `is b` → `is any of a, b`) when the field allows it; otherwise
+ * the new filter replaces the old one. `operators` are the ones the field allows.
+ */
+export const mergeCondition = (
+  existing: FilterBarCondition,
+  next: FilterBarCondition,
+  operators: FilterBarOperator[],
+): FilterBarCondition => {
+  const manyOf = (operatorId: string) => {
+    const operator = operators.find(o => o.id === operatorId);
+    return operator?.arity === 'many' ? operator.id : operator?.widensTo;
+  };
+  const many = manyOf(existing.operatorId);
+  if (!many || many !== manyOf(next.operatorId) || !operators.some(o => o.id === many)) return next;
+  const values = [existing.value, next.value].flat().filter(v => v !== '');
+  return { operatorId: many, value: values.filter((v, i) => values.indexOf(v) === i) };
+};
+
 export const setGroupLogic = (
   expr: FilterBarExpression,
   groupId: string,
@@ -154,3 +191,53 @@ export const clearRemovable = (expr: FilterBarExpression, pinned: ReadonlySet<st
     ...expr,
     nodes: filterNodes(expr.nodes, node => isFilterBarGroup(node) || pinned.has(node.id)),
   });
+
+/** Flags an item or a group at any depth as negated; `false` drops the flag. */
+export const setNegated = (expr: FilterBarExpression, id: string, negated: boolean): FilterBarExpression => ({
+  ...expr,
+  nodes: mapNode(expr.nodes, id, ({ negated: _, ...node }) => (negated ? { ...node, negated: true } : node)),
+});
+
+/** Sets which related records a group reads; `undefined` makes it a plain group again. */
+export const setGroupScope = (
+  expr: FilterBarExpression,
+  groupId: string,
+  scope: FilterBarGroupScope | undefined,
+): FilterBarExpression => ({
+  ...expr,
+  nodes: mapGroup(expr.nodes, groupId, ({ scope: _, ...group }) => (scope ? { ...group, scope } : group)),
+});
+
+/** Groups from the root down to `groupId`, outermost first; empty when not found. */
+const pathTo = (nodes: FilterBarNode[], groupId: string): FilterBarGroup[] => {
+  for (const node of nodes) {
+    if (!isFilterBarGroup(node)) continue;
+    if (node.id === groupId) return [node];
+    const nested = pathTo(node.nodes, groupId);
+    if (nested.length > 0) return [node, ...nested];
+  }
+  return [];
+};
+
+/**
+ * Where a condition in `groupId` sits: negated when it (`itemId`) or a group above it is,
+ * scoped by the nearest scoped group above it. A group not in the tree reads as the root.
+ */
+export const placeOf = (expr: FilterBarExpression, groupId: string | undefined, itemId?: string): FilterBarPlace => {
+  const path = groupId ? pathTo(expr.nodes, groupId) : [];
+  const holder = path.at(-1);
+  const own = itemId ? (holder ?? expr).nodes.find(node => node.id === itemId) : undefined;
+  const scope = path.findLast(group => group.scope)?.scope;
+  return {
+    ...(holder && { groupId: holder.id }),
+    negated: Boolean(own?.negated) || path.some(group => group.negated),
+    ...(scope && { scope }),
+  };
+};
+
+/** Scoped groups anywhere in the tree. */
+export const countScopedGroups = (expr: FilterBarExpression): number => {
+  const count = (nodes: FilterBarNode[]): number =>
+    nodes.reduce((n, node) => (isFilterBarGroup(node) ? n + (node.scope ? 1 : 0) + count(node.nodes) : n), 0);
+  return count(expr.nodes);
+};

@@ -14,10 +14,11 @@ import type {
   StorageToolProviderConnectionScope,
   StorageUpsertToolProviderConnectionInput,
 } from '@mastra/core/storage';
-import { parseSqlIdentifier } from '@mastra/core/utils';
 
+import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { getTableName, getSchemaName } from '../utils';
 
 function normaliseScope(raw: unknown): StorageToolProviderConnectionScope {
@@ -70,18 +71,18 @@ export class ToolProviderConnectionsPG extends ToolProviderConnectionsStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}idx_tool_provider_connections_author`,
         table: TABLE_TOOL_PROVIDER_CONNECTIONS,
         columns: ['authorId', 'providerId', 'toolkit'],
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {
     const statements: string[] = [];
-    const parsedSchema = schemaName ? parseSqlIdentifier(schemaName, 'schema name') : '';
+    const parsedSchema = schemaName ? schemaNamePrefix(schemaName) : '';
     const schemaPrefix = parsedSchema && parsedSchema !== 'public' ? `${parsedSchema}_` : '';
 
     statements.push(
@@ -102,7 +103,7 @@ export class ToolProviderConnectionsPG extends ToolProviderConnectionsStorage {
   }
 
   getDefaultIndexDefinitions(): CreateIndexOptions[] {
-    const schemaPrefix = this.#schema !== 'public' ? `${this.#schema}_` : '';
+    const schemaPrefix = this.#schema !== 'public' ? `${schemaNamePrefix(this.#schema)}_` : '';
     return ToolProviderConnectionsPG.getDefaultIndexDefs(schemaPrefix);
   }
 

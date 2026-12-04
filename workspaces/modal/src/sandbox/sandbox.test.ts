@@ -2,6 +2,7 @@
  * ModalSandbox unit tests — Modal SDK is mocked.
  */
 
+import type { SandboxCreateParams, SandboxService } from 'modal';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ---------------------------------------------------------------------------
@@ -13,12 +14,19 @@ const mockSandbox = {
   exec: vi.fn(),
   terminate: vi.fn().mockResolvedValue(undefined),
   snapshotFilesystem: vi.fn().mockResolvedValue({ imageId: 'snap-123' }),
+  reloadVolumes: vi.fn().mockResolvedValue(undefined),
 };
 
 const mockSandboxes = {
   fromName: vi.fn(),
-  create: vi.fn().mockResolvedValue(mockSandbox),
+  create: vi
+    .fn<(...args: Parameters<SandboxService['create']>) => Promise<typeof mockSandbox>>()
+    .mockResolvedValue(mockSandbox),
 };
+
+function createParams(call = 0): SandboxCreateParams | undefined {
+  return mockSandboxes.create.mock.calls[call]?.[2];
+}
 
 const mockApps = {
   fromName: vi.fn().mockResolvedValue({ appId: 'app-123', name: 'mastra' }),
@@ -50,8 +58,10 @@ vi.mock('modal', async () => {
 });
 
 // Import after mock registration
-// eslint-disable-next-line import/order
+// oxlint-disable-next-line mastra/import-order
 import { ClientClosedError, NotFoundError } from 'modal';
+// oxlint-disable-next-line mastra/import-order
+import { SandboxNotReadyError } from '@mastra/core/workspace';
 import { ModalSandbox } from './index';
 
 // ---------------------------------------------------------------------------
@@ -222,7 +232,8 @@ describe('ModalSandbox lifecycle', () => {
     const sandbox = new ModalSandbox({});
     await sandbox._start();
 
-    const [, , params] = mockSandboxes.create.mock.calls[0]!;
+    const params = createParams();
+    if (!params) throw new Error('sandboxes.create() was not called with params');
     expect(params.env).toBeUndefined();
   });
 
@@ -236,11 +247,104 @@ describe('ModalSandbox lifecycle', () => {
       expect.objectContaining({ timeoutMs: 120_000 }),
     );
   });
+
+  it('passes idleTimeoutMs to sandboxes.create() and getInfo()', async () => {
+    const sandbox = new ModalSandbox({ timeoutMs: 3_600_000, idleTimeoutMs: 120_000 });
+    await sandbox._start();
+
+    expect(createParams()).toMatchObject({ timeoutMs: 3_600_000, idleTimeoutMs: 120_000 });
+    expect(await sandbox.getInfo()).toMatchObject({ metadata: { idleTimeoutMs: 120_000 } });
+  });
+
+  it('omits idleTimeoutMs when not set', async () => {
+    const sandbox = new ModalSandbox({ timeoutMs: 120_000 });
+    await sandbox._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledOnce();
+    expect(createParams()?.idleTimeoutMs).toBeUndefined();
+  });
 });
 
 // ---------------------------------------------------------------------------
 // Stop-and-resume
 // ---------------------------------------------------------------------------
+
+describe('ModalSandbox volumes', () => {
+  const volume = { volumeId: 'vo-123' };
+
+  it('passes volumes to sandboxes.create()', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb', volumes: { '/mnt/data': volume as never } });
+    await sandbox._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ volumes: { '/mnt/data': volume } }),
+    );
+  });
+
+  it('passes volumes when rebooting from a snapshot', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb', volumes: { '/mnt/data': volume as never } });
+    await sandbox._start();
+    await sandbox._stop();
+    mockSandboxes.create.mockClear();
+    await sandbox._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledWith(
+      expect.anything(),
+      { imageId: 'snap-123' },
+      expect.objectContaining({ volumes: { '/mnt/data': volume } }),
+    );
+  });
+
+  it('omits volumes when none are configured', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb', volumes: {} });
+    await sandbox._start();
+
+    const params = createParams();
+    if (!params) throw new Error('sandboxes.create() was not called with params');
+    expect(params.volumes).toBeUndefined();
+  });
+
+  it('carries volumes over to clones', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb', volumes: { '/mnt/data': volume as never } });
+    await sandbox.clone({ id: 'clone-sb' })._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ name: 'clone-sb', volumes: { '/mnt/data': volume } }),
+    );
+  });
+
+  it.each(['/mnt/data', '/mnt/data/', '/mnt/data/project'])(
+    'rejects workingDirectory %s inside a volume mount',
+    workingDirectory => {
+      expect(() => new ModalSandbox({ workingDirectory, volumes: { '/mnt/data': volume as never } })).toThrow(
+        /must be outside Volume mount/,
+      );
+    },
+  );
+
+  it('allows workingDirectory that only shares a prefix with a mount', () => {
+    expect(
+      () => new ModalSandbox({ workingDirectory: '/mnt/database', volumes: { '/mnt/data': volume as never } }),
+    ).not.toThrow();
+  });
+
+  it('reloadVolumes() delegates to the Modal sandbox', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb', volumes: { '/mnt/data': volume as never } });
+    await sandbox._start();
+    await sandbox.reloadVolumes({ timeoutMs: 1000 });
+
+    expect(mockSandbox.reloadVolumes).toHaveBeenCalledWith({ timeoutMs: 1000 });
+  });
+
+  it('reloadVolumes() throws before the sandbox starts', async () => {
+    const sandbox = new ModalSandbox({ id: 'test-sb' });
+    await expect(sandbox.reloadVolumes()).rejects.toThrow(SandboxNotReadyError);
+  });
+});
 
 describe('ModalSandbox stop-and-resume', () => {
   it('stop() snapshots then terminates, allowing same instance to resume from snapshot', async () => {
@@ -640,12 +744,79 @@ describe('ModalSandbox.clone', () => {
     });
   });
 
-  it('maps idleTimeoutMinutes to timeoutMs', () => {
+  it('maps idleTimeoutMinutes to idleTimeoutMs and keeps an explicit template timeoutMs', async () => {
+    const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec', timeoutMs: 3_600_000 });
+
+    const child = template.clone({ id: 'x', idleTimeoutMinutes: 1 });
+    await child._start();
+    await child._stop();
+    await child._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledTimes(2);
+    expect(createParams(0)).toMatchObject({ name: 'x', idleTimeoutMs: 60_000, timeoutMs: 3_600_000 });
+    expect(createParams(1)).toMatchObject({ name: 'x', idleTimeoutMs: 60_000, timeoutMs: 3_600_000 });
+  });
+
+  it('raises an explicit template timeoutMs shorter than the idle window to the idle window', async () => {
     const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec', timeoutMs: 120_000 });
 
     const child = template.clone({ idleTimeoutMinutes: 15 });
+    await child._start();
 
-    expect(child['_constructorOptions']).toMatchObject({ timeoutMs: 900_000 });
+    expect(createParams()).toMatchObject({ idleTimeoutMs: 900_000, timeoutMs: 900_000 });
+  });
+
+  it('gives a default-template clone a hard lifetime longer than its idle window', async () => {
+    const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec' });
+
+    const child = template.clone({ idleTimeoutMinutes: 5 });
+    await child._start();
+
+    const params = createParams();
+    expect(params).toMatchObject({ idleTimeoutMs: 300_000, timeoutMs: 86_400_000 });
+    expect(params?.timeoutMs).toBeGreaterThan(params?.idleTimeoutMs ?? Infinity);
+  });
+
+  it('rounds a fractional idle window up to whole seconds', async () => {
+    const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec', timeoutMs: 300_000 });
+
+    const child = template.clone({ idleTimeoutMinutes: 0.01 });
+    await child._start();
+
+    expect(createParams()).toMatchObject({ idleTimeoutMs: 1_000, timeoutMs: 300_000 });
+  });
+
+  it('caps the idle window at 24 hours', async () => {
+    const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec', timeoutMs: 300_000 });
+
+    const child = template.clone({ idleTimeoutMinutes: 48 * 60 });
+    await child._start();
+
+    expect(createParams()).toMatchObject({ idleTimeoutMs: 86_400_000, timeoutMs: 86_400_000 });
+  });
+
+  it('turns the idle timeout off for idleTimeoutMinutes: 0', async () => {
+    const template = new ModalSandbox({
+      tokenId: 'tid',
+      tokenSecret: 'tsec',
+      timeoutMs: 120_000,
+      idleTimeoutMs: 60_000,
+    });
+
+    const child = template.clone({ idleTimeoutMinutes: 0 });
+    await child._start();
+
+    expect(mockSandboxes.create).toHaveBeenCalledOnce();
+    expect(createParams()?.timeoutMs).toBe(120_000);
+    expect(createParams()?.idleTimeoutMs).toBeUndefined();
+  });
+
+  it('applies workingDirectory override', () => {
+    const template = new ModalSandbox({ tokenId: 'tid', tokenSecret: 'tsec', workingDirectory: '/template' });
+
+    const child = template.clone({ workingDirectory: '/project' });
+
+    expect(child['_constructorOptions']).toMatchObject({ workingDirectory: '/project' });
   });
 
   it('inherits template defaults when no overrides are passed', () => {

@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, within } from 'storybook/test';
 
 import { Button } from '../Button';
 import {
@@ -31,7 +32,7 @@ const initialMessages: DemoMessage[] = [
 ];
 
 const meta: Meta<typeof MessageScroller> = {
-  title: 'Layout/MessageScroller',
+  title: 'Design System/Layout/MessageScroller',
   component: MessageScroller,
   parameters: { layout: 'centered' },
 };
@@ -41,6 +42,7 @@ type Story = StoryObj<typeof MessageScroller>;
 
 function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
   const [messages, setMessages] = useState(initialMessages);
+  const [busy, setBusy] = useState(false);
 
   const addTurn = () => {
     const turn = messages.filter(message => message.role === 'user').length + 1;
@@ -72,6 +74,9 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
         <Button size="sm" variant="ghost" onClick={prependHistory}>
           Load older history
         </Button>
+        <Button size="sm" variant="ghost" aria-pressed={busy} onClick={() => setBusy(current => !current)}>
+          {busy ? 'Stop reply' : 'Stream reply'}
+        </Button>
       </div>
       <MessageScrollerProvider autoScroll={autoScroll} defaultScrollPosition="end" preserveScrollOnPrepend>
         <MessageScroller className="h-96 rounded-xl border border-border bg-background">
@@ -89,7 +94,7 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
               ))}
             </MessageScrollerContent>
           </MessageScrollerViewport>
-          <MessageScrollerButton />
+          <MessageScrollerButton busy={busy} />
         </MessageScroller>
       </MessageScrollerProvider>
     </div>
@@ -98,8 +103,46 @@ function MessageScrollerDemo({ autoScroll = false }: { autoScroll?: boolean }) {
 
 export const Conversation: Story = {
   render: () => <MessageScrollerDemo />,
+  play: async ({ canvasElement }) => {
+    const viewport = canvasElement.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]');
+    if (!viewport) throw new Error('Expected the conversation scroll viewport');
+    const style = getComputedStyle(viewport);
+    await expect(style.overscrollBehaviorX).toBe('auto');
+    await expect(style.overscrollBehaviorY).toBe('contain');
+  },
 };
 
 export const AutoFollow: Story = {
   render: () => <MessageScrollerDemo autoScroll />,
+};
+
+export const InactiveControls: Story = {
+  render: () => (
+    <MessageScrollerProvider>
+      <MessageScroller className="h-80 w-64">
+        <MessageScrollerViewport>
+          <MessageScrollerContent>
+            <p className="p-4 text-body">A short conversation fits without scrolling.</p>
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <MessageScrollerButton direction="start" />
+        <MessageScrollerButton />
+      </MessageScroller>
+    </MessageScrollerProvider>
+  ),
+  play: async ({ canvasElement }) => {
+    const stage = canvasElement.querySelector('[data-slot="message-scroller"]');
+    if (!stage) throw new Error('Conversation must render inside a stage');
+    const bounds = stage.getBoundingClientRect();
+    await expect(getComputedStyle(stage).overflow).toBe('visible');
+    for (const name of ['Scroll to start', 'Scroll to end']) {
+      const button = within(canvasElement).getByRole('button', { name });
+      const buttonBounds = button.getBoundingClientRect();
+      await expect(button).toHaveAttribute('data-active', 'false');
+      await expect(buttonBounds.top).toBeGreaterThanOrEqual(bounds.top);
+      await expect(buttonBounds.bottom).toBeLessThanOrEqual(bounds.bottom);
+      await expect(buttonBounds.left).toBeGreaterThanOrEqual(bounds.left);
+      await expect(buttonBounds.right).toBeLessThanOrEqual(bounds.right);
+    }
+  },
 };

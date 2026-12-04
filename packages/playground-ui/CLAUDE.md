@@ -47,14 +47,17 @@ On every change to this package, you MUST ALWAYS follow these instructions:
 
 - **Local Studio**: Development server using React Router
 - **Cloud Studio**: Production SaaS using Next.js
+- **MCP apps**: UI rendered from MCP tool results
 
 ### Responsibilities
 
 - **UI Components**: Reusable presentational components
-- **Business Hooks**: Data-fetching and state management (`src/domains`)
-  - Examples: `useAgents()`, `useWorkflows()`
 - **Business Components**: Domain-specific components (`src/domains`)
+  - Compound components built on a pure layout; they never fetch data
   - Examples: `<AgentsTable>`, `<AgentInformation>`
+- **Data hooks**: live in `@mastra/react` (`@mastra/react/hooks/<domain>`) and hosts call them; never
+  add or re-export one here — existing re-exports are legacy (rule `structure-domain-components-no-fetch`
+  in `react-best-practices`)
 
 ## Key Principles
 
@@ -63,4 +66,4 @@ On every change to this package, you MUST ALWAYS follow these instructions:
 - Maintain environment-agnostic design
 - Prioritize design system tokens for consistency
 - Minimize side effects and state management
-- Use TanStack Query for all server state
+- Server state goes through `@mastra/react` hooks (TanStack Query), called by hosts — never by domain components

@@ -15,6 +15,17 @@ function call(toolName: string, activeTools?: string[] | null): Pick<DurableTool
   return activeTools !== undefined ? { toolName, activeTools } : { toolName };
 }
 
+/**
+ * A tool call emitted by the LLM step for a processor-injected tool. The step stamps
+ * approval/suspension capability from its effective tool set (issue #24377).
+ */
+function stampedCall(
+  toolName: string,
+  flags: Pick<DurableToolCallInput, 'requireApproval' | 'hasSuspendSchema'> = {},
+): Pick<DurableToolCallInput, 'toolName' | 'requireApproval' | 'hasSuspendSchema'> {
+  return { toolName, ...flags };
+}
+
 describe('resolveDurableToolCallConcurrency', () => {
   it('returns the default concurrency when nothing is configured', () => {
     expect(resolveDurableToolCallConcurrency({})).toBe(DurableAgentDefaults.TOOL_CALL_CONCURRENCY);
@@ -65,22 +76,16 @@ describe('resolveDurableToolCallConcurrency', () => {
     ).toBe(1);
   });
 
-  it('ignores approval/suspend flags on tools excluded by activeTools', () => {
+  it.each([
+    ['ignores approval/suspend flags on tools excluded by activeTools', 'plain', 4],
+    ['still forces sequential execution when an active tool requires approval', 'gated', 1],
+  ] as const)('%s', (_title, value, expected) => {
     expect(
       resolveDurableToolCallConcurrency({
-        options: { toolCallConcurrency: 4, activeTools: ['plain'] },
+        options: { toolCallConcurrency: 4, activeTools: [value] },
         toolsMetadata: [tool({ name: 'plain' }), tool({ name: 'gated', requireApproval: true })],
       }),
-    ).toBe(4);
-  });
-
-  it('still forces sequential execution when an active tool requires approval', () => {
-    expect(
-      resolveDurableToolCallConcurrency({
-        options: { toolCallConcurrency: 4, activeTools: ['gated'] },
-        toolsMetadata: [tool({ name: 'plain' }), tool({ name: 'gated', requireApproval: true })],
-      }),
-    ).toBe(1);
+    ).toBe(expected);
   });
 
   // The check is against the step's effective active tool set, NOT the tools the model actually
@@ -146,6 +151,60 @@ describe('resolveDurableToolCallConcurrency', () => {
         toolCalls: [call('a')],
       }),
     ).toBe(4);
+  });
+
+  describe('step-stamped capability flags (issue #24377)', () => {
+    it('forces sequential execution for a stamped approval tool absent from run metadata', () => {
+      expect(
+        resolveDurableToolCallConcurrency({
+          options: { toolCallConcurrency: 10 },
+          toolsMetadata: [tool({ name: 'plain' })],
+          toolCalls: [stampedCall('processor_injected', { requireApproval: true })],
+        }),
+      ).toBe(1);
+    });
+
+    it('forces sequential execution for a stamped suspend-capable tool', () => {
+      expect(
+        resolveDurableToolCallConcurrency({
+          options: { toolCallConcurrency: 10 },
+          toolsMetadata: [],
+          toolCalls: [stampedCall('processor_injected', { hasSuspendSchema: true })],
+        }),
+      ).toBe(1);
+    });
+
+    it('still parallelizes a batch with no stamped capability flags', () => {
+      expect(
+        resolveDurableToolCallConcurrency({
+          options: { toolCallConcurrency: 10 },
+          toolsMetadata: [tool({ name: 'a' })],
+          toolCalls: [stampedCall('a')],
+        }),
+      ).toBe(10);
+    });
+
+    it('overrides the called strategy when a called tool is stamped approval-capable', () => {
+      // `strategy: 'called'` only narrows which tools are considered; an approval tool
+      // that WAS called still has to serialize.
+      expect(
+        resolveDurableToolCallConcurrency({
+          options: { toolCallConcurrency: { limit: 5, strategy: 'called' } },
+          toolsMetadata: [],
+          toolCalls: [stampedCall('a'), stampedCall('approval', { requireApproval: true })],
+        }),
+      ).toBe(1);
+    });
+
+    it('keeps the configured limit when no called tool is stamped', () => {
+      expect(
+        resolveDurableToolCallConcurrency({
+          options: { toolCallConcurrency: { limit: 4, strategy: 'called' } },
+          toolsMetadata: [],
+          toolCalls: [stampedCall('a'), stampedCall('b')],
+        }),
+      ).toBe(4);
+    });
   });
 
   describe("strategy: 'called'", () => {

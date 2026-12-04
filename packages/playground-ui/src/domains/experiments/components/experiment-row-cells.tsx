@@ -1,0 +1,93 @@
+import type { DatasetExperiment } from '@mastra/client-js';
+import type { ReactNode } from 'react';
+import type { sideVariant } from './comparison/constants';
+import { STATUS_LABEL, STATUS_VARIANT } from './experiment-columns';
+import { ExperimentMetricCell } from './experiment-metric-cell';
+import { ExperimentDescriptionLabel, ExperimentNameLabel } from './experiment-name-label';
+import { ExperimentReviewCell } from './experiment-review-cell';
+import { ExperimentTargetCell } from './experiment-target-cell';
+import type { TargetRegistries } from '@/domains/experiments/utils/target-name';
+import { Badge } from '@/ds/components/Badge';
+import { DataList } from '@/ds/components/DataList';
+import { formatDate } from '@/utils/date-format';
+import { formatDuration } from '@/utils/duration';
+
+const NO_REGISTRIES: TargetRegistries = {};
+
+export interface ExperimentRowCellsProps {
+  experiment: DatasetExperiment;
+  datasetName?: string;
+  /** Comparison role badge shown before the name (e.g. "Baseline", "Contender 1"). */
+  selectionRole?: ExperimentSelectionRole;
+  /** Agents, workflows, scorers and processors used to name the target; unknown targets show their id. */
+  targetRegistries?: TargetRegistries;
+  /**
+   * The avg duration, tokens and cost cells (`ExperimentUsageCells`, or their skeleton or error while the
+   * host loads the metrics). Leave it off when the store cannot serve metrics.
+   */
+  usage?: ReactNode;
+  /** The Review cell (`ExperimentReviewCell`, or its skeleton or error). Defaults to an empty review. */
+  review?: ReactNode;
+}
+
+export interface ExperimentSelectionRole {
+  label: string;
+  variant: (typeof sideVariant)[keyof typeof sideVariant];
+}
+
+export function ExperimentRowCells({
+  experiment: exp,
+  datasetName,
+  selectionRole,
+  targetRegistries = NO_REGISTRIES,
+  usage,
+  review = <ExperimentReviewCell />,
+}: ExperimentRowCellsProps) {
+  const status = exp.status ?? 'pending';
+  const succeeded = exp.succeededCount ?? 0;
+  const failed = exp.failedCount ?? 0;
+  const total = exp.totalItems ?? 0;
+
+  return (
+    <>
+      <DataList.Cell>
+        {selectionRole ? (
+          <span className="flex min-w-0 items-center gap-2">
+            <Badge variant={selectionRole.variant} className="shrink-0">
+              {selectionRole.label}
+            </Badge>
+            <ExperimentNameLabel experiment={exp} />
+          </span>
+        ) : (
+          <ExperimentNameLabel experiment={exp} />
+        )}
+      </DataList.Cell>
+      <DataList.Cell>
+        <ExperimentDescriptionLabel experiment={exp} />
+      </DataList.Cell>
+      {datasetName !== undefined && <DataList.TextCell>{datasetName}</DataList.TextCell>}
+      <DataList.Cell>
+        <ExperimentTargetCell experiment={exp} targetRegistries={targetRegistries} />
+      </DataList.Cell>
+      <DataList.Cell>
+        <Badge variant={STATUS_VARIANT[status] ?? 'neutral'} indicator="dot">
+          {STATUS_LABEL[status] ?? status}
+        </Badge>
+      </DataList.Cell>
+      <DataList.TextCell className="text-center">{total}</DataList.TextCell>
+      <DataList.TextCell className="text-center">{succeeded}</DataList.TextCell>
+      <DataList.TextCell className="text-center">
+        <span className={failed > 0 ? 'text-destructive-foreground' : ''}>{failed}</span>
+      </DataList.TextCell>
+      <ExperimentMetricCell value={runDurationMs(exp)} format={formatDuration} />
+      {usage}
+      {review}
+      <DataList.TextCell>{formatDate(exp.createdAt, 'date') ?? '—'}</DataList.TextCell>
+    </>
+  );
+}
+
+function runDurationMs(experiment: DatasetExperiment): number | undefined {
+  if (!experiment.startedAt || !experiment.completedAt) return undefined;
+  return new Date(experiment.completedAt).getTime() - new Date(experiment.startedAt).getTime();
+}

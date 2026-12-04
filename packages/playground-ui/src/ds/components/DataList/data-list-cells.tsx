@@ -1,10 +1,12 @@
-import { format, isToday } from 'date-fns';
 import { Children, cloneElement, isValidElement } from 'react';
 import type { ComponentPropsWithoutRef, ElementType, ReactNode } from 'react';
 import { dataListRowActionRevealStyles, dataListStickyStartStyles } from './shared';
 import type { DataListSticky } from './shared';
 import { Checkbox } from '@/ds/components/Checkbox';
 import { cn } from '@/lib/utils';
+import { formatDate, formatTimestampPrecise } from '@/utils/date-format';
+import type { DatePreset } from '@/utils/date-format';
+import { getShortId } from '@/utils/id';
 
 export type DataListCellProps = {
   children?: ReactNode;
@@ -27,7 +29,7 @@ export function DataListCell({ children, className, as, sticky, ...rest }: DataL
   return (
     <Component
       className={cn(
-        'relative grid max-w-full min-w-0 items-center overflow-hidden text-body-sm whitespace-nowrap text-muted-foreground empty:before:text-placeholder empty:before:content-["—"]',
+        'relative grid max-w-full min-w-0 items-center overflow-hidden text-body-sm whitespace-nowrap text-muted-foreground empty:before:text-subtle-foreground empty:before:content-["—"]',
         sticky === 'start' && dataListStickyStartStyles,
         className,
       )}
@@ -58,7 +60,7 @@ export function DataListActionsCell({ children, className, ...rest }: DataListCe
 }
 
 const dataListTruncateContentStyles =
-  'block min-w-0 max-w-full truncate empty:before:content-["—"] empty:before:text-placeholder [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden [&>*]:text-ellipsis [&>*]:whitespace-nowrap';
+  'block min-w-0 max-w-full truncate empty:before:content-["—"] empty:before:text-subtle-foreground [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden [&>*]:text-ellipsis [&>*]:whitespace-nowrap';
 const dataListInlineTextTruncateStyles = 'min-w-0 flex-1 truncate';
 
 function DataListInlineText({ children }: { children: string | number }) {
@@ -133,7 +135,7 @@ export function DataListRowHeaderCell({ children, className, ...rest }: DataList
     <DataListCell
       sticky="start"
       className={cn(
-        'data-list-row-header -mx-3 w-auto max-w-none px-3 text-left text-label text-foreground',
+        'data-list-row-header -ml-3 w-auto max-w-none px-3 text-left text-label text-foreground',
         className,
       )}
       {...rest}
@@ -151,18 +153,26 @@ export type DataListNumberCellProps = DataListCellProps & {
    * primary metric in a row (e.g. a total or headline number).
    */
   highlight?: boolean;
+  font?: 'sans' | 'mono';
 };
 
 /**
  * Right-aligned numeric cell with tabular figures, for metric and summary
  * tables. Pass `highlight` for the emphasized column.
  */
-export function DataListNumberCell({ children, className, highlight, ...rest }: DataListNumberCellProps) {
+export function DataListNumberCell({
+  children,
+  className,
+  highlight,
+  font = 'sans',
+  ...rest
+}: DataListNumberCellProps) {
   return (
     <DataListCell
       className={cn(
         'justify-items-end text-right text-muted-foreground tabular-nums',
         highlight && 'text-label text-foreground',
+        font === 'mono' && 'font-mono',
         className,
       )}
       {...rest}
@@ -170,10 +180,6 @@ export function DataListNumberCell({ children, className, highlight, ...rest }: 
       {children}
     </DataListCell>
   );
-}
-
-function getShortId(id: string | undefined): string {
-  return id?.slice(0, 8) ?? '';
 }
 
 export interface DataListIdCellProps {
@@ -206,6 +212,10 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
         disabled ? 'cursor-not-allowed' : 'cursor-pointer',
       )}
       onClick={e => e.stopPropagation()}
+      // A shift-click selects a range of rows, not the text between them.
+      onMouseDown={e => {
+        if (e.shiftKey) e.preventDefault();
+      }}
       data-selected={checked || undefined}
     >
       <Checkbox
@@ -214,42 +224,37 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
         onCheckedChange={() => {}} // no-op: selection handled by onClick to capture shiftKey
         // The click still has to bubble to the cell above, which is what keeps it
         // off the host row. Base UI withholds this handler while disabled.
-        onClick={e => onToggle(e.shiftKey)}
+        onClick={e => {
+          // The shift-mousedown above is prevented, so focus has to be moved here.
+          e.currentTarget.focus();
+          onToggle(e.shiftKey);
+        }}
         aria-label={rest['aria-label']}
       />
     </DataListCell>
   );
 }
 
-function toDate(value: Date | string): Date | null {
-  const date = value instanceof Date ? value : new Date(value);
-  return isNaN(date.getTime()) ? null : date;
-}
-
 export interface DataListDateCellProps {
   timestamp: Date | string;
 }
 
-/** Compact date cell — `Today` or `MMM dd` (e.g. `May 19`). */
+/** Compact date cell — `Today`, `May 19` or `May 19, 2025`. */
 export function DataListDateCell({ timestamp }: DataListDateCellProps) {
-  const date = toDate(timestamp);
-  return (
-    <DataListCell className="text-muted-foreground">
-      {date ? (isToday(date) ? 'Today' : format(date, 'MMM dd')) : null}
-    </DataListCell>
-  );
+  return <DataListCell className="text-muted-foreground">{formatDate(timestamp, 'date')}</DataListCell>;
 }
 
 export interface DataListCreatedCellProps {
   timestamp: Date | string;
+  /** Visible format. The hover title always shows the full date and time. */
+  preset?: Extract<DatePreset, 'date-time-seconds' | 'day-time-seconds'>;
 }
 
-/** Compact date + time cell — always `MMM d HH:mm:ss` (e.g. `Aug 31 13:07:47`), 24h, no milliseconds. */
-export function DataListCreatedCell({ timestamp }: DataListCreatedCellProps) {
-  const date = toDate(timestamp);
+/** Locale-aware date and time cell with second precision. */
+export function DataListCreatedCell({ timestamp, preset = 'date-time-seconds' }: DataListCreatedCellProps) {
   return (
-    <DataListCell className="text-muted-foreground tabular-nums">
-      {date ? format(date, 'MMM d HH:mm:ss') : null}
+    <DataListCell className="text-muted-foreground tabular-nums" title={formatDate(timestamp, 'date-time-seconds')}>
+      {formatDate(timestamp, preset)}
     </DataListCell>
   );
 }
@@ -259,17 +264,9 @@ export interface DataListTimeCellProps {
 }
 
 export function DataListTimeCell({ timestamp }: DataListTimeCellProps) {
-  const date = toDate(timestamp);
   return (
     <DataListCell className="flex text-muted-foreground tabular-nums">
-      {date ? (
-        <>
-          {format(date, 'h:mm:ss')}
-          <span className="text-placeholder">
-            .{String(date.getMilliseconds()).padStart(3, '0')} {format(date, 'aaa')}
-          </span>
-        </>
-      ) : null}
+      {formatTimestampPrecise(timestamp, { withDate: false })}
     </DataListCell>
   );
 }

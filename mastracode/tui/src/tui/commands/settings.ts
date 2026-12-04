@@ -5,19 +5,23 @@ import { join } from 'node:path';
 
 import { Box, Spacer, Text, matchesKey } from '@earendil-works/pi-tui';
 import type { TUI } from '@earendil-works/pi-tui';
-import type { StorageBackend, ThinkingLevelSetting } from '@mastra/code-sdk/onboarding/settings';
+import type { ExperimentalAgent, StorageBackend, ThinkingLevelSetting } from '@mastra/code-sdk/onboarding/settings';
 import { loadSettings, saveSettings } from '@mastra/code-sdk/onboarding/settings';
 import { SettingsComponent } from '../components/settings.js';
-import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
 import { askModalQuestion } from '../modal-question.js';
 import type { NotificationMode } from '../notify.js';
 import { showModalOverlay } from '../overlay.js';
+import { applyPreviewLinesToRenderedComponents } from '../preview-lines.js';
 import { handleApiKeysCommand } from './api-keys.js';
 import type { SlashCommandContext } from './types.js';
 
 function getCurrentModeColor(ctx: SlashCommandContext): string | undefined {
   const color = ctx.state.session.mode.resolve().metadata?.color;
   return typeof color === 'string' ? color : undefined;
+}
+
+function resolveExperimentalAgentSetting(value: unknown): ExperimentalAgent | null {
+  return value === 'durable' || value === 'evented' ? value : null;
 }
 
 function commandExists(command: string): Promise<boolean> {
@@ -31,11 +35,10 @@ class GitcrawlSetupProgress extends Box {
   private _focused = false;
 
   constructor(
-    private title: string,
     private command: string,
     private onCancel: () => void,
   ) {
-    super(2, 1);
+    super(0, 0);
     this.rebuild();
   }
 
@@ -65,9 +68,7 @@ class GitcrawlSetupProgress extends Box {
 
   private rebuild(): void {
     this.clear();
-    this.addChild(new Text(this.title, 0, 0));
     this.addChild(new Text(this.command, 0, 0));
-    this.addChild(new Text('Press Esc to cancel.', 0, 0));
     this.addChild(new Spacer(1));
     const output = this.lines.length > 0 ? this.lines : ['Waiting for Homebrew output...'];
     for (const line of output) {
@@ -92,11 +93,11 @@ function runGitcrawlSetupCommand(
       overlay.hide();
       callback();
     };
-    const progress = new GitcrawlSetupProgress(title, command, () => {
+    const progress = new GitcrawlSetupProgress(command, () => {
       child.kill('SIGTERM');
       finish(() => reject(new Error(`${title} cancelled`)));
     });
-    const overlay = showModalOverlay(tui, progress, { maxHeight: '50%' });
+    const overlay = showModalOverlay(tui, progress, { title });
     overlay.focus();
 
     child.stdout.on('data', chunk => {
@@ -175,20 +176,6 @@ async function ensureGitcrawlReady(ctx: SlashCommandContext): Promise<boolean> {
   }
 }
 
-function applyQuietModeToRenderedTools(ctx: SlashCommandContext, enabled: boolean, previewLineLimit: number): void {
-  const tools = ctx.state.allToolComponents.filter(
-    (tool): tool is IToolExecutionComponent => typeof tool.setQuietModeDisplay === 'function',
-  );
-
-  tools.forEach(tool => {
-    tool.setCompactToolModeColor?.(getCurrentModeColor(ctx));
-    tool.setQuietModeDisplay?.(enabled ? 'quiet' : 'normal');
-    tool.setQuietPreviewLineLimit?.(previewLineLimit);
-  });
-
-  ctx.state.ui.requestRender();
-}
-
 export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<void> {
   const state = ctx.state.session.state.get() as any;
   const globalSettings = loadSettings();
@@ -198,13 +185,19 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
     thinkingLevel: (state?.thinkingLevel ?? globalSettings.preferences.thinkingLevel) as string,
     currentModelId: ctx.state.session.model.get() ?? '',
     escapeAsCancel: ctx.state.editor.escapeEnabled,
-    quietMode: globalSettings.preferences.quietMode,
-    quietModeMaxToolPreviewLines: globalSettings.preferences.quietModeMaxToolPreviewLines,
+    mouse: {
+      dialogs: globalSettings.preferences.mouseDialogs ?? false,
+      input: globalSettings.preferences.mouseInput ?? false,
+    },
+    previewLines: globalSettings.preferences.previewLines,
     storageBackend: globalSettings.storage.backend,
     pgConnectionString: globalSettings.storage.pg?.connectionString ?? '',
     libsqlUrl: globalSettings.storage.libsql?.url ?? '',
     experimentalGithubSignals: globalSettings.signals.experimentalGithubSignals,
     experimentalCrossAgentSignals: globalSettings.signals.experimentalCrossAgentSignals,
+    experimentalScheduleTools: globalSettings.signals.experimentalScheduleTools,
+    experimentalKnowledge: globalSettings.signals.experimentalKnowledge,
+    experimentalAgent: resolveExperimentalAgentSetting(globalSettings.experimentalAgent),
     backgroundToolsEnabled: globalSettings.backgroundTools?.enabled ?? false,
     // Display an explicit provider choice as Auto while its API key is missing,
     // matching the runtime resolver's fallback. The saved preference is kept so
@@ -214,6 +207,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       (globalSettings.preferences.webSearchProvider === 'parallel' && !process.env.PARALLEL_API_KEY)
         ? 'auto'
         : globalSettings.preferences.webSearchProvider,
+    experimentalCodeMode: globalSettings.experimentalCodeMode ?? false,
     tavilyKeyAvailable: !!process.env.TAVILY_API_KEY,
     parallelKeyAvailable: !!process.env.PARALLEL_API_KEY,
   };
@@ -240,21 +234,21 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         await ctx.state.session.state.set({ escapeAsCancel: enabled });
         await ctx.state.session.thread.setSetting({ key: 'escapeAsCancel', value: enabled });
       },
-      onQuietModeChange: enabled => {
+      onMouseChange: ({ dialogs, input }) => {
         const current = loadSettings();
-        current.preferences.quietMode = enabled;
-        current.onboarding.quietModePreferenceSelected = true;
+        current.preferences.mouseDialogs = dialogs;
+        current.preferences.mouseInput = input;
         saveSettings(current);
-        ctx.state.quietMode = enabled;
-        ctx.state.taskProgress?.setQuietMode(enabled);
-        applyQuietModeToRenderedTools(ctx, enabled, ctx.state.quietModeMaxToolPreviewLines);
+        ctx.state.mouseController?.setDialogMouseEnabled(dialogs);
+        ctx.state.mouseController?.setInputMouseModeEnabled(input);
       },
-      onQuietModeMaxToolPreviewLinesChange: lines => {
+      onPreviewLinesChange: lines => {
         const current = loadSettings();
-        current.preferences.quietModeMaxToolPreviewLines = lines;
+        current.preferences.previewLines = lines;
         saveSettings(current);
-        ctx.state.quietModeMaxToolPreviewLines = lines;
-        applyQuietModeToRenderedTools(ctx, ctx.state.quietMode, lines);
+        ctx.state.previewLines = lines;
+        applyPreviewLinesToRenderedComponents(ctx.state, lines, getCurrentModeColor(ctx));
+        ctx.state.ui.requestRender();
       },
       onStorageBackendChange: (backend: StorageBackend, connectionUrl?: string) => {
         const current = loadSettings();
@@ -287,6 +281,24 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         ctx.showInfo(`Experimental cross-agent communication: ${enabled ? 'on' : 'off'} (restart required)`);
         return true;
       },
+      onExperimentalScheduleToolsChange: enabled => {
+        const current = loadSettings();
+        current.signals.experimentalScheduleTools = enabled;
+        saveSettings(current);
+        ctx.showInfo(`Experimental schedule tools: ${enabled ? 'on' : 'off'} (restart required)`);
+      },
+      onExperimentalKnowledgeChange: enabled => {
+        const current = loadSettings();
+        current.signals.experimentalKnowledge = enabled;
+        saveSettings(current);
+        ctx.showInfo(`Experimental Knowledge: ${enabled ? 'on' : 'off'} (restart required)`);
+      },
+      onExperimentalAgentChange: (agent: ExperimentalAgent | null) => {
+        const current = loadSettings();
+        current.experimentalAgent = agent;
+        saveSettings(current);
+        ctx.showInfo(`Experimental agent: ${agent ?? 'off'} (restart required)`);
+      },
       onBackgroundToolsChange: enabled => {
         const current = loadSettings();
         current.backgroundTools = { ...current.backgroundTools, enabled };
@@ -299,6 +311,12 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         saveSettings(current);
         ctx.showInfo(`Web search provider: ${provider}`);
       },
+      onExperimentalCodeModeChange: enabled => {
+        const current = loadSettings();
+        current.experimentalCodeMode = enabled;
+        saveSettings(current);
+        ctx.showInfo(`Experimental Code Mode: ${enabled ? 'on' : 'off'} (restart required)`);
+      },
       onApiKeys: () => {
         ctx.state.ui.hideOverlay();
         resolve();
@@ -310,7 +328,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       },
     });
 
-    showModalOverlay(ctx.state.ui, settings, { maxHeight: '75%' });
+    showModalOverlay(ctx.state.ui, settings, { title: 'Settings' });
     settings.focused = true;
   });
 }

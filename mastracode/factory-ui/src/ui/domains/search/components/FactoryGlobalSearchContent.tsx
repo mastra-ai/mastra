@@ -1,160 +1,86 @@
-import { CommandEmpty } from '@mastra/playground-ui/components/Command';
-import {
-  CommandPaletteBody,
-  CommandPaletteFooter,
-  CommandPaletteInput,
-  CommandPaletteResults,
-} from '@mastra/playground-ui/components/CommandPalette';
-import { Kbd } from '@mastra/playground-ui/components/Kbd';
-import { toast } from '@mastra/playground-ui/components/Toaster';
+import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import { CommandEmpty, CommandInput, CommandList } from '@mastra/playground-ui/components/Command';
+import { searchTerms } from '@mastra/factory/work-items/search-terms';
 import { useState } from 'react';
 
 import { useFactoriesQuery } from '../../../../hooks/useFactories';
-import { candidatePayload } from '../../factory/boardDrag';
-import { cardMoves } from '../../factory/cardPrimaryAction';
-import { useBoardItems } from '../../factory/hooks/useBoardItems';
-import { useBoardRuns } from '../../factory/hooks/useBoardRuns';
-import { useGlobalSearchIntake } from '../hooks/useGlobalSearchIntake';
 import { useGlobalSearchNavigation } from '../hooks/useGlobalSearchNavigation';
 import { useGlobalSearchSessions } from '../hooks/useGlobalSearchSessions';
 import { useGlobalSearchWorkItems } from '../hooks/useGlobalSearchWorkItems';
-import { createSessionSearchGroups, createWorkItemSearchResults } from '../services/searchResults';
-import {
-  createGlobalSearchScopeCounts,
-  isSessionScope,
-  isWorkItemScope,
-  scopeIncludes,
-} from '../services/searchScopes';
-import type { GlobalSearchScope } from '../services/searchScopes';
+import { createSessionSearchGroups, createWorkItemSearchResults, matchingResults } from '../services/searchResults';
 import { GlobalSearchFactoriesResults } from './GlobalSearchFactoriesResults';
 import { GlobalSearchNavigationResults } from './GlobalSearchNavigationResults';
-import { GlobalSearchRail } from './GlobalSearchRail';
 import { GlobalSearchSessionResults } from './GlobalSearchSessionResults';
 import { GlobalSearchSessionsStatus } from './GlobalSearchSessionsStatus';
 import { GlobalSearchWorkItemResults } from './GlobalSearchWorkItemResults';
 import { GlobalSearchWorkItemsStatus } from './GlobalSearchWorkItemsStatus';
 
 export function FactoryGlobalSearchContent({ factoryId, closeSearch }: { factoryId: string; closeSearch: () => void }) {
+  const { links } = useSessionHost();
   const factories = useFactoriesQuery().data ?? [];
   const activeFactory = factories.find(factory => factory.id === factoryId);
   const repositoryIds = activeFactory?.repositories.map(repository => repository.projectRepositoryId) ?? [];
-  const sessions = useGlobalSearchSessions(repositoryIds);
   const searchableFactoryId = repositoryIds.length > 0 ? factoryId : undefined;
-  const workItems = useGlobalSearchWorkItems(searchableFactoryId);
-  // Both boards read `repositories[0]`, so that is the repository whose intake feeds are searchable.
-  const projectRepositoryId = activeFactory?.repositories[0]?.projectRepositoryId;
-  const intake = useGlobalSearchIntake(factoryId, projectRepositoryId, activeFactory?.repositories[0]?.provider);
-  // The palette closes on select, so a failed move has no card left to carry its reason.
-  const workBoard = useBoardItems({
-    factoryProjectId: searchableFactoryId,
-    kind: 'work',
-    onFailure: message => toast.error(message),
-  });
-  const reviewBoard = useBoardItems({
-    factoryProjectId: searchableFactoryId,
-    kind: 'review',
-    onFailure: message => toast.error(message),
-  });
-  const runs = useBoardRuns({ factoryProjectId: factoryId, refetchItems: workItems.refetch });
+  const sessions = useGlobalSearchSessions(searchableFactoryId);
+  const [query, setQuery] = useState('');
+  const workItems = useGlobalSearchWorkItems(searchableFactoryId, query);
+  const catalog = useBoardCatalog(searchableFactoryId);
   const { selectPath } = useGlobalSearchNavigation(closeSearch);
-  const [activeScope, setActiveScope] = useState<GlobalSearchScope>('all');
 
   const sessionGroups = createSessionSearchGroups({
-    factoryId,
+    links,
     repositories: sessions.repositories,
-    workItems: workItems.items,
+    workItems: workItems.withSessions,
+    boards: catalog.data,
   });
   const unstartedItems = createWorkItemSearchResults({
-    factoryId,
-    workItems: workItems.items,
-    candidates: intake.candidates,
+    links,
+    workItems: workItems.unstarted,
+    boards: catalog.data,
   });
-  const counts = createGlobalSearchScopeCounts({
-    work: sessionGroups.work.length,
-    review: sessionGroups.review.length,
-    items: unstartedItems.length,
-    user: sessionGroups.user.length,
-    factories: factories.length,
-  });
+  // The board's own search decides which session and card rows show; the palette ranks what is left.
+  const terms = searchTerms(query);
   const sessionsPending = sessions.pending || workItems.pending;
   const hasRepositories = repositoryIds.length > 0;
 
   return (
     <>
-      <CommandPaletteInput
+      <CommandInput
         autoFocus
-        placeholder="Search sessions, reviews, #issues, pages, and Factories…"
-        rightSlot={<Kbd>Esc</Kbd>}
+        onValueChange={setQuery}
+        placeholder="Search sessions, reviews, #issues, pages, and Factories"
       />
-
-      <CommandPaletteBody>
-        <GlobalSearchRail activeScope={activeScope} counts={counts} onScopeChange={setActiveScope} />
-        <CommandPaletteResults aria-label="Search results" footer={<CommandPaletteFooter label="Factory search" />}>
-          {!sessionsPending && !intake.pending && <CommandEmpty>No matching results.</CommandEmpty>}
-          {scopeIncludes(activeScope, 'navigation') && (
-            <GlobalSearchNavigationResults factoryId={factoryId} onSelect={selectPath} />
-          )}
-          {scopeIncludes(activeScope, 'work') && (
-            <GlobalSearchSessionResults title="Work Sessions" results={sessionGroups.work} onSelect={selectPath} />
-          )}
-          {scopeIncludes(activeScope, 'review') && (
-            <GlobalSearchSessionResults title="Review Sessions" results={sessionGroups.review} onSelect={selectPath} />
-          )}
-          {scopeIncludes(activeScope, 'items') && (
-            <GlobalSearchWorkItemResults
-              results={unstartedItems}
-              onSelect={result => {
-                closeSearch();
-                const target = result.target;
-                if (target.kind === 'candidate') {
-                  const [move] = cardMoves(target.candidate, target.candidate.column);
-                  const board =
-                    target.candidate.source === 'github-pr' || target.candidate.source === 'gitlab-pr'
-                      ? reviewBoard
-                      : workBoard;
-                  if (move) board.handleDrop(candidatePayload(target.candidate), move.stage, 'card_action');
-                  return;
-                }
-                const [move] = cardMoves(target.item, 'intake');
-                if (move) {
-                  const board = target.item.board === 'review' ? reviewBoard : workBoard;
-                  board.move(target.item.id, move.stage);
-                  return;
-                }
-                void runs
-                  .openOrCreateSession(target.item)
-                  .catch(error =>
-                    toast.error(error instanceof Error ? error.message : 'The session could not be started.'),
-                  );
-              }}
-            />
-          )}
-          {scopeIncludes(activeScope, 'user') && (
-            <GlobalSearchSessionResults title="User Sessions" results={sessionGroups.user} onSelect={selectPath} />
-          )}
-          {isSessionScope(activeScope) && hasRepositories && (
-            <GlobalSearchSessionsStatus
-              pending={sessionsPending}
-              failedCount={sessions.failedCount}
-              allFailed={sessions.allFailed}
-              onRetry={sessions.retry}
-            />
-          )}
-          {isWorkItemScope(activeScope) && hasRepositories && (
-            <GlobalSearchWorkItemsStatus
-              boardFailed={workItems.failed}
-              intakeFailed={intake.failed}
-              onRetry={() => {
-                workItems.retry();
-                intake.retry();
-              }}
-            />
-          )}
-          {scopeIncludes(activeScope, 'factories') && (
-            <GlobalSearchFactoriesResults factories={factories} activeFactoryId={factoryId} onSelect={selectPath} />
-          )}
-        </CommandPaletteResults>
-      </CommandPaletteBody>
+      <CommandList scrollArea scrollAreaViewportClassName="max-h-dropdown">
+        {!sessionsPending && <CommandEmpty>No matching results.</CommandEmpty>}
+        <GlobalSearchNavigationResults factoryId={factoryId} onSelect={selectPath} />
+        <GlobalSearchSessionResults
+          title="Work Sessions"
+          results={matchingResults(sessionGroups.work, terms)}
+          onSelect={selectPath}
+        />
+        <GlobalSearchSessionResults
+          title="Review Sessions"
+          results={matchingResults(sessionGroups.review, terms)}
+          onSelect={selectPath}
+        />
+        <GlobalSearchWorkItemResults
+          results={matchingResults(unstartedItems, terms)}
+          onSelect={result => selectPath(links.card(result.item.id), false)}
+        />
+        <GlobalSearchSessionResults
+          title="User Sessions"
+          results={matchingResults(sessionGroups.user, terms)}
+          onSelect={selectPath}
+        />
+        {hasRepositories && (
+          <>
+            <GlobalSearchSessionsStatus pending={sessionsPending} failed={sessions.failed} onRetry={sessions.retry} />
+            <GlobalSearchWorkItemsStatus failed={workItems.failed} onRetry={workItems.retry} />
+          </>
+        )}
+        <GlobalSearchFactoriesResults factories={factories} activeFactoryId={factoryId} onSelect={selectPath} />
+      </CommandList>
     </>
   );
 }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
+import '@/test/english-locale';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { format } from 'date-fns';
 import type { ReactElement, ReactNode } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DataListActionsCell,
   DataListCell,
@@ -20,12 +20,6 @@ import { DataListTopSelectCell } from './data-list-top-cell';
 
 // jsdom ships no PointerEvent; Base UI's Checkbox constructs one to decide
 // whether a click came from a pointer or the keyboard.
-beforeAll(() => {
-  if (typeof window.PointerEvent === 'undefined') {
-    class PointerEventStub extends MouseEvent {}
-    window.PointerEvent = PointerEventStub as unknown as typeof PointerEvent;
-  }
-});
 
 afterEach(cleanup);
 
@@ -237,22 +231,14 @@ describe('DataListNumberCell', () => {
 });
 
 describe('DataListIdCell', () => {
-  it('shortens a long id to its first eight characters', () => {
-    const { container } = render(<DataListIdCell id="0123456789abcdef" />);
+  it.each([
+    ['shortens a long id to its first eight characters', '0123456789abcdef', '01234567'],
+    ['leaves an id of exactly eight characters whole', '01234567', '01234567'],
+    ['leaves a short id whole', 'abc', 'abc'],
+  ] as const)('%s', (_title, value, expected) => {
+    const { container } = render(<DataListIdCell id={value} />);
 
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves an id of exactly eight characters whole', () => {
-    const { container } = render(<DataListIdCell id="01234567" />);
-
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves a short id whole', () => {
-    const { container } = render(<DataListIdCell id="abc" />);
-
-    expect(container.textContent).toBe('abc');
+    expect(container.textContent).toBe(expected);
   });
 
   it('shows nothing for an id it was never given', () => {
@@ -279,6 +265,24 @@ describe('DataListSelectCell', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }), { shiftKey: true });
 
     expect(onToggle).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps a shift-click from selecting the text between rows', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    expect(fireEvent.mouseDown(checkbox, { shiftKey: true })).toBe(false);
+    expect(fireEvent.mouseDown(checkbox)).toBe(true);
+  });
+
+  it('focuses the shift-clicked checkbox, so Space toggles that row', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    fireEvent.mouseDown(checkbox, { shiftKey: true });
+    fireEvent.click(checkbox, { shiftKey: true });
+
+    expect(document.activeElement).toBe(checkbox);
   });
 
   it('marks the cell as selected so the host row can highlight itself', () => {
@@ -341,10 +345,16 @@ describe('DataListSelectCell', () => {
 });
 
 describe('DataListDateCell', () => {
-  it('says Today for today', () => {
-    const { container } = render(<DataListDateCell timestamp={new Date()} />);
+  it('shows only the date for today', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 4, 19, 15, 30, 0));
+    try {
+      const { container } = render(<DataListDateCell timestamp={new Date()} />);
 
-    expect(container.textContent).toBe('Today');
+      expect(container.textContent).toBe('May 19');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('names the month and day for any other date', () => {
@@ -368,24 +378,35 @@ describe('DataListDateCell', () => {
 });
 
 describe('DataListCreatedCell', () => {
-  it('shows a short date and 24-hour time without milliseconds', () => {
+  it('shows the date and time to seconds without requiring a hover', () => {
     const { container } = render(<DataListCreatedCell timestamp={new Date(2020, 7, 31, 13, 7, 47, 657)} />);
 
-    expect(container.textContent).toBe('Aug 31 13:07:47');
+    expect(container.textContent).toBe('Aug 31, 2020, 1:07:47 PM');
+    expect(cellOf(container).title).toBe('Aug 31, 2020, 1:07:47 PM');
   });
 
-  it('keeps the date even when the timestamp is today', () => {
+  it('keeps the time to seconds when the timestamp is today', () => {
     const today = new Date();
     today.setHours(9, 5, 3, 0);
     const { container } = render(<DataListCreatedCell timestamp={today} />);
 
-    expect(container.textContent).toBe(`${format(today, 'MMM d')} 09:05:03`);
+    expect(container.textContent).toContain('9:05:03 AM');
+    expect(container.textContent).toContain(String(today.getFullYear()));
   });
 
   it('reads a timestamp given as a string', () => {
     const { container } = render(<DataListCreatedCell timestamp={new Date(2020, 4, 19, 9, 5, 3).toISOString()} />);
 
-    expect(container.textContent).toBe('May 19 09:05:03');
+    expect(container.textContent).toBe('May 19, 2020, 9:05:03 AM');
+  });
+
+  it('omits the year from the visible text when given the day preset, keeping it in the title', () => {
+    const { container } = render(
+      <DataListCreatedCell timestamp={new Date(2020, 7, 31, 13, 7, 47, 657)} preset="day-time-seconds" />,
+    );
+
+    expect(container.textContent).toBe('Aug 31, 1:07:47 PM');
+    expect(cellOf(container).title).toBe('Aug 31, 2020, 1:07:47 PM');
   });
 
   it('shows nothing for a date it cannot read', () => {
@@ -396,22 +417,22 @@ describe('DataListCreatedCell', () => {
 });
 
 describe('DataListTimeCell', () => {
-  it('shows 12-hour time by default', () => {
+  it('shows the locale time with milliseconds', () => {
     const { container } = render(<DataListTimeCell timestamp={new Date(2026, 5, 1, 17, 9, 59, 665)} />);
 
-    expect(container.textContent).toBe('5:09:59.665 pm');
+    expect(container.textContent).toBe('5:09:59.665 PM');
   });
 
   it('pads the milliseconds to three digits', () => {
     const { container } = render(<DataListTimeCell timestamp={new Date(2026, 5, 1, 17, 9, 59, 7)} />);
 
-    expect(container.textContent).toBe('5:09:59.007 pm');
+    expect(container.textContent).toBe('5:09:59.007 PM');
   });
 
   it('reads a time given as a string', () => {
     const { container } = render(<DataListTimeCell timestamp={new Date(2026, 5, 1, 9, 5, 3, 40).toISOString()} />);
 
-    expect(container.textContent).toBe('9:05:03.040 am');
+    expect(container.textContent).toBe('9:05:03.040 AM');
   });
 
   it('shows nothing for a time it cannot read', () => {

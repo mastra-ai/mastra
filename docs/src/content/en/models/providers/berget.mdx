@@ -7,7 +7,7 @@ description: "Browse Berget.AI model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/berget.svg" alt="Berget.AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Berget.AI
 
-Access 6 Berget.AI models through Mastra's model router. Authentication is handled automatically using the `BERGET_API_KEY` environment variable.
+Access 4 Berget.AI models through Mastra's model router. Authentication is handled automatically using the `BERGET_API_KEY` environment variable.
 
 Learn more in the [Berget.AI documentation](https://api.berget.ai).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "berget/Qwen/Qwen3.8-27B-FP8"
+  model: "berget/google/gemma-4-31B-it"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -54,8 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 128000,
     "maxOutput": 8192,
-    "inputCost": 0.275,
-    "outputCost": 0.55
+    "inputCost": 0.280375,
+    "outputCost": 0.56075
   },
   {
     "model": "berget/mistralai/Mistral-Small-3.2-24B-Instruct-2506",
@@ -66,11 +66,11 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 32000,
     "maxOutput": 8192,
-    "inputCost": 0.33,
-    "outputCost": 0.33
+    "inputCost": 0.33645,
+    "outputCost": 0.33645
   },
   {
-    "model": "berget/moonshotai/Kimi-K3",
+    "model": "berget/moonshotai/Kimi-K3.1-Pro",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
@@ -78,32 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 327680,
     "maxOutput": 32768,
-    "inputCost": 3,
-    "outputCost": 15
-  },
-  {
-    "model": "berget/Qwen/Qwen3.8-27B-FP8",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": 0.46,
-    "outputCost": 3.48
-  },
-  {
-    "model": "berget/zai-org/GLM-5.2",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 524288,
-    "maxOutput": 32768,
-    "inputCost": 1.54,
-    "outputCost": 4.84
+    "inputCost": 3.2967,
+    "outputCost": 10.989
   },
   {
     "model": "berget/zai-org/GLM-5.3-Flash",
@@ -112,7 +88,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 524288,
+    "contextWindow": 1048576,
     "maxOutput": 16384,
     "inputCost": 0.29,
     "outputCost": 0.58
@@ -127,12 +103,15 @@ Model availability, capabilities, context windows, and pricing are sourced from 
 ### Custom headers
 
 ```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from "@mastra/core/agent";
+
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.berget.ai/v1",
-    id: "berget/Qwen/Qwen3.8-27B-FP8",
+    id: "berget/google/gemma-4-31B-it",
     apiKey: process.env.BERGET_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -144,14 +123,17 @@ const agent = new Agent({
 ### Dynamic model selection
 
 ```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from "@mastra/core/agent";
+
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "berget/zai-org/GLM-5.3-Flash"
-      : "berget/Qwen/Qwen3.8-27B-FP8";
+      : "berget/google/gemma-4-31B-it";
   }
 });
 ```

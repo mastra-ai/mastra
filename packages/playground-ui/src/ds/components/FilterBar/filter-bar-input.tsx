@@ -1,14 +1,20 @@
 import type { BaseUIEvent } from '@base-ui/react/types';
-import { BracesIcon, ListFilterIcon, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { FILTER_BAR_CONTROL_SIZE, FilterBarFieldLabel } from './filter-bar-chip';
+import { FILTER_BAR_CONTROL_SIZE, FilterBarFieldLabel, alwaysHighlightProps } from './filter-bar-chip';
 import { useFilterBarContext } from './filter-bar-context';
 import { FilterBarOptionLabel, FilterBarOptionList } from './filter-bar-option-list';
 import { findGroup } from './filter-bar-tree';
 import { matchesQueryFilter } from './match-query';
-import type { FilterBarDraft, FilterBarField, FilterBarOperator, FilterBarOption, FilterBarValue } from './types';
+import type {
+  FilterBarDraft,
+  FilterBarField,
+  FilterBarOperator,
+  FilterBarOption,
+  FilterBarScope,
+  FilterBarValue,
+} from './types';
 import { parseFieldValue } from './types';
 import { useValueStep } from './use-value-step';
 import { Button } from '@/ds/components/Button/Button';
@@ -16,9 +22,13 @@ import { ComboboxPrimitive, comboboxStyles } from '@/ds/components/Combobox';
 import { comboboxTriggerClass } from '@/ds/components/Combobox/combobox-styles';
 import { Kbd } from '@/ds/components/Kbd/kbd';
 import { Txt } from '@/ds/components/Txt';
+import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
+import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
+import { IconFilter2 } from '@/ds/icons/central/IconFilter2';
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
 import { inputFocusBorderWithin, unstyledFormElementStyle } from '@/ds/primitives/form-element';
 import { MENU_SIDE_OFFSET } from '@/ds/primitives/menu-item';
+import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
 import { usePortalContainer } from '@/ds/primitives/portal-container';
 import { useIsApplePlatform } from '@/hooks/use-keyboard-shortcut-label';
 import { cn } from '@/lib/utils';
@@ -35,8 +45,26 @@ const ADVANCED_FIELD_ID = '__filter-bar-advanced__';
 const ADVANCED_FIELD: FilterBarField = {
   id: ADVANCED_FIELD_ID,
   label: 'Advanced filter…',
-  icon: BracesIcon,
+  icon: IconCodeBrackets,
   operators: [],
+};
+
+/** Field-list entries that each start a related clause on one scope ("Has spans…"). */
+const SCOPE_FIELD_PREFIX = '__filter-bar-scope__:';
+const scopeFields = new WeakMap<FilterBarScope, FilterBarField>();
+const scopeFieldOf = (scope: FilterBarScope): FilterBarField => {
+  let field = scopeFields.get(scope);
+  if (!field) {
+    const quantifier = scope.quantifiers[0];
+    field = {
+      id: `${SCOPE_FIELD_PREFIX}${scope.id}`,
+      label: `${quantifier ? `${quantifier.label} ` : ''}${scope.label}…`,
+      icon: IconChainLink3,
+      operators: [],
+    };
+    scopeFields.set(scope, field);
+  }
+  return field;
 };
 
 export type FilterBarInputProps = {
@@ -50,6 +78,11 @@ export type FilterBarInputProps = {
   groupId?: string;
   /** Called when Escape is pressed on an empty query inside a group, after the input hands back to the bar. */
   onLeave?: () => void;
+  /**
+   * Closes the list once a condition is committed instead of reopening it on the fields, for bars
+   * that mostly take one condition. Focus stays in the input; typing or ArrowDown reopens it.
+   */
+  closeOnCommit?: boolean;
 };
 
 /**
@@ -63,15 +96,17 @@ export function FilterBarInput(props: FilterBarInputProps) {
 }
 
 function FilterBarInputImpl({
-  placeholder = 'Filter…',
+  placeholder = 'Filter',
   className,
   'aria-label': ariaLabel = 'Add filter',
   groupId,
   onLeave,
+  closeOnCommit = false,
 }: FilterBarInputProps) {
   const ctx = useFilterBarContext();
   const container = usePortalContainer();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlighted, setHighlighted] = useState<Item | null>(null);
@@ -81,15 +116,28 @@ function FilterBarInputImpl({
   // The draft lives in the provider so the chip list can render it; the step follows from it.
   const { draft, setDraft: setDraftState, commitDraft } = ctx;
   const step: Step = !draft ? 'field' : !draft.operatorId ? 'operator' : 'value';
-  const field = draft ? ctx.getField(draft.fieldId) : undefined;
-  const operator = draft?.operatorId ? ctx.getOperator(draft.operatorId) : undefined;
-  const fieldOperators = useMemo(() => (field ? ctx.getFieldOperators(field) : []), [ctx, field]);
+  const field = draft ? ctx.getField(draft.fieldId, groupId) : undefined;
+  // A new condition sits in the target group; the operators it may take depend on that place.
+  const place = useMemo(() => ctx.placeOf(groupId), [ctx, groupId]);
+  const fieldOperators = useMemo(() => (field ? ctx.getFieldOperators(field, place) : []), [ctx, field, place]);
+  const operator = draft?.operatorId
+    ? (fieldOperators.find(o => o.id === draft.operatorId) ?? ctx.getOperator(draft.operatorId))
+    : undefined;
   // The advanced option lives in the bar only; inside a popover, nesting is the editor's `+ Group`.
   const offerAdvanced = ctx.groupsEnabled && groupId === undefined;
+  // Related clauses start from the bar too; inside a popover they come from the editor's `Related`.
+  const scopeOptions = useMemo(
+    () => (offerAdvanced && !ctx.scopedGroupsFull ? ctx.scopes.map(scopeFieldOf) : []),
+    [offerAdvanced, ctx.scopedGroupsFull, ctx.scopes],
+  );
+  // Typed text naming no listed field can still be one under the bar's custom-field prefix.
+  const customOption = step === 'field' ? ctx.customFieldAt(groupId, query) : undefined;
   const visibleFields = useMemo(() => {
-    const fields = ctx.fields.filter(f => !f.hidden);
-    return offerAdvanced ? [...fields, ADVANCED_FIELD] : fields;
-  }, [ctx.fields, offerAdvanced]);
+    const offered = (f: FilterBarField) =>
+      !f.hidden && (!f.rootOnly || groupId === undefined) && ctx.getFieldOperators(f, place).length > 0;
+    const fields = [...ctx.fieldsAt(groupId), ...(customOption ? [customOption] : [])].filter(offered);
+    return [...fields, ...scopeOptions, ...(offerAdvanced ? [ADVANCED_FIELD] : [])];
+  }, [ctx, offerAdvanced, groupId, customOption, place, scopeOptions]);
   const targetGroup = groupId ? findGroup(ctx.expression, groupId) : undefined;
 
   // A group's input mounts on demand (see `openGroupInput`) and takes focus itself.
@@ -126,8 +174,10 @@ function FilterBarInputImpl({
       withHighlightReset(() => commitDraft({ fieldId, operatorId }, value));
       setQuery('');
       inputRef.current?.focus();
+      // After the focus: focusing the input opens the list.
+      if (closeOnCommit) setOpen(false);
     },
-    [withHighlightReset, commitDraft],
+    [withHighlightReset, commitDraft, closeOnCommit],
   );
 
   const selectOperator = useCallback(
@@ -153,7 +203,18 @@ function FilterBarInputImpl({
         setOpen(false);
         return;
       }
-      const [only, ...rest] = ctx.getFieldOperators(next);
+      if (next.id.startsWith(SCOPE_FIELD_PREFIX)) {
+        const scope = ctx.getScope(next.id.slice(SCOPE_FIELD_PREFIX.length));
+        const quantifier = scope?.quantifiers[0];
+        if (!scope || !quantifier) return;
+        const id = ctx.addGroup(undefined, 'and', { id: scope.id, quantifierId: quantifier.id });
+        ctx.setOpenGroup(id);
+        ctx.openGroupInput(id);
+        setQuery('');
+        setOpen(false);
+        return;
+      }
+      const [only, ...rest] = ctx.getFieldOperators(next, place);
       // Free-text entry with text already typed: that text is the value, so neither the
       // operator nor the value step has anything left to ask.
       if (next.search && only && query.trim() !== '') {
@@ -168,7 +229,7 @@ function FilterBarInputImpl({
       setDraft({ fieldId: next.id });
       setQuery('');
     },
-    [ctx, commit, query, selectOperator, setDraft],
+    [ctx, commit, query, selectOperator, setDraft, place],
   );
 
   const valueStep = useValueStep({
@@ -176,6 +237,7 @@ function FilterBarInputImpl({
     operator,
     query,
     enabled: open && step === 'value',
+    setQuery,
     onCommit: value => {
       if (draft?.operatorId) commit(draft.fieldId, draft.operatorId, value);
     },
@@ -272,23 +334,22 @@ function FilterBarInputImpl({
   // step's own filtering whatever was typed; every other item matches on its label.
   const filterItem = useCallback(
     (item: Item, text: string, itemToString?: (item: Item) => string) =>
-      ('search' in item && item.search === true) || matchesQueryFilter(item, text, itemToString),
-    [],
+      item === customOption ||
+      ('search' in item && item.search === true) ||
+      matchesQueryFilter(item, text, itemToString),
+    [customOption],
   );
-
-  const searchPlaceholder =
-    step === 'field' ? 'Search fields…' : step === 'operator' ? 'Search operators…' : 'Search values…';
 
   const inputPlaceholder =
     step === 'field'
       ? placeholder
       : step === 'operator'
-        ? 'Operator…'
+        ? 'Operator'
         : valueStep.hasSuggestions && valueStep.allowFreeText
-          ? 'Search or type a value…'
+          ? 'Search or type a value'
           : field?.type === 'number'
-            ? 'Number…'
-            : 'Value…';
+            ? 'Number'
+            : 'Value';
 
   return (
     <>
@@ -326,12 +387,11 @@ function FilterBarInputImpl({
           if (next) setOpen(true);
           else close();
         }}
-        // ComboboxRoot's typings narrow `autoHighlight` to boolean, but the runtime (shared with
-        // AutocompleteRoot) supports 'always': highlight the first item as soon as the list opens.
-        autoHighlight={'always' as unknown as boolean}
+        {...alwaysHighlightProps}
         modal={false}
       >
         <div
+          ref={anchorRef}
           data-slot="filter-bar-input-trigger"
           className={cn(
             // Same trigger recipe as every other DS Combobox (fill, radius, `[&>svg]` icon sizing
@@ -339,13 +399,14 @@ function FilterBarInputImpl({
             // nested input, so the recipe's `focus-visible` border becomes `focus-within`.
             comboboxTriggerClass({ variant: 'default', size: FILTER_BAR_CONTROL_SIZE }),
             'w-auto cursor-text',
+            groupId === undefined && 'max-w-80 grow basis-32',
             'focus-within:bg-fill-hover',
             inputFocusBorderWithin,
-            step === 'field' ? 'min-w-40' : 'min-w-28',
+            step === 'field' ? 'min-w-32' : 'min-w-24',
             className,
           )}
         >
-          <ListFilterIcon aria-hidden className="-ml-[.3em] shrink-0 text-muted-foreground" />
+          <IconFilter2 aria-hidden className="shrink-0" />
           <ComboboxPrimitive.Input
             ref={el => {
               inputRef.current = el;
@@ -353,6 +414,7 @@ function FilterBarInputImpl({
             }}
             aria-label={ariaLabel}
             spellCheck={false}
+            {...passwordManagerOptOutProps}
             data-slot="filter-bar-input"
             data-step={step}
             data-target={targetGroup?.id}
@@ -360,7 +422,7 @@ function FilterBarInputImpl({
             placeholder={inputPlaceholder}
             className={cn(
               unstyledFormElementStyle,
-              'min-w-0 flex-1 bg-transparent',
+              'min-w-0 flex-1 bg-transparent zoom-safe-text',
               'placeholder:text-muted-foreground placeholder:transition-opacity placeholder:duration-normal focus:placeholder:opacity-70',
             )}
             onFocus={() => setOpen(true)}
@@ -369,36 +431,17 @@ function FilterBarInputImpl({
         </div>
         <ComboboxPrimitive.Portal container={container}>
           <ComboboxPrimitive.Positioner
+            // Base UI anchors to the input, which starts after the filter icon; align with the pill instead.
+            anchor={anchorRef}
             align="start"
             sideOffset={MENU_SIDE_OFFSET}
             positionMethod={FLOATING_POSITION_METHOD}
             className={comboboxStyles.positioner}
           >
-            <ComboboxPrimitive.Popup // The input stretches across the bar, so drop the anchor-width floor: size to content.
-              className={cn(comboboxStyles.popup, 'min-w-56')}
+            <ComboboxPrimitive.Popup // Match the pill, with the DS Combobox's 11rem floor (replaces the menu's anchor-width minimum).
+              className={cn(comboboxStyles.popup, 'w-(--anchor-width) min-w-44')}
               data-slot="filter-bar-editor"
             >
-              {(step !== 'value' || valueStep.hasSuggestions) && (
-                // Search row mirroring the bar input, so the popup reads as a searchable combobox.
-                // The bar input stays the only real input: focus and keyboard navigation never move.
-                <div
-                  className={cn(comboboxStyles.searchContainer, 'cursor-text')}
-                  data-slot="filter-bar-search"
-                  onMouseDown={e => e.preventDefault()}
-                  onClick={() => inputRef.current?.focus()}
-                >
-                  <Search className={comboboxStyles.searchIcon} />
-                  <span
-                    className={cn(
-                      comboboxStyles.searchInput,
-                      'flex items-center truncate',
-                      query === '' && comboboxStyles.placeholder,
-                    )}
-                  >
-                    {query === '' ? searchPlaceholder : query}
-                  </span>
-                </div>
-              )}
               {step === 'field' && (
                 <FilterBarOptionList<FilterBarField>
                   aria-label="Fields"
@@ -406,9 +449,12 @@ function FilterBarInputImpl({
                   renderOption={f => (
                     <>
                       <FilterBarFieldLabel field={f} />
+                      {f === customOption && (
+                        <span className="min-w-0 truncate text-muted-foreground">Custom field</span>
+                      )}
                       {f.search && query !== '' && (
                         <span className="min-w-0 truncate text-muted-foreground">
-                          {ctx.getFieldOperators(f)[0]?.label} "{query}"
+                          {ctx.getFieldOperators(f, place)[0]?.label} "{query}"
                         </span>
                       )}
                     </>
@@ -424,7 +470,7 @@ function FilterBarInputImpl({
                   emptyText="No matching operator."
                 />
               )}
-              {step === 'value' && valueStep.hasSuggestions && (
+              {step === 'value' && valueStep.hasOptions && (
                 <FilterBarOptionList<FilterBarOption>
                   aria-label="Values"
                   aria-multiselectable={valueStep.isMany || undefined}
@@ -434,21 +480,21 @@ function FilterBarInputImpl({
                   isLoading={valueStep.isLoading}
                   error={valueStep.error}
                   emptyText={
-                    valueStep.allowFreeText ? 'No suggestions — press Enter to use your text.' : 'No matching value.'
+                    valueStep.allowFreeText ? 'No suggestions. Press Enter to use your text.' : 'No matching value.'
                   }
                 />
               )}
               {step === 'value' && !valueStep.hasSuggestions && (
                 <div className="flex items-center justify-between gap-2 py-1 pr-1 pl-[.9em]">
                   <Txt variant="caption" tone="muted">
-                    Type a value
+                    {valueStep.validationMessage ?? 'Type a value'}
                   </Txt>
                   <Button
                     size="sm"
                     variant="default"
                     disabled={!valueStep.canCommitQuery}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => valueStep.commitFreeText()}
+                    onClick={() => valueStep.submitFreeText()}
                   >
                     Apply
                     <Kbd size="xs">↵</Kbd>
@@ -461,7 +507,7 @@ function FilterBarInputImpl({
                     size="sm"
                     variant="default"
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => valueStep.commitSelection() || valueStep.commitFreeText()}
+                    onClick={() => valueStep.commitDone()}
                   >
                     Done
                     <Kbd size="xs">{modEnterLabel}</Kbd>

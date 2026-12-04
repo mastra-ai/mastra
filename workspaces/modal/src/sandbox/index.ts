@@ -5,10 +5,11 @@
 import type { MastraSandboxOptions, ProviderStatus, SandboxCloneOptions, SandboxInfo } from '@mastra/core/workspace';
 import { MastraSandbox, SandboxNotReadyError } from '@mastra/core/workspace';
 import { ClientClosedError, ModalClient, NotFoundError } from 'modal';
-import type { App, Image, Sandbox } from 'modal';
+import type { App, Image, Sandbox, SandboxReloadVolumesParams, Volume } from 'modal';
 import { ModalProcessManager } from './process-manager';
 
 const LOG_PREFIX = '[ModalSandbox]';
+const MODAL_MAX_TIMEOUT_MS = 86_400_000;
 
 // =============================================================================
 // Options
@@ -41,6 +42,12 @@ export interface ModalSandboxOptions extends Omit<MastraSandboxOptions, 'process
    * @default 300_000 // 5 minutes
    */
   timeoutMs?: number;
+  /**
+   * Idle window in milliseconds: Modal terminates the sandbox after this long without
+   * activity (a running command counts as activity). Must be a positive multiple of
+   * 1000. `timeoutMs` still caps the total lifetime.
+   */
+  idleTimeoutMs?: number;
   /** Environment variables baked into the sandbox at create time. */
   env?: Record<string, string>;
   /** Default working directory inside the sandbox.
@@ -54,6 +61,20 @@ export interface ModalSandboxOptions extends Omit<MastraSandboxOptions, 'process
   tokenSecret?: string;
   /** Custom instructions for getInstructions(). String replaces the default; function receives it. */
   instructions?: InstructionsOption;
+  /**
+   * Modal Volumes to mount, keyed by absolute mount path inside the sandbox.
+   *
+   * The working directory must not be a mount path or sit inside one, otherwise
+   * `reloadVolumes()` fails. Writes made by other sandboxes only become visible
+   * in a long-lived sandbox after calling `reloadVolumes()`.
+   *
+   * @example
+   * ```typescript
+   * const volume = await modal.volumes.fromName('agent-files', { createIfMissing: true });
+   * new ModalSandbox({ volumes: { '/mnt/agent': volume }, workingDirectory: '/workspace' });
+   * ```
+   */
+  volumes?: Record<string, Volume>;
 }
 
 // =============================================================================
@@ -94,10 +115,12 @@ export class ModalSandbox extends MastraSandbox {
   private readonly appName: string;
   private readonly baseImage: string;
   private readonly timeoutMs: number;
+  private readonly idleTimeoutMs?: number;
   private readonly env: Record<string, string>;
   private readonly tokenId?: string;
   private readonly tokenSecret?: string;
   private readonly _instructionsOverride?: InstructionsOption;
+  private readonly volumes?: Record<string, Volume>;
   private readonly _constructorOptions: ModalSandboxOptions;
 
   constructor(options: ModalSandboxOptions = {}) {
@@ -111,6 +134,7 @@ export class ModalSandbox extends MastraSandbox {
     this.appName = options.appName ?? 'mastra';
     this.baseImage = options.baseImage ?? 'ubuntu:22.04';
     this.timeoutMs = options.timeoutMs ?? 300_000;
+    this.idleTimeoutMs = options.idleTimeoutMs;
     this.env = options.env ?? {};
     if (options.workingDirectory === undefined && options.workdir !== undefined) {
       this.setWorkingDirectory(options.workdir);
@@ -118,6 +142,8 @@ export class ModalSandbox extends MastraSandbox {
     this.tokenId = options.tokenId;
     this.tokenSecret = options.tokenSecret;
     this._instructionsOverride = options.instructions;
+    this.volumes = options.volumes && Object.keys(options.volumes).length > 0 ? options.volumes : undefined;
+    this._assertWorkdirOutsideVolumes();
     this._constructorOptions = { ...options };
   }
 
@@ -131,17 +157,32 @@ export class ModalSandbox extends MastraSandbox {
    * Use it when one configured sandbox acts as the template for a fleet of
    * independent sandboxes (e.g. one per project).
    *
-   * `options.idleTimeoutMinutes` maps to Modal's `timeoutMs` (wall-clock
-   * lifetime); `options.sandboxId` is ignored because Modal reconnects by
-   * logical `id`.
+   * `options.idleTimeoutMinutes` maps to Modal's `idleTimeoutMs`, rounded up to a
+   * whole second and capped at Modal's 24-hour maximum. If the template set
+   * `timeoutMs`, it stays the clone's hard lifetime, raised to the idle window
+   * when shorter. Otherwise the clone gets Modal's 24-hour maximum, so the idle
+   * timeout does the teardown; that 24-hour cap still ends longer commands. A value of 0
+   * or less turns the idle timeout off and keeps the inherited `timeoutMs`.
+   * `options.sandboxId` is ignored because Modal reconnects by logical `id`.
    */
   clone(options: SandboxCloneOptions = {}): ModalSandbox {
     const { id: _id, ...base } = this._constructorOptions;
+    let timeouts: Pick<ModalSandboxOptions, 'timeoutMs' | 'idleTimeoutMs'> = {};
+    if (options.idleTimeoutMinutes !== undefined) {
+      const idleTimeoutMs = Math.min(Math.ceil(options.idleTimeoutMinutes * 60) * 1000, MODAL_MAX_TIMEOUT_MS);
+      if (idleTimeoutMs > 0) {
+        const timeoutMs = base.timeoutMs === undefined ? MODAL_MAX_TIMEOUT_MS : Math.max(base.timeoutMs, idleTimeoutMs);
+        timeouts = { idleTimeoutMs, timeoutMs };
+      } else {
+        timeouts = { idleTimeoutMs: undefined };
+      }
+    }
     return new ModalSandbox({
       ...base,
       ...(options.id !== undefined && { id: options.id }),
       ...(options.env !== undefined && { env: options.env }),
-      ...(options.idleTimeoutMinutes !== undefined && { timeoutMs: options.idleTimeoutMinutes * 60_000 }),
+      ...(options.workingDirectory !== undefined && { workingDirectory: options.workingDirectory }),
+      ...timeouts,
     });
   }
 
@@ -187,8 +228,10 @@ export class ModalSandbox extends MastraSandbox {
       this._sb = await client.sandboxes.create(app, this._imageSnapshot, {
         name: this.id,
         timeoutMs: this.timeoutMs,
+        idleTimeoutMs: this.idleTimeoutMs,
         env: Object.keys(this.env).length > 0 ? this.env : undefined,
         workdir: this.workingDirectory,
+        volumes: this.volumes,
       });
       this._createdAt = new Date();
       this.logger.debug(`${LOG_PREFIX} Created new sandbox from snapshot: ${this._sb?.sandboxId}`);
@@ -200,8 +243,10 @@ export class ModalSandbox extends MastraSandbox {
     this._sb = await client.sandboxes.create(app, image, {
       name: this.id,
       timeoutMs: this.timeoutMs,
+      idleTimeoutMs: this.idleTimeoutMs,
       env: Object.keys(this.env).length > 0 ? this.env : undefined,
       workdir: this.workingDirectory,
+      volumes: this.volumes,
     });
     this._createdAt = new Date();
     this.logger.debug(`${LOG_PREFIX} Created sandbox: ${this._sb.sandboxId}`);
@@ -265,6 +310,16 @@ export class ModalSandbox extends MastraSandbox {
     this._imageSnapshot = null;
   }
 
+  /**
+   * Reload all Volumes mounted in the sandbox so it sees writes committed by
+   * other sandboxes or clients.
+   *
+   * @throws {SandboxNotReadyError} If the sandbox has not been started.
+   */
+  async reloadVolumes(params?: SandboxReloadVolumesParams): Promise<void> {
+    await this.retryOnDead(() => this.modal.reloadVolumes(params));
+  }
+
   async getInfo(): Promise<SandboxInfo> {
     return {
       id: this.id,
@@ -276,6 +331,7 @@ export class ModalSandbox extends MastraSandbox {
         appName: this.appName,
         image: this._imageSnapshot?.imageId ?? this.baseImage,
         timeoutMs: this.timeoutMs,
+        ...(this.idleTimeoutMs !== undefined && { idleTimeoutMs: this.idleTimeoutMs }),
       },
     };
   }
@@ -338,6 +394,25 @@ export class ModalSandbox extends MastraSandbox {
   // ---------------------------------------------------------------------------
   // Internal Helpers
   // ---------------------------------------------------------------------------
+
+  private _assertWorkdirOutsideVolumes(): void {
+    const workdir = this.workingDirectory;
+    if (!this.volumes || !workdir) return;
+    const normalize = (p: string) => {
+      let end = p.length;
+      while (end > 1 && p[end - 1] === '/') end--;
+      return p.slice(0, end);
+    };
+    const dir = normalize(workdir);
+    for (const mountPath of Object.keys(this.volumes)) {
+      const mount = normalize(mountPath);
+      if (dir === mount || dir.startsWith(`${mount}/`)) {
+        throw new Error(
+          `${LOG_PREFIX} workingDirectory "${workdir}" must be outside Volume mount "${mountPath}"; reloadVolumes() fails when the working directory is inside a mount.`,
+        );
+      }
+    }
+  }
 
   private _generateId(): string {
     return `modal-sandbox-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

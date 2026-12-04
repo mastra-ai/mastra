@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import * as React from 'react';
 
 export interface TreeContextValue {
@@ -18,6 +19,7 @@ export function useTreeContext(): TreeContextValue | null {
 
 export interface TreeFolderContextValue {
   isFocused: boolean;
+  isOpen: boolean;
 }
 
 const TreeFolderContext = React.createContext<TreeFolderContextValue | null>(null);
@@ -38,4 +40,9 @@ export function TreeDepthProvider({ children, depth }: { children: React.ReactNo
 
 export function useTreeDepth(): number {
   return React.useContext(TreeDepthContext);
+}
+
+// +18 offsets past the chevron (size-3 = 12px) + flex gap (gap-1.5 = 6px) that folders have
+export function useTreeFileIndent(): number {
+  return useTreeDepth() * 12 + 18;
 }

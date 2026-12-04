@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import {
   ExperimentsStorage,
@@ -79,6 +77,7 @@ function transformExperimentRow(row: Record<string, unknown>): Experiment {
     targetType: (row.targetType as Experiment['targetType']) ?? null,
     targetId: (row.targetId as string | null) ?? null,
     scorerIds: (row.scorerIds as string[] | null) ?? null,
+    scorerVersions: (row.scorerVersions as Record<string, string> | null) ?? null,
     status: row.status as Experiment['status'],
     totalItems: Number(row.totalItems ?? 0),
     succeededCount: Number(row.succeededCount ?? 0),
@@ -311,7 +310,7 @@ export class MongoDBExperimentsStorage extends ExperimentsStorage {
   // -------------------------------------------------------------------------
 
   async createExperiment(input: CreateExperimentInput): Promise<Experiment> {
-    const id = input.id ?? randomUUID();
+    const id = input.id ?? globalThis.crypto.randomUUID();
     const now = new Date();
 
     const doc = {
@@ -332,6 +331,7 @@ export class MongoDBExperimentsStorage extends ExperimentsStorage {
       targetType: input.targetType ?? null,
       targetId: input.targetId ?? null,
       scorerIds: input.scorerIds ?? null,
+      scorerVersions: input.scorerVersions ?? null,
       status: 'pending' as const,
       totalItems: input.totalItems,
       succeededCount: 0,
@@ -553,7 +553,7 @@ export class MongoDBExperimentsStorage extends ExperimentsStorage {
   // -------------------------------------------------------------------------
 
   async addExperimentResult(input: AddExperimentResultInput): Promise<ExperimentResult> {
-    const id = input.id ?? randomUUID();
+    const id = input.id ?? globalThis.crypto.randomUUID();
     const now = new Date();
 
     try {
@@ -632,7 +632,7 @@ export class MongoDBExperimentsStorage extends ExperimentsStorage {
               ...(marker ? { comment: null } : {}),
             },
             $setOnInsert: {
-              id: randomUUID(),
+              id: globalThis.crypto.randomUUID(),
               createdAt: new Date(),
             },
           },

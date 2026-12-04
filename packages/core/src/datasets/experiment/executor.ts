@@ -1,17 +1,28 @@
 import type { Agent } from '../../agent';
 import { isSupportedLanguageModel } from '../../agent';
-import type { MessageListInput } from '../../agent/message-list';
+import type { MastraDBMessage, MessageListInput } from '../../agent/message-list';
+import { isUserAuthoredMessage } from '../../agent/signals';
+import type { AgentController } from '../../agent-controller';
 import type { MastraScorer } from '../../evals/base';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '../../evals/types';
 import type { ScoringData } from '../../llm/model/base.types';
+import type { MastraModelConfig } from '../../llm/model/shared.types';
 import type { VersionOverrides } from '../../mastra/types';
-import { resolveObservabilityContext } from '../../observability';
-import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '../../request-context';
+import { EntityType, getOrCreateSpan, resolveObservabilityContext, SpanType } from '../../observability';
+import {
+  MASTRA_RESOURCE_ID_KEY,
+  MASTRA_THREAD_ID_KEY,
+  RequestContext,
+  isReservedRequestContextKey,
+} from '../../request-context';
 import type { TargetType } from '../../storage/types';
-import type { ToolHooks } from '../../tools/types';
+import type { MastraToolInvocationOptions, ToolHookContext, ToolHooks } from '../../tools/types';
 import type { StepResult, Workflow } from '../../workflows';
+import { loadStepResults } from '../../workflows/run-journal';
+import { agentModelLabel } from './agent-model';
 import type { ItemToolMock, ToolMockReport, UnmockedToolPolicy } from './tool-mocks';
 import { ToolMockMatcher } from './tool-mocks';
+import type { AgentExperimentOutput, ScorerExperimentOutput } from './types';
 
 /**
  * Common fields extracted from both FullOutput (v2/v3) and GenerateTextResult/GenerateObjectResult (v1).
@@ -20,13 +31,14 @@ import { ToolMockMatcher } from './tool-mocks';
 interface AgentGenerateResult {
   text?: string;
   object?: unknown;
-  toolCalls?: unknown[];
-  toolResults?: unknown[];
-  sources?: unknown[];
-  files?: unknown[];
-  usage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+  toolCalls?: Record<string, unknown>[];
+  toolResults?: Record<string, unknown>[];
+  sources?: Record<string, unknown>[];
+  files?: Record<string, unknown>[];
+  usage?: Record<string, unknown>;
   reasoningText?: string;
   traceId?: string;
+  spanId?: string;
   error?: Error;
   scoringData?: ScoringData;
 }
@@ -35,7 +47,7 @@ interface AgentGenerateResult {
  * Target types supported for dataset execution.
  * Agent and Workflow are Phase 2; scorer and processor are Phase 4.
  */
-export type Target = Agent | Workflow | MastraScorer<any, any, any, any>;
+export type Target = Agent | AgentController<any> | Workflow | MastraScorer<any, any, any, any>;
 
 /**
  * Result from executing a target against a dataset item.
@@ -82,12 +94,14 @@ async function executeScorer(
       console.warn(`Scorer ${scorer.id} returned invalid score: ${result.score}`);
     }
 
+    const output: ScorerExperimentOutput = {
+      score,
+      reason: typeof result.reason === 'string' ? result.reason : null,
+      ...(result.notScorable ? { notScorable: result.notScorable } : {}),
+    };
+
     return {
-      output: {
-        score,
-        reason: typeof result.reason === 'string' ? result.reason : null,
-        ...(result.notScorable ? { notScorable: result.notScorable } : {}),
-      },
+      output,
       error: null,
       traceId: null, // Scorers don't produce traces
     };
@@ -123,9 +137,14 @@ export async function executeTarget(
   },
   options?: {
     signal?: AbortSignal;
+    /** The caller's request context. */
     requestContext?: Record<string, unknown>;
+    /** The item's stored request context. Its keys override the caller's for the run. */
+    itemRequestContext?: Record<string, unknown>;
     experimentId?: string;
     versions?: VersionOverrides;
+    /** Per-call model override (agent targets only). */
+    agentModel?: MastraModelConfig;
     /** Item-level static tool mocks (agent targets only). */
     toolMocks?: ItemToolMock[];
     /** Handling for agent tool calls not declared in `toolMocks`. */
@@ -142,6 +161,10 @@ export async function executeTarget(
       throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
     }
 
+    const requestContext =
+      options?.requestContext || options?.itemRequestContext
+        ? { ...options?.requestContext, ...options?.itemRequestContext }
+        : undefined;
     let executionPromise: Promise<ExecutionResult>;
     switch (targetType) {
       case 'agent':
@@ -149,7 +172,7 @@ export async function executeTarget(
           target as Agent,
           item,
           signal,
-          options?.requestContext,
+          requestContext,
           options?.experimentId,
           options?.versions,
           options?.toolMocks,
@@ -157,10 +180,25 @@ export async function executeTarget(
           assignedTraceId => {
             traceId = assignedTraceId;
           },
+          options?.agentModel,
         );
         break;
+      case 'agent-controller':
+        executionPromise = executeAgentController(target as AgentController<any>, item, {
+          signal,
+          requestContext: options?.requestContext,
+          itemRequestContext: options?.itemRequestContext,
+          experimentId: options?.experimentId,
+          agentModel: options?.agentModel,
+          toolMocks: options?.toolMocks,
+          unmockedToolPolicy: options?.unmockedToolPolicy,
+          onTraceIdAssigned: assignedTraceId => {
+            traceId = assignedTraceId;
+          },
+        });
+        break;
       case 'workflow':
-        executionPromise = executeWorkflow(target as Workflow, item, options?.requestContext);
+        executionPromise = executeWorkflow(target as Workflow, item, requestContext, options?.experimentId);
         break;
       case 'scorer':
         executionPromise = executeScorer(target as MastraScorer<any, any, any, any>, item);
@@ -232,11 +270,13 @@ async function executeAgent(
   toolMocks?: ItemToolMock[],
   unmockedToolPolicy?: UnmockedToolPolicy,
   onTraceIdAssigned?: (traceId: string) => void,
+  agentModel?: MastraModelConfig,
 ): Promise<ExecutionResult> {
   const reqCtx: RequestContext | undefined = requestContext
     ? new RequestContext(Object.entries(requestContext))
     : undefined;
-  const model = await agent.getModel({ requestContext: reqCtx });
+  // generateLegacy() has no per-call model, so an override always runs through generate().
+  const useLegacy = !agentModel && !isSupportedLanguageModel(await agent.getModel({ requestContext: reqCtx }));
 
   // Both generate() and generateLegacy() return different types (FullOutput vs GenerateTextResult)
   // but share the fields we extract. Cast input to MessageListInput at the boundary.
@@ -305,12 +345,19 @@ async function executeAgent(
   onTraceIdAssigned?.(assignedTraceId);
   const tracingOptions = {
     traceId: assignedTraceId,
-    ...(experimentId ? { metadata: { experimentId } } : {}),
+    ...(experimentId || agentModel
+      ? {
+          metadata: {
+            ...(experimentId ? { experimentId } : {}),
+            ...(agentModel ? { agentModel: agentModelLabel(agentModel) } : {}),
+          },
+        }
+      : {}),
   };
 
   let rawResult: unknown;
   try {
-    rawResult = isSupportedLanguageModel(model)
+    rawResult = !useLegacy
       ? await agent.generate(input, {
           scorers: {},
           returnScorerData: true,
@@ -319,6 +366,7 @@ async function executeAgent(
           ...(reqCtx ? { requestContext: reqCtx } : {}),
           tracingOptions,
           ...(versions ? { versions } : {}),
+          ...(agentModel ? { model: agentModel } : {}),
           ...(mockHooks ? { hooks: mockHooks } : {}),
           ...(mockConcurrency ?? {}),
         })
@@ -359,7 +407,7 @@ async function executeAgent(
 
   // Only persist fields relevant to experiment evaluation — drop provider metadata,
   // duplicate messages, steps trace, and other debugging internals
-  const trimmedOutput = {
+  const trimmedOutput: AgentExperimentOutput = {
     text: result.text,
     object: result.object,
     toolCalls: result.toolCalls,
@@ -369,17 +417,219 @@ async function executeAgent(
     usage: result.usage,
     reasoningText: result.reasoningText,
     traceId,
-    error: result.error ?? null,
+    // Error instances serialize to {} — persist the readable parts explicitly
+    error: result.error ? { message: result.error.message, stack: result.error.stack } : null,
   };
 
   return {
     output: trimmedOutput,
     error: null,
     traceId,
+    spanId: result.spanId ?? null,
     scorerInput: scoringData?.input,
     scorerOutput: scoringData?.output,
     ...(toolMockReport ? { toolMockReport } : {}),
   };
+}
+
+/** An agent-controller item that can't run as configured, so a retry would fail the same way. */
+export const AGENT_CONTROLLER_UNSUPPORTED = 'AGENT_CONTROLLER_UNSUPPORTED';
+/** A session tool needed approval or input that nobody can give during an experiment. */
+export const AGENT_CONTROLLER_TOOL_BLOCKED = 'AGENT_CONTROLLER_TOOL_BLOCKED';
+
+/**
+ * Whether an agent can answer on a model other than the session's selected one. Only a model
+ * function can read the selection from the live controller context, as Mastra Code's does. In a
+ * fallback list, any enabled entry can answer when the ones before it fail, so each must read it.
+ */
+function hasFixedModel(agent: Agent): boolean {
+  const { model } = agent;
+  if (!Array.isArray(model)) return typeof model !== 'function';
+  return model.some(entry => entry.enabled !== false && typeof entry.model !== 'function');
+}
+
+/** Unprefixed keys a controller session's authorization reads: who runs it, and for a trusted actor, its tenant. */
+const SESSION_AUTHORIZATION_KEYS = new Set(['user', 'userPermissions', 'userRoles', 'actor', 'organizationId']);
+
+/** Request context entries without the live controller, which a session builds itself. */
+function sessionContextEntries(context: Record<string, unknown>) {
+  return Object.entries(context).filter(([key]) => key !== 'controller');
+}
+
+/**
+ * Execute a dataset item as a user message in a new AgentController session,
+ * the harness Mastra Code runs on. Agents that read the live controller context
+ * (`requestContext.get('controller')`) only work inside a session.
+ */
+async function executeAgentController(
+  controller: AgentController<any>,
+  item: { id?: string; input: unknown },
+  options: {
+    signal?: AbortSignal;
+    requestContext?: Record<string, unknown>;
+    itemRequestContext?: Record<string, unknown>;
+    experimentId?: string;
+    agentModel?: MastraModelConfig;
+    toolMocks?: ItemToolMock[];
+    unmockedToolPolicy?: UnmockedToolPolicy;
+    onTraceIdAssigned: (traceId: string) => void;
+  },
+): Promise<ExecutionResult> {
+  const { signal, experimentId, agentModel } = options;
+  // A session runs its tools live, so it can't honor mocks or a deny policy. Running anyway
+  // would call the real tools the caller meant to keep out of the run.
+  if (options.toolMocks?.length || options.unmockedToolPolicy === 'deny') {
+    return {
+      output: null,
+      error: {
+        message:
+          "agent-controller targets run tools live and can't use toolMocks or unmockedToolPolicy 'deny'. Remove them or use an agent target.",
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
+      traceId: null,
+    };
+  }
+  if (typeof item.input !== 'string') {
+    return {
+      output: null,
+      error: {
+        message: 'agent-controller targets need a string input: the message sent to the session',
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
+      traceId: null,
+    };
+  }
+  if (agentModel !== undefined && typeof agentModel !== 'string') {
+    return {
+      output: null,
+      error: {
+        message: 'agentModel for agent-controller targets must be a "provider/model" string',
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
+      traceId: null,
+    };
+  }
+
+  await controller.init();
+  // Anyone who can write dataset items sets an item's stored request context. So the session and
+  // its message are authorized on the caller's context alone, and the item's keys reach only the
+  // run. Framework keys and the keys a session's authorization reads come only from the caller.
+  const callerEntries = sessionContextEntries(options.requestContext ?? {});
+  const itemEntries = sessionContextEntries(options.itemRequestContext ?? {}).filter(
+    ([key]) => !SESSION_AUTHORIZATION_KEYS.has(key) && !isReservedRequestContextKey(key),
+  );
+  const requestContext: RequestContext = new RequestContext([...callerEntries, ...itemEntries]);
+  const callerContext: RequestContext = new RequestContext(callerEntries);
+  // A new session and memory resource per item run, so nothing leaks between items.
+  const sessionId = `experiment-${experimentId ?? 'adhoc'}-${item.id ?? 'item'}-${globalThis.crypto.randomUUID()}`;
+  const session = await controller.createSession({
+    id: sessionId,
+    resourceId: sessionId,
+    resumeLatestThread: false,
+    requestContext: callerContext,
+  });
+
+  try {
+    // A fixed model would answer while the experiment records agentModel, so model comparisons would lie.
+    if (agentModel && hasFixedModel(controller.getCurrentAgent(session))) {
+      return {
+        output: null,
+        error: {
+          message: `agentModel can't change this controller's agent: its model is fixed. Give the agent a model function that reads requestContext.get('controller').session.modelId, or remove agentModel.`,
+          code: AGENT_CONTROLLER_UNSUPPORTED,
+        },
+        traceId: null,
+      };
+    }
+    if (agentModel) await session.model.switch(agentModel);
+    // The item may have timed out or been cancelled while the session started.
+    signal?.throwIfAborted();
+
+    let blockedBy: string | undefined;
+    let runError: Error | undefined;
+    let endReason: string | undefined;
+    const unsubscribe = session.subscribe(event => {
+      // An abort that lands while sendMessage is still preparing the run has no run to stop yet.
+      if (event.type === 'agent_start' && signal?.aborted) void session.abort();
+      if (event.type === 'error') runError ??= event.error;
+      if (event.type === 'agent_end') endReason = event.reason;
+      // Nobody can answer an approval or a suspended tool during an experiment, so stop the run.
+      if ((event.type === 'tool_approval_required' || event.type === 'tool_suspended') && !blockedBy) {
+        blockedBy = `Tool "${event.toolName}" ${event.type === 'tool_approval_required' ? 'needs approval' : 'suspended for input'}, which an experiment can't give`;
+        void session.abort();
+      }
+    });
+    const abortSession = () => session.abort();
+    signal?.addEventListener('abort', abortSession, { once: true });
+
+    const traceId = controller.getMastra()?.observability?.getSelectedInstance({ requestContext })
+      ? globalThis.crypto.randomUUID().replaceAll('-', '')
+      : null;
+    if (traceId) options.onTraceIdAssigned(traceId);
+    try {
+      await session.sendMessage({
+        content: item.input,
+        requestContext,
+        authorizationRequestContext: callerContext,
+        tracingOptions: {
+          ...(traceId ? { traceId } : {}),
+          metadata: { ...(experimentId ? { experimentId } : {}), ...(agentModel ? { agentModel } : {}) },
+        },
+      });
+    } finally {
+      unsubscribe();
+      signal?.removeEventListener('abort', abortSession);
+    }
+
+    if (blockedBy) return { output: null, error: { message: blockedBy, code: AGENT_CONTROLLER_TOOL_BLOCKED }, traceId };
+    if (endReason !== 'complete' && (endReason || runError)) {
+      return {
+        output: null,
+        error: { message: runError?.message ?? `Agent run ended: ${endReason}`, stack: runError?.stack },
+        traceId,
+      };
+    }
+
+    // The thread is new, so every stored message belongs to this run.
+    const { messages } = await controller.queryThreadMessages({
+      threadId: session.thread.getId()!,
+      perPage: false,
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    if (messages.length === 0) {
+      return {
+        output: null,
+        error: {
+          message:
+            "The agent controller stored no messages for this run in Mastra's storage. Configure memory on it that uses the same storage as Mastra.",
+        },
+        traceId,
+      };
+    }
+    const outputMessages = messages.filter(message => message.role === 'assistant');
+    return {
+      output: { text: assistantText(outputMessages) },
+      error: null,
+      traceId,
+      scorerInput: {
+        inputMessages: messages.filter(isUserAuthoredMessage),
+        rememberedMessages: [],
+        systemMessages: [],
+        taggedSystemMessages: {},
+      },
+      scorerOutput: outputMessages,
+    };
+  } finally {
+    // Threads stay in storage like other experiment runs. The session is deregistered even if
+    // releasing its thread lock fails, so that failure must not fail a finished item.
+    await controller.deleteSession({ sessionId }).catch(() => {});
+  }
+}
+
+/** All text the assistant wrote in the run, joined like an agent result's `text`. */
+function assistantText(messages: MastraDBMessage[]): string | undefined {
+  const textParts = messages.flatMap(message => message.content.parts).filter(part => part.type === 'text');
+  return textParts.length ? textParts.map(part => part.text).join('') : undefined;
 }
 
 /** Build the deterministic, non-retryable failure result for a mis-called mock. */
@@ -431,6 +681,7 @@ function buildToolMockHooks(agent: Agent, matcher: ToolMockMatcher, mockAbort: A
       // 2. Mock matcher.
       const resolution = matcher.resolve(context.toolName, context.input);
       if (resolution.kind === 'serve') {
+        recordMockedToolCallSpan(context, resolution.output, true);
         await userHooks?.afterToolCall?.({ ...context, output: resolution.output });
         return { proceed: false, output: resolution.output };
       }
@@ -439,8 +690,10 @@ function buildToolMockHooks(agent: Agent, matcher: ToolMockMatcher, mockAbort: A
         // the item fails deterministically via the catch path. Short-circuit the
         // tool here too so the mis-called tool never runs live even before the
         // abort propagates.
+        const output = { error: resolution.code };
+        recordMockedToolCallSpan(context, output, false);
         mockAbort.abort(new Error(`Tool mock failure for "${context.toolName}" (${resolution.code})`));
-        return { proceed: false, output: { error: resolution.code } };
+        return { proceed: false, output };
       }
 
       // 3. `live` — fall through to the real tool.
@@ -451,6 +704,33 @@ function buildToolMockHooks(agent: Agent, matcher: ToolMockMatcher, mockAbort: A
     // mocks invoke it manually above, since they short-circuit the real tool.
     afterToolCall: userHooks?.afterToolCall,
   };
+}
+
+/**
+ * Record a `tool_call` span for a tool call the mock matcher short-circuited.
+ *
+ * The real tool never runs, so `CoreToolBuilder` never opens its span and the
+ * trace would show only model steps. This span mirrors the builder's shape and
+ * is flagged `mocked: true` so trace readers can tell a mock-intercepted call
+ * (served, mismatched, exhausted or denied) from a live call. Without a current
+ * span (observability off) nothing is recorded.
+ */
+function recordMockedToolCallSpan(context: ToolHookContext, output: unknown, success: boolean): void {
+  const invocation = context.context as MastraToolInvocationOptions | undefined;
+  const toolSpan = getOrCreateSpan({
+    type: SpanType.TOOL_CALL,
+    name: `tool: '${context.toolName}'`,
+    input: context.input,
+    entityType: EntityType.TOOL,
+    entityId: context.toolName,
+    entityName: context.toolName,
+    attributes: { toolType: 'tool', toolCallId: invocation?.toolCallId, mocked: true },
+    // Inherit the model step's policy so `InternalSpans.TOOL` hides mocked spans like live ones.
+    tracingPolicy: invocation?.tracingContext?.currentSpan?.tracingPolicy,
+    tracingContext: invocation?.tracingContext,
+    requestContext: invocation?.requestContext,
+  });
+  toolSpan?.end({ output, attributes: { success } });
 }
 
 /**
@@ -506,17 +786,22 @@ async function executeWorkflow(
     resumeData?: unknown;
   },
   requestContext?: Record<string, unknown>,
+  experimentId?: string,
 ): Promise<ExecutionResult> {
   const reqCtx: RequestContext | undefined = requestContext
     ? new RequestContext(Object.entries(requestContext))
     : undefined;
   const observabilityContext = resolveObservabilityContext({});
+  // Root workflow span metadata is inherited by child spans and metrics, so
+  // tagging start and every resume ties the whole run to the experiment.
+  const tracingOptions = experimentId ? { tracingOptions: { metadata: { experimentId } } } : {};
 
   const run = await workflow.createRun({ disableScorers: true });
   let result = await run.start({
     inputData: item.input,
     ...(reqCtx ? { requestContext: reqCtx } : {}),
     ...observabilityContext,
+    ...tracingOptions,
   });
 
   // Auto-resume loop: if the workflow suspends and resume data is provided,
@@ -556,11 +841,12 @@ async function executeWorkflow(
         step: stepToResume,
         ...(reqCtx ? { requestContext: reqCtx } : {}),
         ...observabilityContext,
+        ...tracingOptions,
       });
     }
   }
 
-  return handleWorkflowResult(result);
+  return handleWorkflowResult({ ...result, steps: await loadStepResults(result.steps) });
 }
 
 /**

@@ -1,13 +1,44 @@
 import type { SlackAppManifest, SlackAppCredentials } from './types';
 
-const SLACK_API_BASE = 'https://slack.com/api';
+/**
+ * URL for a Slack Web API method. Honors `SLACK_API_URL` the same way
+ * `@chat-adapter/slack` does, so manifest, token and OAuth calls reach the
+ * same host as message traffic (GovSlack, or a local Slack emulator).
+ */
+export function slackApiUrl(method: string): string {
+  const base = process.env.SLACK_API_URL || 'https://slack.com/api/';
+  return new URL(method, base.endsWith('/') ? base : `${base}/`).toString();
+}
 const SLACK_API_TIMEOUT_MS = 30_000;
 
-export interface SlackManifestClientConfig {
-  token: string;
-  refreshToken: string;
+/**
+ * Self-managed credentials: the client rotates its own App Configuration
+ * token pair via `tooling.tokens.rotate`. Mutually exclusive with
+ * {@link SlackManifestClientDelegatedConfig}.
+ */
+export interface SlackManifestClientSelfManagedConfig {
+  token?: string;
+  refreshToken?: string;
   onTokenRotation?: (tokens: { token: string; refreshToken: string }) => Promise<void>;
+  tokenResolver?: never;
 }
+
+/**
+ * Delegated credentials: an external credential manager (e.g. the Mastra
+ * platform) owns the refresh cycle. The client never calls
+ * `tooling.tokens.rotate` itself — the resolver returns a currently-valid
+ * access token before each manifest call. Direct credentials (`token`,
+ * `refreshToken`) and `onTokenRotation` cannot be combined with a resolver.
+ */
+export interface SlackManifestClientDelegatedConfig {
+  /** Resolve a fresh App Configuration access token on demand. */
+  tokenResolver: () => Promise<string>;
+  token?: never;
+  refreshToken?: never;
+  onTokenRotation?: never;
+}
+
+export type SlackManifestClientConfig = SlackManifestClientSelfManagedConfig | SlackManifestClientDelegatedConfig;
 
 /**
  * Client for Slack's App Manifest API.
@@ -17,12 +48,14 @@ export class SlackManifestClient {
   #token: string;
   #refreshToken: string;
   #onTokenRotation?: (tokens: { token: string; refreshToken: string }) => Promise<void>;
+  #tokenResolver?: () => Promise<string>;
   #rotationPromise: Promise<void> | null = null;
 
   constructor(config: SlackManifestClientConfig) {
-    this.#token = config.token;
-    this.#refreshToken = config.refreshToken;
+    this.#token = config.token ?? '';
+    this.#refreshToken = config.refreshToken ?? '';
     this.#onTokenRotation = config.onTokenRotation;
+    this.#tokenResolver = config.tokenResolver;
   }
 
   /**
@@ -50,6 +83,9 @@ export class SlackManifestClient {
    *
    * Concurrent callers share the same in-flight rotation to avoid burning
    * single-use refresh tokens.
+   *
+   * When a `tokenResolver` is configured, no rotation happens here — the
+   * resolver is asked for a fresh access token instead.
    */
   async rotateToken(): Promise<void> {
     if (this.#rotationPromise) return this.#rotationPromise;
@@ -62,7 +98,21 @@ export class SlackManifestClient {
   }
 
   async #doRotateToken(): Promise<void> {
-    const response = await fetch(`${SLACK_API_BASE}/tooling.tokens.rotate`, {
+    // Delegated mode: an external credential manager owns the refresh cycle.
+    // Ask it for a fresh access token instead of rotating ourselves.
+    if (this.#tokenResolver) {
+      this.#token = await this.#tokenResolver();
+      return;
+    }
+
+    if (!this.#refreshToken) {
+      throw new Error(
+        'SlackManifestClient has no refresh token or token resolver. ' +
+          'Provide a refreshToken or a tokenResolver at construction.',
+      );
+    }
+
+    const response = await fetch(slackApiUrl('tooling.tokens.rotate'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -112,7 +162,7 @@ export class SlackManifestClient {
     // Ensure tokens are fresh
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.create`, {
+    const response = await fetch(slackApiUrl('apps.manifest.create'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -167,7 +217,7 @@ export class SlackManifestClient {
   async deleteApp(appId: string): Promise<void> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.delete`, {
+    const response = await fetch(slackApiUrl('apps.manifest.delete'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -199,7 +249,7 @@ export class SlackManifestClient {
   async appExists(appId: string): Promise<boolean> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.export`, {
+    const response = await fetch(slackApiUrl('apps.manifest.export'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -234,7 +284,7 @@ export class SlackManifestClient {
   async updateApp(appId: string, manifest: SlackAppManifest): Promise<void> {
     await this.rotateToken();
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.manifest.update`, {
+    const response = await fetch(slackApiUrl('apps.manifest.update'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -260,16 +310,18 @@ export class SlackManifestClient {
   }
 
   /**
-   * Set the app icon via undocumented apps.icon.set API.
+   * Set the app icon via the apps.icon.set API.
+   * A Slack rejection is logged and ignored unless `throwOnError` is set.
+   * @see https://docs.slack.dev/reference/methods/apps.icon.set
    */
-  async setAppIcon(appId: string, imageData: ArrayBuffer): Promise<void> {
+  async setAppIcon(appId: string, imageData: ArrayBuffer, { throwOnError = false } = {}): Promise<void> {
     await this.rotateToken();
 
     const formData = new FormData();
     formData.append('app_id', appId);
-    formData.append('image', new Blob([imageData], { type: 'image/png' }), 'icon.png');
+    formData.append('file', new Blob([imageData], { type: 'image/png' }), 'icon.png');
 
-    const response = await fetch(`${SLACK_API_BASE}/apps.icon.set`, {
+    const response = await fetch(slackApiUrl('apps.icon.set'), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.#token}`,
@@ -284,7 +336,7 @@ export class SlackManifestClient {
     };
 
     if (!data.ok) {
-      // Non-fatal — icon is cosmetic
+      if (throwOnError) throw new Error(`App icon update failed: ${data.error ?? 'unknown_error'}`);
       console.warn(`[Slack] Failed to set app icon: ${data.error}`);
     }
   }

@@ -5,10 +5,21 @@ import color from 'picocolors';
 import type { PosthogAnalytics } from '../../analytics/index';
 import { getAnalytics } from '../../analytics/index';
 import { cloneTemplate, installDependencies } from '../../utils/clone-template';
+import { parseTemplateInput, toRepositoryUrl } from '../../utils/github-template-source';
+import type { GitHubTemplateSource } from '../../utils/github-template-source';
 import { findTemplateByName, loadTemplates, selectTemplate } from '../../utils/template-utils';
 import type { Template } from '../../utils/template-utils';
 import { getToken, LoginCancelledError } from '../auth/credentials.js';
+import type { LoginSource } from '../auth/credentials.js';
 import { OrgSelectionCancelledError, resolveCurrentOrg } from '../auth/orgs.js';
+import {
+  createGatewayApiKey,
+  creditsPageUrl,
+  GATEWAY_API_KEY_ENV,
+  getGatewayCredits,
+  revokeGatewayApiKey,
+} from '../gateway/api.js';
+import { formatCredits, offerGatewayCredits } from '../gateway/credits.js';
 import { provisionObservabilityProject } from '../init/observability-provision';
 import { installMastraSkills } from '../init/skills-install';
 import { writeObservabilityEnv } from '../init/utils.js';
@@ -27,7 +38,7 @@ import {
   validateProjectName,
 } from './command';
 import type { CreateCommandOptions, CreateLLMProvider, CreateMode, NormalizedCreateOptions } from './command';
-import { adaptDefaultTemplate } from './provider-adapter';
+import { adaptDefaultTemplate, writeManagedApiKey } from './provider-adapter';
 import {
   cleanupOwnedStagingDirectory,
   createOwnedStagingDirectory,
@@ -90,10 +101,27 @@ export interface CreateOptions {
   analytics?: PosthogAnalytics;
   resolveVersionTag?: () => Promise<string | undefined>;
   install?: boolean;
+  loginSource?: LoginSource;
 }
 
+/** The Gateway key and credits, set up during the shared Mastra sign-in. */
+type GatewaySetupResult =
+  /** `remaining` is undefined when the balance couldn't be read. */
+  | {
+      status: 'ready';
+      apiKey: string;
+      /** Set for organization keys, so a key the project never got can be revoked. */
+      keyId?: string;
+      orgName: string;
+      creditsUrl: string;
+      remaining?: number;
+      unlimited?: boolean;
+      openedDashboard?: boolean;
+    }
+  | { status: 'failed'; error: unknown };
+
 type PlatformSetupResult =
-  | { status: 'ready'; token: string; org: { orgId: string; orgName: string } }
+  | { status: 'ready'; token: string; org: { orgId: string; orgName: string }; gateway?: GatewaySetupResult }
   | { status: 'cancelled' }
   | { status: 'failed'; error: unknown };
 
@@ -102,7 +130,7 @@ function cancelCreate(): never {
   throw new CreateCancelledError();
 }
 
-async function runCreatePrompt<T>(prompt: (signal: AbortSignal) => Promise<T | symbol>): Promise<T> {
+async function runCreatePrompt<T>(prompt: (signal: AbortSignal) => Promise<T | typeof p.CANCEL_SYMBOL>): Promise<T> {
   const controller = new AbortController();
   let rejectCancellation: (error: CreateCancelledError) => void = () => {};
   let cancellationAnnounced = false;
@@ -226,7 +254,7 @@ function normalizeDirectCreateOptions(args: CreateOptions): NormalizedCreateOpti
 export async function runCreateCommand(
   projectName: string | undefined,
   options: CreateCommandOptions,
-  dependencies: Pick<CreateOptions, 'analytics' | 'resolveVersionTag'> = {},
+  dependencies: Pick<CreateOptions, 'analytics' | 'resolveVersionTag' | 'loginSource'> = {},
 ): Promise<void> {
   const normalized = normalizeCreateCommandOptions(projectName, options);
   await create({ ...normalized, ...dependencies });
@@ -250,6 +278,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
   let llmApiKey = options.llmApiKey;
   let providerSelectionMethod: 'cli_args' | 'interactive' | undefined;
   let observabilityEnabled = false;
+  let needsGatewayKey = false;
   let platformSetupController: AbortController | undefined;
   let platformSetupPromise: Promise<PlatformSetupResult> | undefined;
 
@@ -262,9 +291,11 @@ export const create = async (args: CreateOptions): Promise<void> => {
       providerSelectionMethod = 'interactive';
     }
 
-    if (llmApiKey === undefined && !providerProvidedByCli) {
+    if (llmApiKey === undefined && !providerProvidedByCli && llmProvider !== 'mastra') {
       llmApiKey = await promptForApiKey(llmProvider);
     }
+    // The Gateway key comes from the Mastra sign-in, so nobody has to paste one.
+    needsGatewayKey = llmProvider === 'mastra' && llmApiKey === undefined;
 
     const offerObservability = options.projectName === undefined || options.llmProvider === undefined;
     if (offerObservability) {
@@ -275,25 +306,24 @@ export const create = async (args: CreateOptions): Promise<void> => {
         answer: observabilityEnabled ? 'yes' : 'no',
         selection_method: 'interactive',
       });
-      if (observabilityEnabled) {
-        platformSetupController = new AbortController();
-        platformSetupPromise = (async (): Promise<PlatformSetupResult> => {
-          try {
-            const token = await getToken(platformSetupController!.signal, { skipOnInput: true });
-            const org = await resolveCurrentOrg(token, {
-              forcePrompt: true,
-              exitOnCancel: false,
-              signal: platformSetupController!.signal,
-            });
-            return { status: 'ready', token, org };
-          } catch (error) {
-            if (error instanceof LoginCancelledError || error instanceof OrgSelectionCancelledError) {
-              return { status: 'cancelled' };
-            }
-            return { status: 'failed', error };
+    }
+    if (observabilityEnabled || needsGatewayKey) {
+      // One sign-in serves both the Gateway key and observability. The template clones meanwhile.
+      platformSetupController = new AbortController();
+      const signal = platformSetupController.signal;
+      platformSetupPromise = (async (): Promise<PlatformSetupResult> => {
+        try {
+          const token = await getToken(signal, { skipOnInput: true, source: args.loginSource });
+          const org = await resolveCurrentOrg(token, { forcePrompt: true, exitOnCancel: false, signal });
+          const gateway = needsGatewayKey ? await setUpGateway({ token, org, projectName, signal }) : undefined;
+          return { status: 'ready', token, org, gateway };
+        } catch (error) {
+          if (error instanceof LoginCancelledError || error instanceof OrgSelectionCancelledError) {
+            return { status: 'cancelled' };
           }
-        })();
-      }
+          return { status: 'failed', error };
+        }
+      })();
     }
   }
 
@@ -355,7 +385,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
           targetDir: staging.rootPath,
           branch,
           signal: materializationController.signal,
-          ...(observabilityEnabled ? { silent: true } : {}),
+          ...(platformSetupPromise ? { silent: true } : {}),
         });
 
         if (isManaged) {
@@ -377,7 +407,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
       }
 
       if (options.install) {
-        if (observabilityEnabled) {
+        if (platformSetupPromise) {
           await installDependencies(
             staging.projectPath,
             packageManager,
@@ -422,7 +452,9 @@ export const create = async (args: CreateOptions): Promise<void> => {
     if (platformSetup.status === 'cancelled' && !interruptionSignal) {
       // A SIGINT also cancels platform setup; in that case the interruption
       // branch below reports the 'cancelled' outcome instead.
-      analytics?.trackEvent('cli_observability_outcome', { command: 'create', outcome: 'skipped' });
+      if (observabilityEnabled) {
+        analytics?.trackEvent('cli_observability_outcome', { command: 'create', outcome: 'skipped' });
+      }
       p.log.info('Skipping Mastra platform setup.');
     }
     const scaffoldSpinner = p.spinner();
@@ -442,6 +474,7 @@ export const create = async (args: CreateOptions): Promise<void> => {
   }
   process.removeListener('SIGINT', handleSigint);
   process.removeListener('SIGTERM', handleSigterm);
+  if (interruptionSignal || materializationError) await discardUnusedGatewayKey(platformSetup);
 
   if (interruptionSignal === 'SIGINT') {
     if (observabilityEnabled) {
@@ -467,10 +500,15 @@ export const create = async (args: CreateOptions): Promise<void> => {
   if (postSetup.hasFailure) p.log.warn(setupSummary);
   else p.log.success(setupSummary);
 
+  let gatewaySummary: string | undefined;
+  if (needsGatewayKey) {
+    gatewaySummary = await finishGatewaySetup({ projectPath: targetPath, platformSetup, analytics });
+  }
+
   let observabilitySummary: string | undefined;
   let platformEnvWritten = false;
-  let platformError = platformSetup?.status === 'failed' ? platformSetup.error : undefined;
-  if (platformSetup?.status === 'ready') {
+  let platformError = observabilityEnabled && platformSetup?.status === 'failed' ? platformSetup.error : undefined;
+  if (observabilityEnabled && platformSetup?.status === 'ready') {
     try {
       const result = await provisionObservabilityProject({
         defaultProjectName: projectName,
@@ -506,13 +544,15 @@ export const create = async (args: CreateOptions): Promise<void> => {
   }
 
   if (mode === 'managed') {
-    const apiKeySummary = llmApiKey
-      ? selectedApiKeyWritten
-        ? `Your ${selectedApiKeyEnv} value was written to ${color.cyan('.env')}.`
-        : `Set ${selectedApiKeyEnv} in ${color.cyan('.env')} before starting.`
-      : platformEnvWritten
-        ? `Set ${selectedApiKeyEnv} in ${color.cyan('.env')} before starting.`
-        : `Copy ${color.cyan('.env.example')} to ${color.cyan('.env')} and set ${selectedApiKeyEnv} before starting.`;
+    const apiKeySummary = gatewaySummary
+      ? gatewaySummary
+      : llmApiKey
+        ? selectedApiKeyWritten
+          ? `Your ${selectedApiKeyEnv} value was written to ${color.cyan('.env')}.`
+          : `Set ${selectedApiKeyEnv} in ${color.cyan('.env')} before starting.`
+        : platformEnvWritten
+          ? `Set ${selectedApiKeyEnv} in ${color.cyan('.env')} before starting.`
+          : `Copy ${color.cyan('.env.example')} to ${color.cyan('.env')} and set ${selectedApiKeyEnv} before starting.`;
     p.note(
       `${color.green('Success!')}\n\n${apiKeySummary}${observabilitySummary ? `\n\n${observabilitySummary}` : ''}`,
     );
@@ -524,6 +564,134 @@ export const create = async (args: CreateOptions): Promise<void> => {
 
   postCreate({ projectName, packageManager });
 };
+
+async function setUpGateway({
+  token,
+  org,
+  projectName,
+  signal,
+}: {
+  token: string;
+  org: { orgId: string; orgName: string };
+  projectName: string;
+  signal: AbortSignal;
+}): Promise<GatewaySetupResult> {
+  // Without a spinner the terminal looks stuck while the key is created and the balance is read.
+  const spinner = p.spinner();
+  spinner.start('Setting up your Gateway key...');
+  let spinning = true;
+  let key: Awaited<ReturnType<typeof createGatewayApiKey>> | undefined;
+  try {
+    key = await createGatewayApiKey(token, org.orgId, projectName, signal);
+    // Credits are optional: a failed balance read still keeps the new key.
+    let credits: Awaited<ReturnType<typeof getGatewayCredits>> | undefined;
+    try {
+      credits = await getGatewayCredits(token, org.orgId, signal);
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    spinner.stop(`Created a Gateway key in ${org.orgName}.`);
+    spinning = false;
+
+    let openedDashboard = false;
+    if (credits) {
+      try {
+        openedDashboard = await offerGatewayCredits({ orgId: org.orgId, credits, signal });
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
+    return {
+      status: 'ready',
+      apiKey: key.apiKey,
+      keyId: key.keyId,
+      orgName: org.orgName,
+      creditsUrl: creditsPageUrl(org.orgId),
+      remaining: credits?.remaining,
+      unlimited: credits?.unlimited,
+      openedDashboard,
+    };
+  } catch (error) {
+    if (spinning) spinner.stop('Could not set up a Gateway key.');
+    if (signal.aborted) {
+      // Create failed or was cancelled after the key was made: nothing will use it.
+      await discardGatewayKey({ token, orgId: org.orgId, keyId: key?.keyId });
+      throw error;
+    }
+    return { status: 'failed', error };
+  }
+}
+
+/** Revoke a key no project ended up with. Best effort: a failure here shouldn't hide the real one. */
+async function discardGatewayKey({ token, orgId, keyId }: { token: string; orgId: string; keyId?: string }) {
+  if (!keyId) return;
+  try {
+    await revokeGatewayApiKey(token, orgId, keyId);
+  } catch {
+    // The key stays listed in the dashboard, where it can be revoked by hand.
+  }
+}
+
+/** The Gateway key that was created but won't be written to a project. */
+async function discardUnusedGatewayKey(platformSetup: PlatformSetupResult | undefined) {
+  if (platformSetup?.status !== 'ready' || platformSetup.gateway?.status !== 'ready') return;
+  await discardGatewayKey({
+    token: platformSetup.token,
+    orgId: platformSetup.org.orgId,
+    keyId: platformSetup.gateway.keyId,
+  });
+}
+
+async function finishGatewaySetup({
+  projectPath,
+  platformSetup,
+  analytics,
+}: {
+  projectPath: string;
+  platformSetup: PlatformSetupResult | undefined;
+  analytics: PosthogAnalytics | null | undefined;
+}): Promise<string> {
+  const envName = color.cyan(GATEWAY_API_KEY_ENV);
+  const manualSteps = `Get a key at ${color.cyan('https://gateway.mastra.ai')} and set ${envName} in ${color.cyan('.env')}.`;
+  const gateway = platformSetup?.status === 'ready' ? platformSetup.gateway : undefined;
+
+  if (gateway?.status !== 'ready') {
+    const error =
+      gateway?.status === 'failed'
+        ? gateway.error
+        : platformSetup?.status === 'failed'
+          ? platformSetup.error
+          : undefined;
+    analytics?.trackEvent('cli_gateway_outcome', { command: 'create', outcome: error ? 'failed' : 'skipped' });
+    const reason =
+      error instanceof Error ? `${color.yellow('Could not create a Gateway key:')} ${error.message}\n\n` : '';
+    return `${reason}${manualSteps}`;
+  }
+
+  if (!(await writeManagedApiKey({ projectPath, apiKeyEnv: GATEWAY_API_KEY_ENV, apiKey: gateway.apiKey }))) {
+    await discardUnusedGatewayKey(platformSetup);
+    analytics?.trackEvent('cli_gateway_outcome', { command: 'create', outcome: 'failed' });
+    return `${color.yellow('Could not write the Gateway key to .env.')}\n\n${manualSteps}`;
+  }
+
+  analytics?.trackEvent('cli_gateway_outcome', {
+    command: 'create',
+    outcome: 'completed',
+    opened_dashboard: gateway.openedDashboard ?? false,
+  });
+  const written = `Your Gateway key was written to ${color.cyan('.env')} as ${envName}.`;
+  const creditsUrl = color.cyan(gateway.creditsUrl);
+  if (gateway.unlimited) {
+    return `${written}\n${gateway.orgName} has unlimited Gateway credits.`;
+  }
+  if (gateway.remaining === undefined) {
+    return `${written}\nModel calls are paid per token from Gateway credits. Check your balance in the Mastra dashboard: ${creditsUrl}`;
+  }
+  if (gateway.remaining === 0) {
+    return `${written}\n${color.yellow('Model calls fail until you add Gateway credits:')} ${creditsUrl}`;
+  }
+  return `${written}\nBalance: ${formatCredits(gateway.remaining)} in ${gateway.orgName}. Model calls are paid per token from these credits.`;
+}
 
 interface PostCreateSetupResult {
   skillsAgents: AgentResult[0][];
@@ -623,72 +791,66 @@ const postCreate = ({ projectName, packageManager }: { projectName: string; pack
   `);
 };
 
-function parseGitHubRepositoryUrl(value: string): string | undefined {
-  try {
-    const parsedUrl = new URL(value.startsWith('github.com/') ? `https://${value}` : value);
-    const pathParts = parsedUrl.pathname.split('/').filter(Boolean);
-    if (
-      parsedUrl.protocol !== 'https:' ||
-      parsedUrl.hostname !== 'github.com' ||
-      parsedUrl.username ||
-      parsedUrl.password ||
-      parsedUrl.search ||
-      parsedUrl.hash ||
-      pathParts.length !== 2
-    ) {
-      return undefined;
+const MONOREPO_SPECIFIER_PREFIXES = ['workspace:', 'catalog:', 'link:', 'file:'];
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'overrides',
+  'resolutions',
+] as const;
+
+function findMonorepoOnlyDependencies(packageJson: Record<string, unknown>): string[] {
+  const found: string[] = [];
+  const pnpmOverrides = (packageJson.pnpm as { overrides?: unknown } | undefined)?.overrides;
+  const dependencyMaps = [...DEPENDENCY_FIELDS.map(field => packageJson[field]), pnpmOverrides];
+  for (const dependencies of dependencyMaps) {
+    if (!dependencies || typeof dependencies !== 'object') continue;
+    for (const [name, specifier] of Object.entries(dependencies)) {
+      if (typeof specifier === 'string' && MONOREPO_SPECIFIER_PREFIXES.some(prefix => specifier.startsWith(prefix))) {
+        found.push(`${name}@${specifier}`);
+      }
     }
-
-    const [owner, repoPart] = pathParts;
-    const repo = repoPart?.replace(/\.git$/, '');
-    if (!owner || !repo) return undefined;
-    return `https://github.com/${owner}/${repo}`;
-  } catch {
-    return undefined;
   }
+  return found;
 }
 
-function looksLikeGitHubUrl(value: string): boolean {
-  try {
-    return new URL(value.startsWith('github.com/') ? `https://${value}` : value).hostname === 'github.com';
-  } catch {
-    return false;
-  }
-}
-
-async function validateGitHubProject(githubUrl: string): Promise<{ isValid: boolean; errors: string[] }> {
+async function validateGitHubProject(
+  source: GitHubTemplateSource,
+): Promise<{ isValid: boolean; errors: string[]; ref?: string }> {
   const errors: string[] = [];
+  const { owner, repo } = source;
+  const refs = source.ref ? [source.ref] : ['main', 'master'];
+  const prefix = source.path ? `${source.path}/` : '';
+  const packageJsonPath = `${prefix}package.json`;
+  const indexPath = `${prefix}src/mastra/index.ts`;
+  const checkedRefs = refs.join(' or ');
 
   try {
-    const urlParts = new URL(githubUrl).pathname.split('/').filter(Boolean);
-    const owner = urlParts[0];
-    const repo = urlParts[1]?.replace('.git', '');
-
-    if (!owner || !repo) throw new Error('Invalid GitHub URL format');
-
     let packageJsonContent: string | null = null;
     let indexContent: string | null = null;
+    let validatedRef: string | undefined;
 
-    for (const branch of ['main', 'master']) {
+    for (const ref of refs) {
       try {
         const packageJsonResponse = await fetch(
-          `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/package.json`,
+          `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${packageJsonPath}`,
         );
         if (!packageJsonResponse.ok) continue;
 
         packageJsonContent = await packageJsonResponse.text();
-        const indexResponse = await fetch(
-          `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/src/mastra/index.ts`,
-        );
+        validatedRef = ref;
+        const indexResponse = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${indexPath}`);
         if (indexResponse.ok) indexContent = await indexResponse.text();
         break;
       } catch {
-        // Try the next branch.
+        // Try the next ref.
       }
     }
 
     if (!packageJsonContent) {
-      errors.push('Could not fetch package.json from repository');
+      errors.push(`Could not fetch ${packageJsonPath} from ${owner}/${repo} at ${checkedRefs}`);
       return { isValid: false, errors };
     }
 
@@ -698,36 +860,42 @@ async function validateGitHubProject(githubUrl: string): Promise<{ isValid: bool
         packageJson.dependencies?.['@mastra/core'] ||
         packageJson.devDependencies?.['@mastra/core'] ||
         packageJson.peerDependencies?.['@mastra/core'];
-      if (!hasMastraCore) errors.push('Missing @mastra/core dependency in package.json');
+      if (!hasMastraCore) errors.push(`Missing @mastra/core dependency in ${packageJsonPath}`);
+
+      const monorepoOnly = findMonorepoOnlyDependencies(packageJson);
+      if (monorepoOnly.length > 0) {
+        errors.push(
+          `${packageJsonPath} uses monorepo-only dependency specifiers: ${monorepoOnly.join(', ')}. The template must be a standalone project.`,
+        );
+      }
     } catch {
-      errors.push('Invalid package.json format');
+      errors.push(`Invalid ${packageJsonPath} format`);
     }
 
     if (!indexContent) {
-      errors.push('Missing src/mastra/index.ts file');
+      errors.push(`Missing ${indexPath} file`);
     } else if (
       !indexContent.includes('export') ||
       (!indexContent.includes('new Mastra') && !indexContent.includes('Mastra('))
     ) {
-      errors.push('src/mastra/index.ts does not export a Mastra instance');
+      errors.push(`${indexPath} does not export a Mastra instance`);
     }
 
-    return { isValid: errors.length === 0, errors };
+    return { isValid: errors.length === 0, errors, ref: validatedRef };
   } catch (error) {
     errors.push(`Failed to validate GitHub repository: ${error instanceof Error ? error.message : 'Unknown error'}`);
     return { isValid: false, errors };
   }
 }
 
-function createFromGitHubUrl(url: string): Template {
-  const urlParts = new URL(url).pathname.split('/').filter(Boolean);
-  const owner = urlParts[0] || 'unknown';
-  const repo = urlParts[1] || 'unknown';
+function createFromGitHubSource(source: GitHubTemplateSource): Template {
+  const { owner, repo, path: templatePath } = source;
 
   return {
-    githubUrl: url,
-    title: `${owner}/${repo}`,
-    slug: repo,
+    githubUrl: toRepositoryUrl(source),
+    source,
+    title: templatePath ? `${owner}/${repo}/${templatePath}` : `${owner}/${repo}`,
+    slug: templatePath ? templatePath.split('/').at(-1)! : repo,
     agents: [],
     mcp: [],
     tools: [],
@@ -750,11 +918,11 @@ async function resolveTemplate(mode: Exclude<CreateMode, 'empty'>, template?: st
     throw new Error('No template selected');
   }
 
-  const githubUrl = parseGitHubRepositoryUrl(template);
-  if (githubUrl) {
+  const parsed = parseTemplateInput(template);
+  if (parsed.kind === 'github') {
     const spinner = p.spinner();
-    spinner.start('Validating GitHub repository...');
-    const validation = await validateGitHubProject(githubUrl);
+    spinner.start('Validating GitHub template...');
+    const validation = await validateGitHubProject(parsed.source);
     if (!validation.isValid) {
       spinner.stop('Validation failed');
       p.log.error('This does not appear to be a valid Mastra project:');
@@ -762,14 +930,13 @@ async function resolveTemplate(mode: Exclude<CreateMode, 'empty'>, template?: st
       throw new Error('Invalid Mastra project');
     }
     spinner.stop('Valid Mastra project ✓');
-    return createFromGitHubUrl(githubUrl);
-  }
-  if (looksLikeGitHubUrl(template)) {
-    throw new Error('Invalid GitHub repository URL. Use https://github.com/<owner>/<repository>.');
+    // degit clones the default branch when no ref is given, so pin a subfolder to the ref that was validated.
+    const source = parsed.source.path && !parsed.source.ref ? { ...parsed.source, ref: validation.ref } : parsed.source;
+    return createFromGitHubSource(source);
   }
 
   const templates = await loadTemplates();
-  const found = findTemplateByName(templates, template);
+  const found = findTemplateByName(templates, parsed.name);
   if (!found) {
     p.log.error(`Template "${template}" not found. Available templates:`);
     templates.forEach(availableTemplate =>

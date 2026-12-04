@@ -1,40 +1,31 @@
-import { DataPanel } from '@mastra/playground-ui/components/DataPanel';
+import { TraceThreadPanelView } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
+import type { TraceThreadPanelViewProps } from '@mastra/playground-ui/domains/traces/components/trace-thread-panel-view';
 import { useState } from 'react';
+import { ThreadViewByTrace } from './thread-view-by-trace';
+import type { ThreadViewByTraceProps } from './thread-view-by-trace';
 
-import { ThreadViewByTrace } from '@/domains/traces/components/thread-view-by-trace';
+export interface TraceThreadPanelProps
+  extends
+    Omit<TraceThreadPanelViewProps, 'hasSelectedSpan' | 'children'>,
+    Pick<ThreadViewByTraceProps, 'turnFeedback' | 'onOpenScore'> {}
 
-export interface TraceThreadPanelProps {
-  threadId: string;
-  /** Return to the trace panel this thread view replaced. */
-  onBack: () => void;
-  /** Close the whole side panel. */
-  onClose: () => void;
-  /** Accessible drawer name; defaults to the thread id. */
-  title?: string;
-}
-
-/** The trace drawer swapped for the full thread: every turn as traces, anchored on the URL's `traceId`. */
-export function TraceThreadPanel({ threadId, onBack, onClose, title }: TraceThreadPanelProps) {
+/**
+ * Studio's full-thread drawer: {@link TraceThreadPanelView} around a {@link ThreadViewByTrace} fed through
+ * the Mastra client. Every turn as traces, opened on the latest one.
+ */
+export function TraceThreadPanel({ threadId, turnFeedback, onOpenScore, ...props }: TraceThreadPanelProps) {
   // Like the trace panel: the drawer only takes the full frame while a span detail is open.
   const [hasSelectedSpan, setHasSelectedSpan] = useState(false);
   return (
-    <DataPanel open onClose={onClose} title={title ?? `Thread ${threadId}`} size={hasSelectedSpan ? 'full' : 'wide'}>
-      <DataPanel.Header>
-        {/* The leading arrow leaves this view for the trace it replaced; the drawer itself still closes via Escape / backdrop. */}
-        <DataPanel.CloseButton onClick={onBack} label="Back to trace" tooltip="Back to trace" />
-        <DataPanel.HeaderContent>
-          <DataPanel.Heading>
-            Thread
-            <DataPanel.CopyId id={threadId} />
-          </DataPanel.Heading>
-        </DataPanel.HeaderContent>
-      </DataPanel.Header>
-      <div className="min-h-0 flex-1">
+    <TraceThreadPanelView {...props} threadId={threadId} hasSelectedSpan={hasSelectedSpan}>
+      {threadId ? (
         <ThreadViewByTrace
           threadId={threadId}
+          turnFeedback={turnFeedback}
+          onOpenScore={onOpenScore}
           onSelectedSpanChange={selected => setHasSelectedSpan(selected !== null)}
         />
-      </div>
-    </DataPanel>
+      ) : null}
+    </TraceThreadPanelView>
   );
 }

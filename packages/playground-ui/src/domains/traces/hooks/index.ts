@@ -1,39 +1,28 @@
 export { getAllSpanIds, getSpanDescendantIds } from './get-all-span-ids';
-export { useBranch, type UseBranchArgs } from './use-branch';
-export { useDownloadTraceJson } from './use-download-trace-json';
-export { useSpanDetail } from './use-span-detail';
-export { useTraceLightSpans } from './use-trace-light-spans';
 export {
-  useTraceOrBranchSpans,
-  type UseTraceOrBranchSpansArgs,
-  type UseTraceOrBranchSpansResult,
-} from './use-trace-or-branch-spans';
-export { useTraceSearch, type UseTraceSearchResult } from './use-trace-search';
-export { useTraceSpans } from './use-trace-spans';
-export { useTraces } from './use-traces';
-export {
-  useTraceQuery,
-  type UseTraceQueryArgs,
-  type UseTraceQueryReturn,
-  type TraceQueryArgs,
-} from './use-trace-query';
-export { useTags } from './use-tags';
-export {
-  useTraceMetadataFilterFields,
-  type TraceMetadataFilterField,
-  type TraceQueryDiscoveryTimeRange,
-} from './use-trace-metadata-filter-fields';
-export { useEntityNames } from './use-entity-names';
-export { useEnvironments } from './use-environments';
-export { useServiceNames } from './use-service-names';
+  useTraceSearch,
+  useTraceSearchResult,
+  type TraceSearchResult,
+  type UseTraceSearchResult,
+} from './use-trace-search';
+export { useStudioTraceNavigation } from './use-studio-trace-navigation';
 export { useTraceSpanNavigation } from './use-trace-span-navigation';
 export { useTraceListNavigation } from './use-trace-list-navigation';
-export {
-  useTraceUrlState,
-  type UseTraceUrlStateResult,
-  type UseTraceUrlStateOptions,
-  type SetURLSearchParamsLike,
-} from './use-trace-url-state';
-export { useTraceFilterPersistence, type TraceFilterPersistenceOptions } from './use-trace-filter-persistence';
+export type { SetURLSearchParamsLike } from '@/lib/sort/use-url-sort';
 export { useExpandedSpanIds } from './use-expanded-span-ids';
 export { useVisibleTraceRows } from './use-visible-trace-rows';
+export { useTraceColumnPreferences } from './use-trace-column-preferences';
+
+// What the traces explorer asks for: each hook derives, from the explorer's filters, the arguments of the
+// `@mastra/react/hooks/traces` data hook the host loads that record with (named in each hook's docs).
+export { useTracesListRequest, type UseTracesListRequestArgs } from './use-traces-list-request';
+export {
+  useTracesDiscoveryRequest,
+  type TracesDiscoveryRequest,
+  type UseTracesDiscoveryRequestArgs,
+} from './use-traces-discovery-request';
+export {
+  useTracesFilterSuggestionsRequest,
+  type UseTracesFilterSuggestionsRequestArgs,
+} from './use-traces-filter-suggestions-request';
+export { useTracesHistogramRequest, type UseTracesHistogramRequestArgs } from './use-traces-histogram-request';

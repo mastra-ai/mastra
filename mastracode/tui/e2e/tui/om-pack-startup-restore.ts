@@ -6,6 +6,7 @@ export const omPackStartupRestoreScenario: McE2eScenario = {
   name: 'om-pack-startup-restore',
   description: 'Restores a persisted built-in OM pack into observer and reflector model state at startup.',
   testName: 'restores built-in OM pack defaults through /om on startup',
+  enableObservationalMemory: true,
   useOpenAIModel: true,
   aimockFixture: 'om-pack-startup-restore.json',
   env: () => ({
@@ -20,7 +21,6 @@ export const omPackStartupRestoreScenario: McE2eScenario = {
       completedAt: new Date(0).toISOString(),
       skippedAt: null,
       version: 1,
-      quietModePreferenceSelected: true,
     };
     settings.models = {
       ...settings.models,
@@ -40,8 +40,8 @@ export const omPackStartupRestoreScenario: McE2eScenario = {
 
     terminal.submit('/om');
     await runtime.waitForScreenText(/Observational Memory Settings/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Observer model\s+gemini-3\.5-flash/i, terminal, 8_000);
-    await runtime.waitForScreenText(/Reflector model\s+gemini-3\.5-flash/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Observer model\s+gemini-3\.8-flash/i, terminal, 8_000);
+    await runtime.waitForScreenText(/Reflector model\s+gemini-3\.8-flash/i, terminal, 8_000);
     terminal.write('\x1b');
     await runtime.waitForScreenTextAbsent(/Observational Memory Settings/i, terminal, 8_000);
 

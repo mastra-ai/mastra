@@ -141,7 +141,10 @@ describe('tool call concurrency resolution', () => {
   });
 
   describe("strategy: 'called'", () => {
-    it('parallelizes a pure-safe batch even when an approval tool is available', () => {
+    it.each([
+      ['parallelizes a pure-safe batch even when an approval tool is available', 'safe', 4],
+      ['serializes a batch that actually called an approval tool', 'approval', 1],
+    ] as const)('%s', (_title, value, expected) => {
       expect(
         resolveToolCallConcurrency({
           tools: {
@@ -151,9 +154,9 @@ describe('tool call concurrency resolution', () => {
           activeTools: ['safe', 'approval'],
           configuredConcurrency: 4,
           strategy: 'called',
-          calledToolNames: ['safe'],
+          calledToolNames: [value],
         }),
-      ).toBe(4);
+      ).toBe(expected);
     });
 
     it('serializes a batch that actually called a suspend tool', () => {
@@ -171,19 +174,31 @@ describe('tool call concurrency resolution', () => {
       ).toBe(1);
     });
 
-    it('serializes a batch that actually called an approval tool', () => {
+    it('serializes a called suspend tool emitted by its id rather than its registry key', () => {
       expect(
         resolveToolCallConcurrency({
           tools: {
             safe: safeTool,
-            approval: approvalTool,
+            renamedSuspend: { ...suspendTool, id: 'suspend-by-id' },
           },
-          activeTools: ['safe', 'approval'],
           configuredConcurrency: 4,
           strategy: 'called',
-          calledToolNames: ['approval'],
+          calledToolNames: ['safe', 'suspend-by-id'],
         }),
       ).toBe(1);
+    });
+
+    it('serializes a called tool whose needsApprovalFn has not been evaluated', () => {
+      const fnPolicyTool = { needsApprovalFn: vi.fn(async () => false) };
+      expect(
+        resolveToolCallConcurrency({
+          tools: { safe: safeTool, fnPolicy: fnPolicyTool },
+          configuredConcurrency: 4,
+          strategy: 'called',
+          calledToolNames: ['safe', 'fnPolicy'],
+        }),
+      ).toBe(1);
+      expect(fnPolicyTool.needsApprovalFn).not.toHaveBeenCalled();
     });
 
     it('still forces sequential when run-wide requireToolApproval is set', () => {

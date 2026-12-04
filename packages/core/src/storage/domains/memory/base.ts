@@ -1,5 +1,8 @@
 import type { MastraMessageContentV2 } from '../../../agent';
+import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import type { MastraDBMessage, StorageThreadType } from '../../../memory/types';
+import type { RunFence } from '../../run-fencing';
+import { runFencingNotSupportedError } from '../../run-fencing';
 import type {
   StorageResourceType,
   ThreadOrderBy,
@@ -17,7 +20,9 @@ import type {
   ObservationalMemoryHistoryOptions,
   CreateObservationalMemoryInput,
   UpdateActiveObservationsInput,
+  UpdateActiveObservationsResult,
   UpdateBufferedObservationsInput,
+  UpdateBufferedObservationsResult,
   UpdateBufferedReflectionInput,
   SwapBufferedToActiveInput,
   SwapBufferedToActiveResult,
@@ -27,8 +32,26 @@ import type {
 } from '../../types';
 import { StorageDomain } from '../base';
 
+function observationalMemoryNotSupportedError(adapter: string): MastraError {
+  return new MastraError({
+    id: 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED',
+    domain: ErrorDomain.STORAGE,
+    category: ErrorCategory.USER,
+    text:
+      `Observational memory is enabled, but the storage adapter ${adapter} does not support it. ` +
+      'Use a storage adapter that supports observational memory, or disable observational memory.',
+    details: { adapter },
+  });
+}
+
 function isPlainObj(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export type PendingSignalEnqueueResult = 'accepted' | 'run-closed' | 'thread-not-found';
+
+function pendingSignalsNotSupportedError(adapterName: string): Error {
+  return new Error(`Pending agent signals are not supported by this storage adapter (${adapterName}).`);
 }
 
 // Constants for metadata key validation
@@ -44,6 +67,9 @@ export abstract class MemoryStorage extends StorageDomain {
    */
   readonly supportsObservationalMemory?: boolean = false;
 
+  /** Supports groupId, generation bounds, and ordering in OM history queries. */
+  readonly supportsObservationalMemoryHistorySearch?: boolean = false;
+
   /**
    * Whether this adapter's `updateThread` treats an omitted `title`/`metadata`
    * as "leave that column untouched" (partial update).
@@ -54,6 +80,35 @@ export abstract class MemoryStorage extends StorageDomain {
    * Adapters that implement partial updates must set this to true.
    */
   readonly supportsPartialThreadUpdate?: boolean = false;
+
+  /** Whether `listThreads` loads and sorts all matching threads before slicing a page. */
+  readonly listThreadsPaginatesInMemory?: boolean = false;
+
+  /**
+   * Whether this adapter implements `mergeResourceWorkingMemory` as an atomic
+   * read-merge-write that is safe across processes.
+   */
+  readonly supportsAtomicWorkingMemoryMerge?: boolean = false;
+
+  /**
+   * Whether this adapter keeps pending agent signals in the messages table and
+   * implements `setSignalRun`, `getSignalRun`, `enqueuePendingSignal`,
+   * `claimPendingSignals`, `closeSignalRun`, `cancelPendingSignals` and
+   * `listPendingSignals`, including `queued: true` on `enqueuePendingSignal`.
+   * Adapters that set it must pass the pending-signals conformance suite.
+   * @experimental
+   */
+  readonly supportsPendingSignals?: boolean = false;
+
+  /**
+   * Whether every process of a deployment reads and writes the same pending
+   * signal rows. Defaults to `supportsPendingSignals`. An adapter whose rows
+   * live in one process must override it to return false.
+   * @experimental
+   */
+  get pendingSignalsSharedAcrossProcesses(): boolean {
+    return !!this.supportsPendingSignals;
+  }
 
   private threadMetadataUpdateQueues = new Map<string, Promise<void>>();
 
@@ -72,7 +127,62 @@ export abstract class MemoryStorage extends StorageDomain {
     resourceId?: string;
   }): Promise<StorageThreadType | null>;
 
-  abstract saveThread({ thread }: { thread: StorageThreadType }): Promise<StorageThreadType>;
+  /**
+   * Whether this adapter implements run fencing: `raiseRunFence`,
+   * `retireRunFence`, and rejecting the writes listed below when their fence is no longer the run's
+   * current fence, atomically with the write. A write's fence is its `fence`
+   * argument, otherwise the one `resolveRunFence()` returns.
+   *
+   * Fenced: `saveThread`, `updateThread`, `patchThread`,
+   * `updateThreadMetadata`, `saveMessages`, `updateMessages`,
+   * `deleteMessages` and `updateResource`. Observational memory writes that
+   * change observations or reflections, and `mergeResourceWorkingMemory` on
+   * adapters that set `supportsAtomicWorkingMemoryMerge`, are fenced through
+   * `resolveRunFence()` only.
+   *
+   * Not fenced: `deleteThread`, `copyThread`, `cloneThread`,
+   * `updateThreadResourceId`, `saveResource`, and observational memory flags,
+   * pending token counts and record initialization.
+   *
+   * Memory fences are raised only for runs claimed in a workflows store that
+   * supports run fencing, so supporting it here has no effect on its own.
+   *
+   * A rejected write throws a `RunFenceConflictError` itself, not wrapped in
+   * another error, and writes nothing.
+   *
+   * Adapters that return true must pass the run-fencing conformance suite.
+   * An adapter that has to probe its backend to know returns a promise, and
+   * rejects when the probe fails: it must never answer false and later true.
+   */
+  supportsRunFencing(): boolean | Promise<boolean> {
+    return false;
+  }
+
+  /**
+   * Make `fence` the run's current fence in this domain, unless the domain
+   * already holds a newer generation for the run. Returns whether `fence` is
+   * current afterwards. Called once a run is claimed in the workflows domain,
+   * so that writes from older claims are rejected here too. Clears the
+   * fence's `retiredAt` whenever it writes, so a fence raised again is not
+   * pruned while its execution runs.
+   */
+  async raiseRunFence(_fence: RunFence): Promise<boolean> {
+    throw runFencingNotSupportedError('memory', this.constructor.name);
+  }
+
+  /**
+   * Mark `fence` as retired once the execution holding it has settled, by
+   * setting `retiredAt` from the store's clock. Only takes effect while
+   * `fence` is still the run's current fence, so a late retire cannot mark a
+   * newer execution's fence. Returns whether it took effect. Retiring does not
+   * change which writes are accepted; it only makes the fence eligible for
+   * `memory.runFences` retention.
+   */
+  async retireRunFence(_fence: RunFence): Promise<boolean> {
+    throw runFencingNotSupportedError('memory', this.constructor.name);
+  }
+
+  abstract saveThread({ thread, fence }: { thread: StorageThreadType; fence?: RunFence }): Promise<StorageThreadType>;
 
   /**
    * Update a thread's title and/or metadata.
@@ -87,10 +197,12 @@ export abstract class MemoryStorage extends StorageDomain {
     id,
     title,
     metadata,
+    fence,
   }: {
     id: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    fence?: RunFence;
   }): Promise<StorageThreadType>;
 
   /**
@@ -111,10 +223,12 @@ export abstract class MemoryStorage extends StorageDomain {
     id,
     title,
     metadata,
+    fence,
   }: {
     id: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    fence?: RunFence;
   }): Promise<StorageThreadType> {
     if (!this.supportsPartialThreadUpdate && (title === undefined || metadata === undefined)) {
       const existing = await this.getThreadById({ threadId: id });
@@ -127,6 +241,7 @@ export abstract class MemoryStorage extends StorageDomain {
       id,
       ...(title !== undefined ? { title } : {}),
       ...(metadata !== undefined ? { metadata } : {}),
+      ...(fence ? { fence } : {}),
     });
   }
 
@@ -138,10 +253,12 @@ export abstract class MemoryStorage extends StorageDomain {
     id,
     resourceId,
     update,
+    fence,
   }: {
     id: string;
     resourceId?: string;
     update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
   }): Promise<StorageThreadType | null> {
     const previous = this.threadMetadataUpdateQueues.get(id) ?? Promise.resolve();
     let release!: () => void;
@@ -155,7 +272,7 @@ export abstract class MemoryStorage extends StorageDomain {
       const thread = await this.getThreadById({ threadId: id, resourceId });
       if (!thread) return null;
       const metadata = update(thread);
-      return metadata ? await this.patchThread({ id, metadata }) : thread;
+      return metadata ? await this.patchThread({ id, metadata, ...(fence ? { fence } : {}) }) : thread;
     } finally {
       release();
       if (this.threadMetadataUpdateQueues.get(id) === current) this.threadMetadataUpdateQueues.delete(id);
@@ -182,20 +299,218 @@ export abstract class MemoryStorage extends StorageDomain {
 
   abstract listMessagesById({ messageIds }: { messageIds: string[] }): Promise<{ messages: MastraDBMessage[] }>;
 
-  abstract saveMessages(args: { messages: MastraDBMessage[] }): Promise<{ messages: MastraDBMessage[] }>;
+  abstract saveMessages(args: {
+    messages: MastraDBMessage[];
+    fence?: RunFence;
+  }): Promise<{ messages: MastraDBMessage[] }>;
 
   abstract updateMessages(args: {
     messages: (Partial<Omit<MastraDBMessage, 'createdAt'>> & {
       id: string;
       content?: { metadata?: MastraMessageContentV2['metadata']; content?: MastraMessageContentV2['content'] };
     })[];
+    fence?: RunFence;
   }): Promise<MastraDBMessage[]>;
 
-  async deleteMessages(_messageIds: string[]): Promise<void> {
+  async deleteMessages(_messageIds: string[], _options?: { fence?: RunFence }): Promise<void> {
     throw new Error(
       `Message deletion is not supported by this storage adapter (${this.constructor.name}). ` +
         `The deleteMessages method needs to be implemented in the storage adapter.`,
     );
+  }
+
+  // ============================================
+  // Pending Agent Signals
+  //
+  // A queued signal is the signal's message row, stored with no `resourceId`
+  // under a reserved thread id (see `queue-thread.ts`). The thread id is the
+  // row's state. For a thread T:
+  // - pending: under `pendingQueueThreadId(T)`, sent and not taken.
+  // - taken: under `takenQueueThreadId(T)`, taken by a run of T and not yet
+  //   saved or given back by a close of T's signal run.
+  // - queued: under `queuedQueueThreadId(T)`, sent with `queued` while T had a
+  //   signal run, and not claimable until that run closes or another run
+  //   replaces it, which moves the row to pending.
+  // - message: under T, saved like any other message.
+  // Taken rows belong to T, not to the run that took them. The thread lease
+  // lets one run of T take signals at a time; a second live run taking on T
+  // is a bug outside storage, and nothing here guards against it. So a claim
+  // by T's signal run also returns rows that an earlier run took and never
+  // closed. The thread row records T's signal run, the only run allowed to
+  // insert for a run or claim. A signal sent to T belongs to T whatever
+  // resource its message named.
+  //
+  // Rules for the existing methods:
+  // - `saveMessages` saves an existing id under the given thread, as for any
+  //   message. A row moved from one of T's reserved ids into T takes the saved
+  //   message's `createdAt`.
+  // - Reads by thread or by resource never match a queued row. Reads by
+  //   message id, `listMessages` include targets among them, return whatever
+  //   row has the id; an include without a resource also returns the other
+  //   rows under the same reserved id as its neighbors.
+  // - `updateMessages` treats a queued row as a missing id.
+  // - `deleteMessages` deletes nothing for a queued row's id;
+  //   `cancelPendingSignals` removes a pending signal.
+  // - `copyThread` and `cloneThread` copy only T's rows. The copy has no
+  //   signal run.
+  // - `updateThreadResourceId` moves T's rows; queued rows carry no resource.
+  // - `deleteThread` deletes T's pending, taken and queued rows and its signal run.
+  // - `saveThread`, `copyThread` and `cloneThread` (target id),
+  //   `saveMessages`, `updateMessages` (a `threadId` in an update) and
+  //   `listMessages` reject a thread id that starts with
+  //   `QUEUE_THREAD_PREFIX` (`assertNotQueueThreadId`). `deleteThread` given
+  //   such an id changes nothing, as for a thread that does not exist.
+  // - The signal run survives `saveThread` and `updateThread`.
+  //
+  // Every method below rejects a reserved thread id and changes no thread's
+  // `updatedAt`. Each change to a row is an update of its thread id or its
+  // delete, so a store needs no transaction across rows for it.
+  //
+  // `enqueuePendingSignal` with `toRunId`, `claimPendingSignals`,
+  // `closeSignalRun` and `cancelPendingSignals` with `forRunId` are
+  // linearizable with respect to the thread's signal run: each takes effect at
+  // one instant between its call and its return. An
+  // insert accepted for a run is visible to every close or list that starts
+  // after the insert or that run's close returned, and a claim never takes
+  // rows for a run whose close has completed.
+  //
+  // Rows are returned ordered by `createdAt`, then by `id` in code unit order,
+  // in the shape message reads return. Their `threadId` is T and their
+  // `resourceId` is the thread's current one.
+  //
+  // Deliberate limits of this layout:
+  // - Delivery after an unsettled end is at least once. A run whose close
+  //   failed or never ran leaves its taken rows, and the next claim by T's
+  //   signal run returns them, including a transient signal or a failed
+  //   turn's signal that the ended run already gave to its model. A row marked
+  //   with its run would stay out of reach until T is deleted when that run
+  //   never closes.
+  // - A signal saved inside a step whose state write then fails is a message
+  //   of T, so the retried step's claim does not return it and history holds
+  //   it once. Telling it apart needs a per-run mark on a saved message row.
+  // - Message and signal ids are assumed unique. A close deletes taken rows by
+  //   the ids in `consumedIds`, and `deleteMessages` and `updateMessages`
+  //   decide from a read and then write by id. When an id is deleted and sent
+  //   again as a signal, a late repeated close of the earlier run, or a delete
+  //   or update between its read and its write, can act on the new row. The
+  //   close's delete would need a per-run mark on the row or a prefix test in
+  //   SQL to tell them apart, and the layout has neither. A delete or update
+  //   could test the thread id it read, but would then skip a write that races
+  //   an ordinary move of the message to another thread, so it writes by id.
+  // - No store filters queued rows out of reads by message id. A caller that
+  //   must not treat one as a message checks
+  //   `isQueueThreadId(message.threadId)`, as `dbMessagesToStateSignals` does.
+  // ============================================
+
+  /**
+   * Record `runId` as the thread's signal run, replacing any previous one.
+   * When the recorded run is not `runId`, none included, the thread's queued
+   * rows move to pending, since the run they waited for is gone. Recording
+   * the same run again leaves them queued. Changes no message.
+   * Records nothing when the thread does not exist.
+   * @experimental
+   */
+  async setSignalRun(_args: { threadId: string; runId: string }): Promise<void> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * The thread's signal run, or null when it has none or the thread does not exist.
+   * @experimental
+   */
+  async getSignalRun(_args: { threadId: string }): Promise<string | null> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Insert `message` as a pending row. `message` needs a `threadId` and a
+   * `resourceId`; without either the call rejects.
+   *
+   * With `toRunId`, in this order:
+   * - `thread-not-found` when the thread does not exist or its `resourceId`
+   *   differs from the message's;
+   * - `run-closed` when the thread's signal run is not `toRunId`.
+   *
+   * Without `toRunId` the thread need not exist, and is read only for `queued`. The row
+   * belongs to whichever run becomes the signal run of a thread with that id.
+   *
+   * Then, when a row with the message's id exists under any thread id,
+   * nothing is written. Otherwise the row is inserted as pending with the
+   * message's `createdAt` and without its `resourceId`. Both cases answer
+   * `accepted`.
+   *
+   * With `queued`, the row is inserted as queued when the thread has a
+   * signal run, and as pending otherwise. A queued row is not claimed; it
+   * moves to pending when that run closes or another run replaces it, so it
+   * waits for the run in flight to end.
+   * @experimental
+   */
+  async enqueuePendingSignal(_args: {
+    message: MastraDBMessage;
+    toRunId?: string;
+    queued?: boolean;
+  }): Promise<PendingSignalEnqueueResult> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * When the thread's signal run is `runId`: move the thread's pending rows
+   * to taken, then return every taken row of the thread except the ids in
+   * `consumedIds`. Taken rows belong to the thread, so this includes rows an
+   * earlier run took and never closed, those it consumed among them. Saved
+   * rows are messages and are not returned.
+   * Otherwise, including for a missing thread, return nothing and change
+   * nothing. Does not change any `createdAt`.
+   * @experimental
+   */
+  async claimPendingSignals(_args: {
+    threadId: string;
+    runId: string;
+    consumedIds: string[];
+  }): Promise<MastraDBMessage[]> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Delete the thread's taken rows whose id is in `consumedIds`. A consumed
+   * id never names a queued row: a run consumes a row by claiming it or by
+   * starting with it, a claim never returns a queued row, and a run that
+   * keeps its signals here named itself the signal run through
+   * `setSignalRun` before it started, which made the thread's queued rows
+   * pending. Then, if the
+   * thread's signal run is still `runId`, move its other taken rows and its
+   * queued rows to pending and clear the signal run. A close that comes after another run
+   * became the signal run deletes only what it consumed and leaves the other
+   * taken rows to that run. Pending rows and messages are untouched. The
+   * delete goes by id, so repeating a close changes nothing while no consumed
+   * id is sent again.
+   * @experimental
+   */
+  async closeSignalRun(_args: { threadId: string; runId: string; consumedIds: string[] }): Promise<void> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Delete the thread's pending and queued rows named in `ids`. Taken rows,
+   * messages and unknown ids are skipped. Returns the ids deleted, in the order given.
+   *
+   * With `forRunId`, the caller acts for that run: when the thread's signal
+   * run is another run, nothing is deleted and nothing is returned. When it
+   * is `forRunId`, or the thread has no signal run, the call behaves as
+   * without it.
+   * @experimental
+   */
+  async cancelPendingSignals(_args: { threadId: string; ids: string[]; forRunId?: string }): Promise<string[]> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * The thread's pending and queued rows. Without a thread row, they carry no
+   * `resourceId`.
+   * @experimental
+   */
+  async listPendingSignals(_args: { threadId: string }): Promise<MastraDBMessage[]> {
+    throw pendingSignalsNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -412,12 +727,26 @@ export abstract class MemoryStorage extends StorageDomain {
     resourceId: string;
     workingMemory?: string;
     metadata?: Record<string, unknown>;
+    fence?: RunFence;
   }): Promise<StorageResourceType> {
     throw new Error(
       `Resource working memory is not implemented by this storage adapter (${this.constructor.name}). ` +
         `This is likely a bug - all Mastra storage adapters should implement resource support. ` +
         `Please report this issue at https://github.com/mastra-ai/mastra/issues`,
     );
+  }
+
+  /**
+   * Atomically replaces a resource's working memory with `merge(existing)`.
+   * The read and write happen under a lock held across processes, so concurrent
+   * merges never lose each other's changes. Creates the resource if missing.
+   * Adapters that support this must set `supportsAtomicWorkingMemoryMerge`.
+   */
+  async mergeResourceWorkingMemory(_: {
+    resourceId: string;
+    merge: (existing: string | undefined) => string;
+  }): Promise<StorageResourceType> {
+    throw new Error(`Atomic working memory merge is not supported by this storage adapter (${this.constructor.name}).`);
   }
 
   protected parseOrderBy(
@@ -445,7 +774,7 @@ export abstract class MemoryStorage extends StorageDomain {
     _threadId: string | null,
     _resourceId: string,
   ): Promise<ObservationalMemoryRecord | null> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -458,7 +787,7 @@ export abstract class MemoryStorage extends StorageDomain {
     _limit?: number,
     _options?: ObservationalMemoryHistoryOptions,
   ): Promise<ObservationalMemoryRecord[]> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -466,15 +795,34 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when starting observations for a new thread/resource.
    */
   async initializeObservationalMemory(_input: CreateObservationalMemoryInput): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Update active observations.
    * Called when observations are created and immediately activated (no buffering).
+   *
+   * Adapters that implement {@link commitActiveObservations} throw here when the write is not
+   * applied, so a caller that only awaits this method can't mistake a rejected write for a
+   * committed one. Use {@link commitActiveObservations} to get the outcome instead.
    */
   async updateActiveObservations(_input: UpdateActiveObservationsInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Write active observations and report whether they were written.
+   *
+   * Never writes to a superseded record (`{ applied: false, reason: 'retired' }`), and when
+   * `expectedActiveObservations` is given, writes only if the stored text still equals it
+   * (`{ applied: false, reason: 'conflict' }` otherwise). The cursor never moves backward.
+   *
+   * The default delegates to {@link updateActiveObservations} and reports the write as applied,
+   * which keeps adapters that predate this method working unchanged.
+   */
+  async commitActiveObservations(input: UpdateActiveObservationsInput): Promise<UpdateActiveObservationsResult> {
+    await this.updateActiveObservations(input);
+    return { applied: true };
   }
 
   // ============================================
@@ -485,9 +833,27 @@ export abstract class MemoryStorage extends StorageDomain {
   /**
    * Update buffered observations.
    * Called when observations are created asynchronously via `bufferTokens`.
+   *
+   * Use {@link appendBufferedObservations} to learn where the chunk was stored, or whether it
+   * was skipped.
    */
   async updateBufferedObservations(_input: UpdateBufferedObservationsInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * Append a buffered observation chunk and report where it was stored.
+   *
+   * Appends to the head generation (a superseded `id` is redirected to the head). Skips the
+   * append when the head already holds a chunk with the same `cycleId` or the chunk is wholly
+   * covered by the head's cursor; see {@link UpdateBufferedObservationsResult}.
+   *
+   * The default delegates to {@link updateBufferedObservations} and reports the chunk as stored
+   * on `input.id`, which keeps adapters that predate this method working unchanged.
+   */
+  async appendBufferedObservations(input: UpdateBufferedObservationsInput): Promise<UpdateBufferedObservationsResult> {
+    await this.updateBufferedObservations(input);
+    return { persisted: true, recordId: input.id };
   }
 
   /**
@@ -498,10 +864,14 @@ export abstract class MemoryStorage extends StorageDomain {
    * 3. Keeps remaining buffered content if activationRatio < 100
    * 4. Updates lastObservedAt
    *
+   * Activates a prefix of the **stored** chunk list (`bufferedChunks` only overrides per-chunk
+   * token weights), never moves the cursor backward, and returns `retired: true` without
+   * writing when the target record was superseded.
+   *
    * Returns info about what was activated for UI feedback.
    */
   async swapBufferedToActive(_input: SwapBufferedToActiveInput): Promise<SwapBufferedToActiveResult> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -510,9 +880,12 @@ export abstract class MemoryStorage extends StorageDomain {
    * - originType: 'reflection'
    * - activeObservations containing the reflection
    * - generationCount incremented from the current record
+   *
+   * See {@link CreateReflectionGenerationInput} for how the stored record (not the snapshot)
+   * decides the carried state, and how superseded or rewritten records are handled.
    */
   async createReflectionGeneration(_input: CreateReflectionGenerationInput): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -520,32 +893,37 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when reflection runs asynchronously via `bufferTokens`.
    */
   async updateBufferedReflection(_input: UpdateBufferedReflectionInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Swap buffered reflection to active observations.
    * Creates a new generation where activeObservations = bufferedReflection + unreflected observations.
    * The `tokenCount` in input is the processor-computed token count for the combined content.
+   * Buffered observation chunks and buffering state move to the new generation, as in
+   * `createReflectionGeneration`. If `currentRecord` was superseded, nothing is created and
+   * the head is returned. If the stored buffered reflection or reflected line count differs from
+   * `currentRecord`'s (another writer extended the buffer), nothing is created and the stored
+   * record is returned.
    */
   async swapBufferedReflectionToActive(
     _input: SwapBufferedReflectionToActiveInput,
   ): Promise<ObservationalMemoryRecord> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Set the isReflecting flag.
    */
   async setReflectingFlag(_id: string, _isReflecting: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Set the isObserving flag.
    */
   async setObservingFlag(_id: string, _isObserving: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -554,9 +932,11 @@ export abstract class MemoryStorage extends StorageDomain {
    * @param id - Record ID
    * @param isBuffering - Whether buffering is in progress
    * @param lastBufferedAtTokens - The pending token count at which this buffer was triggered (only set when isBuffering=true)
+   *
+   * A superseded `id` is redirected to the head generation.
    */
   async setBufferingObservationFlag(_id: string, _isBuffering: boolean, _lastBufferedAtTokens?: number): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -564,7 +944,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Called when async reflection buffering starts (true) or ends/fails (false).
    */
   async setBufferingReflectionFlag(_id: string, _isBuffering: boolean): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -572,7 +952,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * Used by thread cloning to copy OM state with remapped IDs.
    */
   async insertObservationalMemoryRecord(_record: ObservationalMemoryRecord): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -580,16 +960,17 @@ export abstract class MemoryStorage extends StorageDomain {
    * Removes all records and history.
    */
   async clearObservationalMemory(_threadId: string | null, _resourceId: string): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
    * Set the pending message token count.
    * Called at the end of each OM processing step to persist the current
    * context window token count so the UI can display it on page load.
+   * A superseded `id` is redirected to the head generation.
    */
   async setPendingMessageTokens(_id: string, _tokenCount: number): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**
@@ -597,7 +978,7 @@ export abstract class MemoryStorage extends StorageDomain {
    * The provided config is deep-merged into the record's existing config.
    */
   async updateObservationalMemoryConfig(_input: UpdateObservationalMemoryConfigInput): Promise<void> {
-    throw new Error(`Observational memory is not implemented by this storage adapter (${this.constructor.name}).`);
+    throw observationalMemoryNotSupportedError(this.constructor.name);
   }
 
   /**

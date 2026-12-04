@@ -6,7 +6,7 @@ import type { Theme } from '../ThemeProvider';
 import { ThemeToggle } from './theme-toggle';
 
 const meta: Meta<typeof ThemeToggle> = {
-  title: 'Elements/ThemeToggle',
+  title: 'Design System/Elements/ThemeToggle',
   component: ThemeToggle,
   parameters: {
     layout: 'centered',
@@ -23,19 +23,6 @@ export const Default: Story = {
   decorators: [
     Story => (
       <ThemeProvider storageKey="storybook-theme">
-        <Story />
-      </ThemeProvider>
-    ),
-  ],
-};
-
-export const ExtraSmall: Story = {
-  args: {
-    size: 'xs',
-  },
-  decorators: [
-    Story => (
-      <ThemeProvider storageKey="storybook-theme-extra-small">
         <Story />
       </ThemeProvider>
     ),
@@ -65,9 +52,9 @@ export const Sizes: Story = {
   ],
   render: () => (
     <div className="flex items-center gap-4">
-      <ThemeToggle size="xs" />
       <ThemeToggle size="sm" />
       <ThemeToggle size="md" />
+      <ThemeToggle size="lg" />
     </div>
   ),
 };

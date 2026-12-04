@@ -31,7 +31,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -119,30 +119,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 3.72
   },
   {
-    "model": "infomaniak/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-FP8",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 262144,
-    "inputCost": 0.06,
-    "outputCost": 0.25
-  },
-  {
-    "model": "infomaniak/Qwen/Qwen3.5-122B-A10B-FP8",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 65536,
-    "inputCost": 0.5,
-    "outputCost": 3.97
-  },
-  {
     "model": "infomaniak/Qwen/Qwen3.5-397B-A17B-FP8",
     "imageInput": true,
     "audioInput": false,
@@ -176,9 +152,12 @@ Model availability, capabilities, context windows, and pricing are sourced from 
 ### Custom headers
 
 ```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from "@mastra/core/agent";
+
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.infomaniak.com/2/ai/${INFOMANIAK_PRODUCT_ID}/openai/v1",
     id: "infomaniak/Qwen/Qwen3.5-122B-A10B-FP8",
@@ -193,11 +172,14 @@ const agent = new Agent({
 ### Dynamic model selection
 
 ```typescript title="src/mastra/agents/my-agent.ts"
+import { Agent } from "@mastra/core/agent";
+
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "infomaniak/swiss-ai/Apertus-v1.5-70B"
       : "infomaniak/Qwen/Qwen3.5-122B-A10B-FP8";

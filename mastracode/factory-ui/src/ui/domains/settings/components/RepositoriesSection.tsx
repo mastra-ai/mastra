@@ -1,78 +1,49 @@
-import { Button } from '@mastra/playground-ui/components/Button';
-import { Notice } from '@mastra/playground-ui/components/Notice';
-import { SettingsContainer } from '@mastra/playground-ui/new/settings';
-import { useParams } from 'react-router';
+import {
+  FactorySettingsHostContext,
+  RepositoriesSection as SharedRepositoriesSection,
+} from '@mastra/playground-ui/domains/factory';
+import type { SettingsRepositories } from '@mastra/playground-ui/domains/factory';
+import type { AnchorHTMLAttributes } from 'react';
+import { Link, useParams } from 'react-router';
 
-import { useApiConfig } from '../../../../api/config';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
-import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
-import { MASTRA_PROJECTS_URL } from '../../factory/services/gitlab';
 import { ConnectRepositoriesPanel } from '../../workspaces';
-import { manageGithubConnection } from '../../workspaces/services/github';
-import { FactorySetupSection } from './FactorySetupSection';
+import { settingsSectionPath } from '../settingsSections';
 import { GithubPatBlock } from './GithubPatBlock';
-import { SettingsSubsection } from './SettingsSubsection';
-import { UserGithubConnectionRow } from './UserGithubConnectionRow';
+import { SourceControlConnections } from './SourceControlConnections';
 
-export function RepositoriesSection() {
+function RouterLink({ href = '', ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return <Link to={href} {...props} />;
+}
+
+function useFactoryRepositories(): SettingsRepositories {
   const { factoryId } = useParams<{ factoryId: string }>();
-  const { baseUrl } = useApiConfig();
   const factoryQuery = useFactoryQuery(factoryId);
   const githubConnected = useGithubStatusQuery().data?.connected === true;
-  const gitlabStatus = useGitLabStatusQuery().data;
   const activeFactory = factoryQuery.data;
 
-  if (!activeFactory) {
-    return <Notice variant="info">Select a factory to manage its repositories.</Notice>;
-  }
+  if (factoryQuery.isLoading) return { status: 'pending' };
+  if (factoryQuery.isError && !activeFactory) return { status: 'error', message: factoryQuery.error.message };
+  if (!activeFactory) return { status: 'empty', message: 'Select a factory to manage its repositories.' };
 
-  const showGithubSettings = githubConnected || activeFactory.repositories.some(repo => repo.provider !== 'gitlab');
+  const githubRelevant =
+    githubConnected || activeFactory.repositories.some(repository => repository.provider !== 'gitlab');
+  return {
+    status: 'success',
+    ownerName: activeFactory.name,
+    connections: <SourceControlConnections />,
+    panel: <ConnectRepositoriesPanel key={activeFactory.id} factory={activeFactory} />,
+    extras: githubRelevant ? <GithubPatBlock /> : undefined,
+    setup: { href: settingsSectionPath(activeFactory.id, 'factory'), label: 'Manage Factory' },
+  };
+}
 
+export function RepositoriesSection() {
+  const repositories = useFactoryRepositories();
   return (
-    <div className="flex min-w-0 flex-col gap-8">
-      <SettingsSubsection
-        scope="factory"
-        title="Repositories"
-        description={`Repositories ${activeFactory.name} can edit. What feeds the board is set under Work Intake.`}
-        action={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {githubConnected && (
-              <Button size="sm" onClick={() => manageGithubConnection(baseUrl)}>
-                Manage GitHub connection
-              </Button>
-            )}
-            {gitlabStatus?.mode === 'platform' && (
-              <Button as="a" href={MASTRA_PROJECTS_URL} target="_blank" size="sm">
-                {gitlabStatus.reauthRequired
-                  ? 'Reconnect GitLab'
-                  : gitlabStatus.configured
-                    ? 'Manage GitLab connection'
-                    : 'Connect GitLab'}
-              </Button>
-            )}
-            {gitlabStatus?.configured && gitlabStatus.mode === 'direct' && (
-              <span className="text-meta text-muted-foreground">
-                GitLab managed by deployment environment variables
-              </span>
-            )}
-          </div>
-        }
-      >
-        <SettingsContainer>
-          <ConnectRepositoriesPanel factory={activeFactory} />
-        </SettingsContainer>
-      </SettingsSubsection>
-
-      <FactorySetupSection factory={activeFactory} />
-
-      {showGithubSettings && (
-        <>
-          <UserGithubConnectionRow />
-
-          <GithubPatBlock />
-        </>
-      )}
-    </div>
+    <FactorySettingsHostContext.Provider value={{ repositories: { repositories, LinkComponent: RouterLink } }}>
+      <SharedRepositoriesSection />
+    </FactorySettingsHostContext.Provider>
   );
 }

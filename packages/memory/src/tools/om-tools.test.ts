@@ -5,6 +5,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import { Memory } from '../index';
 import {
+  formatMessageParts,
+  hasVisibleParts,
   listThreadsForResource,
   recallMessages,
   recallPart,
@@ -14,6 +16,275 @@ import {
 } from './om-tools';
 
 describe('om-tools', () => {
+  describe('hasVisibleParts', () => {
+    const message = (content: unknown) =>
+      ({
+        id: 'm',
+        role: 'assistant',
+        threadId: 't',
+        createdAt: new Date('2024-01-01T00:00:00Z'),
+        content,
+      }) as MastraDBMessage;
+    const withParts = (...parts: unknown[]) => message({ format: 2, parts });
+    const invocation = (toolInvocation: unknown) => ({ type: 'tool-invocation', toolInvocation });
+
+    it.each([
+      ['string content', message('hello'), true],
+      ['legacy content text', message({ format: 2, parts: [], content: 'hello' }), true],
+      ['no parts or content', message({ format: 2, parts: [] }), false],
+      ['text', withParts({ type: 'text', text: 'hello' }), true],
+      ['empty text', withParts({ type: 'text', text: '' }), false],
+      ['reasoning', withParts({ type: 'reasoning', reasoning: 'private', details: [] }), false],
+      ['redacted reasoning', withParts({ type: 'redacted-reasoning', data: 'private' }), false],
+      ['step start', withParts({ type: 'step-start' }), false],
+      ['data marker', withParts({ type: 'data-om-observation', data: {} }), false],
+      ['untyped part', withParts({ text: 'hello' }), false],
+      ['tool call with args', withParts(invocation({ state: 'call', toolName: 'lookup', args: {} })), true],
+      ['partial tool call', withParts(invocation({ state: 'partial-call', toolName: 'lookup', args: {} })), false],
+      ['tool call without args', withParts(invocation({ state: 'call', toolName: 'lookup' })), false],
+      ['tool result without args', withParts(invocation({ state: 'result', toolName: 'lookup', result: 1 })), true],
+      ['tool invocation without name', withParts(invocation({ state: 'result', args: {}, result: 1 })), false],
+      ['v5 tool call', withParts({ type: 'tool-call', toolName: 'lookup', input: {} }), true],
+      ['unnamed v5 tool result', withParts({ type: 'tool-result', output: 1 }), false],
+      ['image', withParts({ type: 'image', image: 'https://example.com/a.png' }), true],
+      ['unknown part type', withParts({ type: 'source', url: 'https://example.com' }), true],
+      ['only hidden parts', withParts({ type: 'reasoning', text: 'private' }, { type: 'step-start' }), false],
+      ['hidden then text', withParts({ type: 'reasoning', text: 'private' }, { type: 'text', text: 'hi' }), true],
+    ])('matches the formatter for %s', (_name, msg, visible) => {
+      expect(hasVisibleParts(msg)).toBe(visible);
+      expect(formatMessageParts(msg, 'low').length > 0).toBe(visible);
+    });
+
+    it('does not serialize tool results to decide visibility', () => {
+      const toJSON = vi.fn(() => ({ rows: 1 }));
+      const msg = withParts(invocation({ state: 'result', toolName: 'lookup', args: {}, result: { toJSON } }));
+
+      expect(hasVisibleParts(msg)).toBe(true);
+      expect(toJSON).not.toHaveBeenCalled();
+      formatMessageParts(msg, 'low');
+      expect(toJSON).toHaveBeenCalled();
+    });
+  });
+
+  describe('recalling visible content without stored reasoning', () => {
+    let memory: Memory;
+    const threadId = 'thread-visible-recall';
+    const resourceId = 'resource-visible-recall';
+    const hiddenParts = [
+      { type: 'reasoning', reasoning: 'private reasoning field', details: [] },
+      { type: 'reasoning', text: 'private reasoning text' },
+      { type: 'redacted-reasoning', data: 'private redacted data' },
+    ];
+
+    beforeEach(async () => {
+      memory = new Memory({ storage: new InMemoryStore() });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          createdAt: new Date('2024-01-01T10:00:00Z'),
+          updatedAt: new Date('2024-01-01T10:04:00Z'),
+        },
+      });
+      // Seed the real store with persisted provider shapes, including older reasoning parts.
+      const store = await memory.getMemoryStore();
+      await store.saveMessages({
+        messages: [
+          {
+            id: 'visible-anchor',
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'Question' }] },
+          },
+          {
+            id: 'mixed-reply',
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                ...hiddenParts,
+                { type: 'text', text: 'Public answer' },
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    state: 'result',
+                    toolCallId: 'lookup-result',
+                    toolName: 'lookup',
+                    args: { query: 'public' },
+                    result: 'Public tool result',
+                  },
+                },
+              ],
+            },
+          },
+          {
+            id: 'private-only',
+            role: 'assistant',
+            content: { format: 2, parts: [...hiddenParts, { type: 'step-start' }] },
+          },
+          {
+            id: 'visible-next',
+            role: 'assistant',
+            content: { format: 2, parts: [{ type: 'text', text: 'Next public answer' }] },
+          },
+        ].map((message, index) => ({
+          ...message,
+          threadId,
+          resourceId,
+          createdAt: new Date(Date.parse('2024-01-01T10:00:00Z') + index * 60_000),
+        })) as MastraDBMessage[],
+      });
+    });
+
+    it.each([0, 1, 2])('does not return a hidden part at its stored index %i', async partIndex => {
+      await expect(recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex })).rejects.toThrow(
+        'Available indices: 3, 4, 4',
+      );
+    });
+
+    it('preserves stored indices for visible text and tool results', async () => {
+      const text = await recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex: 3 });
+      expect(text).toMatchObject({ messageId: 'mixed-reply', partIndex: 3, type: 'text', text: 'Public answer' });
+      const tool = await recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex: 4 });
+      expect(tool).toMatchObject({ messageId: 'mixed-reply', partIndex: 4, type: 'tool-result' });
+      expect(tool.text).toContain('Public tool result');
+    });
+
+    it.each(['low', 'high'] as const)('omits reasoning in %s detail through every paging entry point', async detail => {
+      const results = [
+        await recallMessages({ memory, threadId, resourceId, cursor: 'visible-anchor', detail }),
+        await recallMessages({ memory, threadId, resourceId, cursor: 'visible-next', page: -1, detail }),
+        await recallThreadFromStart({ memory, threadId, resourceId, detail }),
+        await recallThreadFromStart({ memory, threadId, resourceId, detail, anchor: 'end' }),
+      ];
+      for (const result of results) {
+        expect(result.messages).not.toMatch(/private|\[redacted-reasoning\]|\[step-start\]/);
+      }
+      expect(results.map(result => result.count)).toEqual(detail === 'low' ? [2, 2, 3, 3] : [1, 1, 3, 3]);
+      expect(results[0].messages).toContain('[p3] Public answer');
+      if (detail === 'low') {
+        expect(results[0].messages).toContain('[p4] [Tool Result: lookup]');
+        expect(results[0].messages).toContain('Public tool result');
+      }
+    });
+
+    it.each(['low', 'high'] as const)('cannot reveal reasoning with an explicit %s detail filter', async detail => {
+      const results = [
+        await recallMessages({ memory, threadId, resourceId, cursor: 'visible-anchor', detail, partType: 'reasoning' }),
+        await recallThreadFromStart({ memory, threadId, resourceId, detail, partType: 'reasoning' }),
+      ];
+      for (const result of results) {
+        expect(result.messages).not.toContain('private');
+        expect(result.messages).toContain('no message parts matched');
+      }
+    });
+
+    it('skips reasoning-only messages when continuing to the next visible message', async () => {
+      const result = await recallPart({ memory, threadId, resourceId, cursor: 'mixed-reply', partIndex: 5 });
+      expect(result).toMatchObject({ messageId: 'visible-next', partIndex: 0, type: 'text' });
+      expect(result.text).toContain('Next public answer');
+      expect(result.text).not.toContain('private');
+    });
+
+    describe('with long runs of hidden messages', () => {
+      const runThreadId = 'thread-hidden-runs';
+      const hidden = (id: string) => ({
+        id,
+        role: 'assistant',
+        content: { format: 2, parts: [{ type: 'reasoning', text: 'private run' }, { type: 'step-start' }] },
+      });
+      const visible = (id: string) => ({
+        id,
+        role: 'assistant',
+        content: { format: 2, parts: [{ type: 'text', text: `Public ${id}` }] },
+      });
+
+      beforeEach(async () => {
+        await memory.saveThread({
+          thread: {
+            id: runThreadId,
+            resourceId,
+            createdAt: new Date('2024-01-02T00:00:00Z'),
+            updatedAt: new Date('2024-01-02T00:00:00Z'),
+          },
+        });
+        const run = (prefix: string, count: number) =>
+          Array.from({ length: count }, (_, i) => hidden(`${prefix}-${i}`));
+        const store = await memory.getMemoryStore();
+        await store.saveMessages({
+          messages: [visible('a'), ...run('h1', 4), visible('b'), ...run('h2', 60), visible('c')].map(
+            (message, index) => ({
+              ...message,
+              threadId: runThreadId,
+              resourceId,
+              createdAt: new Date(Date.parse('2024-01-02T00:00:00Z') + index * 1000),
+            }),
+          ) as MastraDBMessage[],
+        });
+      });
+
+      it('pages from a cursor past hidden messages', async () => {
+        const forward = await recallMessages({ memory, threadId: runThreadId, resourceId, cursor: 'a', limit: 1 });
+        expect(forward).toMatchObject({ count: 1, hasNextPage: true });
+        expect(forward.messages).toContain('Public b');
+
+        const backward = await recallMessages({
+          memory,
+          threadId: runThreadId,
+          resourceId,
+          cursor: 'c',
+          page: -1,
+          limit: 1,
+        });
+        expect(backward).toMatchObject({ count: 1, hasPrevPage: true });
+        expect(backward.messages).toContain('Public b');
+      });
+
+      it('browses the thread from either end past hidden messages', async () => {
+        const start = await recallThreadFromStart({ memory, threadId: runThreadId, resourceId, limit: 1, page: 2 });
+        expect(start).toMatchObject({ count: 1, hasNextPage: true, hasPrevPage: true });
+        expect(start.messages).toContain('Public b');
+
+        const end = await recallThreadFromStart({
+          memory,
+          threadId: runThreadId,
+          resourceId,
+          limit: 1,
+          anchor: 'end',
+        });
+        expect(end).toMatchObject({ count: 1, hasPrevPage: true });
+        expect(end.messages).toContain('Public c');
+      });
+
+      it('continues to the next visible message past more than 50 hidden messages', async () => {
+        const result = await recallPart({ memory, threadId: runThreadId, resourceId, cursor: 'b', partIndex: 1 });
+        expect(result).toMatchObject({ messageId: 'c', partIndex: 0, type: 'text' });
+        expect(result.text).toContain('Public c');
+      });
+    });
+
+    it('does not offer reasoning as a recall filter', () => {
+      const schema = standardSchemaToJSONSchema(recallTool().inputSchema as any) as {
+        properties: { partType: { enum: string[] } };
+      };
+      expect(schema.properties.partType.enum).toEqual(['text', 'tool-call', 'tool-result', 'image', 'file']);
+    });
+
+    it('keeps stale reasoning filters safe when resumed tool calls skip schema validation', async () => {
+      const result = await recallTool().execute?.({ mode: 'messages', partType: 'reasoning' }, {
+        memory,
+        agent: { threadId, resourceId },
+        resumeData: { stale: true },
+      } as any);
+      expect(result).toMatchObject({ messages: '(no message parts matched the current filters)' });
+    });
+
+    it('rejects direct recall of a reasoning-only message', async () => {
+      await expect(recallPart({ memory, threadId, resourceId, cursor: 'private-only', partIndex: 0 })).rejects.toThrow(
+        'has no visible content',
+      );
+    });
+  });
+
   describe('recallMessages', () => {
     let memory: Memory;
     const threadId = 'thread-om-tools';
@@ -253,6 +524,76 @@ describe('om-tools', () => {
       expect(result.messages).toContain('end="msg-4"');
     });
 
+    // ── Colon-containing message IDs ────────────────────────────────
+
+    it('should resolve a colon-containing message ID instead of treating it as a range', async () => {
+      const colonId = `thread-history:${threadId}:1796242503.520469`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: colonId,
+            threadId,
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'Backfilled history message' }] },
+            createdAt: new Date('2024-01-01T09:55:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: colonId,
+        limit: 5,
+      });
+
+      expect(result.count).toBeGreaterThanOrEqual(1);
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
+    it('should resolve a colon-containing ID with a gap suffix', async () => {
+      const gapId = `thread-history:${threadId}:gap`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: gapId,
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: { format: 2, parts: [{ type: 'text', text: 'Gap marker' }] },
+            createdAt: new Date('2024-01-01T09:56:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: gapId,
+        limit: 5,
+      });
+
+      expect(result.count).toBeGreaterThanOrEqual(1);
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
+    it('should still return the range hint for a string that is not a real message ID', async () => {
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'not-a-real-id:also-not-real',
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain('start="not-a-real-id"');
+      expect(result.messages).toContain('end="also-not-real"');
+    });
+
     // ── Detail levels ───────────────────────────────────────────────
 
     it('should default to low detail', async () => {
@@ -292,7 +633,7 @@ describe('om-tools', () => {
       expect(result.messages).toContain('[msg-3]');
     });
 
-    it('should return a visible-parts empty message when paged messages have no renderable parts', async () => {
+    it('should exclude messages with no renderable parts from the page count', async () => {
       await memory.saveMessages({
         messages: [
           {
@@ -318,7 +659,7 @@ describe('om-tools', () => {
         limit: 1,
       });
 
-      expect(result.count).toBe(1);
+      expect(result.count).toBe(0);
       expect(result.messages).toBe('(no visible message parts found for this page)');
     });
 
@@ -469,6 +810,203 @@ describe('om-tools', () => {
 
       expect(highResult.messages).toContain('Tool Call: searchFiles');
       expect(highResult.messages).toContain('"query": "test query"');
+    });
+
+    it('PR #25961 consumer proof: recall null falls back to raw result', async () => {
+      const rawSentinel = 'PR25961_NULL_RAW_RESULT_SENTINEL';
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-null-model-output',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    toolCallId: 'tc-null-model-output',
+                    toolName: 'backgroundTask',
+                    state: 'result',
+                    args: {},
+                    result: { answer: rawSentinel },
+                  },
+                  providerMetadata: { mastra: { modelOutput: null } },
+                },
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:05:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-5',
+        limit: 1,
+        detail: 'high',
+        partType: 'tool-result',
+      });
+
+      expect(result.messages, 'PR25961_RECALL_NULL_RAW_FALLBACK').toContain(rawSentinel);
+    });
+
+    it('PR #25961 consumer proof: recall undefined falls back to raw result', async () => {
+      const rawSentinel = 'PR25961_UNDEFINED_RAW_RESULT_SENTINEL';
+      const message = {
+        id: 'msg-undefined-model-output',
+        threadId,
+        resourceId,
+        role: 'assistant',
+        content: {
+          format: 2,
+          parts: [
+            {
+              type: 'tool-invocation',
+              toolInvocation: {
+                toolCallId: 'tc-undefined-model-output',
+                toolName: 'legacyTool',
+                state: 'result',
+                args: {},
+                result: { answer: rawSentinel },
+              },
+              providerMetadata: { mastra: { modelOutput: undefined } },
+            },
+          ],
+        },
+        createdAt: new Date('2024-01-01T10:05:00Z'),
+      } as unknown as MastraDBMessage;
+      const recallSpy = vi.spyOn(memory, 'recall').mockResolvedValue({ messages: [message] } as any);
+
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-5',
+        limit: 1,
+        detail: 'high',
+        partType: 'tool-result',
+      });
+      recallSpy.mockRestore();
+
+      expect(result.messages, 'PR25961_RECALL_UNDEFINED_RAW_FALLBACK').toContain(rawSentinel);
+    });
+
+    it('PR #25961 consumer proof: recall falsy stored outputs remain authoritative', async () => {
+      const rawSentinel = 'PR25961_FALSY_RAW_RESULT_SENTINEL';
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-zero-model-output',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    toolCallId: 'tc-zero-model-output',
+                    toolName: 'zeroOutput',
+                    state: 'result',
+                    args: {},
+                    result: { answer: rawSentinel },
+                  },
+                  providerMetadata: { mastra: { modelOutput: 0 } },
+                },
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:05:00Z'),
+          },
+          {
+            id: 'msg-false-model-output',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    toolCallId: 'tc-false-model-output',
+                    toolName: 'falseOutput',
+                    state: 'result',
+                    args: {},
+                    result: { answer: rawSentinel },
+                  },
+                  providerMetadata: { mastra: { modelOutput: false } },
+                },
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:06:00Z'),
+          },
+          {
+            id: 'msg-empty-model-output',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    toolCallId: 'tc-empty-model-output',
+                    toolName: 'emptyOutput',
+                    state: 'result',
+                    args: {},
+                    result: { answer: rawSentinel },
+                  },
+                  providerMetadata: { mastra: { modelOutput: '' } },
+                },
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:07:00Z'),
+          },
+        ],
+      });
+
+      const zeroResult = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-5',
+        limit: 1,
+        detail: 'high',
+        partType: 'tool-result',
+      });
+      expect(zeroResult.messages).toContain('[Tool Result: zeroOutput]\n0');
+      expect(zeroResult.messages).not.toContain(rawSentinel);
+
+      const falseResult = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-zero-model-output',
+        limit: 1,
+        detail: 'high',
+        partType: 'tool-result',
+      });
+      expect(falseResult.messages).toContain('[Tool Result: falseOutput]\nfalse');
+      expect(falseResult.messages).not.toContain(rawSentinel);
+
+      const emptyResult = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-false-model-output',
+        limit: 1,
+        detail: 'high',
+        partType: 'tool-result',
+      });
+      expect(emptyResult.messages).toContain('[Tool Result: emptyOutput]');
+      expect(emptyResult.messages).not.toContain(rawSentinel);
     });
 
     it('should filter recallMessages by partType', async () => {
@@ -1634,6 +2172,33 @@ describe('om-tools', () => {
       ).rejects.toThrow('looks like a range');
     });
 
+    it('should resolve a colon-containing message ID in recallPart', async () => {
+      const colonId = `thread-history:${threadId}:1796242503.520469`;
+      await memory.saveMessages({
+        messages: [
+          {
+            id: colonId,
+            threadId,
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'Backfilled Slack message' }] },
+            createdAt: new Date('2024-01-01T09:55:00Z'),
+          },
+        ],
+      });
+
+      const result = await recallPart({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: colonId,
+        partIndex: 0,
+      });
+
+      expect(result.messageId).toBe(colonId);
+      expect(result.text).toContain('Backfilled Slack message');
+    });
+
     it('should throw a helpful message for data-only messages', async () => {
       await memory.saveMessages({
         messages: [
@@ -1699,6 +2264,386 @@ describe('om-tools', () => {
 
       expect(result.text).toContain('content from other thread');
       expect(result.messageId).toBe('other-msg');
+    });
+  });
+
+  describe('attachment parts', () => {
+    let memory: Memory;
+    const threadId = 'thread-attachments';
+    const resourceId = 'resource-attachments';
+    const base64Png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const signedUrl = `https://example.invalid/uploads/report.pdf?X-Amz-Signature=${'a1b2c3d4'.repeat(80)}`;
+
+    beforeEach(async () => {
+      memory = new Memory({
+        storage: new InMemoryStore(),
+        options: { observationalMemory: { model: 'test-model', scope: 'thread', retrieval: true } } as any,
+      });
+
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'Attachment thread',
+          createdAt: new Date('2024-01-01T10:00:00Z'),
+          updatedAt: new Date('2024-01-01T10:00:00Z'),
+        },
+      });
+
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-attachments',
+            threadId,
+            resourceId,
+            role: 'user',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'file',
+                  data: 'https://example.invalid/original.png',
+                  mimeType: 'image/png',
+                  filename: 'original.png',
+                } as any,
+                {
+                  type: 'file',
+                  url: 'https://example.invalid/deck.pptx',
+                  mediaType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                },
+                { type: 'file', data: `data:image/png;base64,${base64Png}`, filename: 'inline.png' } as any,
+                { type: 'file', data: base64Png, mimeType: 'image/png' } as any,
+                { type: 'file', data: 'file-abc123', mimeType: 'application/pdf', filename: 'uploaded.pdf' } as any,
+                { type: 'file', data: signedUrl, mimeType: 'application/pdf', filename: 'report.pdf' } as any,
+                { type: 'image', image: 'https://example.invalid/photo.png', mimeType: 'image/png' } as any,
+                { type: 'file', data: new URL('https://example.invalid/scan.png'), mimeType: 'image/png' } as any,
+                { type: 'file', data: `DATA:image/png;base64,${base64Png}` } as any,
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:00:00Z'),
+          },
+          {
+            id: 'msg-viewed-attachment',
+            threadId,
+            resourceId,
+            role: 'assistant',
+            content: {
+              format: 2,
+              parts: [
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    state: 'result',
+                    toolCallId: 'call-view',
+                    toolName: 'recall',
+                    args: { cursor: 'msg-attachments', partIndex: 2, viewAttachment: true },
+                    result: {
+                      content: [
+                        { type: 'text', text: '[File: inline.png] image/png (inline data omitted)' },
+                        { type: 'file', data: base64Png, mimeType: 'image/png' },
+                      ],
+                    },
+                  },
+                  providerMetadata: {
+                    mastra: {
+                      modelOutput: {
+                        type: 'content',
+                        value: [
+                          { type: 'text', text: '[File: inline.png] image/png (inline data omitted)' },
+                          { type: 'media', data: base64Png, mediaType: 'image/png' },
+                        ],
+                      },
+                    },
+                  },
+                } as any,
+              ],
+            },
+            createdAt: new Date('2024-01-01T10:01:00Z'),
+          },
+          {
+            id: 'msg-attachments-text',
+            threadId,
+            resourceId,
+            role: 'user',
+            content: { format: 2, parts: [{ type: 'text', text: 'look at the attachment' }] },
+            createdAt: new Date('2024-01-01T10:05:00Z'),
+          },
+        ],
+      });
+    });
+
+    const fetchPart = (partIndex: number, charOffset?: number) =>
+      recallPart({ memory: memory as any, threadId, resourceId, cursor: 'msg-attachments', partIndex, charOffset });
+
+    it('returns the stored URL and media type for a URL-backed file part via the recall tool', async () => {
+      const recall = memory.listTools().recall!;
+      const result = await recall.execute?.(
+        { mode: 'messages', cursor: 'msg-attachments', partIndex: 0, detail: 'high' },
+        {
+          memory,
+          agent: { threadId, resourceId },
+        } as any,
+      );
+
+      expect((result as any).text).toBe('[File: original.png] image/png url: https://example.invalid/original.png');
+    });
+
+    it('reads v5-shaped file parts (url/mediaType)', async () => {
+      const result = await fetchPart(1);
+      expect(result.text).toBe(
+        '[File] application/vnd.openxmlformats-officedocument.presentationml.presentation url: https://example.invalid/deck.pptx',
+      );
+    });
+
+    it('omits inline data but keeps the media type', async () => {
+      const dataUri = await fetchPart(2);
+      expect(dataUri.text).toBe('[File: inline.png] image/png (inline data omitted)');
+
+      const rawBase64 = await fetchPart(3);
+      expect(rawBase64.text).toBe('[File] image/png (inline data omitted)');
+    });
+
+    it('returns provider file IDs', async () => {
+      const result = await fetchPart(4);
+      expect(result.text).toBe('[File: uploaded.pdf] application/pdf file id: file-abc123');
+    });
+
+    it('continues a long signed URL across charOffset chunks', async () => {
+      const chunks: string[] = [];
+      let charOffset: number | undefined;
+      do {
+        const chunk = await recallPart({
+          memory: memory as any,
+          threadId,
+          resourceId,
+          cursor: 'msg-attachments',
+          partIndex: 5,
+          charOffset,
+          maxTokens: 100,
+        });
+        chunks.push(chunk.text);
+        charOffset = chunk.nextCharOffset;
+      } while (charOffset !== undefined);
+
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.join('')).toBe(`[File: report.pdf] application/pdf url: ${signedUrl}`);
+    });
+
+    it('includes references in paged recall and truncates long ones at low detail', async () => {
+      const high = await recallThreadFromStart({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        detail: 'high',
+        maxTokens: 10_000,
+      });
+      expect(high.messages).toContain('[p0] [File: original.png] image/png url: https://example.invalid/original.png');
+      expect(high.messages).toContain(signedUrl);
+      expect(high.messages).not.toContain(base64Png);
+
+      const low = await recallThreadFromStart({ memory: memory as any, threadId, resourceId, detail: 'low' });
+      expect(low.messages).toContain('url: https://example.invalid/original.png');
+      expect(low.messages).not.toContain(signedUrl);
+      expect(low.messages).toContain('recall cursor="msg-attachments" partIndex=5 detail="high"');
+      expect(low.messages).not.toContain(base64Png);
+    });
+
+    const viewAttachment = (partIndex: number, cursor = 'msg-attachments') => {
+      const recall = memory.listTools().recall!;
+      return recall.execute?.({ mode: 'messages', cursor, partIndex, viewAttachment: true }, {
+        memory,
+        agent: { threadId, resourceId },
+      } as any) as Promise<any>;
+    };
+
+    it('returns the actual media for a data-URI attachment', async () => {
+      await expect(viewAttachment(2)).resolves.toEqual({
+        content: [
+          { type: 'text', text: '[File: inline.png] image/png (inline data omitted)' },
+          { type: 'file', data: base64Png, mimeType: 'image/png' },
+        ],
+      });
+    });
+
+    it('returns the actual media for a raw base64 attachment', async () => {
+      await expect(viewAttachment(3)).resolves.toEqual({
+        content: [
+          { type: 'text', text: '[File] image/png (inline data omitted)' },
+          { type: 'file', data: base64Png, mimeType: 'image/png' },
+        ],
+      });
+    });
+
+    it('does not send remote attachments, since AI SDK v5 providers cannot take a URL in a tool result', async () => {
+      const cases: Array<[number, string]> = [
+        [0, '[File: original.png] image/png url: https://example.invalid/original.png'],
+        [5, `[File: report.pdf] application/pdf url: ${signedUrl}`],
+        [6, '[Image] image/png url: https://example.invalid/photo.png'],
+        [7, '[File] image/png url: https://example.invalid/scan.png'],
+      ];
+
+      for (const [partIndex, description] of cases) {
+        const result = await viewAttachment(partIndex);
+        expect(result.content).toBeUndefined();
+        expect(result.messages).toBe(
+          `${description} — This attachment is stored at a remote URL, so it can't be shown inline. Use its url if you need to reference it.`,
+        );
+      }
+    });
+
+    it('explains when the attachment cannot be shown', async () => {
+      const providerFileId = await viewAttachment(4);
+      expect(providerFileId.messages).toContain('[File: uploaded.pdf] application/pdf file id: file-abc123');
+      expect(providerFileId.messages).toContain("payload is not inline data, so it can't be shown");
+      expect(providerFileId.content).toBeUndefined();
+
+      const unsupportedType = await viewAttachment(1);
+      expect(unsupportedType.messages).toBe(
+        "[File] application/vnd.openxmlformats-officedocument.presentationml.presentation url: https://example.invalid/deck.pptx — Attachments of type application/vnd.openxmlformats-officedocument.presentationml.presentation can't be shown inline. Use the attachment's url or file id if you need to reference it.",
+      );
+    });
+
+    it('explains when the target part is not an attachment or cursor/partIndex are missing', async () => {
+      const textPart = await viewAttachment(0, 'msg-attachments-text');
+      expect(textPart.messages).toContain(
+        'Part 0 of message msg-attachments-text is a text-type part, not an attachment.',
+      );
+
+      const recall = memory.listTools().recall!;
+      const missingPartIndex = (await recall.execute?.(
+        { mode: 'messages', cursor: 'msg-attachments', viewAttachment: true },
+        { memory, agent: { threadId, resourceId } } as any,
+      )) as any;
+      expect(missingPartIndex.messages).toContain('viewAttachment needs both cursor and partIndex');
+      expect(missingPartIndex.content).toBeUndefined();
+
+      const missingCursor = (await recall.execute?.({ mode: 'messages', partIndex: 2, viewAttachment: true }, {
+        memory,
+        agent: { threadId, resourceId },
+      } as any)) as any;
+      expect(missingCursor).toEqual({
+        messages:
+          'viewAttachment needs both cursor and partIndex so it knows which attachment to show. Call recall with cursor, partIndex, and viewAttachment: true.',
+      });
+    });
+
+    it('reads data URIs with an uppercase scheme', async () => {
+      const described = await fetchPart(8);
+      expect(described.text).toBe('[File] image/png (inline data omitted)');
+
+      await expect(viewAttachment(8)).resolves.toEqual({
+        content: [
+          { type: 'text', text: '[File] image/png (inline data omitted)' },
+          { type: 'file', data: base64Png, mimeType: 'image/png' },
+        ],
+      });
+    });
+
+    it('does not print inline media from a stored viewAttachment result', async () => {
+      const result = await recallPart({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: 'msg-viewed-attachment',
+        partIndex: 0,
+      });
+
+      expect(result.text).toContain('[Tool Result: recall]');
+      expect(result.text).toContain('"data": "(inline data omitted)"');
+      expect(result.text).not.toContain(base64Png);
+    });
+
+    it('does not show an attachment from another thread in thread scope', async () => {
+      await memory.saveThread({
+        thread: {
+          id: 'thread-attachments-other',
+          resourceId,
+          title: 'Other thread',
+          createdAt: new Date('2024-01-01T09:00:00Z'),
+          updatedAt: new Date('2024-01-01T09:00:00Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-other-attachment',
+            threadId: 'thread-attachments-other',
+            resourceId,
+            role: 'user',
+            content: {
+              format: 2,
+              parts: [{ type: 'file', data: `data:image/png;base64,${base64Png}`, filename: 'secret.png' } as any],
+            },
+            createdAt: new Date('2024-01-01T09:00:00Z'),
+          },
+        ],
+      });
+
+      const threadScopedRecall = memory.listTools({
+        observationalMemory: { model: 'test-model', scope: 'thread', retrieval: { scope: 'thread' } },
+      } as any).recall!;
+
+      await expect(
+        threadScopedRecall.execute?.(
+          { mode: 'messages', cursor: 'msg-other-attachment', partIndex: 0, viewAttachment: true },
+          { memory, agent: { threadId, resourceId } } as any,
+        ),
+      ).rejects.toThrow('Could not resolve cursor message: msg-other-attachment');
+    });
+
+    it('does not show an attachment from another resource', async () => {
+      await memory.saveThread({
+        thread: {
+          id: 'thread-foreign',
+          resourceId: 'resource-foreign',
+          title: 'Foreign thread',
+          createdAt: new Date('2024-01-01T09:00:00Z'),
+          updatedAt: new Date('2024-01-01T09:00:00Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'msg-foreign-attachment',
+            threadId: 'thread-foreign',
+            resourceId: 'resource-foreign',
+            role: 'user',
+            content: {
+              format: 2,
+              parts: [{ type: 'file', data: `data:image/png;base64,${base64Png}`, filename: 'foreign.png' } as any],
+            },
+            createdAt: new Date('2024-01-01T09:00:00Z'),
+          },
+        ],
+      });
+
+      await expect(viewAttachment(0, 'msg-foreign-attachment')).rejects.toThrow(
+        'Could not resolve cursor message: msg-foreign-attachment',
+      );
+    });
+
+    it('maps a viewed attachment to text plus a native media part for the model', async () => {
+      const recall = memory.listTools().recall!;
+      const viewed = await viewAttachment(2);
+
+      expect(recall.toModelOutput!(viewed)).toEqual({
+        type: 'content',
+        value: [
+          { type: 'text', text: '[File: inline.png] image/png (inline data omitted)' },
+          { type: 'media', data: base64Png, mediaType: 'image/png' },
+        ],
+      });
+
+      // A remote attachment only gets a note, so there's nothing to map.
+      expect(recall.toModelOutput!(await viewAttachment(0))).toBeUndefined();
+
+      // Regular recall output is left alone so it keeps its default JSON tool-result shape.
+      const paged = await recall.execute?.({ mode: 'messages', cursor: 'msg-attachments', page: 1, detail: 'low' }, {
+        memory,
+        agent: { threadId, resourceId },
+      } as any);
+      expect(recall.toModelOutput!(paged)).toBeUndefined();
     });
   });
 
@@ -2586,9 +3531,10 @@ describe('om-tools', () => {
 
       expect(result.count).toBe(2);
       expect(result.results).toContain('### Current thread memory');
-      expect(result.results).toContain('### Older memory from another thread');
+      expect(result.results).toContain('### Memory from another thread');
       expect(result.results).toContain('This result came from the current thread.');
-      expect(result.results).toContain('This result came from an older memory generation in another thread.');
+      expect(result.results).toContain('This result came from another thread.');
+      expect(result.results).not.toContain('older memory generation');
       expect(result.results).toContain('- thread: thread-a (Setup Help)');
       expect(result.results).toContain('- thread: thread-b (Search Docs)');
       expect(result.results).toContain('- source: raw messages from ID msg-1 through ID msg-3');
@@ -2598,6 +3544,83 @@ describe('om-tools', () => {
       expect(result.results).toContain('```text');
       expect(result.results).toContain('Observed setup discussion about vector search.');
       expect(result.results).toContain('Observed search documentation discussion.');
+    });
+
+    it('should render source line correctly when range has no parseable endpoints', async () => {
+      const threads = [
+        {
+          id: 'thread-a',
+          title: 'Channel Thread',
+          resourceId: 'res',
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ];
+
+      const colonRange = 'thread-history:uuid1:slack1:thread-history:uuid2:slack2';
+      const memory = makeMockMemory({
+        searchResults: [
+          {
+            threadId: 'thread-a',
+            groupId: 'group-1',
+            range: colonRange,
+            score: 0.95,
+            text: 'Observed channel discussion.',
+          },
+        ],
+        threads,
+      });
+
+      const result = await searchMessagesForResource({
+        memory,
+        resourceId: 'res',
+        currentThreadId: 'thread-a',
+        query: 'channel',
+      });
+
+      // Should not crash or show "(unknown)" — should fall back to showing the raw range
+      expect(result.count).toBe(1);
+      expect(result.results).not.toContain('(unknown)');
+      expect(result.results).toContain(`- source: raw message range: ${colonRange}`);
+    });
+
+    it('should render raw range when a merged range mixes colon-containing and plain segments', async () => {
+      const threads = [
+        {
+          id: 'thread-a',
+          title: 'Mixed Thread',
+          resourceId: 'res',
+          createdAt: new Date('2024-01-01'),
+          updatedAt: new Date('2024-01-01'),
+        },
+      ];
+
+      const mergedRange = 'thread-history:uuid1:slack1:msg-2,msg-3:msg-4';
+      const memory = makeMockMemory({
+        searchResults: [
+          {
+            threadId: 'thread-a',
+            groupId: 'group-1',
+            range: mergedRange,
+            score: 0.9,
+            text: 'Observed mixed range discussion.',
+          },
+        ],
+        threads,
+      });
+
+      const result = await searchMessagesForResource({
+        memory,
+        resourceId: 'res',
+        currentThreadId: 'thread-a',
+        query: 'mixed',
+      });
+
+      expect(result.count).toBe(1);
+      // The first segment has >1 colon, so parsing would extract wrong endpoints.
+      // Must fall back to showing the full raw range.
+      expect(result.results).toContain(`- source: raw message range: ${mergedRange}`);
+      expect(result.results).not.toContain('from ID thread-history through');
     });
 
     it('should return empty message when no results found', async () => {
@@ -2715,7 +3738,7 @@ describe('om-tools', () => {
       expect(result.results).not.toContain('Filtered Out');
     });
 
-    it('should apply a final token cap to the assembled markdown output', async () => {
+    it('should cap observation text without cutting result metadata', async () => {
       const memory = makeMockMemory({
         searchResults: [
           {
@@ -2739,27 +3762,6 @@ describe('om-tools', () => {
       expect(result.count).toBe(1);
       expect(result.results).toContain('### Current thread memory');
       expect(result.results.length).toBeLessThan(Array.from({ length: 300 }, () => 'observation').join(' ').length);
-    });
-
-    it('should return helpful message when search is not configured', async () => {
-      const memory = {
-        recall: async () => ({ messages: [] }),
-        getMemoryStore: async () => ({
-          listMessagesById: async () => ({ messages: [] }),
-        }),
-        listThreads: async () => ({ threads: [], total: 0, hasMore: false, page: 0 }),
-        // no searchMessages — simulates retrieval: true without search
-      };
-
-      const result = await searchMessagesForResource({
-        memory,
-        resourceId: 'res',
-        query: 'test',
-      });
-
-      expect(result.count).toBe(0);
-      expect(result.results).toContain('Search is not configured');
-      expect(result.results).toContain('retrieval: { vector: true }');
     });
   });
 
@@ -3063,6 +4065,51 @@ describe('om-tools', () => {
       expect(recallMock).toHaveBeenNthCalledWith(3, expect.objectContaining({ threadId: 'thread-from-recall' }));
     });
 
+    it('should resolve a colon-containing cursor through the recallTool entry point', async () => {
+      const colonId = 'thread-history:dff4ed12-0616-46d5-954b-ede67d5fd1ae:1796242503.520469';
+      const tool = recallTool(undefined, { retrievalScope: 'resource' });
+      const colonMessage = {
+        id: colonId,
+        threadId: 'thread-colon',
+        resourceId: 'res-a',
+        role: 'user' as const,
+        content: { format: 2, parts: [{ type: 'text', text: 'Slack history message' }] },
+        createdAt: new Date('2024-01-01T10:00:00Z'),
+      };
+      const memory = {
+        getMemoryStore: async () => ({
+          listMessagesById: async ({ messageIds }: { messageIds: string[] }) => ({
+            messages: messageIds.includes(colonId) ? [colonMessage] : [],
+          }),
+        }),
+        recall: vi.fn().mockResolvedValue({
+          messages: [colonMessage],
+          total: 1,
+          page: 0,
+          perPage: 20,
+          hasMore: false,
+        }),
+        getThreadById: async ({ threadId }: { threadId: string }) =>
+          threadId === 'thread-colon'
+            ? { id: 'thread-colon', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }
+            : null,
+        listThreads: vi.fn().mockResolvedValue({
+          threads: [{ id: 'thread-colon', resourceId: 'res-a', createdAt: new Date(), updatedAt: new Date() }],
+          total: 1,
+          hasMore: false,
+          page: 0,
+        }),
+      };
+
+      const result = (await tool.execute?.({ mode: 'messages', cursor: colonId }, {
+        memory,
+        agent: { resourceId: 'res-a' },
+      } as any)) as any;
+
+      expect(result.cursor).toBe(colonId);
+      expect(result.messages).not.toContain('looks like a range');
+    });
+
     it('should reject threadId values outside the active resource', async () => {
       const tool = recallTool(undefined, { retrievalScope: 'resource' });
       const memory = {
@@ -3129,21 +4176,6 @@ describe('om-tools', () => {
   });
 
   describe('Memory.listTools with retrieval config shapes', () => {
-    it('should register recall with retrieval: true (boolean)', () => {
-      const memory = new Memory({
-        storage: new InMemoryStore(),
-        options: {
-          observationalMemory: {
-            model: 'test-model',
-            scope: 'thread',
-            retrieval: true, // backward compat boolean
-          },
-        } as any,
-      });
-
-      expect(memory.listTools()).toHaveProperty('recall');
-    });
-
     it('should register recall with retrieval object config', () => {
       const memory = new Memory({
         storage: new InMemoryStore(),
@@ -3179,6 +4211,25 @@ describe('om-tools', () => {
         expect(schema.properties.mode.description).not.toContain('"search"');
         expect(schema.properties).not.toHaveProperty('query');
       }
+    });
+
+    it('keeps search and observations out of every parameter description when search is not enabled (#31924)', () => {
+      for (const retrievalScope of ['thread', 'resource'] as const) {
+        const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope, searchEnabled: false }));
+
+        for (const name of ['before', 'after', 'limit']) {
+          const description = schema.properties[name]?.description ?? '';
+          expect(description).not.toMatch(/search/i);
+          expect(description).not.toMatch(/observations/i);
+        }
+      }
+    });
+
+    it('still describes search filters and paging when search is enabled', () => {
+      const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope: 'resource' }));
+
+      expect(schema.properties.before.description).toContain('mode="search"');
+      expect(schema.properties.limit.description).toContain('For search');
     });
 
     it('keeps "search" advertised by default for direct callers', () => {
@@ -3277,7 +4328,7 @@ describe('om-tools', () => {
 
       const recall = memory.listTools().recall;
       const schema = getInputJSONSchema(recall);
-      expect(schema.properties.mode.enum).toEqual(['messages', 'threads', 'search']);
+      expect(schema.properties.mode.enum).toEqual(['messages', 'threads', 'search', 'observations']);
       expect(recall.description).toContain('mode="search"');
     });
   });

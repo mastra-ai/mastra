@@ -42,3 +42,59 @@ describe('WorkflowsInMemory persistWorkflowSnapshot', () => {
     expect(new Date(second!.updatedAt).getTime()).toBeGreaterThan(createdAtBefore);
   });
 });
+
+describe('WorkflowsInMemory updateWorkflowResults', () => {
+  it('returns a context that does not share objects with the stored run', async () => {
+    const workflows = (await new InMemoryStore().getStore('workflows'))!;
+    const run = { workflowName: 'wf', runId: 'run-results' };
+    await workflows.persistWorkflowSnapshot({ ...run, snapshot: makeSnapshot(run.runId, 'running') });
+
+    const context = await workflows.updateWorkflowResults({
+      ...run,
+      stepId: 'step',
+      result: { status: 'success', output: { n: 1 }, payload: {}, startedAt: 1, endedAt: 2 },
+      requestContext: {},
+      state: { count: 1 },
+    });
+    context.step!.output.n = 2;
+    (context.__state as any).count = 2;
+
+    const stored = await workflows.loadWorkflowSnapshot(run);
+    expect(stored?.context.step?.output).toEqual({ n: 1 });
+    expect(stored?.context.__state).toEqual({ count: 1 });
+  });
+});
+
+describe('WorkflowsInMemory guarded snapshot writes', () => {
+  it('rejects a write whose expectedStatus does not match the persisted status', async () => {
+    const workflows = (await new InMemoryStore().getStore('workflows'))!;
+    const workflowName = 'wf';
+    const runId = 'run-guarded';
+
+    await workflows.persistWorkflowSnapshot({ workflowName, runId, snapshot: makeSnapshot(runId, 'canceled') });
+    const written = await workflows.persistWorkflowSnapshot({
+      workflowName,
+      runId,
+      snapshot: makeSnapshot(runId, 'success'),
+      expectedStatus: ['running', 'success'],
+    });
+
+    expect(written).toBe(false);
+    expect(await workflows.loadWorkflowRunStatus({ workflowName, runId })).toBe('canceled');
+  });
+
+  it('inserts a new run regardless of expectedStatus', async () => {
+    const workflows = (await new InMemoryStore().getStore('workflows'))!;
+
+    const written = await workflows.persistWorkflowSnapshot({
+      workflowName: 'wf',
+      runId: 'run-new',
+      snapshot: makeSnapshot('run-new', 'running'),
+      expectedStatus: ['running'],
+    });
+
+    expect(written).toBe(true);
+    expect(await workflows.loadWorkflowRunStatus({ workflowName: 'wf', runId: 'run-new' })).toBe('running');
+    expect(await workflows.loadWorkflowRunStatus({ workflowName: 'wf', runId: 'missing' })).toBeNull();
+  });
+});

@@ -1,7 +1,7 @@
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { RequestContext } from '@mastra/core/di';
 import { InMemoryMemory, InMemoryDB } from '@mastra/core/storage';
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import { ObservationalMemory } from '../observational-memory';
 
@@ -25,7 +25,12 @@ function createNoopModel(modelId: string) {
 }
 
 describe('getCompressionStartLevel', () => {
-  it('returns level 2 for google/gemini-2.5-flash', async () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['returns level 2 for google/gemini-2.5-flash', 'google/gemini-2.5-flash', 2],
+    ['returns level 1 for non-gemini-2.5-flash models', 'google/gemini-3.1-flash-lite-preview', 1],
+  ] as const)('%s', async (_title, model, expected) => {
     const om = new ObservationalMemory({
       storage: createInMemoryStorage(),
       scope: 'thread',
@@ -34,33 +39,25 @@ describe('getCompressionStartLevel', () => {
         messageTokens: 1000,
       },
       reflection: {
-        model: 'google/gemini-2.5-flash',
+        model,
         observationTokens: 40000,
       },
     });
 
     const level = await (om as any).getCompressionStartLevel();
 
-    expect(level).toBe(2);
+    expect(level).toBe(expected);
   });
 
-  it('returns level 1 for non-gemini-2.5-flash models', async () => {
+  it('returns level 2 when auto selects the Gemini default from the Google API key', async () => {
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
     const om = new ObservationalMemory({
       storage: createInMemoryStorage(),
       scope: 'thread',
-      observation: {
-        model: createNoopModel('mock-observer'),
-        messageTokens: 1000,
-      },
-      reflection: {
-        model: 'google/gemini-3.1-flash-lite-preview',
-        observationTokens: 40000,
-      },
+      model: 'auto',
     });
 
-    const level = await (om as any).getCompressionStartLevel();
-
-    expect(level).toBe(1);
+    expect(await (om as any).getCompressionStartLevel()).toBe(2);
   });
 
   it('uses request-scoped model resolution when choosing the compression start level', async () => {

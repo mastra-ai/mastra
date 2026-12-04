@@ -208,9 +208,11 @@ export class MastraAuthWorkos
         // Skipping this call avoids an extra network round-trip on every
         // authenticated request when FGA is not in use.
         let memberships: OrganizationMembership[] | undefined;
+        let organizationId = auth.organizationId;
         if (this.fetchMemberships) {
           try {
             memberships = await this.getMemberships(auth.user.id);
+            organizationId ??= this.getSingleMembershipOrganizationId(memberships);
           } catch {
             // Ignore membership fetch errors — FGA will gracefully degrade
           }
@@ -219,7 +221,7 @@ export class MastraAuthWorkos
         return {
           ...mapWorkOSUserToEEUser(auth.user),
           workosId: auth.user.id,
-          organizationId: auth.organizationId,
+          organizationId,
           memberships,
         };
       }
@@ -576,11 +578,21 @@ export class MastraAuthWorkos
       organizationId: authResponse.organizationId,
     };
 
-    // Create encrypted session cookie using AuthKit's encryption
+    // Create encrypted session cookie using AuthKit's encryption.
+    // AuthKit 0.9.x seals Date values itself (it passes `encode: JSON.stringify`),
+    // so the timestamps no longer have to be normalized for sealing. We still
+    // normalize them to ISO strings: the login-side fix shipped in 1.7.1 (#31652)
+    // and the sealed payload is a public boundary other code reads back, so its
+    // shape stays stable across the AuthKit upgrade.
     const sessionData = {
       accessToken: authResponse.accessToken,
       refreshToken: authResponse.refreshToken,
-      user: authResponse.user,
+      user: {
+        ...authResponse.user,
+        createdAt: authResponse.user.createdAt.toISOString(),
+        updatedAt: authResponse.user.updatedAt.toISOString(),
+        lastSignInAt: authResponse.user.lastSignInAt?.toISOString() ?? null,
+      },
       organizationId: authResponse.organizationId,
       impersonator: authResponse.impersonator,
     };

@@ -14,6 +14,7 @@ export type OAuthProviderId = string;
 export interface OAuthAuthInfo {
   url: string;
   instructions?: string;
+  userCode?: string;
 }
 
 export interface OAuthPrompt {
@@ -73,6 +74,13 @@ export interface OAuthProviderInterface {
    * captured when the account is registered in the multi-account registry.
    */
   getAccountLabel?(credentials: OAuthCredentials): Promise<string | undefined>;
+
+  /**
+   * Optional owner of the subscription behind a set of credentials (an email,
+   * or a GitHub login), read from the credentials themselves. Shown beside an
+   * account the user renamed, so a renamed account still says whose it is.
+   */
+  getAccountOwner?(credentials: OAuthCredentials): string | undefined;
 
   /**
    * Optional stable identity for the *subscription* behind a set of
@@ -139,6 +147,13 @@ export type AuthStorageData = Record<string, AuthCredential | OAuthAccountRecord
 export interface CredentialStore {
   /** Whether model resolution may fall back to process environment credentials. */
   readonly allowEnvironmentFallback?: boolean;
+  /**
+   * Whether `provider` may authenticate with credentials the server process
+   * supplies (an operator opt-in), even when `allowEnvironmentFallback` is
+   * false. Used by gateways whose auth is process-scoped by design, such as
+   * Amazon Bedrock's AWS credential chain.
+   */
+  allowsDeploymentCredentials?(provider: string): boolean;
   /** Refresh any cached view (no-op for sources that are always fresh). */
   reload(): void;
   /** Credential in the provider's main slot (`anthropic`, `openai-codex`, …). */

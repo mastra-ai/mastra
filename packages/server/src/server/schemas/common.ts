@@ -73,12 +73,11 @@ export const createPagePaginationSchema = (defaultPerPage?: number) => {
       ...baseSchema,
       perPage: paginationNumber().optional().default(defaultPerPage),
     });
-  } else {
-    return z.object({
-      ...baseSchema,
-      perPage: paginationNumber().optional(),
-    });
   }
+  return z.object({
+    ...baseSchema,
+    perPage: paginationNumber().optional(),
+  });
 };
 
 /**
@@ -114,6 +113,7 @@ export const tracingOptionsSchema = z.object({
   requestContextKeys: z.array(z.string()).optional(),
   traceId: z.string().optional(),
   parentSpanId: z.string().optional(),
+  nestUnderParent: z.boolean().optional(),
   tags: z.array(z.string()).optional(),
   hideInput: z.boolean().optional(),
   hideOutput: z.boolean().optional(),
@@ -210,4 +210,17 @@ export const baseLogMessageSchema = z.object({
   pid: z.number(),
   hostname: z.string(),
   name: z.string(),
+});
+
+/**
+ * Resolved author object — server-side enrichment of `authorId` against the
+ * configured auth provider. Only `id` is required; the other fields mirror
+ * what `/auth/me` exposes and are optional because providers may not return
+ * every field.
+ */
+export const resolvedAuthorSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+  avatarUrl: z.string().optional(),
 });

@@ -1,14 +1,16 @@
 /**
  * One-line transcript notice for persisted `data-mastracode-account-switch`
- * parts: account rotations, pool exhaustion, and starting-on-account notices.
+ * parts: account rotations and pool exhaustion.
  * Modeled on OMMarkerComponent (single themed Text row). The copy comes from
  * the SDK's shared formatter so live `info`-event lines and history-reloaded
  * part lines read identically.
  */
 
 import { Container, Text } from '@earendil-works/pi-tui';
-import { accountSwitchNoticeText, packFallbackNoticeText } from '@mastra/code-sdk/auth/account-rotation-processor';
-import type { AccountSwitchPartData, PackFallbackPartData } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { accountSwitchNoticeText } from '@mastra/code-sdk/auth/account-rotation-processor';
+import type { AccountSwitchPartData } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { modelFallbackNoticeText } from '@mastra/code-sdk/model-fallback';
+import type { ModelFallbackPartData } from '@mastra/code-sdk/model-fallback';
 
 import { BOX_INDENT, theme } from '../theme.js';
 import type { ChatSpacingKind } from './chat-spacing.js';
@@ -33,14 +35,14 @@ export class AccountSwitchNoticeComponent extends Container {
   }
 }
 
-export type PackFallbackNoticeData = PackFallbackPartData;
+export type PackFallbackNoticeData = ModelFallbackPartData;
 
 export class PackFallbackNoticeComponent extends Container {
   private textChild: Text;
 
   constructor(data: PackFallbackNoticeData) {
     super();
-    this.textChild = new Text(theme.fg('muted', `  ⇄ ${packFallbackNoticeText(data)}`), BOX_INDENT, 0);
+    this.textChild = new Text(theme.fg('muted', `  ⇄ ${modelFallbackNoticeText(data)}`), BOX_INDENT, 0);
     this.addChild(this.textChild);
   }
 

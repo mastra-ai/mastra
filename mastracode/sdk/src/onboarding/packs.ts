@@ -4,7 +4,9 @@
  * Each pack assigns a default model to the build, plan, and fast modes,
  * plus an OM (observational memory) model.
  */
+import { resolveAutoModelId } from '@mastra/memory';
 import { DEFAULT_OM_MODEL_ID } from '../constants.js';
+import { BUILTIN_MODEL_PACKS } from './builtin-model-packs.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -19,9 +21,9 @@ export interface ModePack {
     plan: string;
     fast: string;
     /**
-     * Optional observational-memory model. When set, OM observer/reflector
-     * resolve from the pack (and its fallback chain) instead of the standalone
-     * OM settings, unless an explicit OM role override exists.
+     * Optional observational-memory model for both roles while the pack is
+     * active: a concrete model ID (with the pack fallback chain), `'auto'`, or
+     * unset to follow the per-role `/om` settings.
      */
     memory?: string;
   };
@@ -71,11 +73,11 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     providerId: 'anthropic',
     name: 'Anthropic',
     description: access =>
-      access === 'oauth' ? 'All Anthropic models via Max subscription' : 'All Anthropic models via API key',
+      access === 'oauth' ? 'Available models via Max subscription' : 'All Anthropic models via API key',
     models: {
-      build: 'anthropic/claude-fable-5',
-      plan: 'anthropic/claude-fable-5',
-      fast: 'anthropic/claude-haiku-4-5',
+      build: BUILTIN_MODEL_PACKS['anthropic'].build,
+      plan: BUILTIN_MODEL_PACKS['anthropic'].plan,
+      fast: BUILTIN_MODEL_PACKS['anthropic'].fast,
     },
   },
   {
@@ -83,11 +85,11 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     providerId: 'openai',
     name: 'OpenAI',
     description: access =>
-      access === 'oauth' ? 'All OpenAI models via Codex subscription' : 'All OpenAI models via API key',
+      access === 'oauth' ? 'Available models via Codex subscription' : 'All OpenAI models via API key',
     models: {
-      build: 'openai/gpt-5.6-sol',
-      plan: 'openai/gpt-5.6-sol',
-      fast: 'openai/gpt-5.4-mini',
+      build: BUILTIN_MODEL_PACKS['openai'].build,
+      plan: BUILTIN_MODEL_PACKS['openai'].plan,
+      fast: BUILTIN_MODEL_PACKS['openai'].fast,
     },
   },
   {
@@ -96,9 +98,9 @@ const BUILTIN_MODE_PACKS: BuiltinModePack[] = [
     name: 'GitHub Copilot',
     description: () => 'GitHub Copilot subscription',
     models: {
-      build: 'github-copilot/gpt-4.1',
-      plan: 'github-copilot/gemini-2.5-pro',
-      fast: 'github-copilot/grok-code-fast-1',
+      build: BUILTIN_MODEL_PACKS['github-copilot'].build,
+      plan: BUILTIN_MODEL_PACKS['github-copilot'].plan,
+      fast: BUILTIN_MODEL_PACKS['github-copilot'].fast,
     },
   },
 ];
@@ -279,28 +281,28 @@ const BUILTIN_OM_PACKS: BuiltinOMPack[] = [
     id: 'gemini',
     providerId: 'google',
     name: 'Gemini Flash',
-    modelId: 'google/gemini-3.5-flash',
+    modelId: BUILTIN_MODEL_PACKS.google.om,
     description: access => (access === 'oauth' ? 'Via Google OAuth' : 'Via Google API key'),
   },
   {
     id: 'anthropic',
     providerId: 'anthropic',
     name: 'Claude Haiku',
-    modelId: 'anthropic/claude-haiku-4-5',
+    modelId: BUILTIN_MODEL_PACKS.anthropic.om,
     description: access => (access === 'oauth' ? 'Via Max subscription' : 'Via Anthropic API key'),
   },
   {
     id: 'openai',
     providerId: 'openai',
     name: 'OpenAI Mini',
-    modelId: 'openai/gpt-5.4-mini',
+    modelId: BUILTIN_MODEL_PACKS.openai.om,
     description: access => (access === 'oauth' ? 'Via Codex subscription' : 'Via OpenAI API key'),
   },
   {
     id: 'deepseek',
     providerId: 'deepseek',
     name: 'DeepSeek',
-    modelId: 'deepseek/deepseek-v4-flash',
+    modelId: BUILTIN_MODEL_PACKS.deepseek.om,
     description: () => 'Via DeepSeek API key',
   },
 ];
@@ -328,6 +330,40 @@ export function resolveProviderOMDefault(providerId: string, fallbackModelId = D
     description: 'Uses the selected provider model',
     modelId: fallbackModelId || DEFAULT_OM_MODEL_ID,
   };
+}
+
+/**
+ * Mastra Code's overrides for `@mastra/memory`'s auto model table. Memory owns
+ * provider selection; Mastra Code supplies the models from its built-in packs.
+ */
+export const MASTRACODE_AUTO_OM_MODELS: Readonly<Record<string, string>> = {
+  anthropic: BUILTIN_MODEL_PACKS.anthropic.om,
+  deepseek: BUILTIN_MODEL_PACKS.deepseek.om,
+  google: DEFAULT_OM_MODEL_ID,
+  openai: BUILTIN_MODEL_PACKS.openai.om,
+};
+
+const CUSTOM_PROVIDER_PREFIX = 'mastracode/';
+
+/** The model ID Memory reports for a main-session model ID (without Mastra Code's custom-provider prefix). */
+export function toMemoryModelId(modelId: string): string {
+  return modelId.startsWith(CUSTOM_PROVIDER_PREFIX) ? modelId.slice(CUSTOM_PROVIDER_PREFIX.length) : modelId;
+}
+
+/**
+ * Preview the concrete model Memory's `'auto'` resolves to for a main-session model ID.
+ * Pass `canUseProvider` when credentials are not the server's environment (Factory), so
+ * the preview matches what runs pick.
+ */
+export function resolveAutoOMModelId(
+  currentModelId?: string,
+  canUseProvider?: (providerId: string) => boolean,
+): string {
+  const options = { autoModels: MASTRACODE_AUTO_OM_MODELS, canUseProvider };
+  if (!currentModelId) return resolveAutoModelId(undefined, options) ?? DEFAULT_OM_MODEL_ID;
+  const memoryModelId = toMemoryModelId(currentModelId);
+  const picked = resolveAutoModelId(memoryModelId, options);
+  return !picked || picked === memoryModelId ? currentModelId : picked;
 }
 
 export function getAvailableOmPacks(access: ProviderAccess): OMPack[] {

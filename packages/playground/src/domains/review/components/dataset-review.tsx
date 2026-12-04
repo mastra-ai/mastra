@@ -4,6 +4,9 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
 import {
   Dialog,
+  DialogAction,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -12,35 +15,40 @@ import {
 } from '@mastra/playground-ui/components/Dialog';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { SelectFieldBlock } from '@mastra/playground-ui/components/FormFieldBlocks';
-import { Label } from '@mastra/playground-ui/components/Label';
+import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import {
+  ExperimentResultsList,
+  inputColumn,
+  itemIdColumn,
+  scoresColumn,
+  tagsColumn,
+} from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
+import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconDotGrid1x3Horizontal } from '@mastra/playground-ui/icons/central/IconDotGrid1x3Horizontal';
+import { IconGauge } from '@mastra/playground-ui/icons/central/IconGauge';
+import { IconSparklesTwo } from '@mastra/playground-ui/icons/central/IconSparklesTwo';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
+import { TrashIcon } from '@mastra/playground-ui/icons/TrashIcon';
+import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useMastraClient } from '@mastra/react';
-import { CheckCircle, EllipsisIcon, GaugeIcon, Sparkles, Trash2, XIcon, Check, X } from 'lucide-react';
+import { useDatasetMutations, useDataset, useScoresByExperimentId } from '@mastra/react/hooks/datasets';
+import { useInfiniteCompletedItems, useInfiniteReviewItems } from '@mastra/react/hooks/review';
 import type { ReactNode } from 'react';
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { useReviewItems, useCompletedItems } from '../hooks/use-dataset-review-items';
 import { ProposalTag } from './proposal-tag';
-import { useScoresByExperimentId } from '@/domains/datasets/hooks/use-dataset-experiments';
-import { useDatasetMutations } from '@/domains/datasets/hooks/use-dataset-mutations';
-import { useDataset } from '@/domains/datasets/hooks/use-datasets';
-import { ExperimentResultDetail } from '@/domains/experiments/components/experiment-result-detail';
-import { ExperimentResultsList } from '@/domains/experiments/components/experiment-results-list';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { useAgentModelChoice } from '@/domains/datasets/components/experiment-trigger/use-agent-model-choice';
+import { StudioExperimentResultDetail } from '@/domains/experiments/components/studio-experiment-result-detail';
+import { ModelField, useDefaultModel } from '@/domains/llm';
 import { BulkTagPicker } from '@/domains/shared/components/bulk-tag-picker';
-import { useLinkComponent } from '@/lib/framework';
 
-const REVIEW_LIST_COLUMNS = [
-  { name: 'itemId', label: 'Item ID', size: 'auto' },
-  { name: 'input', label: 'Input', size: 'minmax(0,1fr)' },
-  { name: 'tags', label: 'Tags', size: 'auto' },
-  { name: 'scores', label: 'Scores', size: '6rem' },
-];
+const REVIEW_LIST_COLUMNS = [itemIdColumn('auto'), inputColumn(), tagsColumn(), scoresColumn()];
 
 const UNTAGGED = '__untagged__';
 const ALL_TAGS = 'all';
@@ -65,6 +73,8 @@ export interface ReviewListFilters {
 }
 
 export interface DatasetReviewProps {
+  /** Shows the Feedback tabs on the result and trace drawers. */
+  withFeedback: boolean;
   /** When set, the dataset's tags seed the tag vocabulary. Without it, tags come from the items only. */
   datasetId?: string;
   /** When set, scopes the review (and completed) lists to items produced by this experiment; otherwise project-wide. */
@@ -110,32 +120,31 @@ export function DatasetReview({
   toolbarEnd,
   onCreateScorer,
   breadcrumbs,
+  withFeedback,
 }: DatasetReviewProps) {
   const client = useMastraClient();
   const { paths } = useLinkComponent();
-  const { data: dataset } = useDataset(datasetId ?? '');
-  const { data: reviewItems, isLoading: isLoadingReview } = useReviewItems({
+  const { data: dataset } = useDataset({ datasetId: datasetId ?? '', queryOptions: { enabled: Boolean(datasetId) } });
+  const reviewQuery = useInfiniteReviewItems({
     experimentId,
     targetType,
     targetId,
     experiments,
     isLoadingExperiments,
   });
-  const { data: completedItems, isLoading: isLoadingCompleted } = useCompletedItems({
+  const completedQuery = useInfiniteCompletedItems({
     experimentId,
     targetType,
     targetId,
     experiments,
     isLoadingExperiments,
   });
+  const { data: reviewItems, isLoading: isLoadingReview } = reviewQuery;
+  const { data: completedItems, isLoading: isLoadingCompleted } = completedQuery;
   const { updateExperimentResult } = useDatasetMutations();
 
-  // Local state
   const [featuredItemId, setFeaturedItemId] = useState<string | null>(featuredItemIdRequest ?? null);
 
-  // Respond to external "feature this item" requests from the parent (e.g. clicking
-  // a "Review" button on an experiment result). The parent passes the same id again
-  // by clearing to null in between so a repeat request still re-fires this effect.
   useEffect(() => {
     if (featuredItemIdRequest !== undefined) setFeaturedItemId(featuredItemIdRequest);
   }, [featuredItemIdRequest]);
@@ -145,13 +154,12 @@ export function DatasetReview({
   const [showCompleted, setShowCompleted] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
-  // Analyze dialog
   const [showAnalyzeDialog, setShowAnalyzeDialog] = useState(false);
   const [analyzePrompt, setAnalyzePrompt] = useState('');
-  const [analyzeProvider, setAnalyzeProvider] = useState('');
-  const [analyzeModel, setAnalyzeModel] = useState('');
+  // Starts on the admin's default model, else a Mastra Gateway one, until another is picked.
+  const analyzeModelChoice = useAgentModelChoice(useDefaultModel());
+  const { provider: analyzeProvider, modelId: analyzeModel } = analyzeModelChoice;
 
-  // Proposal dialog
   const [proposedAssignments, setProposedAssignments] = useState<
     Array<{ itemId: string; tags: string[]; reason: string; accepted: boolean }>
   >([]);
@@ -159,7 +167,6 @@ export function DatasetReview({
 
   const items = useMemo(() => reviewItems ?? [], [reviewItems]);
 
-  // Tag vocabulary from dataset + existing item tags
   const datasetTagVocabulary = useMemo(() => {
     const tags = new Set<string>();
     if (dataset?.tags) {
@@ -171,24 +178,12 @@ export function DatasetReview({
     return [...tags].sort();
   }, [dataset, items]);
 
-  const syncTagToDataset = useCallback(
-    (tag: string) => {
-      if (!dataset || !datasetId) return;
-      const currentTags = dataset.tags ?? [];
-      if (currentTags.includes(tag)) return;
-      // We don't have updateDataset tags directly — tags are synced via item updates
-    },
-    [dataset, datasetId],
-  );
-
-  // Filtered items
   const filteredItems = useMemo(() => {
     if (!activeTagFilter) return items;
     if (activeTagFilter === UNTAGGED) return items.filter(i => i.tags.length === 0);
     return items.filter(i => i.tags.includes(activeTagFilter));
   }, [items, activeTagFilter]);
 
-  // Tag filter options: most used first, plus "Untagged" when some items have no tag.
   const tagOptions = useMemo(() => {
     const counts = new Map<string, number>();
     let untagged = 0;
@@ -214,7 +209,6 @@ export function DatasetReview({
     setFeaturedItemId(null);
   }, []);
 
-  // Item actions
   const setItemTags = useCallback(
     (itemId: string, tags: string[]) => {
       const item = items.find(i => i.id === itemId);
@@ -272,7 +266,6 @@ export function DatasetReview({
     [items, updateExperimentResult, featuredItemId],
   );
 
-  // Display items with tag filtering applied to both views
   const displayItems = useMemo(() => {
     const base = showCompleted ? (completedItems ?? []) : filteredItems;
     if (!showCompleted || !activeTagFilter) return base;
@@ -287,7 +280,6 @@ export function DatasetReview({
   );
   const isAllSelected = displayItems.length > 0 && selectedVisibleCount === displayItems.length;
 
-  // Bulk selection
   const toggleSelect = useCallback((itemId: string) => {
     setSelectedItemIds(prev => {
       const next = new Set(prev);
@@ -346,7 +338,6 @@ export function DatasetReview({
     setSelectedItemIds(new Set());
   }, [selectedItemIds, removeItem]);
 
-  // Analyze
   const openAnalyzeDialog = useCallback(() => {
     setAnalyzePrompt('');
     setShowAnalyzeDialog(true);
@@ -403,19 +394,28 @@ export function DatasetReview({
     setShowProposalDialog(false);
   }, [proposedAssignments, items, setItemTags]);
 
-  // Row click handler
   const handleRowClick = useCallback((itemId: string) => {
     setFeaturedItemId(prev => (prev === itemId ? null : itemId));
   }, []);
 
-  // Featured item
   const featuredItem = useMemo(() => {
     if (!featuredItemId) return null;
     return displayItems.find(i => i.id === featuredItemId) ?? null;
   }, [featuredItemId, displayItems]);
-  const { data: featuredScoresByItemId } = useScoresByExperimentId(featuredItem?.experimentId ?? '');
+  const { data: featuredScoresByItemId } = useScoresByExperimentId({
+    experimentId: featuredItem?.experimentId ?? '',
+    queryOptions: { enabled: Boolean(featuredItem?.experimentId) },
+  });
 
-  // Navigation — undefined at the edges so the prev/next buttons disable.
+  const displayQuery = showCompleted ? completedQuery : reviewQuery;
+  // Tag filters and deep links only see loaded pages, so keep loading until something shows.
+  const needsMoreItems = displayItems.length === 0 || Boolean(featuredItemId && !featuredItem);
+  useEffect(() => {
+    if (needsMoreItems && displayQuery.hasNextPage && !displayQuery.isFetching) {
+      void displayQuery.fetchNextPage({ cancelRefetch: false });
+    }
+  }, [needsMoreItems, displayQuery]);
+
   const featuredIndex = featuredItemId ? displayItems.findIndex(i => i.id === featuredItemId) : -1;
   const toPreviousItem = featuredIndex > 0 ? () => setFeaturedItemId(displayItems[featuredIndex - 1].id) : undefined;
   const toNextItem =
@@ -449,28 +449,40 @@ export function DatasetReview({
         ) : (
           <>
             {toolbarStart}
-            <SelectFieldBlock
-              label="Status"
-              labelIsHidden
-              name="filter-status"
-              options={STATUS_OPTIONS}
+            <Select
               value={status}
               onValueChange={value => onStatusChange(value === 'completed' ? 'completed' : 'review')}
-              className="whitespace-nowrap"
-            />
+            >
+              <SelectTrigger aria-label="Status" size="md" className="whitespace-nowrap">
+                <SelectValue placeholder="Select an option" />
+              </SelectTrigger>
+              <SelectContent>
+                {STATUS_OPTIONS.map(option => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {tagOptions.length > 1 && (
-              <SelectFieldBlock
-                label="Tags"
-                labelIsHidden
-                name="filter-tags"
-                options={tagOptions}
+              <Select
                 value={activeTagFilter ?? ALL_TAGS}
                 onValueChange={value => setActiveTagFilter(value === ALL_TAGS ? null : value)}
-                className="whitespace-nowrap"
-              />
+              >
+                <SelectTrigger aria-label="Tags" size="md" className="whitespace-nowrap">
+                  <SelectValue placeholder="Select an option" />
+                </SelectTrigger>
+                <SelectContent>
+                  {tagOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
             {hasActiveFilters && (
-              <Button onClick={resetFilters} size="sm" variant="default" icon={<XIcon />}>
+              <Button onClick={resetFilters} size="sm" variant="default" icon={<IconCrossMedium />}>
                 Reset
               </Button>
             )}
@@ -483,13 +495,11 @@ export function DatasetReview({
           {toolbarEnd}
           {showCreateScorer && (
             <Button
+              icon={<IconGauge />}
               size="md"
               onClick={() => onCreateScorer?.(filteredItems.map(item => ({ input: item.input, output: item.output })))}
             >
-              <Icon size="xs">
-                <GaugeIcon />
-              </Icon>
-              Create Scorer
+              Create scorer
             </Button>
           )}
           {hasSelection && (
@@ -502,26 +512,26 @@ export function DatasetReview({
                 onRemoveTag={handleBulkRemoveTag}
                 onNewTag={tag => handleBulkTag(tag)}
               />
-              <Button variant="primary" onClick={handleBulkComplete} icon={<CheckCircle />}>
+              <Button variant="primary" onClick={handleBulkComplete} icon={<IconCircleCheck />}>
                 Mark as reviewed
               </Button>
               <DropdownMenu>
                 <DropdownMenu.Trigger asChild>
-                  <Button disabled={isAnalyzing} aria-label="More actions">
-                    {isAnalyzing ? <Spinner className="h-4 w-4" /> : <EllipsisIcon />}
+                  <Button size="icon-md" aria-label="More actions" loading={isAnalyzing}>
+                    <IconDotGrid1x3Horizontal />
                   </Button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
                   <DropdownMenu.Item onSelect={openAnalyzeDialog}>
                     <Icon size="xs">
-                      <Sparkles />
+                      <IconSparklesTwo />
                     </Icon>
                     Analyze
                   </DropdownMenu.Item>
                   <DropdownMenu.Separator />
                   <DropdownMenu.Item onSelect={handleBulkRemove}>
                     <Icon size="xs">
-                      <Trash2 />
+                      <TrashIcon />
                     </Icon>
                     Remove from queue
                   </DropdownMenu.Item>
@@ -536,7 +546,7 @@ export function DatasetReview({
 
   if (isLoadingReview) {
     return (
-      <PageLayout breadcrumbs={breadcrumbs} actionRow={toolbar}>
+      <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={toolbar}>
         <h1 className="sr-only">Review Queue</h1>
         <Spinner fill />
       </PageLayout>
@@ -544,7 +554,8 @@ export function DatasetReview({
   }
 
   const detailPanel = (
-    <ExperimentResultDetail
+    <StudioExperimentResultDetail
+      withFeedback={withFeedback}
       result={featuredItem ?? undefined}
       title={`Review item ${featuredItem?.id ?? ''}`}
       scores={featuredItem ? featuredScoresByItemId?.[featuredItem.itemId] : undefined}
@@ -553,20 +564,7 @@ export function DatasetReview({
           ? paths.experimentItemLink(featuredItem.experimentId, featuredItem.itemId)
           : undefined
       }
-      tagVocabulary={datasetTagVocabulary}
-      onTagsChange={
-        showCompleted || !featuredItem
-          ? undefined
-          : tags => {
-              setItemTags(featuredItem.id, tags);
-              for (const tag of tags) {
-                if (!datasetTagVocabulary.includes(tag)) {
-                  syncTagToDataset(tag);
-                }
-              }
-            }
-      }
-      onComplete={showCompleted || !featuredItem ? undefined : () => completeItem(featuredItem.id)}
+      onComplete={showCompleted ? undefined : async resultId => completeItem(resultId)}
       onPrevious={toPreviousItem}
       onNext={toNextItem}
       onClose={() => setFeaturedItemId(null)}
@@ -574,62 +572,54 @@ export function DatasetReview({
   );
 
   return (
-    <PageLayout breadcrumbs={breadcrumbs} actionRow={toolbar}>
+    <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={toolbar}>
       <h1 className="sr-only">Review Queue</h1>
-      {/* Analyze config dialog */}
       <Dialog open={showAnalyzeDialog} onOpenChange={setShowAnalyzeDialog}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Analyze Items</DialogTitle>
             <DialogDescription>Use an LLM to automatically suggest tags for the selected items.</DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <Label className="mb-1 block">Provider</Label>
-                <LLMProviders value={analyzeProvider} onValueChange={setAnalyzeProvider} />
-              </div>
-              <div>
-                <Label className="mb-1 block">Model</Label>
-                <LLMModels llmId={analyzeProvider} value={analyzeModel} onValueChange={setAnalyzeModel} />
-              </div>
-            </div>
+          <DialogBody>
+            <Field className="gap-1">
+              <FieldLabel>Model</FieldLabel>
+              <ModelField
+                value={{ provider: analyzeProvider, model: analyzeModel }}
+                onValueChange={({ provider, model }) => analyzeModelChoice.setModel({ provider, modelId: model })}
+              />
+            </Field>
             <Txt variant="meta" tone="muted">
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>
-            <div>
-              <Label>Instructions (optional)</Label>
+            <Field className="gap-1">
+              <FieldLabel>Instructions (optional)</FieldLabel>
               <Textarea
+                className="text-caption"
                 value={analyzePrompt}
                 onChange={e => setAnalyzePrompt(e.target.value)}
-                placeholder="E.g., Focus on safety issues and factual errors..."
+                placeholder="E.g., Focus on safety issues and factual errors"
                 rows={3}
-                className="mt-1 text-caption"
               />
-            </div>
-          </div>
+            </Field>
+          </DialogBody>
           <DialogFooter>
-            <Button icon={<X />} onClick={() => setShowAnalyzeDialog(false)}>
-              Cancel
-            </Button>
-            <Button onClick={handleAnalyze} disabled={!analyzeProvider || !analyzeModel || isAnalyzing}>
-              {isAnalyzing ? <Spinner className="mr-1 h-4 w-4" /> : null}
+            <DialogCancel>Cancel</DialogCancel>
+            <DialogAction onConfirm={handleAnalyze} disabled={!analyzeProvider || !analyzeModel || isAnalyzing}>
               Analyze
-            </Button>
+            </DialogAction>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Proposal confirmation dialog */}
       <Dialog open={showProposalDialog} onOpenChange={setShowProposalDialog}>
-        <DialogContent className="max-h-[80vh] max-w-2xl overflow-y-auto">
+        <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>Review Proposed Tags</DialogTitle>
             <DialogDescription>
               {proposedAssignments.filter(p => p.accepted).length} of {proposedAssignments.length} proposals selected
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3 py-2">
+          <DialogBody>
             {proposedAssignments.map((proposal, idx) => {
               const item = items.find(i => i.id === proposal.itemId);
               return (
@@ -681,26 +671,22 @@ export function DatasetReview({
                 </div>
               );
             })}
-          </div>
+          </DialogBody>
           <DialogFooter>
-            <Button icon={<X />} onClick={() => setShowProposalDialog(false)}>
-              Cancel
-            </Button>
-            <Button
-              icon={<Check />}
-              onClick={handleAcceptProposals}
+            <DialogCancel>Cancel</DialogCancel>
+            <DialogAction
+              onConfirm={handleAcceptProposals}
               disabled={proposedAssignments.filter(p => p.accepted).length === 0}
             >
               Accept {proposedAssignments.filter(p => p.accepted).length} proposals
-            </Button>
+            </DialogAction>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Main layout: list; the detail opens as a drawer. */}
-      <div className="grid h-full min-h-0 w-full grid-cols-1 gap-4 overflow-hidden">
+      <div className="grid h-full min-h-0 w-full grid-cols-1 gap-6 overflow-hidden">
         <div className="min-h-0 w-full overflow-hidden">
-          {isLoadingDisplay ? (
+          {isLoadingDisplay || (displayItems.length === 0 && displayQuery.hasNextPage) ? (
             <Spinner fill />
           ) : displayItems.length === 0 ? (
             <EmptyState
@@ -715,14 +701,23 @@ export function DatasetReview({
           ) : (
             <ExperimentResultsList
               results={displayItems}
-              isLoading={false}
-              featuredResultId={featuredItemId}
-              onResultClick={handleRowClick}
               columns={REVIEW_LIST_COLUMNS}
-              selectedIds={showCompleted ? undefined : selectedItemIds}
-              onToggleSelect={showCompleted ? undefined : toggleSelect}
-              onToggleSelectAll={showCompleted ? undefined : toggleSelectAll}
-            />
+              selection={
+                showCompleted
+                  ? undefined
+                  : { selectedIds: selectedItemIds, onToggle: toggleSelect, onToggleAll: toggleSelectAll }
+              }
+            >
+              <ExperimentResultsList.Header />
+              <ExperimentResultsList.Rows
+                featuredResultId={featuredItemId ?? undefined}
+                onResultClick={item => handleRowClick(item.id)}
+              />
+              {displayQuery.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+              {displayQuery.hasNextPage && !displayQuery.isFetchingNextPage && (
+                <ExperimentResultsList.NextPage setEndOfListElement={displayQuery.setEndOfListElement} />
+              )}
+            </ExperimentResultsList>
           )}
         </div>
 

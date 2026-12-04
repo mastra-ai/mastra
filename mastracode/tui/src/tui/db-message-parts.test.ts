@@ -1,10 +1,13 @@
 import { accountSwitchNoticeText } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { modelFallbackNoticeText } from '@mastra/code-sdk/model-fallback';
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { createSignal } from '@mastra/core/signals';
 import { describe, expect, it } from 'vitest';
 
 import {
+  collectCommandExits,
   getAssistantRenderParts,
+  getCodeModePause,
   getMessageText,
   getNotificationSummaryView,
   getNotificationView,
@@ -29,6 +32,66 @@ function assistantMessage(parts: MastraDBMessage['content']['parts']): MastraDBM
     content: { format: 2, parts },
   } as MastraDBMessage;
 }
+
+describe('getCodeModePause', () => {
+  function withMetadata(metadata: Record<string, unknown>): MastraDBMessage {
+    const message = assistantMessage([]);
+    (message.content as { metadata?: unknown }).metadata = metadata;
+    return message;
+  }
+  const call = { toolCallId: 'exec-1', toolName: 'execute', args: { code: 'x' } };
+
+  it('reads a nested suspend from the stored suspension record', () => {
+    const message = withMetadata({
+      suspendedTools: {
+        'exec-1': {
+          toolName: 'execute',
+          suspendPayload: {
+            type: 'code-mode-suspended',
+            checkpoint: 'cp',
+            call: { key: 'k2', tool: 'deploy' },
+            suspendPayload: {},
+            toolCalls: [],
+            toolCallsOmitted: 2,
+          },
+        },
+      },
+    });
+    expect(getCodeModePause(message, call)).toEqual({
+      kind: 'suspended',
+      call: { key: 'k2', tool: 'deploy' },
+      toolCalls: [],
+      toolCallsOmitted: 2,
+    });
+    expect(getCodeModePause(message, { ...call, toolCallId: 'other' })).toBeUndefined();
+  });
+
+  it('reads a nested approval, not an approval of the outer call itself', () => {
+    const nested = withMetadata({
+      pendingToolApprovals: {
+        'exec-1': { toolName: 'save_comment', args: { id: 1 }, parentToolName: 'execute', parentArgs: { code: 'x' } },
+      },
+    });
+    expect(getCodeModePause(nested, call)).toEqual({ kind: 'approval', toolName: 'save_comment', args: { id: 1 } });
+
+    const outer = withMetadata({ pendingToolApprovals: { 'exec-1': { toolName: 'execute', args: { code: 'x' } } } });
+    expect(getCodeModePause(outer, call)).toBeUndefined();
+  });
+
+  it('prefers parentToolName, and otherwise compares the approval with the call', () => {
+    // Same tool name as the call: only the parent record marks it nested.
+    const sameName = withMetadata({
+      pendingToolApprovals: { 'exec-1': { toolName: 'execute', args: { code: 'inner' }, parentToolName: 'execute' } },
+    });
+    expect(getCodeModePause(sameName, call)).toMatchObject({ kind: 'approval', args: { code: 'inner' } });
+
+    // No parent record: args that are not the call's own `{ code }` still mean a nested tool.
+    const otherArgs = withMetadata({
+      pendingToolApprovals: { 'exec-1': { toolName: 'execute', args: { code: 'inner' } } },
+    });
+    expect(getCodeModePause(otherArgs, call)).toMatchObject({ kind: 'approval' });
+  });
+});
 
 describe('getMessageText', () => {
   it('joins text parts and ignores non-text parts', () => {
@@ -171,12 +234,10 @@ describe('getAssistantRenderParts', () => {
   it('drops a persisted pack-fallback part whose reason is not a pack-fallback reason', () => {
     const message = assistantMessage([
       {
-        type: 'data-mastracode-pack-fallback',
+        type: 'data-mastracode-model-fallback',
         data: {
-          from: { packId: 'custom:Daily', label: 'Daily' },
-          to: { packId: 'anthropic', label: 'Anthropic' },
-          // A valid *account-switch* reason that this part must not accept —
-          // `packFallbackNoticeText` would render it as "rate limit".
+          from: { entryId: 'custom:Daily', label: 'Daily' },
+          to: { entryId: 'anthropic', label: 'Anthropic' },
           reason: 'rate-limit',
           at: '2026-09-17T00:00:00.000Z',
         },
@@ -191,10 +252,10 @@ describe('getAssistantRenderParts', () => {
     reason => {
       const message = assistantMessage([
         {
-          type: 'data-mastracode-pack-fallback',
+          type: 'data-mastracode-model-fallback',
           data: {
-            from: { packId: 'custom:Daily', label: 'Daily' },
-            to: { packId: 'anthropic', label: 'Anthropic' },
+            from: { entryId: 'custom:Daily', label: 'Daily' },
+            to: { entryId: 'anthropic', label: 'Anthropic' },
             reason,
             at: '2026-09-17T00:00:00.000Z',
           },
@@ -204,14 +265,41 @@ describe('getAssistantRenderParts', () => {
       expect(getAssistantRenderParts(message)).toEqual([
         {
           kind: 'pack-fallback',
-          from: { packId: 'custom:Daily', label: 'Daily' },
-          to: { packId: 'anthropic', label: 'Anthropic' },
+          from: { entryId: 'custom:Daily', label: 'Daily' },
+          to: { entryId: 'anthropic', label: 'Anthropic' },
           reason,
           at: '2026-09-17T00:00:00.000Z',
         },
       ]);
     },
   );
+
+  it.each([
+    [{ kind: 'quota' }, 'anthropic/claude-opus-5.5 is out of credits or quota'],
+    [{ kind: 'rate_limited' }, 'anthropic/claude-opus-5.5 is rate-limited'],
+    [{ kind: 'model_rejected' }, 'anthropic/claude-opus-5.5 was not found by its provider'],
+    [{ kind: 'context_overflow' }, 'anthropic/claude-opus-5.5 failed'],
+    [{ kind: 'a-kind-from-a-newer-build' }, 'anthropic/claude-opus-5.5 failed'],
+  ])('renders a persisted hop that recorded failure %o as "%s"', (failure, cause) => {
+    const message = assistantMessage([
+      {
+        type: 'data-mastracode-model-fallback',
+        data: {
+          from: { entryId: 'anthropic/claude-opus-5.5', label: 'anthropic/claude-opus-5.5' },
+          to: { entryId: 'openai/gpt-5.6-sol', label: 'openai/gpt-5.6-sol' },
+          reason: 'pool-exhausted',
+          at: '2026-09-17T00:00:00.000Z',
+          failure,
+        },
+      },
+    ]);
+
+    const [part] = getAssistantRenderParts(message);
+
+    expect(part?.kind === 'pack-fallback' && modelFallbackNoticeText(part)).toBe(
+      `${cause}, switched to openai/gpt-5.6-sol`,
+    );
+  });
 
   it('maps a reasoning part to a thinking render item', () => {
     const message = assistantMessage([{ type: 'reasoning', reasoning: 'why', details: [] } as never]);
@@ -243,6 +331,50 @@ describe('getAssistantRenderParts', () => {
         isError: false,
       },
     ]);
+  });
+
+  it('recovers tool run time from the parts around an unstamped tool invocation', () => {
+    const tool = (toolCallId: string) =>
+      ({
+        type: 'tool-invocation',
+        toolInvocation: { toolCallId, toolName: 'execute_command', args: {}, state: 'result', result: 'ok' },
+      }) as never;
+    // Shape of a real persisted shell call: tool data parts stream while it runs, the next step starts after it.
+    const message = assistantMessage([
+      tool('call-1'),
+      { type: 'data-workspace-metadata', data: {}, createdAt: 1_000 } as never,
+      { type: 'data-sandbox-exit', data: {}, createdAt: 4_028 } as never,
+      { type: 'step-start', createdAt: 4_078 } as never,
+      tool('call-2'),
+      { type: 'text', text: 'done', createdAt: 4_500 } as never,
+      tool('call-3'),
+    ]);
+
+    const tools = getAssistantRenderParts(message).filter(part => part.kind === 'tool');
+    expect(tools.map(part => [part.startedAt, part.endedAt])).toEqual([
+      [1_000, 4_078],
+      [4_078, 4_500],
+      [undefined, undefined],
+    ]);
+  });
+
+  it('collects sandbox exit records across the thread, including ones saved in a later message', () => {
+    const exit = (toolCallId: string, data: Record<string, unknown>) =>
+      ({ type: 'data-sandbox-exit', data: { toolCallId, ...data }, createdAt: 1 }) as never;
+    const exits = collectCommandExits([
+      assistantMessage([exit('call-1', { exitCode: 0, success: true, executionTimeMs: 8_746 })]),
+      assistantMessage([
+        { type: 'step-start' } as never,
+        exit('call-2', { exitCode: -1, success: false, executionTimeMs: 12 }),
+        exit('call-3', { exitCode: 2 }),
+        exit('call-4', { success: true }),
+      ]),
+    ]);
+    expect(Object.fromEntries(exits)).toEqual({
+      'call-1': { exitCode: 0, success: true, executionTimeMs: 8_746 },
+      'call-2': { exitCode: -1, success: false, executionTimeMs: 12 },
+      'call-3': { exitCode: 2, success: false },
+    });
   });
 
   it('uses canonical tool error metadata for completed tool render items', () => {

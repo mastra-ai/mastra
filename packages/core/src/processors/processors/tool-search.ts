@@ -4,11 +4,11 @@ import { MASTRA_THREAD_ID_KEY } from '../../request-context';
 import type { RequestContext } from '../../request-context';
 import { createTool } from '../../tools';
 import type { Tool } from '../../tools';
-import { BM25Index } from '../../workspace/search/bm25';
+import { BM25Index, tokenize } from '../../workspace/search/bm25';
 import type { TokenizeOptions } from '../../workspace/search/bm25';
 import type { ProcessInputStepArgs, Processor } from '../index';
 import type { LoadedToolStore, LoadedToolStoreContext } from './tool-search-stores';
-import { LegacyMapLoadedToolStore, ContextLoadedToolStore } from './tool-search-stores';
+import { LegacyMapLoadedToolStore, ContextLoadedToolStore, deriveLoadedNamesFromMessages } from './tool-search-stores';
 
 export type ToolSearchFilterPhase = 'search' | 'load' | 'active';
 
@@ -77,7 +77,12 @@ export interface ToolSearchProcessorOptions {
     topK?: number;
 
     /**
-     * Minimum relevance score (0-1) for including a tool in search results
+     * Minimum relevance score for including a tool in search results.
+     * Scores are raw BM25 relevance plus name-match boosts (+5 exact ID term,
+     * +2 ID substring), are not normalized, and can exceed 1. Scores depend on
+     * the tool catalog, so thresholds may not carry over between tool sets.
+     * Tools scoring less than or equal to this value are excluded. Small values
+     * such as 0 to 0.5 require some term overlap.
      * @default 0
      */
     minScore?: number;
@@ -86,9 +91,9 @@ export interface ToolSearchProcessorOptions {
      * When true, tools returned by `search_tools` are activated immediately as a
      * side effect of the search — there is no separate `load_tool` step and the
      * `load_tool` meta-tool is not exposed. The discovered tools become available
-     * on the model's next turn.
+     * on the model's next step.
      *
-     * This collapses the two-turn `search -> load -> use` flow into a single
+     * This collapses the `search -> load -> use` flow into a single
      * `search -> use` flow, mirroring native provider tool-search features that
      * auto-expand the discovered tool references. Discovery stays model-driven;
      * only the explicit load decision is removed.
@@ -107,9 +112,13 @@ export interface ToolSearchProcessorOptions {
    *   anonymous requests share a `'default'` entry.
    * - `'context'`: derived from the conversation messages. A tool is loaded iff a
    *   prior `search_tools`/`load_tool` result naming it is still present in the
-   *   conversation. Restart-safe, requires no memory, and de-loads automatically
-   *   when the result block is no longer present in the messages — parity with
-   *   native provider tool-search.
+   *   conversation. Works without memory, but the loaded set then lasts only for the
+   *   current process and only for requests with a real thread ID — anonymous requests
+   *   retain nothing between calls unless the caller resends the relevant messages.
+   *   Survives a restart whenever the messages are available again: Agent memory with
+   *   message history, or the caller resending the conversation. De-loads automatically
+   *   when the result block is no longer present in the messages — parity with native
+   *   provider tool-search.
    *
    * @default 'in-memory'
    */
@@ -206,7 +215,12 @@ function buildToolCatalog(tools: Record<string, Tool<any, any>>): ToolCatalog {
     // id-less tool is still searchable under the name the model calls.
     const name = tool.id || key;
     const description = tool.description || '';
-    index.add(name, `${name} ${description}`);
+    // The tokenizer lowercases before splitting, so it cannot see case boundaries.
+    // Index the words of camelCase/PascalCase IDs (getHTTPResponse -> get HTTP Response);
+    // other IDs are left as-is so their scores do not change. A trailing lowercase "s"
+    // stays on its acronym (listPRs -> list PRs, not list P Rs).
+    const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z](?!s(?![a-z]))[a-z])/g, '$1 $2');
+    index.add(name, words === name ? `${name} ${description}` : `${name} ${words} ${description}`);
     descriptions.set(name, description);
   }
 
@@ -413,8 +427,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
    * Resolution:
    * - If `stepArgs` are supplied, resolve through the store with the live messages.
    * - Otherwise (resume path) resolve from the store using the thread ID derived
-   *   from the request context. The context store falls back to its same-process
-   *   supplemental set.
+   *   from the request context. The context store derives loaded names from the
+   *   thread messages returned by `getMessages` (e.g. after a restart, when no
+   *   in-process state survives) plus its same-process supplemental set.
    *
    * `tools` carries the resumed request's resolved tools. Without them a loaded
    * request-scoped tool has no entry in the static catalog, so the approved call
@@ -424,6 +439,9 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     requestContext?: RequestContext;
     stepArgs?: ProcessInputStepArgs;
     tools?: Record<string, unknown>;
+    getMessages?: () => Promise<ProcessInputStepArgs['messages']>;
+    /** Messages of an in-flight run not yet saved to memory (durable recovery in a fresh process). */
+    runMessages?: ProcessInputStepArgs['messages'];
   }): Promise<Record<string, Tool<any, any>>> {
     if (args?.stepArgs) {
       const loadedNames = await this.store.getLoadedNames(this.makeStoreContext(args.stepArgs));
@@ -437,7 +455,14 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     }
 
     const threadId = this.resolveThreadId(args?.requestContext);
-    const loadedNames = await this.store.getLoadedNames({ threadId, args: undefined });
+    const messages =
+      this.store instanceof ContextLoadedToolStore && args?.getMessages ? await args.getMessages() : undefined;
+    const loadedNames = new Set(await this.store.getLoadedNames({ threadId, args: undefined, messages }));
+    // A non-context store loses its state with the process; tools this run loaded are still
+    // recorded in its own messages.
+    if (args?.runMessages?.length && !(this.store instanceof ContextLoadedToolStore)) {
+      for (const name of deriveLoadedNamesFromMessages({ messages: args.runMessages })) loadedNames.add(name);
+    }
     return this.getLoadedTools(this.catalogForStep(args?.tools), loadedNames, args?.requestContext);
   }
 
@@ -500,37 +525,46 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
   ): Promise<SearchResult[]> {
     if (catalog.index.size === 0) return [];
 
-    // Get BM25 results (request more than topK to allow for re-ranking after boosting).
-    // When filtering is enabled, inspect every BM25 match so denied high-ranking tools
-    // do not prevent lower-ranking allowed tools from filling the result set.
-    const searchLimit = this.filter ? catalog.index.size : this.searchConfig.topK * 2;
-    const bm25Results = catalog.index.search(query, searchLimit, 0);
-
-    if (bm25Results.length === 0) return [];
-
-    // Apply name-match boosting on top of BM25 scores
-    const queryTokens = query
-      .toLowerCase()
-      .split(/[\s\-_.,;:!?()[\]{}'"]+/)
-      .filter(t => t.length > 1);
-
-    const boostedResults = bm25Results.map(result => {
-      let score = result.score;
-      const nameLower = result.id.toLowerCase();
-
-      for (const term of queryTokens) {
-        if (nameLower === term) {
-          score += 5;
-        } else if (nameLower.includes(term)) {
-          score += 2;
-        }
+    // Deduplicate only this search query; document term frequency and generic
+    // workspace BM25 query-frequency semantics remain unchanged.
+    const queryTokens = [...new Set(tokenize(query, TOOL_SEARCH_TOKENIZE_OPTIONS))];
+    const queryLower = query.toLowerCase();
+    const exactNames = new Set<string>();
+    for (const name of catalog.descriptions.keys()) {
+      const nameLower = name.toLowerCase();
+      if (!queryLower.includes(nameLower)) continue;
+      const escapedName = nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      // Hyphens and underscores belong to IDs: do not match a suffix or prefix
+      // of another identifier. Punctuation around a complete ID is allowed.
+      if (new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${escapedName}(?=$|[^\\p{L}\\p{N}_-])`, 'u').test(queryLower)) {
+        exactNames.add(name);
       }
+    }
 
-      return { id: result.id, score };
+    // Retrieve all matches for exact names and filters so named tools retain their
+    // BM25 score and denied tools cannot crowd out allowed ones. Bound ordinary searches.
+    const searchLimit = this.filter || exactNames.size > 0 ? catalog.index.size : this.searchConfig.topK * 2;
+    const candidates = new Map(
+      catalog.index.search(queryTokens.join(' '), searchLimit, 0).map(result => [result.id, result.score]),
+    );
+    // A complete ID may have no indexed tokens (for example, a one-letter ID).
+    for (const name of exactNames) {
+      if (!candidates.has(name)) candidates.set(name, 0);
+    }
+
+    const boostedResults = [...candidates].map(([id, bm25Score]) => {
+      let score = bm25Score + (exactNames.has(id) ? 5 : 0);
+      const nameLower = id.toLowerCase();
+      for (const term of queryTokens) {
+        if (nameLower !== term && nameLower.includes(term)) score += 2;
+      }
+      return { id, score };
     });
 
     const filteredResults: typeof boostedResults = [];
-    for (const result of boostedResults.sort((a, b) => b.score - a.score)) {
+    for (const result of boostedResults.sort(
+      (a, b) => Number(exactNames.has(b.id)) - Number(exactNames.has(a.id)) || b.score - a.score,
+    )) {
       if (result.score <= this.searchConfig.minScore) continue;
 
       const tool = this.findToolById(catalog, result.id);
@@ -555,38 +589,56 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
   }
 
   async processInputStep(args: ProcessInputStepArgs) {
-    const { tools, messageList } = args;
+    const { tools, messageList, activeTools } = args;
     const catalog = this.catalogForStep(tools);
     const storeContext = this.makeStoreContext(args);
     // Snapshot of names already loaded as of this step. Newly activated tools are
-    // recorded via the store and become available on the model's next turn.
+    // recorded via the store and become available on the model's next step.
     const loadedToolNames = await this.store.getLoadedNames(storeContext);
 
     const autoLoad = this.searchConfig.autoLoad;
 
-    // Add system instruction about the meta-tools
-    messageList.addSystem(
-      autoLoad
-        ? 'To discover available tools, call search_tools with a keyword query. ' +
-            'Matching tools are loaded automatically and become available on your next turn — ' +
-            'there is no separate load step. After searching, use the tool directly.'
-        : 'To discover available tools, call search_tools with a keyword query. ' +
-            'To add one or more tools to the conversation, call load_tool with a toolName or toolNames array. ' +
-            'Tools must be loaded before they can be used.',
-    );
+    // Gate each meta-tool on the caller's activeTools allowlist: when a caller
+    // removes a meta-tool, the model must never be told it exists. `activeTools`
+    // is optional — undefined means unrestricted.
+    const searchAvailable = !activeTools || activeTools.includes('search_tools');
+    const loadAvailable = !autoLoad && (!activeTools || activeTools.includes('load_tool'));
+
+    // Add system instruction about the meta-tools, mentioning only those the
+    // model can actually call.
+    const instructionParts: string[] = [];
+    if (searchAvailable) {
+      instructionParts.push(
+        autoLoad
+          ? 'To discover available tools, call search_tools with a keyword query. ' +
+              'Matching tools are loaded automatically — there is no separate load step. ' +
+              'After searching, call the tool directly.'
+          : 'To discover available tools, call search_tools with a keyword query.',
+      );
+    }
+    if (loadAvailable) {
+      instructionParts.push(
+        'To add one or more tools to the conversation, call load_tool with a toolName or toolNames array. ' +
+          'Tools must be loaded before they can be used.',
+      );
+    }
+    if (instructionParts.length > 0) {
+      messageList.addSystem(instructionParts.join(' '));
+    }
 
     // Optionally inject the catalog so the model can skip the search step and
-    // load tools directly. `search_tools` stays available as a keyword fallback.
-    if (this.injectCatalog) {
+    // load tools directly. Only inject when a meta-tool can act on it: load_tool
+    // in manual mode, search_tools in auto-load mode.
+    if (this.injectCatalog && (autoLoad ? searchAvailable : loadAvailable)) {
       const catalogList = await this.formatCatalog(catalog, args.requestContext);
       if (catalogList) {
         messageList.addSystem(
           (autoLoad
             ? 'The following tools are available. Call search_tools with a keyword to load one — ' +
-              'matching tools are loaded automatically and become available on your next turn.'
+              'matching tools are loaded automatically and can be called now.'
             : 'The following tools are available to load. Call load_tool with a toolName or toolNames array ' +
-              'to add one or more before using them — no search step is required. ' +
-              'search_tools is also available if you need to rediscover tools by keyword.') +
+              'to add one or more before using them — no search step is required.' +
+              (searchAvailable ? ' search_tools is also available if you need to rediscover tools by keyword.' : '')) +
             '\n\nAvailable tools:\n' +
             catalogList,
         );
@@ -600,11 +652,11 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
         ? 'Search for available tools by keyword. ' +
           "Use this when you need a capability you don't currently have. " +
           'Returns a list of matching tools, which are loaded automatically and ' +
-          'become available on your next turn — no separate load step is required.'
+          'can be called now — no separate load step is required.'
         : 'Search for available tools by keyword. ' +
           "Use this when you need a capability you don't currently have. " +
-          'Returns a list of matching tools with their names and descriptions. ' +
-          'After finding a useful tool, use load_tool to make it available.',
+          'Returns a list of matching tools with their names and descriptions.' +
+          (loadAvailable ? ' After finding a useful tool, use load_tool to make it available.' : ''),
       inputSchema: z.object({
         query: z.string().describe('Search keywords (e.g., "weather", "github issue", "database query")'),
       }),
@@ -616,6 +668,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
             score: z.number(),
           }),
         ),
+        loaded: z.array(z.string()).optional(),
         message: z.string(),
       }),
       execute: async ({ query }) => {
@@ -630,7 +683,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
         }
 
         if (autoLoad) {
-          // Activate the matches immediately. They become usable on the next turn —
+          // Activate the matches immediately. They become usable on the next step —
           // no explicit load_tool call needed. The store records the activation;
           // for the context store this result in the conversation messages is the durable record.
           const newlyLoaded: string[] = [];
@@ -644,16 +697,19 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
 
           return {
             results,
+            loaded: results.map(r => r.name),
             message:
               `Found and loaded ${results.length} tool(s): ${results.map(r => r.name).join(', ')}. ` +
-              `They are available on your next turn — call them directly.` +
+              `Call them now.` +
               (newlyLoaded.length < results.length ? ' Some were already loaded.' : ''),
           };
         }
 
         return {
           results,
-          message: `Found ${results.length} tool(s). Use load_tool with an exact toolName or a toolNames array to make them available.`,
+          message: loadAvailable
+            ? `Found ${results.length} tool(s). Use load_tool with an exact toolName or a toolNames array to make them available.`
+            : `Found ${results.length} tool(s): ${results.map(r => r.name).join(', ')}.`,
         };
       },
     });
@@ -664,7 +720,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
       id: 'load_tool',
       description:
         'Load one or more tools into your context. ' +
-        'Call this after finding tools with search_tools. ' +
+        (searchAvailable ? 'Call this after finding tools with search_tools. ' : '') +
         'Once loaded, tools will be available for use. ' +
         'Pass a single toolName or an array of toolNames to load multiple tools at once.',
       inputSchema: z.object({
@@ -750,7 +806,7 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
             let message = `Tool "${name}" not found.`;
             if (suggestions.length > 0) {
               message += ` Did you mean: ${suggestions.slice(0, 3).join(', ')}?`;
-            } else {
+            } else if (searchAvailable) {
               message += ' Use search_tools to find available tools.';
             }
             return { success: false, message, toolName: name };
@@ -764,14 +820,14 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
           }
           return {
             success: true,
-            message: `Tool "${loaded[0]}" loaded successfully. It will be available on your next turn.`,
+            message: `Tool "${loaded[0]}" loaded successfully. You can call it now.`,
             toolName: loaded[0],
           };
         }
 
         // Multi-tool response
         const parts: string[] = [];
-        if (loaded.length > 0) parts.push(`Loaded: ${loaded.join(', ')} — available on your next turn`);
+        if (loaded.length > 0) parts.push(`Loaded: ${loaded.join(', ')} — call them now`);
         if (alreadyLoaded.length > 0) parts.push(`Already loaded: ${alreadyLoaded.join(', ')}`);
         if (notFound.length > 0) parts.push(`Not found: ${notFound.join(', ')}`);
 
@@ -796,9 +852,12 @@ export class ToolSearchProcessor implements Processor<'tool-search'> {
     // not invalidated when a tool is loaded mid-conversation.
     return {
       tools: {
-        search_tools: searchTool,
+        // Meta-tools are gated on the caller's activeTools allowlist. When a
+        // meta-tool is excluded the model is not offered it; loaded tools below
+        // are always preserved.
+        ...(searchAvailable ? { search_tools: searchTool } : {}),
         // load_tool is omitted in auto-load mode — search_tools activates matches directly.
-        ...(autoLoad ? {} : { load_tool: loadTool }),
+        ...(loadAvailable ? { load_tool: loadTool } : {}),
         // When request-resolved tools are searchable they are withheld here:
         // leaving them in would defeat the point, since they would still occupy
         // prompt space. They come back through `loadedTools` once loaded.

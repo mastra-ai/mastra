@@ -1,4 +1,4 @@
-export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface ApiResponseShape {
   kind: 'array' | 'record' | 'object-property' | 'single' | 'unknown';
@@ -9,6 +9,8 @@ export interface ApiResponseShape {
 export interface ApiCommandExample {
   description: string;
   command: string;
+  /** Printed as a comment above the command in `--help`, for restrictions users must see. */
+  note?: string;
 }
 
 export type ApiRoutePlacement = 'api-prefix' | 'origin';

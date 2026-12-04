@@ -61,6 +61,136 @@ function getWorkflowIdMetadata(
   throw new Error(`Unable to determine workflow id for ${workflowName} in ${filePath}`);
 }
 
+type StaticProperty = { readable: true; value?: t.Node } | { readable: false };
+
+function getStaticKey(property: t.ObjectProperty | t.ObjectMethod): string | null {
+  if (property.computed && t.isTemplateLiteral(property.key) && property.key.expressions.length === 0) {
+    return property.key.quasis[0]?.value.cooked ?? null;
+  }
+
+  if (property.computed && t.isStringLiteral(property.key)) {
+    return property.key.value;
+  }
+
+  return getObjectPropertyName(property);
+}
+
+function isDynamicKey(property: t.ObjectProperty | t.ObjectMethod): boolean {
+  return (
+    property.computed &&
+    !t.isStringLiteral(property.key) &&
+    !(t.isTemplateLiteral(property.key) && property.key.expressions.length === 0)
+  );
+}
+
+// A later property overrides an earlier one, so a spread or `[key]` hides `name` only when it
+// comes after the last `name` written out in source.
+function findStaticProperty(object: t.ObjectExpression, name: string): StaticProperty {
+  let found: StaticProperty = { readable: true };
+
+  for (const property of object.properties) {
+    if (t.isSpreadElement(property) || isDynamicKey(property)) {
+      found = { readable: false };
+      continue;
+    }
+
+    if (getStaticKey(property) === name) {
+      found = t.isObjectProperty(property) ? { readable: true, value: property.value } : { readable: false };
+    }
+  }
+
+  return found;
+}
+
+function getStaticString(node: t.Node | undefined): string | undefined {
+  if (t.isStringLiteral(node)) {
+    return node.value;
+  }
+
+  if (t.isTemplateLiteral(node) && node.expressions.length === 0) {
+    return node.quasis[0]?.value.cooked ?? undefined;
+  }
+
+  return undefined;
+}
+
+/**
+ * Reads a `.sleep()`/`.sleepUntil()` options id at build time, from an object literal or a local
+ * `const` holding one. The runtime only uses the id, and forwarding the options expression could
+ * reference bindings the generated module does not keep (such as imports from other modules), so
+ * an id that cannot be read here falls back to the generated id.
+ */
+function getStaticTimerId(node: t.Node | undefined, timerIdBindings: Map<string, string>): string | undefined {
+  if (t.isIdentifier(node)) {
+    return timerIdBindings.get(node.name);
+  }
+
+  if (!t.isObjectExpression(node)) {
+    return undefined;
+  }
+
+  const id = findStaticProperty(node, 'id');
+  return id.readable ? getStaticString(id.value) : undefined;
+}
+
+function collectTimerIdBindings(program: t.Program): Map<string, string> {
+  const timerIdBindings = new Map<string, string>();
+
+  for (const statement of program.body) {
+    const declarationStatement = getVariableDeclarationFromStatement(statement);
+    if (declarationStatement?.kind !== 'const') {
+      continue;
+    }
+
+    for (const declaration of declarationStatement.declarations) {
+      if (!t.isIdentifier(declaration.id) || !t.isObjectExpression(declaration.init)) {
+        continue;
+      }
+
+      const id = getStaticTimerId(declaration.init, timerIdBindings);
+      if (id !== undefined) {
+        timerIdBindings.set(declaration.id.name, id);
+      }
+    }
+  }
+
+  return timerIdBindings;
+}
+
+/**
+ * Read at build time so runs started outside `TemporalRun` (Schedules, the Temporal CLI) use the
+ * workflow's setting too. `TemporalRun` also sends the setting, which covers `options` the build
+ * cannot read.
+ */
+function getWorkflowValidateInputs(
+  workflowConfig: t.ObjectExpression,
+  workflowName: string,
+  filePath: string,
+): boolean | undefined {
+  const options = findStaticProperty(workflowConfig, 'options');
+  if (options.readable && !options.value) {
+    return undefined;
+  }
+
+  if (options.readable && t.isObjectExpression(options.value)) {
+    const validateInputs = findStaticProperty(options.value, 'validateInputs');
+    if (validateInputs.readable && !validateInputs.value) {
+      return undefined;
+    }
+
+    if (validateInputs.readable && t.isBooleanLiteral(validateInputs.value)) {
+      return validateInputs.value.value;
+    }
+  }
+
+  console.warn(
+    `[@mastra/temporal] Could not read options.validateInputs of ${workflowName} in ${filePath} at build time. ` +
+      'Runs started with run.start() or run.startAsync() use the workflow setting. ' +
+      'Runs started another way, such as from a Temporal Schedule, check step input.',
+  );
+  return undefined;
+}
+
 /**
  * The helper runtime lives in its own `.mjs` module so it can be linted and unit-tested
  * like normal code. We parse that file directly here instead of using `Function#toString()`,
@@ -108,16 +238,28 @@ function getTemporalWorkflowRuntimeOptions(program: t.Program): t.ObjectExpressi
         continue;
       }
 
-      for (const property of temporalParams.properties) {
-        if (
-          t.isObjectProperty(property) &&
-          getObjectPropertyName(property) === 'startToCloseTimeout' &&
-          t.isExpression(property.value)
-        ) {
-          return t.objectExpression([
-            t.objectProperty(t.identifier('startToCloseTimeout'), t.cloneNode(property.value, true)),
-          ]);
+      const runtimeProperties = new Map<string, t.ObjectProperty>();
+      const collectRuntimeProperties = (params: t.ObjectExpression): void => {
+        for (const property of params.properties) {
+          if (t.isSpreadElement(property)) {
+            if (!t.isObjectExpression(property.argument)) {
+              continue;
+            }
+            collectRuntimeProperties(property.argument);
+            continue;
+          }
+          if (!t.isObjectProperty(property) || !t.isExpression(property.value)) {
+            continue;
+          }
+          const name = getObjectPropertyName(property);
+          if (name === 'startToCloseTimeout' || name === 'retry') {
+            runtimeProperties.set(name, t.objectProperty(t.identifier(name), t.cloneNode(property.value, true)));
+          }
         }
+      };
+      collectRuntimeProperties(temporalParams);
+      if (runtimeProperties.size > 0) {
+        return t.objectExpression([...runtimeProperties.values()]);
       }
     }
   }
@@ -202,8 +344,11 @@ function collectStepBindings(program: t.Program): Map<string, string> {
   return stepBindings;
 }
 
-function collectWorkflowBindings(program: t.Program, filePath: string): Map<string, string> {
-  const workflowBindings = new Map<string, string>();
+// The Temporal workflow type the child runs as, and the Mastra workflow id its step records use.
+type WorkflowBinding = { workflowType: string; workflowId: string };
+
+function collectWorkflowBindings(program: t.Program, filePath: string): Map<string, WorkflowBinding> {
+  const workflowBindings = new Map<string, WorkflowBinding>();
 
   for (const statement of program.body) {
     if (
@@ -229,7 +374,7 @@ function collectWorkflowBindings(program: t.Program, filePath: string): Map<stri
       }
 
       const { workflowId } = getWorkflowIdMetadata(workflowConfig, declaration.id.name, filePath);
-      workflowBindings.set(declaration.id.name, toWorkflowType(workflowId));
+      workflowBindings.set(declaration.id.name, { workflowType: toWorkflowType(workflowId), workflowId });
     }
   }
 
@@ -273,10 +418,20 @@ function rewriteChainMethod(
   workflowId: string,
   mappingOrdinal: number,
   stepBindings: Map<string, string>,
-  workflowBindings: Map<string, string>,
+  workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
 ): { name: string; args: t.Expression[] } {
   const argNode = (index: number): t.Node | undefined => method.args[index];
   const rewritten = (args: t.Expression[], name = method.name) => ({ name, args });
+  // Appends `{ id }` when the builder options name a static id, so the runtime keeps it.
+  const withOptions = (first: t.Expression) => {
+    const id = getStaticTimerId(method.args[1], timerIdBindings);
+    return rewritten(
+      id === undefined
+        ? [first]
+        : [first, t.objectExpression([t.objectProperty(t.identifier('id'), t.stringLiteral(id))])],
+    );
+  };
 
   // Each case translates an AST representation of a builder call into the exact
   // argument list expected by our lightweight runtime helper.
@@ -284,9 +439,12 @@ function rewriteChainMethod(
     case 'then': {
       const arg = argNode(0);
       if (t.isIdentifier(arg)) {
-        const workflowType = workflowBindings.get(arg.name);
-        if (workflowType) {
-          return rewritten([t.stringLiteral(workflowType)], 'thenWorkflow');
+        const binding = workflowBindings.get(arg.name);
+        if (binding) {
+          return rewritten(
+            [t.stringLiteral(binding.workflowType), t.stringLiteral(binding.workflowId)],
+            'thenWorkflow',
+          );
         }
       }
 
@@ -302,22 +460,22 @@ function rewriteChainMethod(
     case 'sleep': {
       const arg = argNode(0);
       if (t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
         throw new Error(`.sleep() in ${workflowName} (${filePath}) must be a numeric literal or an identifier`);
       }
-      return rewritten([t.stringLiteral(name)]);
+      return withOptions(t.stringLiteral(name));
     }
 
     case 'sleepUntil': {
       const arg = argNode(0);
       if (t.isNewExpression(arg) && t.isIdentifier(arg.callee) && arg.callee.name === 'Date') {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       if (t.isStringLiteral(arg) || t.isNumericLiteral(arg)) {
-        return rewritten([t.cloneNode(arg, true)]);
+        return withOptions(t.cloneNode(arg, true));
       }
       const name = getWorkflowStepName(arg, stepBindings);
       if (!name) {
@@ -325,7 +483,10 @@ function rewriteChainMethod(
           `.sleepUntil() in ${workflowName} (${filePath}) must be a Date, string/number literal, or an identifier`,
         );
       }
-      return rewritten([t.stringLiteral(name)]);
+      // A bare identifier is emitted as `{ fn: name }` so the runtime invokes it as a deadline
+      // activity. Emitting the bare name broke identifiers whose value parses as a date (e.g.
+      // "jan1"): the runtime read them as a literal deadline instead of an activity.
+      return withOptions(t.objectExpression([t.objectProperty(t.identifier('fn'), t.stringLiteral(name))]));
     }
 
     case 'parallel': {
@@ -335,11 +496,12 @@ function rewriteChainMethod(
       }
       const entries = arg.elements.map(element => {
         if (t.isIdentifier(element)) {
-          const workflowType = workflowBindings.get(element.name);
-          if (workflowType) {
+          const binding = workflowBindings.get(element.name);
+          if (binding) {
             return t.objectExpression([
               t.objectProperty(t.identifier('type'), t.stringLiteral('childWorkflow')),
-              t.objectProperty(t.identifier('workflowType'), t.stringLiteral(workflowType)),
+              t.objectProperty(t.identifier('workflowType'), t.stringLiteral(binding.workflowType)),
+              t.objectProperty(t.identifier('id'), t.stringLiteral(binding.workflowId)),
             ]);
           }
         }
@@ -453,14 +615,22 @@ function createTemporalWorkflowStatements(
   filePath: string,
   includeCommit: boolean,
   stepBindings: Map<string, string>,
-  workflowBindings: Map<string, string>,
+  workflowBindings: Map<string, WorkflowBinding>,
+  timerIdBindings: Map<string, string>,
   runtimeOptions?: t.ObjectExpression,
+  validateInputs?: boolean,
 ): t.Statement[] {
   // Start from `createWorkflow(<static id>)` and rebuild the chain one call at a time
   // using normalized arguments from `rewriteChainMethod`.
   const createWorkflowArgs = [t.cloneNode(workflowId, true)];
-  if (runtimeOptions) {
-    createWorkflowArgs.push(t.cloneNode(runtimeOptions, true));
+  const optionProperties = runtimeOptions ? runtimeOptions.properties.map(property => t.cloneNode(property, true)) : [];
+
+  if (validateInputs !== undefined) {
+    optionProperties.push(t.objectProperty(t.identifier('validateInputs'), t.booleanLiteral(validateInputs)));
+  }
+
+  if (optionProperties.length > 0) {
+    createWorkflowArgs.push(t.objectExpression(optionProperties));
   }
 
   let expression: t.Expression = t.callExpression(t.identifier('createWorkflow'), createWorkflowArgs);
@@ -475,6 +645,7 @@ function createTemporalWorkflowStatements(
       mappingOrdinal,
       stepBindings,
       workflowBindings,
+      timerIdBindings,
     );
     if (method.name === 'map') {
       mappingOrdinal += 1;
@@ -585,7 +756,8 @@ interface WorkflowTransformState {
   inlineExportedWorkflowNames: Set<string>;
   strippedNames: Set<string>;
   stepBindings: Map<string, string>;
-  workflowBindings: Map<string, string>;
+  workflowBindings: Map<string, WorkflowBinding>;
+  timerIdBindings: Map<string, string>;
   workflowExports: TemporalWorkflowExport[];
   runtimeOptions?: t.ObjectExpression;
 }
@@ -599,6 +771,7 @@ function createWorkflowTransformState(program: t.Program, filePath: string): Wor
     strippedNames: new Set<string>(),
     stepBindings: collectStepBindings(program),
     workflowBindings: collectWorkflowBindings(program, filePath),
+    timerIdBindings: collectTimerIdBindings(program),
     workflowExports: [],
     runtimeOptions: getTemporalWorkflowRuntimeOptions(program),
   };
@@ -689,7 +862,7 @@ function getNormalizedWorkflowBindingName(name: string, state: WorkflowTransform
     return null;
   }
 
-  return state.workflowBindings.get(name) ?? name;
+  return state.workflowBindings.get(name)?.workflowType ?? name;
 }
 
 function rewriteWorkflowNamedExport(statement: t.ExportNamedDeclaration, state: WorkflowTransformState): void {
@@ -786,7 +959,9 @@ function rewriteWorkflowVariableDeclaration(
         state.committedWorkflowNames.has(declaration.id.name),
         state.stepBindings,
         state.workflowBindings,
+        state.timerIdBindings,
         state.runtimeOptions,
+        getWorkflowValidateInputs(workflowConfig, declaration.id.name, filePath),
       ),
     );
   }

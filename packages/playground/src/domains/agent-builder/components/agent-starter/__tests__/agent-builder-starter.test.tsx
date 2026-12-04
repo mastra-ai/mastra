@@ -1,5 +1,4 @@
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
-import { usePlaygroundStore } from '@mastra/playground-ui/store/playground-store';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
@@ -45,7 +44,6 @@ const renderStarter = () => {
 
 describe('AgentBuilderStarter', () => {
   beforeEach(() => {
-    usePlaygroundStore.setState({ requestContext: {} });
     // The starter pulls builder settings + provider models so it can pick a
     // model that the admin policy allows. Stub the bare minimum: no policy and
     // an empty provider list, which yields the hard-coded fallback model.
@@ -74,11 +72,6 @@ describe('AgentBuilderStarter', () => {
 
     fireEvent.change(input, { target: { value: 'build something' } });
     await waitFor(() => expect(submit.disabled).toBe(false));
-  });
-
-  it('does not render a "create manually" affordance — users must use the prompt input', () => {
-    const { queryByTestId } = renderStarter();
-    expect(queryByTestId('agent-builder-starter-create-manually')).toBeNull();
   });
 
   it('eagerly creates the agent then navigates to its edit page with the user message', async () => {
@@ -188,7 +181,7 @@ describe('AgentBuilderStarter', () => {
       }),
     );
 
-    const { getByTestId, queryByTestId } = renderStarter();
+    const { getByTestId } = renderStarter();
     const input = getByTestId('agent-builder-starter-input') as HTMLTextAreaElement;
     const submit = getByTestId('agent-builder-starter-submit') as HTMLButtonElement;
 
@@ -198,9 +191,8 @@ describe('AgentBuilderStarter', () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
 
-    await waitFor(() => expect(submit.disabled).toBe(true));
+    await waitFor(() => expect(submit.getAttribute('aria-busy')).toBe('true'));
     expect(input.disabled).toBe(true);
-    expect(queryByTestId('agent-builder-starter-submit-spinner')).not.toBeNull();
     expect(navigateMock).not.toHaveBeenCalled();
 
     await act(async () => {
