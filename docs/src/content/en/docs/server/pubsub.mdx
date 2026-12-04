@@ -163,7 +163,11 @@ The process that started the run writes it to the thread stream itself, as for a
 - The `stream()` or `generate()` call passed its own `outputProcessors`, or the run being resumed was started with them. Only that process holds those processors.
 - The agent isn't evented, or the PubSub backend delivers only inside one process.
 
-In these cases the clients following the thread stop receiving the run if that process stops. Options that only the calling process holds, such as `experimentalTransform`, change the caller's own stream and never what the thread stream carries.
+In these cases the clients following the thread stop receiving the run if that process stops.
+
+A resume that passes its own `outputProcessors` and opens a new thread stream works the same way: the resuming process writes that stream, and the clients following the thread depend on it staying up, with workflow step guards too. A resume that continues the stream the run is parked in keeps how that stream is written.
+
+Options that only the calling process holds, such as `experimentalTransform`, change the caller's own stream and never what the thread stream carries.
 
 ### Warning for unsupported setups
 

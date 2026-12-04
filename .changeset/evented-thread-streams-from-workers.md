@@ -8,6 +8,6 @@ Now every process that executes a step of an evented run writes that step's outp
 
 Followers see the same parts as the caller, except that parts carry no `index`, a `step-finish` carries no response messages and isn't run through output processors, `finish` also says why the loop stopped, and a resume handled where the thread's messages can't be read sends no `tool-call-resumed`.
 
-The process that started the run still writes it itself when the call passed its own `outputProcessors` (or the resumed run was started with them), and for agents that aren't evented. Options only the caller holds, such as `experimentalTransform`, change the caller's own stream and not what followers receive.
+The process that started the run still writes it itself when the call passed its own `outputProcessors` (or the resumed run was started with them), and for agents that aren't evented. A resume that passes its own `outputProcessors` and opens a new thread stream is written by the resuming process, so followers depend on that process; a resume that continues the stream the run is parked in keeps how that stream is written. Options only the caller holds, such as `experimentalTransform`, change the caller's own stream and not what followers receive.
 
 Also fixed in the same setup: a follow-up message queued behind a run no longer fails that run by starting before its workers released the thread; a run whose dispatch fails now reports the error to its caller and followers; shutting down a process that resumed or recovered a run no longer stops the run.
