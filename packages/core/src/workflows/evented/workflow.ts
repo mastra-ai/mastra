@@ -62,7 +62,7 @@ import { ProcessorStepOutputSchema, ProcessorStepSchema } from '../../processors
 import { withoutLiveRequestKeys } from '../../request-context';
 import { toStandardSchema } from '../../schema';
 import type { InferPublicSchema, InferStandardSchemaOutput, PublicSchema, StandardSchemaWithJSON } from '../../schema';
-
+import type { UpdateWorkflowStateOptions } from '../../storage/types';
 import { WorkflowRunOutput } from '../../stream/RunOutput';
 import type { ChunkType, LanguageModelUsage, ProviderMetadata } from '../../stream/types';
 import { ChunkFrom } from '../../stream/types';
@@ -2616,13 +2616,21 @@ export class EventedRun<
    * `unknown` when storage failed, so whether a worker took the start can't be told
    */
   async #failUndispatchedRun(error: unknown): Promise<'settled' | 'taken' | 'unknown'> {
+    // Built before the store is asked, so only a store failure makes the outcome unknown. Serializing can itself throw,
+    // for an error that can't take a `toJSON` (a frozen one); then only its message is kept.
+    let serialized: UpdateWorkflowStateOptions['error'];
+    try {
+      serialized = getErrorFromUnknown(error).toJSON();
+    } catch {
+      serialized = { name: 'Error', message: error instanceof Error ? error.message : String(error) };
+    }
     try {
       // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
       // compare-and-set (see the evented start handler), so exactly one of the two applies.
       const failed = await this.runStorage.updateHeader({
         status: 'failed',
         expectedStatus: 'pending',
-        error: getErrorFromUnknown(error).toJSON(),
+        error: serialized,
       });
       if (failed) return 'settled';
       // Not written: either nothing is stored to race on, or the run left `pending` without this caller. A worker that
