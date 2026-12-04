@@ -15,13 +15,14 @@ export interface SkeletonCellProps {
 
 /**
  * The placeholder inside one table or list cell while rows load. `Table` and `DataList` both use it, so every loading
- * row looks the same: a text-height bar whose width varies by position so rows don't read as stripes.
+ * row looks the same: a text-height bar, one width per column, so the loading rows read as the table's columns.
+ * `row` is kept for callers; the width doesn't depend on it.
  */
-export function SkeletonCell({ row, column, className }: SkeletonCellProps) {
+export function SkeletonCell({ column, className }: SkeletonCellProps) {
   return (
     <SkeletonText
       lineClassName="min-w-0"
-      className={cn('w-full', CELL_WIDTHS[(row + column * 2) % CELL_WIDTHS.length], className)}
+      className={cn('w-full', CELL_WIDTHS[(column * 2) % CELL_WIDTHS.length], className)}
     />
   );
 }
