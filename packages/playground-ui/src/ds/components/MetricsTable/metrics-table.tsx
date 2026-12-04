@@ -107,7 +107,7 @@ export function MetricsTable<Row>({
   };
 
   return (
-    <div className={cn('grid min-w-0 gap-4', className)}>
+    <div className={cn('grid min-w-0 gap-3', className)}>
       {/* Narrower than its content (a phone), the table scrolls sideways instead of squeezing columns or the page. */}
       <ScrollArea orientation="horizontal">
         {/* One set of column tracks for the header and every row (each row is a subgrid), so a column's

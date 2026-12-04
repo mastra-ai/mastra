@@ -14,7 +14,6 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/ds/components/Drawer';
-import { PaginatedList } from '@/ds/components/Table/paginated-list';
 import { Txt } from '@/ds/components/Txt';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
@@ -120,11 +119,13 @@ export function NoiseDetailPanel({
                   <Txt className="mt-3 text-destructive-foreground">Unable to load examples.</Txt>
                 )}
                 {examplesQuery.data && (
-                  <PaginatedList className="mt-3">
+                  <>
                     {examplesQuery.data.examples.length === 0 ? (
-                      <Txt tone="muted">No noise examples in this snapshot.</Txt>
+                      <Txt tone="muted" className="mt-3">
+                        No noise examples in this snapshot.
+                      </Txt>
                     ) : (
-                      <ul className="space-y-3">
+                      <ul className="mt-3 space-y-3">
                         {examplesQuery.data.examples.map(example => (
                           <li key={example.traceId}>
                             <button
@@ -152,7 +153,7 @@ export function NoiseDetailPanel({
                         onOffsetChange={offset => setExamplesPage({ contextKey: examplesContextKey, offset })}
                       />
                     )}
-                  </PaginatedList>
+                  </>
                 )}
               </section>
             </>

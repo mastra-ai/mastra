@@ -1,4 +1,4 @@
-import { PaginatedList, TablePagination } from '@mastra/playground-ui/components/Table';
+import { TablePagination } from '@mastra/playground-ui/components/Table';
 import type { FeedbackOptions } from '@mastra/playground-ui/domains/traces/components/feedback-options';
 import { FeedbackThread } from '@mastra/playground-ui/domains/traces/components/feedback-thread';
 import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
@@ -37,27 +37,23 @@ export function TraceFeedbackList({ traceId, feedbackOptions }: TraceFeedbackLis
   return (
     <>
       {feedback.isError && <FeedbackThread.ListError onRetry={retry} />}
-      <PaginatedList>
-        <FeedbackThread.Items
-          items={shown.feedback}
-          onDelete={
-            feedbackOptions?.allowDelete === false ? undefined : feedbackId => remove.mutateAsync({ feedbackId })
-          }
-          onMarkReviewed={
-            feedbackOptions?.allowReview === false
-              ? undefined
-              : feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })
-          }
+      <FeedbackThread.Items
+        items={shown.feedback}
+        onDelete={feedbackOptions?.allowDelete === false ? undefined : feedbackId => remove.mutateAsync({ feedbackId })}
+        onMarkReviewed={
+          feedbackOptions?.allowReview === false
+            ? undefined
+            : feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })
+        }
+      />
+      {(shownPage > 0 || shown.pagination?.hasMore) && (
+        <TablePagination
+          aria-label="Feedback pages"
+          page={shownPage}
+          hasMore={shown.pagination?.hasMore ?? false}
+          onPageChange={page => setPaging({ page, shownBefore: shownPage })}
         />
-        {(shownPage > 0 || shown.pagination?.hasMore) && (
-          <TablePagination
-            aria-label="Feedback pages"
-            page={shownPage}
-            hasMore={shown.pagination?.hasMore ?? false}
-            onPageChange={page => setPaging({ page, shownBefore: shownPage })}
-          />
-        )}
-      </PaginatedList>
+      )}
     </>
   );
 }

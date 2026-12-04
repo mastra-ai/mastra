@@ -10,8 +10,6 @@ export type { TableAlign } from './table-align';
 export type { TableVariant } from './table-context';
 export { TableRowLink } from './table-row-link';
 export type { TableRowLinkProps } from './table-row-link';
-export { PaginatedList } from './paginated-list';
-export type { PaginatedListProps } from './paginated-list';
 export { TablePagination } from './table-pagination';
 export type { TablePaginationProps } from './table-pagination';
 export { TableSortButton } from './table-sort-button';

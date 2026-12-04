@@ -3,7 +3,6 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
 import { Cell, TxtCell, DateTimeCell, EntryCell } from './Cells';
-import { PaginatedList } from './paginated-list';
 import { Table, Thead, Th, Tbody, Row } from './Table';
 import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button/Button';
@@ -887,20 +886,13 @@ export const InsetPagination: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <PaginatedList>
-          <Table variant="inset" aria-labelledby="credit-history-pagination">
-            <CreditHeader />
-            <Table.Body>
-              <CreditRows credits={pageCredits} />
-            </Table.Body>
-          </Table>
-          <Table.Pagination
-            aria-label="Credit history pages"
-            page={page}
-            pageCount={pageCount}
-            onPageChange={setPage}
-          />
-        </PaginatedList>
+        <Table variant="inset" aria-labelledby="credit-history-pagination">
+          <CreditHeader />
+          <Table.Body>
+            <CreditRows credits={pageCredits} />
+          </Table.Body>
+        </Table>
+        <Table.Pagination aria-label="Credit history pages" page={page} pageCount={pageCount} onPageChange={setPage} />
       </div>
     );
   },
