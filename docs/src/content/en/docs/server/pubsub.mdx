@@ -149,7 +149,14 @@ A stored signal that the run never takes waits for the thread's next run. The pr
 
 ### Thread streams of evented agent runs
 
-Clients that call [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) follow a thread's runs on its thread stream. For an evented agent run on a PubSub backend that delivers to other processes, every process that executes a step of the run writes that step's output to the thread stream, and the process that ends the run writes its end. When the workflows store has [workflow step guards](#evented-workflows-and-agents), the process that started the run doesn't need to stay up: when it stops, the clients following the thread still receive the rest of the run and its end. Without them, the run still depends on the process that started it, and stops with it.
+Clients that call [`subscribeToThread()`](/reference/agents/agent#subscribetothreadoptions) follow a thread's runs on its thread stream. An evented agent run is written to the thread stream by the processes that run it when both of these hold:
+
+- The `Mastra` instance's PubSub backend delivers to other processes.
+- The agent uses that backend for its thread stream, which it does unless you give the agent a `pubsub` of its own.
+
+Then every process that executes a step of the run writes that step's output to the thread stream, and the process that ends the run writes its end.
+
+Whether the clients following the thread keep receiving the run after the process that started it stops depends on the workflows store. With a store that has [workflow step guards](#evented-workflows-and-agents) and run fencing, such as `@mastra/pg` and `@mastra/libsql`, the workers keep the run's claim, and the clients receive the rest of the run and its end. With step guards but no run fencing, the process that started the run keeps the run's claim. The run then stops when that process stops.
 
 A client following such a run receives what the caller's own stream shows, with these differences:
 
@@ -161,13 +168,13 @@ A client following such a run receives what the caller's own stream shows, with 
 The process that started the run writes it to the thread stream itself, as for any other agent, in these cases:
 
 - The `stream()` or `generate()` call passed its own `outputProcessors`, or the run being resumed was started with them. Only that process holds those processors.
-- The agent isn't evented, or the PubSub backend delivers only inside one process.
+- The agent isn't evented, the PubSub backend delivers only inside one process, or the agent has a `pubsub` of its own.
 
 In these cases the clients following the thread stop receiving the run if that process stops.
 
 A resume that passes its own `outputProcessors` and opens a new thread stream works the same way: the resuming process writes that stream, and the clients following the thread depend on it staying up, with workflow step guards too. A resume that continues the stream the run is parked in keeps how that stream is written.
 
-Options that only the calling process holds, such as `experimentalTransform`, change the caller's own stream and never what the thread stream carries.
+Options that only the calling process holds, such as `experimentalTransform`, apply to the caller's own stream. When the processes that run the run write it to the thread stream, clients following the thread from other processes receive its parts without them.
 
 ### Warning for unsupported setups
 
