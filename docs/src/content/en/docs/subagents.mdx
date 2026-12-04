@@ -39,21 +39,26 @@ import { LibSQLStore } from '@mastra/libsql'
 
 const researchAgent = new Agent({
   id: 'research-agent',
+  name: 'Research Agent',
   // highlight-next-line
   description: 'Gathers factual information and returns bullet-point summaries.',
+  instructions: 'You research topics and return bullet-point summaries of the facts.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
 })
 
 const writingAgent = new Agent({
   id: 'writing-agent',
+  name: 'Writing Agent',
   // highlight-next-line
   description: 'Transforms research into well-structured articles.',
+  instructions: 'You turn research notes into well-structured articles.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
 })
 
 // highlight-start
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
   instructions: `You coordinate research and writing using specialized agents.
     Delegate to research-agent for facts, then writing-agent for content.`,
   model: '__GATEWAY_OPENAI_MODEL__',
@@ -87,6 +92,7 @@ import { researchWorkflow } from '../workflows/research-workflow'
 
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
   instructions: 'You coordinate research and writing using specialized agents and workflows.',
   model: '__GATEWAY_OPENAI_MODEL__',
   agents: { researchAgent, writingAgent },
@@ -442,6 +448,7 @@ import { createScorer } from '@mastra/core/evals'
 const taskCompleteScorer = createScorer({
   id: 'task-complete',
   name: 'Task Completeness',
+  description: 'Checks that the response includes an analysis and recommendations',
 }).generateScore(async context => {
   const text = (context.run.output || '').toString()
   const hasAnalysis = text.includes('analysis')
@@ -475,6 +482,7 @@ import { createRubricScorer } from '@mastra/evals/scorers/prebuilt'
 
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
   instructions: 'You coordinate research and writing using specialized agents.',
   model: '__GATEWAY_OPENAI_MODEL__',
   agents: { researchAgent, writingAgent },
@@ -541,6 +549,7 @@ import { Agent } from '@mastra/core/agent'
 
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
   instructions: 'Coordinate research and writing using the available agents.',
   model: '__GATEWAY_OPENAI_MODEL__',
   agents: { researchAgent, writingAgent },
