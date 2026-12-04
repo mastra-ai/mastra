@@ -382,7 +382,10 @@ describe('KnowledgePageExplorer sequence item text', () => {
     const { source, linked } = linkSetup();
     renderPage(source, 'general', onSelect);
     expect(linked.at(-1)).toEqual(['runbook']);
-    const row = within(screen.getByRole('list', { name: 'Sequence items' })).getAllByRole('listitem')[1]!;
+    const row = within(screen.getByRole('list', { name: 'Sequence items' }))
+      .getAllByRole('listitem')
+      .at(1);
+    if (!row) throw new Error('expected a second item row');
     expect(within(row).getByText('steps').tagName).toBe('STRONG');
     await userEvent.click(within(row).getByRole('button', { name: 'Runbook' }));
     expect(onSelect).toHaveBeenCalledWith('runbook');
@@ -392,8 +395,9 @@ describe('KnowledgePageExplorer sequence item text', () => {
     const { source } = linkSetup();
     renderPage(source, 'general');
     const [first, second] = itemTexts();
+    if (!second) throw new Error('expected a second item');
     expect(first).toContain('Rollback');
     expect(first).toContain('Rollback plan agreed');
-    expect(second!.match(/See/g)).toHaveLength(1);
+    expect(second.match(/See/g)).toHaveLength(1);
   });
 });
