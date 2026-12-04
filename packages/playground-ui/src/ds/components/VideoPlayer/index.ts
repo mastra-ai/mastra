@@ -1,2 +1,2 @@
-export * from './video-player';
-export * from './video-time';
+export { VideoPlayer } from './video-player';
+export type { VideoPlayerProps } from './video-player';

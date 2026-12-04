@@ -1,145 +1,399 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VideoPlayer } from './video-player';
-import { formatVideoTime } from './video-time';
+import type { VideoPlayerProps } from './video-player';
 
-// jsdom has no media playback: stand in for the bits the player drives.
-let paused = true;
-const play = vi.fn(async function (this: HTMLMediaElement) {
-  paused = false;
-  this.dispatchEvent(new Event('play'));
-});
-const pause = vi.fn(function (this: HTMLMediaElement) {
-  paused = true;
-  this.dispatchEvent(new Event('pause'));
-});
+interface FakeMedia {
+  paused: boolean;
+  muted: boolean;
+  playbackRate: number;
+  currentTime: number;
+  duration: number;
+}
 
-beforeEach(() => {
-  paused = true;
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(play);
-  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(pause);
-  vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockImplementation(() => paused);
-});
+const engines = new WeakMap<HTMLMediaElement, FakeMedia>();
+
+function engine(media: HTMLMediaElement): FakeMedia {
+  const existing = engines.get(media);
+  if (existing) return existing;
+  const created: FakeMedia = { paused: true, muted: false, playbackRate: 1, currentTime: 0, duration: Number.NaN };
+  engines.set(media, created);
+  return created;
+}
+
+function installFakeMediaEngine() {
+  const media = HTMLMediaElement.prototype;
+  vi.spyOn(media, 'paused', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return engine(this).paused;
+  });
+  vi.spyOn(media, 'duration', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return engine(this).duration;
+  });
+  vi.spyOn(media, 'muted', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return engine(this).muted;
+  });
+  vi.spyOn(media, 'muted', 'set').mockImplementation(function (this: HTMLMediaElement, value: boolean) {
+    engine(this).muted = value;
+    this.dispatchEvent(new Event('volumechange'));
+  });
+  vi.spyOn(media, 'playbackRate', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return engine(this).playbackRate;
+  });
+  vi.spyOn(media, 'playbackRate', 'set').mockImplementation(function (this: HTMLMediaElement, value: number) {
+    engine(this).playbackRate = value;
+    this.dispatchEvent(new Event('ratechange'));
+  });
+  vi.spyOn(media, 'currentTime', 'get').mockImplementation(function (this: HTMLMediaElement) {
+    return engine(this).currentTime;
+  });
+  vi.spyOn(media, 'currentTime', 'set').mockImplementation(function (this: HTMLMediaElement, value: number) {
+    engine(this).currentTime = value;
+    this.dispatchEvent(new Event('timeupdate'));
+  });
+  vi.spyOn(media, 'play').mockImplementation(function (this: HTMLMediaElement) {
+    engine(this).paused = false;
+    this.dispatchEvent(new Event('play'));
+    return Promise.resolve();
+  });
+  vi.spyOn(media, 'pause').mockImplementation(function (this: HTMLMediaElement) {
+    engine(this).paused = true;
+    this.dispatchEvent(new Event('pause'));
+  });
+}
+
+function mediaError(code: MediaError['code']): MediaError {
+  return {
+    code,
+    message: '',
+    MEDIA_ERR_ABORTED: 1,
+    MEDIA_ERR_NETWORK: 2,
+    MEDIA_ERR_DECODE: 3,
+    MEDIA_ERR_SRC_NOT_SUPPORTED: 4,
+  };
+}
+
+function allowFullscreen() {
+  Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: true });
+  Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  Object.defineProperty(Element.prototype, 'requestFullscreen', {
+    configurable: true,
+    value: function (this: Element) {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: this });
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    },
+  });
+}
+
+function removeFullscreen() {
+  Reflect.deleteProperty(document, 'fullscreenEnabled');
+  Reflect.deleteProperty(document, 'fullscreenElement');
+  Reflect.deleteProperty(Element.prototype, 'requestFullscreen');
+}
+
+function renderPlayer(props: Partial<VideoPlayerProps> = {}) {
+  const user = userEvent.setup();
+  const view = render(<VideoPlayer src="/recording.mp4" aria-label="Session recording" {...props} />);
+  return { user, ...view };
+}
+
+function getVideo() {
+  const video = document.querySelector('video');
+  if (!video) throw new Error('Expected the player to render a video');
+  return video;
+}
+
+function loadVideo(seconds: number) {
+  const video = getVideo();
+  engine(video).duration = seconds;
+  fireEvent.durationChange(video);
+  fireEvent.loadedMetadata(video);
+}
+
+function failVideo(code: MediaError['code']) {
+  const video = getVideo();
+  Object.defineProperty(video, 'error', { configurable: true, value: mediaError(code) });
+  fireEvent.error(video);
+}
+
+function getPlayer() {
+  return screen.getByRole('group', { name: 'Session recording' });
+}
+
+beforeEach(installFakeMediaEngine);
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
-});
-
-function video() {
-  return screen.getByLabelText('Session recording', { selector: 'video' }) as HTMLVideoElement;
-}
-
-function loadMetadata(seconds: number) {
-  Object.defineProperty(video(), 'duration', { configurable: true, value: seconds });
-  fireEvent.durationChange(video());
-  fireEvent.loadedMetadata(video());
-}
-
-describe('formatVideoTime', () => {
-  it('reads minutes and seconds, and hours from an hour up', () => {
-    expect(formatVideoTime(0)).toBe('0:00');
-    expect(formatVideoTime(65.9)).toBe('1:05');
-    expect(formatVideoTime(3_725)).toBe('1:02:05');
-  });
+  removeFullscreen();
 });
 
 describe('VideoPlayer', () => {
-  it('shows a spinner until the video knows its length, then the length', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
+  describe('when the video is still loading', () => {
+    it('shows a loading spinner', () => {
+      renderPlayer();
 
-    expect(screen.getByLabelText('Loading video')).toBeTruthy();
-    expect(screen.getByText('--:--')).toBeTruthy();
+      expect(screen.getByRole('status', { name: 'Loading video' })).toBeTruthy();
+    });
 
-    loadMetadata(125);
+    it('shows the length as unknown', () => {
+      renderPlayer();
 
-    expect(screen.queryByLabelText('Loading video')).toBeNull();
-    expect(screen.getByText('2:05')).toBeTruthy();
+      expect(screen.getByText('--:--')).toBeTruthy();
+    });
+
+    it('disables the scrubber', () => {
+      renderPlayer();
+
+      expect(screen.getByLabelText('Seek')).toHaveProperty('disabled', true);
+    });
   });
 
-  it('plays and pauses from the button and from the keyboard', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
-    loadMetadata(60);
+  describe('when the video knows its length', () => {
+    it('hides the loading spinner', () => {
+      renderPlayer();
+      loadVideo(125);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(play).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+      expect(screen.queryByRole('status', { name: 'Loading video' })).toBeNull();
+    });
 
-    fireEvent.keyDown(screen.getByRole('group', { name: 'Session recording' }), { key: ' ' });
-    expect(pause).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+    it('shows the length', () => {
+      renderPlayer();
+      loadVideo(125);
+
+      expect(screen.getByText('2:05')).toBeTruthy();
+    });
   });
 
-  it('seeks with the arrow keys within the video', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
-    loadMetadata(8);
-    const root = screen.getByRole('group', { name: 'Session recording' });
+  describe('when the play button is pressed', () => {
+    it('plays the video', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
 
-    fireEvent.keyDown(root, { key: 'ArrowRight' });
-    expect(video().currentTime).toBe(5);
-    fireEvent.keyDown(root, { key: 'ArrowRight' });
-    expect(video().currentTime).toBe(8);
-    expect(screen.getAllByText('0:08')).toHaveLength(2);
+      await user.click(screen.getByRole('button', { name: 'Play' }));
+
+      expect(getVideo().paused).toBe(false);
+    });
+
+    it('turns into a pause button', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+
+      await user.click(screen.getByRole('button', { name: 'Play' }));
+
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
+    });
   });
 
-  it('leaves keys alone that land on its own controls', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
-    loadMetadata(60);
+  describe('when the video itself is clicked', () => {
+    it('plays the video', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
 
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Mute' }), { key: 'k' });
+      await user.click(getVideo());
 
-    expect(play).not.toHaveBeenCalled();
+      expect(getVideo().paused).toBe(false);
+    });
   });
 
-  it('steps through the playback speeds and back to the first', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" playbackRates={[1, 2]} />);
-    loadMetadata(60);
+  describe('when the player has focus', () => {
+    it('plays and pauses with Space', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+      getPlayer().focus();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Playback speed 1×' }));
-    expect(video().playbackRate).toBe(2);
-    fireEvent.rateChange(video());
-    fireEvent.click(screen.getByRole('button', { name: 'Playback speed 2×' }));
-    expect(video().playbackRate).toBe(1);
+      await user.keyboard(' ');
+      expect(getVideo().paused).toBe(false);
+
+      await user.keyboard(' ');
+      expect(getVideo().paused).toBe(true);
+    });
+
+    it('plays with K', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('k');
+
+      expect(getVideo().paused).toBe(false);
+    });
+
+    it('seeks forward five seconds with the right arrow, stopping at the end', async () => {
+      const { user } = renderPlayer();
+      loadVideo(8);
+      getPlayer().focus();
+
+      await user.keyboard('{ArrowRight}');
+      expect(getVideo().currentTime).toBe(5);
+
+      await user.keyboard('{ArrowRight}');
+      expect(getVideo().currentTime).toBe(8);
+    });
+
+    it('seeks back five seconds with the left arrow, stopping at the start', async () => {
+      const { user } = renderPlayer();
+      loadVideo(8);
+      getPlayer().focus();
+      await user.keyboard('{ArrowRight}{ArrowRight}');
+
+      await user.keyboard('{ArrowLeft}');
+      expect(getVideo().currentTime).toBe(3);
+
+      await user.keyboard('{ArrowLeft}');
+      expect(getVideo().currentTime).toBe(0);
+    });
+
+    it('shows the new position after a seek', async () => {
+      const { user } = renderPlayer();
+      loadVideo(8);
+      getPlayer().focus();
+
+      await user.keyboard('{ArrowRight}{ArrowRight}');
+
+      expect(screen.getAllByText('0:08')).toHaveLength(2);
+    });
+
+    it('mutes with M', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('m');
+
+      expect(getVideo().muted).toBe(true);
+    });
+
+    it('leaves a key with a modifier to the browser', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('{Meta>}k{/Meta}');
+
+      expect(getVideo().paused).toBe(true);
+    });
   });
 
-  it('mutes and unmutes', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
+  describe('when a key lands on one of the player’s own buttons', () => {
+    it('presses that button instead of playing', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+      screen.getByRole('button', { name: 'Mute' }).focus();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
-    expect(video().muted).toBe(true);
-    fireEvent.volumeChange(video());
-    expect(screen.getByRole('button', { name: 'Unmute' })).toBeTruthy();
+      await user.keyboard(' ');
+
+      expect(getVideo().paused).toBe(true);
+      expect(getVideo().muted).toBe(true);
+    });
   });
 
-  it('shows an error with a retry that loads the video again', () => {
-    render(<VideoPlayer src="/rec.mp4" aria-label="Session recording" />);
-    fireEvent.error(video());
+  describe('when the speed button is pressed', () => {
+    it('steps through the speeds and back to the first', async () => {
+      const { user } = renderPlayer({ playbackRates: [1, 2] });
+      loadVideo(60);
 
-    expect(screen.getByRole('heading', { name: "Couldn't load the video" })).toBeTruthy();
-    expect(screen.queryByLabelText('Session recording', { selector: 'video' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Playback speed 1×' }));
+      expect(getVideo().playbackRate).toBe(2);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(video().getAttribute('src')).toBe('/rec.mp4');
-    expect(screen.getByLabelText('Loading video')).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Playback speed 2×' }));
+      expect(getVideo().playbackRate).toBe(1);
+    });
   });
 
-  it('lets the caller draw the error state', () => {
-    render(
-      <VideoPlayer
-        src="/rec.mp4"
-        aria-label="Session recording"
-        renderError={retry => (
+  describe('when the mute button is pressed', () => {
+    it('mutes, then unmutes', async () => {
+      const { user } = renderPlayer();
+      loadVideo(60);
+
+      await user.click(screen.getByRole('button', { name: 'Mute' }));
+      expect(getVideo().muted).toBe(true);
+
+      await user.click(screen.getByRole('button', { name: 'Unmute' }));
+      expect(getVideo().muted).toBe(false);
+    });
+  });
+
+  describe('when the browser allows full screen', () => {
+    it('puts the player in full screen with F', async () => {
+      allowFullscreen();
+      const { user } = renderPlayer();
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('f');
+
+      expect(document.fullscreenElement).toBe(getPlayer());
+      expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeTruthy();
+    });
+  });
+
+  describe('when the browser has no full screen', () => {
+    it('leaves out the full screen button', () => {
+      renderPlayer();
+
+      expect(screen.queryByRole('button', { name: 'Full screen' })).toBeNull();
+    });
+  });
+
+  describe('when the connection drops while the video loads', () => {
+    it('says what failed and how to fix it', () => {
+      renderPlayer();
+
+      failVideo(2);
+
+      expect(screen.getByRole('heading', { name: 'Couldn’t load the video' })).toBeTruthy();
+      expect(screen.getByText(/connection dropped/)).toBeTruthy();
+    });
+  });
+
+  describe('when the server sends something the browser can’t play', () => {
+    it('says the video is unplayable', () => {
+      renderPlayer();
+
+      failVideo(4);
+
+      expect(screen.getByText(/didn’t return a video this browser can play/)).toBeTruthy();
+    });
+  });
+
+  describe('when Retry is pressed after a failure', () => {
+    it('loads the video again', async () => {
+      const { user } = renderPlayer();
+      failVideo(4);
+
+      await user.click(screen.getByRole('button', { name: 'Retry' }));
+
+      expect(getVideo().getAttribute('src')).toBe('/recording.mp4');
+      expect(screen.getByRole('status', { name: 'Loading video' })).toBeTruthy();
+    });
+  });
+
+  describe('when the caller draws the error state', () => {
+    it('shows it in place of the default', () => {
+      renderPlayer({ renderError: () => <p>Recording expired</p> });
+
+      failVideo(4);
+
+      expect(screen.getByText('Recording expired')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it('hands it a retry that loads the video again', async () => {
+      const { user } = renderPlayer({
+        renderError: retry => (
           <button type="button" onClick={retry}>
             Reload recording
           </button>
-        )}
-      />,
-    );
-    fireEvent.error(video());
+        ),
+      });
+      failVideo(4);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reload recording' }));
-    expect(video()).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Reload recording' }));
+
+      expect(getVideo().getAttribute('src')).toBe('/recording.mp4');
+    });
   });
 });
