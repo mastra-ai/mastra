@@ -2,7 +2,7 @@
  * S3 Files volumes against a scripted VM: the commands the sandbox would run, answered from a model of its mounts.
  * (The sandbox-level tests in mounts.test.ts run them for real, as root, with a stand-in for the mount helper.)
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { VmCommandOptions, VmCommandResult } from './vm-command';
 import { S3FilesVolumes, VolumeMountError, VolumesRemovedError } from './volumes';
 import type { LambdaMicrovmVolume, LambdaMicrovmVolumeCredentials } from './volumes';
@@ -244,6 +244,27 @@ describe('S3FilesVolumes', () => {
     await fixed.apply(vm.run);
     expect(fixed.renewDue).toBe(false);
     expect(volumes([workspace]).renewDue).toBe(false);
+  });
+
+  it('renews credentials no later than the margin before they expire, even when they last under twice the margin', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const vm = fakeVm();
+      // 15 minutes of credentials; 5 minutes idle plus 5 to the next reauthentication is a 10-minute margin.
+      const v = volumes(
+        [workspace],
+        async () => ({ ...creds, expiration: new Date(Date.now() + 15 * 60_000) }),
+        300_000,
+      );
+      await v.apply(vm.run);
+      vi.setSystemTime(Date.now() + 4 * 60_000);
+      expect(v.renewDue).toBe(false);
+      // At 5 minutes the margin is all that is left: due then, not at the halfway point (7.5 minutes).
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(v.renewDue).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses, before changing anything, to unmount a volume it no longer lists or lists with another configuration', async () => {

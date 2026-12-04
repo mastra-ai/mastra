@@ -374,8 +374,11 @@ export class Endpoint {
         continue;
       }
       if (!res.ok) {
-        clearTimeout(timer);
-        const j = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        // The deadline still holds while the error's body is read: a proxy can send headers and then stall.
+        const j = (await res
+          .json()
+          .catch(() => ({}))
+          .finally(() => clearTimeout(timer))) as { error?: string; code?: string };
         const err = new SandboxdError(res.status, j.error ?? `sandboxd answered ${res.status}`, j.code);
         // The endpoint's own 502/503: the VM behind it did not answer.
         throw !fromSandboxd && (res.status === 502 || res.status === 503) ? await this.unanswered(err) : err;

@@ -79,7 +79,7 @@ export const lambdaMicrovmSandboxProvider: SandboxProvider<LambdaMicrovmProvider
         description: 'Egress network connector ARNs',
       },
       maximumDurationInSeconds: {
-        type: 'number',
+        type: 'integer',
         description: 'VM wall-clock lifetime in seconds, suspended time included',
         default: MAX_LIFETIME_SECONDS,
         minimum: 1,
@@ -91,14 +91,14 @@ export const lambdaMicrovmSandboxProvider: SandboxProvider<LambdaMicrovmProvider
           "Lambda MicroVMs idle policy. Fields left out take the provider's defaults, not the Lambda console's (300 s idle, 300 s suspended).",
         properties: {
           maxIdleDurationSeconds: {
-            type: 'number',
+            type: 'integer',
             description: 'Seconds without endpoint traffic before the VM is suspended',
             default: DEFAULT_MAX_IDLE_SECONDS,
             minimum: MIN_IDLE_SECONDS,
             maximum: MAX_LIFETIME_SECONDS,
           },
           suspendedDurationSeconds: {
-            type: 'number',
+            type: 'integer',
             description:
               'Seconds a suspended VM is kept before it is terminated (0: at once). Defaults to the VM lifetime.',
             minimum: 0,

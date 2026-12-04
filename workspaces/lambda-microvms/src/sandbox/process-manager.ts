@@ -306,14 +306,19 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
 
   override async get(pid: string): Promise<ProcessHandle | undefined> {
     const tracked = this._tracked.get(pid);
-    if (tracked) return tracked;
-    if (!/^\d+$/.test(pid)) return undefined;
+    // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. A stopped
+    // sandbox is not woken for this: its handles stand.
+    const now = this.sandbox.microvmId;
+    const stale =
+      tracked instanceof LambdaMicrovmProcessHandle && now !== undefined && tracked.endpoint.target.microvmId !== now;
+    if (tracked && !stale) return tracked;
+    if (!/^\d+$/.test(pid)) return tracked;
     const endpoint = await this.sandbox.endpoint();
     // The OS may have given a pid to more than one process the VM still knows: the running one, else the latest.
     const known = (await endpoint.json<SandboxdProcess[]>('/v1/processes'))
       .filter(p => p.pid === pid)
       .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.id) - Number(a.id))[0];
-    if (!known) return undefined;
+    if (!known) return tracked;
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);

@@ -629,16 +629,20 @@ async function writeFile(req, url) {
   const mode = url.searchParams.get('mode') ?? 'write';
   if (url.searchParams.get('mkdir') === '1')
     await fsCall(() => fs.promises.mkdir(path.dirname(p), { recursive: true }));
+  // Each file is opened before the body is read: a refusal (a directory, a missing parent, no permission) is then
+  // answered with its code, rather than tearing down the request (and so the connection) part way through the upload.
   if (mode === 'append')
     return fsCall(async () => {
-      await pipeline(req, fs.createWriteStream(p, { flags: 'a' }));
+      const fh = await fs.promises.open(p, 'a');
+      await pipeline(req, fh.createWriteStream());
       return { ok: true };
     });
   if (mode !== 'write' && mode !== 'create') throw new HttpError(400, 'mode must be write, append or create');
   const tmp = path.join(path.dirname(p), `.${path.basename(p)}.${crypto.randomUUID()}.tmp`);
   return fsCall(async () => {
     try {
-      await pipeline(req, fs.createWriteStream(tmp, { flags: 'wx' }));
+      const fh = await fs.promises.open(tmp, 'wx');
+      await pipeline(req, fh.createWriteStream());
       if (mode === 'create') {
         // link fails with EEXIST rather than replacing, so "create" never clobbers a file that appeared meanwhile
         await fs.promises.link(tmp, p);
@@ -743,7 +747,8 @@ class Gitignores {
   verdict(p, isDir) {
     const applicable = [...this.scopes]
       .map(([dir, scope]) => ({ rel: path.relative(dir, p), scope }))
-      .filter(({ rel }) => rel && !rel.startsWith('..') && !path.isAbsolute(rel))
+      // Outside a scope is `..` or `../...`; a name such as `..notes.txt` is inside it.
+      .filter(({ rel }) => rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
       .sort((a, b) => a.rel.length - b.rel.length);
     for (const { rel, scope } of applicable) {
       if (!scope.trusted) return 'unknown';
@@ -801,7 +806,8 @@ export async function grepFiles(b, limits = LIMITS) {
         text: lines[i],
         ...(ctx ? { before: lines.slice(Math.max(0, i - ctx), i), after: lines.slice(i + 1, i + 1 + ctx) } : {}),
       };
-      const bytes = JSON.stringify(match).length;
+      // UTF-8 bytes, as the answer is sent (a CJK line is three per character), with the comma between matches.
+      const bytes = Buffer.byteLength(JSON.stringify(match)) + 1;
       if (size + bytes > limits.grepAnswerBytes) {
         truncated = true;
         size = limits.grepAnswerBytes;

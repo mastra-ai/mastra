@@ -9,12 +9,13 @@ describe('lambdaMicrovmSandboxProvider', () => {
     expect(lambdaMicrovmSandboxProvider.configSchema?.required).toEqual(['image']);
     expect(lambdaMicrovmSandboxProvider.configSchema?.properties).toMatchObject({
       image: { type: 'string' },
-      maximumDurationInSeconds: { default: 28_800, minimum: 1, maximum: 28_800 },
+      // Whole seconds, as the sandbox requires: the schema refuses 1.5 before construction would.
+      maximumDurationInSeconds: { type: 'integer', default: 28_800, minimum: 1, maximum: 28_800 },
       idlePolicy: {
         type: 'object',
         properties: {
-          maxIdleDurationSeconds: { default: 300, minimum: 60, maximum: 28_800 },
-          suspendedDurationSeconds: { minimum: 0, maximum: 28_800 },
+          maxIdleDurationSeconds: { type: 'integer', default: 300, minimum: 60, maximum: 28_800 },
+          suspendedDurationSeconds: { type: 'integer', minimum: 0, maximum: 28_800 },
           autoResumeEnabled: { default: false },
         },
       },

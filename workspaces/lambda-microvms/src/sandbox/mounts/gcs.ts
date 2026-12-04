@@ -92,7 +92,7 @@ export async function mountGCS(
   } else {
     // Public bucket mode - read-only access without credentials (--anonymous-access, not an -o option)
     logger.debug(`${LOG_PREFIX} No credentials provided, mounting GCS as public bucket (read-only)`);
-    mountCmd = `gcsfuse --anonymous-access -o allow_other ${uidGidFlags}${onlyDirFlag} ${config.bucket} ${mountPath}`;
+    mountCmd = `gcsfuse --anonymous-access -o ro -o allow_other ${uidGidFlags}${onlyDirFlag} ${config.bucket} ${mountPath}`;
   }
 
   logger.debug(`${LOG_PREFIX} Mounting GCS:`, mountCmd);

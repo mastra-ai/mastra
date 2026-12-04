@@ -212,7 +212,8 @@ export class S3FilesVolumes {
         `Volume credentials last ${Math.round((expires - now) / 60_000)} min, less than the VM's idle time plus ${REAUTH_MS / 60_000} min: a mount can lose access while the VM sits idle`,
       );
     }
-    this.#renewAt = Math.max(expires - margin, now + (expires - now) / 2);
+    // At the margin, never later: credentials that last at least the margin are renewed with the whole margin left.
+    this.#renewAt = expires - now >= margin ? expires - margin : now + (expires - now) / 2;
   }
 
   /** Renew the credentials of live mounts (no remount). One renewal at a time. */

@@ -322,8 +322,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   #appliedAt = 0;
   /** The last apply failed: the next call tries again. */
   #applyFailed = false;
-  /** The volumes check under way, shared by every call waiting on it. */
-  #checking?: Promise<void>;
+  /** The volumes check under way and the VM it is for, shared by every call to that VM waiting on it. */
+  #checking?: { endpoint: Endpoint; done: Promise<void> };
   /**
    * Set while a start or a volume operation runs: a resume that its own commands cause is counted, and left to it (or
    * the next call) to check, rather than waited on, since the check would queue behind the operation itself.
@@ -514,11 +514,14 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       const r = await this.#volumeOp.run(true, () =>
         this.#volumes!.apply(this.mountContext(endpoint).run, { refuseRemoval }),
       );
-      this.#applyFailed = false;
-      this.#appliedAt = Math.max(this.#appliedAt, resumes);
+      // An apply to a VM the sandbox has since replaced (or forgotten) says nothing about the one it uses now.
+      if (this.#current(endpoint)) {
+        this.#applyFailed = false;
+        this.#appliedAt = Math.max(this.#appliedAt, resumes);
+      }
       return r;
     } catch (e) {
-      this.#applyFailed = true;
+      if (this.#current(endpoint)) this.#applyFailed = true;
       if (e instanceof VolumesRemovedError && onRemoval === 'end') await this.#endForRemovedVolumes(endpoint, e);
       throw e;
     }
@@ -530,11 +533,27 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    */
   async #checkVolumes(endpoint: Endpoint): Promise<void> {
     while (this.#volumesDue) {
-      this.#checking ??= (async () => {
-        while (this.#volumesDue) await this.#applyVolumes(endpoint);
-      })().finally(() => (this.#checking = undefined));
-      await this.#checking;
+      const under = this.#checking;
+      // A check for a VM since replaced: its outcome says nothing about this one, so it is waited out, not joined.
+      if (under && under.endpoint !== endpoint) {
+        await under.done.catch(() => {});
+        continue;
+      }
+      if (!under) {
+        const done: Promise<void> = (async () => {
+          while (this.#volumesDue) await this.#applyVolumes(endpoint);
+        })().finally(() => {
+          if (this.#checking?.done === done) this.#checking = undefined;
+        });
+        this.#checking = { endpoint, done };
+      }
+      await this.#checking!.done;
     }
+  }
+
+  /** Whether `endpoint` is the VM this sandbox uses (or is starting with, before it records one). */
+  #current(endpoint: Endpoint): boolean {
+    return !this._endpoint || this._endpoint === endpoint;
   }
 
   /** The VM still holds a volume no longer listed: end it, so no process in it can use the volume again. */
@@ -1149,13 +1168,17 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       }
     }
 
-    // Orphaned markers (and their empty directories) from mounts no longer configured.
+    // Orphaned markers (and their empty directories) from mounts no longer configured. A path still mounted, of any
+    // type, is not orphaned: another sandbox on this VM may own it, and its next start finds the mount by its marker.
     const expectedMarkerFiles = new Set(expectedMountPaths.map(p => this.mounts.markerFilename(p)));
     const markerToPath = new Map([...managedMountPaths].map(([path, file]) => [file, path]));
+    const mounted = new Set(
+      (await ctx.run(`awk '{print $2}' /proc/mounts`)).stdout.split('\n').filter(p => p.length > 0),
+    );
     for (const markerFile of markerFiles) {
       if (expectedMarkerFiles.has(markerFile)) continue;
       const mountPath = markerToPath.get(markerFile);
-      if (mountPath && currentMounts.includes(mountPath)) continue;
+      if (mountPath && (currentMounts.includes(mountPath) || mounted.has(mountPath))) continue;
       await ctx.run(`rm -f "${MARKER_DIR}/${markerFile}" 2>/dev/null || true`);
       if (mountPath) await ctx.run(`rmdir "${mountPath}" 2>/dev/null || true`);
     }

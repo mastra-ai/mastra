@@ -98,11 +98,12 @@ if (image) {
       ),
     createInvalidSandbox: () =>
       new LambdaMicrovmSandbox(options({ id: uniqueId('bad-config'), image: 'mastra-nonexistent-image-12345' })),
+    // A VM that could not be ended is still billed: the suite reports it, with the sandbox that held it.
     cleanupSandbox: async sandbox => {
       try {
         await sandbox._destroy();
-      } catch {
-        // Ignore cleanup errors
+      } catch (e) {
+        throw new Error(`Could not end the MicroVM of sandbox ${sandbox.id}`, { cause: e });
       }
     },
     // As AWS ends a VM at its maximum duration: from outside the sandbox, which finds out from GetMicrovm. The VM

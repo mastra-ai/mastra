@@ -42,10 +42,14 @@ const alive = (pid: number) => {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
     return stat.slice(stat.lastIndexOf(')') + 2)[0] !== 'Z';
-  } catch {
-    return false;
+  } catch (e) {
+    // Only a missing entry means the process is gone; any other failure proves nothing either way.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
   }
 };
+/** sandboxd finds what a command started through /proc (Linux), and the tests check it ended there too. */
+const procfs = fs.existsSync('/proc/self/stat');
 
 describe('commandForLog', () => {
   it('keeps a command whole', () => {
@@ -160,6 +164,27 @@ describe('sandboxd grep', () => {
     ]);
     const hidden = await grep({ pattern: 'find', path: tmp, caseSensitive: true, includeHidden: true });
     expect(hidden.results.map(x => x.path)).toContain('.hidden/b.txt');
+  });
+
+  it('applies a .gitignore rule to a name that starts with two dots', async () => {
+    fs.writeFileSync(path.join(tmp, '.gitignore'), '..notes.txt\n');
+    fs.writeFileSync(path.join(tmp, '..notes.txt'), 'find\n');
+    const r = await grep({ pattern: 'find', path: tmp, caseSensitive: true, includeHidden: true, ignoreRoot: tmp });
+    const paths = r.results.map(x => x.path);
+    expect(paths).toContain('.hidden/b.txt');
+    expect(paths).not.toContain('..notes.txt');
+  });
+
+  it('counts the answer limit in UTF-8 bytes, as the answer is sent', async () => {
+    // 100 lines of 1,000 CJK characters: 1,000 UTF-16 units each, but 3,000 bytes.
+    fs.writeFileSync(path.join(tmp, 'cjk.txt'), `${'字'.repeat(999)}x\n`.repeat(100));
+    const r = await grep(
+      { pattern: 'x$', path: path.join(tmp, 'cjk.txt'), caseSensitive: true },
+      { ...LIMITS, grepAnswerBytes: 150_000 },
+    );
+    expect(r.truncated).toBe(true);
+    // The limit, give or take the answer's own framing (the path, brackets).
+    expect(Buffer.byteLength(JSON.stringify(r.results))).toBeLessThan(151_000);
   });
 
   it("answers a file root with the file's own name", async () => {
@@ -315,9 +340,36 @@ describe('sandboxd over HTTP', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandboxd-http-'));
     d = await launchSandboxd({ SANDBOXD_GREP_TIME_MS: '3000' });
   });
-  afterEach(() => {
+  afterEach(async () => {
+    // What a failed test left running (some fixtures ignore SIGTERM and loop): ended through sandboxd, which signals
+    // everything each command started (its session), before sandboxd goes.
+    const listed = await json<{ id: string; running: boolean }[]>('/v1/processes').catch(() => []);
+    await Promise.all(
+      listed
+        .filter(p => p.running)
+        .map(p =>
+          api(`/v1/processes/${p.id}/kill`, { method: 'POST', body: JSON.stringify({ signal: 'SIGKILL' }) }).catch(
+            () => {},
+          ),
+        ),
+    );
     d.child.kill();
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('answers an upload it refuses with its code, rather than cutting the request', async () => {
+    fs.mkdirSync(path.join(tmp, 'dir'));
+    for (const mode of ['append', 'write']) {
+      const r = await api(
+        `/v1/fs/file?path=${encodeURIComponent(path.join(tmp, mode === 'append' ? 'dir' : 'missing/f'))}&mode=${mode}`,
+        {
+          method: 'PUT',
+          body: 'x'.repeat(1 << 20),
+        },
+      );
+      expect(r.status).toBeGreaterThanOrEqual(400);
+      expect(await r.json()).toMatchObject({ code: mode === 'append' ? 'EISDIR' : 'ENOENT' });
+    }
   });
 
   it('reports its protocol, wanting nothing but the request: the endpoint lets in only callers with a token', async () => {
@@ -390,41 +442,50 @@ describe('sandboxd over HTTP', () => {
     expect(done.running).toBe(false);
   });
 
-  it('ends a command at its time limit with everything it started, a job in a group of its own included', async () => {
-    // `set -m` puts the job in a process group of its own, as a shell with job control starts one; it stays in the session.
-    const { id } = await spawn(`set -m; sleep 60 & echo $! > job.pid; trap '' TERM; while :; do sleep 0.1; done`, {
-      timeoutMs: 800,
-    });
-    const t = Date.now();
-    const out = await outputOf(id);
-    expect(Date.now() - t).toBeLessThan(8_000);
-    expect(out).toMatchObject({ exitCode: 124, timedOut: true, running: false });
-    expect(out.all).toContain('Process timed out after 800ms');
-    const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
-    expect(alive(job)).toBe(false);
-    expect((await json<{ id: string; timedOut?: boolean }[]>('/v1/processes')).find(p => p.id === id)).toMatchObject({
-      timedOut: true,
-    });
-  });
+  it.skipIf(!procfs)(
+    'ends a command at its time limit with everything it started, a job in a group of its own included',
+    async () => {
+      // `set -m` puts the job in a process group of its own, as a shell with job control starts one; it stays in the session.
+      const { id } = await spawn(`set -m; sleep 60 & echo $! > job.pid; trap '' TERM; while :; do sleep 0.1; done`, {
+        timeoutMs: 800,
+      });
+      const t = Date.now();
+      const out = await outputOf(id);
+      expect(Date.now() - t).toBeLessThan(8_000);
+      expect(out).toMatchObject({ exitCode: 124, timedOut: true, running: false });
+      expect(out.all).toContain('Process timed out after 800ms');
+      const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
+      expect(alive(job)).toBe(false);
+      expect((await json<{ id: string; timedOut?: boolean }[]>('/v1/processes')).find(p => p.id === id)).toMatchObject({
+        timedOut: true,
+      });
+    },
+  );
 
-  it('ends a job that left the output and ignores SIGTERM, with SIGKILL once the output has closed', async () => {
-    const { id } = await spawn(`(trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $! > job.pid; sleep 30`, {
-      timeoutMs: 500,
-    });
-    const out = await outputOf(id);
-    expect(out).toMatchObject({ exitCode: 124, timedOut: true });
-    const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
-    for (let i = 0; i < 60 && alive(job); i++) await new Promise(r => setTimeout(r, 100));
-    expect(alive(job)).toBe(false);
-  });
+  it.skipIf(!procfs)(
+    'ends a job that left the output and ignores SIGTERM, with SIGKILL once the output has closed',
+    async () => {
+      const { id } = await spawn(`(trap '' TERM; exec sleep 60) >/dev/null 2>&1 & echo $! > job.pid; sleep 30`, {
+        timeoutMs: 500,
+      });
+      const out = await outputOf(id);
+      expect(out).toMatchObject({ exitCode: 124, timedOut: true });
+      const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
+      for (let i = 0; i < 60 && alive(job); i++) await new Promise(r => setTimeout(r, 100));
+      expect(alive(job)).toBe(false);
+    },
+  );
 
-  it('keeps the exit code of a shell that exited by itself, and ends what it left holding the output', async () => {
-    const { id } = await spawn(`sleep 60 & echo $! > job.pid; exit 3`, { timeoutMs: 600 });
-    const out = await outputOf(id);
-    expect(out).toMatchObject({ exitCode: 3, timedOut: true, running: false });
-    const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
-    expect(alive(job)).toBe(false);
-  });
+  it.skipIf(!procfs)(
+    'keeps the exit code of a shell that exited by itself, and ends what it left holding the output',
+    async () => {
+      const { id } = await spawn(`sleep 60 & echo $! > job.pid; exit 3`, { timeoutMs: 600 });
+      const out = await outputOf(id);
+      expect(out).toMatchObject({ exitCode: 3, timedOut: true, running: false });
+      const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
+      expect(alive(job)).toBe(false);
+    },
+  );
 
   it('has no time limit of its own when given none or 0, and refuses a negative one', async () => {
     for (const more of [{}, { timeoutMs: 0 }]) {
@@ -449,8 +510,10 @@ describe('sandboxd log', () => {
         body: JSON.stringify({ command: 'TOKEN=abc123 echo hi', timeoutMs: 5000 }),
       });
       const { id } = (await r.json()) as { id: string };
-      for (let i = 0; i < 50 && !lines.includes('process_started'); i++) await new Promise(r => setTimeout(r, 20));
-      const started = lines
+      // Complete lines only: the buffer can end part way through the next record.
+      const complete = () => lines.slice(0, lines.lastIndexOf('\n') + 1);
+      for (let i = 0; i < 50 && !complete().includes('process_started'); i++) await new Promise(r => setTimeout(r, 20));
+      const started = complete()
         .split('\n')
         .filter(Boolean)
         .map(l => JSON.parse(l) as Record<string, unknown>)

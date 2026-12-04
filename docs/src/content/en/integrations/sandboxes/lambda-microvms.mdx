@@ -539,6 +539,10 @@ At every start and resume, before `onStart` runs, the sandbox mounts each volume
 
 `volumeCredentials` takes fixed credentials or a credential provider, as any AWS SDK client does. The sandbox writes them to a profile in root's AWS credentials file, passed to the mount helper on stdin rather than on a command line. It renews credentials from a provider before they expire, early enough that they're still valid after the longest idle suspend: the mount reads the profile again each time it reconnects. A live mount picks up renewed credentials without remounting. Without `volumeCredentials`, the mount helper uses the VM's execution role (`executionRoleArn`), which then needs the permissions below.
 
+:::warning
+Commands in the VM run as root, so the agent can read these credentials, as it can use the execution role's. Give either one only the S3 Files permissions below, and no access the agent shouldn't have.
+:::
+
 The VM has no network path into the file system's VPC, so it mounts through S3 Files' regional endpoints over port 443 (see [Mounting with S3 Files Endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-networking.html)). The image needs:
 
 - `amazon-efs-utils` 4.0.0 or later, which provides the `s3files` mount type, `efs-proxy`, and `amazon-efs-mount-watchdog`. The sandbox starts the watchdog itself, once per VM, since `sandboxd` isn't an init system. Amazon Linux 2023's own repository carries 3.x, which can't mount through endpoints, so install it from the efs-utils repository.

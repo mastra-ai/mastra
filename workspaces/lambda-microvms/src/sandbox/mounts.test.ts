@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceFilesystem } from '@mastra/core/workspace';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createFakeLambdaMicrovms } from '../testing/fake-lambda-microvms';
 import type { FakeLambdaMicrovms } from '../testing/fake-lambda-microvms';
 import { VolumesRemovedError } from './volumes';
@@ -71,6 +71,21 @@ const make = (o: Partial<LambdaMicrovmSandboxOptions> = {}) => {
 const sh = async (s: LambdaMicrovmSandbox, command: string) => (await s.executeCommand!(command)).stdout.trim();
 const logLines = (prefix: string) =>
   (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter(l => l.startsWith(prefix));
+
+// Volume credentials go to root's AWS credentials file (the fake runs every VM on this host): it is put back as it was.
+const AWS_CREDENTIALS = '/root/.aws/credentials';
+let savedCredentials: { content: Buffer; mode: number } | undefined;
+beforeAll(() => {
+  if (!root || !fs.existsSync(AWS_CREDENTIALS)) return;
+  savedCredentials = { content: fs.readFileSync(AWS_CREDENTIALS), mode: fs.statSync(AWS_CREDENTIALS).mode & 0o777 };
+});
+afterAll(() => {
+  if (!root) return;
+  if (savedCredentials) {
+    fs.writeFileSync(AWS_CREDENTIALS, savedCredentials.content);
+    fs.chmodSync(AWS_CREDENTIALS, savedCredentials.mode);
+  } else fs.rmSync(AWS_CREDENTIALS, { force: true });
+});
 
 beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mounts-'));
@@ -144,6 +159,24 @@ describe('portable mounts (FUSE)', () => {
     await sandbox.start();
     expect(logLines('s3fs')).toHaveLength(2);
     expect(sandbox.mounts.get(at)?.state).toBe('mounted');
+  });
+
+  it.skipIf(!root)("keeps another sandbox's live mount and its marker when a start reconciles", async () => {
+    // The fake runs every VM's commands on this host, so every VM shares the marker directory, as two sandboxes in one
+    // VM would. A start that reconciles must leave a mount that is still there to its owner.
+    installTools();
+    const owner = make();
+    const at = path.join(tmp, 'data');
+    owner.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'b-1', region: 'eu-west-1' }) });
+    await owner.start();
+    const other = make({ id: 'sandbox-2' });
+    await other.start();
+    await other._stop();
+    await other.start(); // connected: reconciles, with no mounts of its own
+    await owner._stop();
+    await owner.start();
+    expect(logLines('s3fs')).toHaveLength(1);
+    expect(owner.mounts.get(at)?.state).toBe('mounted');
   });
 
   it.skipIf(!root)('refuses to hide files under a non-empty directory', async () => {
