@@ -273,7 +273,7 @@ export function planSpanQuery(input: unknown, options: SpanQueryPlanOptions = {}
     });
   }
   const where = request.where
-    ? planSpanQuerySelectionPredicate(request.where, issues, options.allowTokenSearch)
+    ? planSpanQuerySelectionPredicate(request.where, issues, options.allowTokenSearch, options.allowMetadataPredicates)
     : undefined;
   if (issues.length) throw new TraceQueryValidationError(issues);
   const scope = normalizeTraceQueryTenantScope(options.scope);

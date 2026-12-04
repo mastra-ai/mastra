@@ -1361,6 +1361,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/subq',
+          label: 'SubQ',
+        },
+        {
+          type: 'doc',
           id: 'providers/superbot-gg',
           label: 'superbot',
         },

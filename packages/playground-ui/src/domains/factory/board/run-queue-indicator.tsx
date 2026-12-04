@@ -1,5 +1,4 @@
-import type { RunQueueResponse } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import type { InstalledBoardInfo, RunQueueResponse } from '@mastra/client-js';
 import { useBoardNavigation } from './board-navigation';
 import { relativeTime } from './relative-time';
 import { RunQueueMenu } from './run-queue-menu';
@@ -24,13 +23,18 @@ function slotLines(slots: RunQueueResponse['slots']): string[] {
 }
 
 /** The board's run queue, linked to each queued card through the host's board navigation. */
-export function RunQueueIndicator({ factoryId, queue }: { factoryId: string; queue: RunQueueResponse | undefined }) {
-  const catalog = useBoardCatalog(factoryId);
+export function RunQueueIndicator({
+  boards,
+  queue,
+}: {
+  /** The catalog's boards, naming the phase each queued card waits in. */
+  boards: readonly InstalledBoardInfo[];
+  queue: RunQueueResponse;
+}) {
   const { LinkComponent, boardCardHref } = useBoardNavigation();
-  if (!queue) return null;
 
   const phaseName = (board: string | null, phase: string | null) => {
-    const found = catalog.data?.find(definition => definition.id === board)?.phases.find(entry => entry.id === phase);
+    const found = boards.find(definition => definition.id === board)?.phases.find(entry => entry.id === phase);
     return found?.name ?? found?.title ?? phase;
   };
   const toRun = (run: QueuedRun): RunQueueMenuRun => {

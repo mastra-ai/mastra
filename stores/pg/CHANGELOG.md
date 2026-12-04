@@ -1,5 +1,39 @@
 # @mastra/pg
 
+## 1.40.0-alpha.2
+
+### Minor Changes
+
+- Added an experimental `pipeline` option to `PostgresStore`. With it, workflow run writes that use a transaction take two database round trips where they took five or six (a checkpoint three, four when it builds on another run's state). A pool you pass yourself gets the same when you create it with `new Pool({ pipeline: true })`; otherwise nothing changes. ([#32436](https://github.com/mastra-ai/mastra/pull/32436))
+
+  ```ts
+  const storage = new PostgresStore({ id: 'pg-storage', connectionString: process.env.DATABASE_URL, pipeline: true });
+  ```
+
+  The exported `TxClient` type gains an optional `flight` method, so a `TxClient` you wrote yourself keeps working without it.
+
+### Patch Changes
+
+- With `pipeline: true`, selected memory writes of an agent run now take fewer database round trips. Saving messages, saving a thread during a durable run, updating thread metadata, and starting, claiming and closing an agent's queued signals each run their transaction in two round trips where they took four to six. Nothing changes without the option. ([#32500](https://github.com/mastra-ai/mastra/pull/32500))
+
+- Workflow steps on storage v2 start with less data sent between the client and Postgres: the previous step is marked as continued in SQL from its stored row, instead of its result being read by the client and written back. ([#32433](https://github.com/mastra-ai/mastra/pull/32433))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
+## 1.40.0-alpha.1
+
+### Patch Changes
+
+- Fixed storage v2 runs on Postgres writing the whole workflow step graph again on every run update. The graph now lives in its own `step_graph` column of `mastra_workflow_runs` and is stored again only when it changes, so a durable agent run writes far less to the database ([#32427](https://github.com/mastra-ai/mastra/issues/32427)). ([#32453](https://github.com/mastra-ai/mastra/pull/32453))
+
+  `init()` adds the column to existing tables. If you run with `disableInit` and apply the output of `exportSchemas()` yourself, apply it again before deploying: it now adds the column.
+
+  Update every instance that shares the database at the same time. An older `@mastra/pg` reading a run written by this version sees an empty step graph for it: Studio shows no graph for that run, and canceling it does not find its nested runs.
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+
 ## 1.40.0-alpha.0
 
 ### Minor Changes

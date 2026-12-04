@@ -82,9 +82,10 @@ export function CardStageBar({
           size="sm"
           aria-label={`Change stage from ${current.name}`}
           disabled={moving}
+          className="min-w-0"
         >
           {icon(current)}
-          <span>{current.name}</span>
+          <span className="truncate">{current.name}</span>
           {elapsed ? (
             <Txt as="span" variant="meta" tone="muted" font="mono">
               {elapsed}
@@ -133,6 +134,7 @@ function NeighbourButton({
       tooltip={reason ?? action}
       disabled={disabled || reason !== undefined}
       onClick={() => onMove(phase.id)}
+      className="shrink-0"
     >
       <span className="hidden @2xl:inline">{phase.name}</span>
     </Button>

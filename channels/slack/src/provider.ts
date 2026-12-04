@@ -1187,14 +1187,7 @@ export class SlackProvider implements ChannelProvider {
     // Set app icon if provided
     if (config.iconUrl) {
       try {
-        const iconResponse = await fetch(config.iconUrl, {
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!iconResponse.ok) {
-          throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
-        }
-        const iconData = await iconResponse.arrayBuffer();
-        await client.setAppIcon(appCredentials.appId, iconData);
+        await this.#uploadIcon(client, appCredentials.appId, config.iconUrl);
       } catch (error) {
         // Log but don't fail app creation if icon upload fails
         console.warn(`[Slack] Failed to set app icon for "${agentId}":`, error);
@@ -1298,6 +1291,41 @@ export class SlackProvider implements ChannelProvider {
       // Remove from storage (active, pending, or error)
       await this.#deleteInstallation(record.id);
     }
+  }
+
+  /**
+   * Set the icon of the agent's Slack app, e.g. after the agent's avatar changes.
+   * `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL;
+   * Slack wants a square image between 512x512px and 2000x2000px.
+   * Throws when the agent has no Slack app or Slack rejects the image.
+   */
+  async setIcon(agentId: string, iconUrl: string): Promise<void> {
+    // Inline only, so a caller passing user-supplied avatars can't make the server fetch arbitrary URLs.
+    if (!/^data:image\/(?:png|jpeg);base64,/.test(iconUrl)) {
+      throw new Error('setIcon expects a data:image/png or data:image/jpeg base64 URL');
+    }
+    const client = this.#requireManifestClient();
+    const storage = await this.#getStorage();
+    const record = await storage.getInstallationByAgent(PLATFORM, agentId);
+    // A pending installation's app already exists in Slack, so it takes the icon too.
+    const appId =
+      record?.status === 'active'
+        ? this.#decryptInstallation(this.#parseInstallation(record)).appId
+        : record?.status === 'pending'
+          ? this.#decryptPendingInstallation(this.#parsePendingInstallation(record)).appId
+          : undefined;
+    if (!appId) {
+      throw new Error(`No Slack installation found for agent "${agentId}"`);
+    }
+    await this.#uploadIcon(client, appId, iconUrl);
+  }
+
+  async #uploadIcon(client: SlackManifestClient, appId: string, iconUrl: string): Promise<void> {
+    const iconResponse = await fetch(iconUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!iconResponse.ok) {
+      throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
+    }
+    await client.setAppIcon(appId, await iconResponse.arrayBuffer(), { throwOnError: true });
   }
 
   /**

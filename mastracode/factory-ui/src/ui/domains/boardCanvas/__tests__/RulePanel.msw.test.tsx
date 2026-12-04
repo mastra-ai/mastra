@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
+import { BoardSettingsFocusPanel } from '../../../pages/board/BoardSettingsFocusPanel';
 import { RouterBoardSettingsHost } from '../../../pages/board/RouterBoardSettingsHost';
 import { describe, expect, it } from 'vitest';
 
@@ -13,7 +14,6 @@ import { renderWithProviders, waitForMutationsIdle } from '../../../../../e2e/ui
 import type { IntakeDryRunResponse, IntakeRouteInfo, IntakeTestResponse } from '../../../../api/types';
 import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
 import { FACTORY_ID, PROJECT_URL, rule, ruleId, serveRules } from '../../boardRules/__tests__/fixtures/rulesServer';
-import { RulePanel } from '@mastra/playground-ui/domains/factory';
 
 type RuleStats = IntakeDryRunResponse['boards'][number]['rules'][number];
 
@@ -85,11 +85,10 @@ function Canvas({ initial, backTo }: { initial: CanvasFocus; backTo?: string }) 
   if (!focus) return <p>Panel closed</p>;
   if ('test' in focus && !('rule' in focus)) return <p>Testing {focus.test}</p>;
   return (
-    <RulePanel
+    <BoardSettingsFocusPanel
       factoryId={FACTORY_ID}
       boardId="work"
-      focus={'rule' in focus ? { rule: focus.rule } : focus}
-      backTo={backTo}
+      focus={'rule' in focus ? { rule: focus.rule, test: backTo } : focus}
       onFocus={setFocus}
       onClose={() => setFocus(undefined)}
     />
