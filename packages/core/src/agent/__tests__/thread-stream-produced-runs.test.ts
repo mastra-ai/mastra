@@ -202,6 +202,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failTools = false,
       rewriteToolErrors = false,
       holdSuspension,
+      ownPubSub = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -219,6 +220,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       rewriteToolErrors?: boolean;
       /** This process's writes that save a run as suspended wait for this promise. */
       holdSuspension?: Promise<void>;
+      /** The agent gets a pubsub of its own, a second connection to the same broker. */
+      ownPubSub?: boolean;
     },
   ) {
     vi.resetModules();
@@ -254,6 +257,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       model,
       memory: new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
+      ...(ownPubSub ? { pubsub: new ProcessConnection(name, emitter, leases, published) } : {}),
       ...(tripwireOn || failToolResults || tripwireOnToolResult || stampStepFinish || rewriteToolErrors
         ? {
             outputProcessors: [
@@ -931,6 +935,31 @@ describe('runs that stay relayed', () => {
     await waitFor(() => expect(follower.statuses()).toContain('success'));
     expect(follower.texts()).toEqual([ANSWER.toUpperCase()]);
     expectRelayed(c);
+  }, 60_000);
+});
+
+describe('an evented run of an agent with a pubsub of its own', () => {
+  // Workers renew the thread lease on Mastra's pubsub; an agent's own pubsub may lease on another backend, so its
+  // runs stay relayed.
+  it('is relayed, and followers get it', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, ownPubSub: true });
+    await c.boot('worker', { workers: true, ownPubSub: true });
+    const session = await c.boot('session', { workers: false, ownPubSub: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    const registration = await vi.waitFor(() => {
+      const found = c.threadEvents().find(event => event.type === 'run-registered');
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(registration.data.mode).toBeUndefined();
+    await reader.done;
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.texts()).toEqual([ANSWER]);
+    for (const part of streamParts(c)) expect(String(part.data.sourceId)).not.toMatch(/^exec:/);
   }, 60_000);
 });
 

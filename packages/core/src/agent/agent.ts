@@ -15380,8 +15380,8 @@ export class Agent<
   /**
    * Whether a thread stream this agent registers is written by the run's producers rather than relayed by this
    * process. Producers write their output to the thread themselves only when the run executes on the evented engine
-   * and both the run's bus and the thread's reach other processes: then followers keep receiving the run after the
-   * process that started it is gone. A run whose call or resume replaced the output processors stays relayed, because
+   * and the thread is on Mastra's own pubsub, which reaches other processes: then followers keep receiving the run
+   * after the process that started it is gone. A run whose call or resume replaced the output processors stays relayed, because
    * only this process holds those processors and its reader applies them to every chunk.
    * @param callOutputProcessors - The run's call, or the resume registering the stream, passed its own `outputProcessors`
    */
@@ -15390,9 +15390,11 @@ export class Agent<
     // A plain agent's stop and abort paths ask too; it has no durable engine and its runs are always relayed.
     const engine = this.#resolveExecutionEngine();
     if (!engine || engine.resolveWorkflowEngine(this.workflowEngine, this.logger) !== 'evented') return false;
-    const runBus = this.#mastra?.pubsub ?? this.getPubSub();
+    const runBus = this.#mastra?.pubsub;
     const threadBus = this.getPubSub();
-    return !!runBus && !!threadBus && reachesOtherProcesses(runBus) && reachesOtherProcesses(threadBus);
+    // Workers renew and release the thread lease on Mastra's pubsub, so the thread must be registered on that same
+    // bus: an agent with a pubsub of its own may lease on another backend, and stays relayed.
+    return !!runBus && threadBus === runBus && reachesOtherProcesses(runBus);
   }
 
   async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
