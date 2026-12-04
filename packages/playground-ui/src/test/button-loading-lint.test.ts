@@ -46,6 +46,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={saving}>{saving ? <>Save\n  draft</> : 'Save draft'}</Button>"),
     },
     {
+      name: 'allows a fallback to the label a constant shows while loading',
+      code: jsx("<Button loading={Boolean(label)}>{label || 'Save'}</Button>", "const label = saving ? 'Save' : '';"),
+    },
+    {
       name: 'allows a fallback that renders the same label either way',
       code: jsx("<Button loading={saving}>{(saving && 'Save') || 'Save'}</Button>"),
     },

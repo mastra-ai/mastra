@@ -504,14 +504,19 @@ function buttonLoading(context) {
   // `{saving || 'Save'}` shows nothing while saving and "Save" otherwise; `{(saving && 'Save') || 'Save'}` shows
   // "Save" either way. A state on its own renders nothing; `a && b` renders `b` when it holds.
   function fallbackChanges(node) {
-    const left = unwrap(node.left);
-    const shown =
-      left.type === 'LogicalExpression' && left.operator === '&&'
-        ? labelText(left.right)
-        : hasText(left) && !isStateLike(left)
-          ? labelText(left)
-          : '';
-    return shown.trim() !== labelText(node.right).trim();
+    const fallback = labelText(node.right).trim();
+    return shownWhenTruthy(node.left).some(text => text.trim() !== fallback);
+  }
+  // What a value renders when it's truthy: `a && b` renders `b`, a condition one of its truthy branches, a state
+  // on its own (a boolean) nothing.
+  function shownWhenTruthy(node) {
+    const value = unwrap(node);
+    if (isNothing(value) || (value.type === 'Literal' && !value.value)) return [];
+    if (value.type === 'LogicalExpression' && value.operator === '&&') return shownWhenTruthy(value.right);
+    if (value.type === 'ConditionalExpression')
+      return [...shownWhenTruthy(value.consequent), ...shownWhenTruthy(value.alternate)];
+    if (isStateLike(value)) return [''];
+    return [labelText(value)];
   }
   const isStateLike = node =>
     ['Identifier', 'MemberExpression', 'UnaryExpression', 'BinaryExpression', 'CallExpression'].includes(node.type);
