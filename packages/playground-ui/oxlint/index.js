@@ -21,7 +21,6 @@
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
-//   playground-ui/disclosure-chevron a chevron that moves as its trigger opens is <DisclosureChevron>, not a hand-rotated icon
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -658,117 +657,6 @@ function iconSizeFromParent(context) {
   };
 }
 
-// --- disclosure-chevron --------------------------------------------------------------------------------
-// The chevron in an expandable trigger is <DisclosureChevron>: it follows its trigger's `aria-expanded` (or an
-// `open` prop) and moves the same way everywhere. Reported, when the state it follows is an open/expanded one:
-//   a chevron rotated by state   className={cn(open && 'rotate-180')}, group-data-[panel-open]:rotate-90
-//   a chevron swapped by state   {expanded ? <ChevronDown /> : <ChevronRight />}, const Icon = open ? A : B
-// A rotation or swap on any other state (a sort direction, hover, a static `rotate-180`) is left alone.
-const CHEVRON_NAME = /Chevron|^Caret(Up|Down|Left|Right)/;
-const isChevronName = name => CHEVRON_NAME.test(name) && !/^DisclosureChevron$/.test(name);
-// The state a disclosure follows: `open`, `expanded`, `collapsed`, `showDetails`, data-[state=open], aria-expanded.
-const DISCLOSURE_STATE = /open|expand|collaps|show|visible/i;
-const ROTATION = /(^|:)-?rotate-|rotate\(|^rotate$/;
-const DISCLOSURE_CHEVRON_MESSAGE =
-  'Use <DisclosureChevron> from @mastra/playground-ui/components/DisclosureChevron for a chevron that moves as its trigger opens, not a chevron rotated or swapped by hand. It follows the trigger\'s aria-expanded on its own (or pass `open`); direction="right" for one that turns 90°.';
-
-function disclosureChevron(context) {
-  const { sourceCode } = context;
-  const textOf = node => sourceCode.getText(node);
-  const report = node => context.report({ node, message: DISCLOSURE_CHEVRON_MESSAGE });
-
-  // Every static class (or style value) in an attribute, with the conditions that switch it on.
-  function staticParts(node, conditions = [], out = []) {
-    if (!node) return out;
-    const next = (child, test, positive = true) =>
-      staticParts(child, test === undefined ? conditions : [...conditions, { test, positive }], out);
-    switch (node.type) {
-      case 'Literal':
-        if (typeof node.value === 'string') out.push({ text: node.value, conditions });
-        break;
-      case 'TemplateLiteral':
-        for (const quasi of node.quasis) out.push({ text: quasi.value.raw, conditions });
-        node.expressions.forEach(expression => next(expression));
-        break;
-      case 'JSXExpressionContainer':
-      case 'ParenthesizedExpression':
-      case 'TSAsExpression':
-      case 'TSNonNullExpression':
-        next(node.expression);
-        break;
-      case 'CallExpression':
-        node.arguments.forEach(argument => next(argument));
-        break;
-      case 'ArrayExpression':
-        node.elements.forEach(element => element && next(element));
-        break;
-      case 'ObjectExpression':
-        for (const property of node.properties) {
-          if (property.type !== 'Property') continue;
-          // clsx's `{ 'rotate-180': open }`, or a style's `transform: open ? … : …`.
-          if (property.key.type === 'Literal') next(property.key, textOf(property.value));
-          next(property.value);
-        }
-        break;
-      case 'ConditionalExpression':
-        next(node.consequent, textOf(node.test));
-        next(node.alternate, textOf(node.test), false);
-        break;
-      case 'LogicalExpression':
-        if (node.operator === '&&') next(node.right, textOf(node.left));
-        else [node.left, node.right].forEach(side => next(side));
-        break;
-    }
-    return out;
-  }
-
-  // A rotation switched on by an open state: by a condition on it, or by a variant such as `group-aria-expanded:`.
-  // A rotation that shows on both sides of a condition (`open ? 'rotate-90 a' : 'rotate-90 b'`) doesn't follow it.
-  function rotatesWithState(value) {
-    const parts = staticParts(value).map(({ text, conditions }) => ({
-      tokens: text.split(/\s+/).filter(token => ROTATION.test(token)),
-      conditions,
-    }));
-    const showsWithout = (token, { test, positive }) =>
-      parts.some(
-        part =>
-          part.tokens.includes(token) &&
-          !part.conditions.some(condition => condition.test === test && condition.positive === positive),
-      );
-    return parts.some(({ tokens, conditions }) =>
-      tokens.some(token => {
-        const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
-        if (DISCLOSURE_STATE.test(variants)) return true;
-        return conditions.some(condition => DISCLOSURE_STATE.test(condition.test) && !showsWithout(token, condition));
-      }),
-    );
-  }
-
-  const chevronName = node => {
-    const value = node.type === 'JSXElement' ? node.openingElement.name : node;
-    const name = value.type === 'JSXIdentifier' || value.type === 'Identifier' ? value.name : '';
-    return isChevronName(name) ? name : undefined;
-  };
-  const unwrap = node =>
-    ['ParenthesizedExpression', 'TSAsExpression', 'TSNonNullExpression'].includes(node.type)
-      ? unwrap(node.expression)
-      : node;
-
-  return {
-    JSXOpeningElement(node) {
-      if (node.name.type !== 'JSXIdentifier' || !isChevronName(node.name.name)) return;
-      for (const attribute of node.attributes) {
-        if (attribute.type !== 'JSXAttribute' || !['className', 'style'].includes(attribute.name.name)) continue;
-        if (rotatesWithState(attribute.value)) report(attribute);
-      }
-    },
-    ConditionalExpression(node) {
-      const [a, b] = [chevronName(unwrap(node.consequent)), chevronName(unwrap(node.alternate))];
-      if (a && b && a !== b && DISCLOSURE_STATE.test(textOf(node.test))) report(node);
-    },
-  };
-}
-
 // --- text-role -----------------------------------------------------------------------------------------
 // Typography must come from a DS text role (text-title, text-body, text-label…, or <Txt>). Tailwind's own
 // sizes stay defined as a safety net only; the roles live in playground-ui's theme/typography.css.
@@ -1193,7 +1081,6 @@ const plugin = {
     'page-layout-props': { meta: { type: 'problem', schema: false }, create: pageLayoutProps },
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
-    'disclosure-chevron': { meta: { type: 'suggestion', schema: false }, create: disclosureChevron },
   },
 };
 
@@ -1226,7 +1113,6 @@ export const recommended = {
   'playground-ui/page-layout-props': 'error',
   'playground-ui/date-locale': 'error',
   'playground-ui/no-page-spacing': 'error',
-  'playground-ui/disclosure-chevron': 'error',
   ...copyRules,
 };
 
