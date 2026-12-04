@@ -12,6 +12,7 @@ import type {
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
+import { KnowledgeSetup } from './knowledge-setup';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
   useKnowledgeActivity,
@@ -136,11 +137,7 @@ export default function KnowledgePage() {
   if (instances.error && !instances.data && is404NotFoundError(instances.error)) {
     return (
       <Shell>
-        <EmptyState
-          variant="fill"
-          titleSlot="Knowledge browsing is not enabled"
-          descriptionSlot="This server does not register the Knowledge routes. Add KNOWLEDGE_ROUTES from @mastra/server/server-adapter to server.apiRoutes, then reload."
-        />
+        <KnowledgeSetup />
       </Shell>
     );
   }
@@ -159,11 +156,7 @@ export default function KnowledgePage() {
   if (instances.data && instances.data.length === 0) {
     return (
       <Shell>
-        <EmptyState
-          variant="fill"
-          titleSlot="No Knowledge instances"
-          descriptionSlot="Register one on your Mastra instance with the knowledge option to browse it here."
-        />
+        <KnowledgeSetup />
       </Shell>
     );
   }

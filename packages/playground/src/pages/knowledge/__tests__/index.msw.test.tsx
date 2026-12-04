@@ -99,19 +99,19 @@ function withChangeStream() {
 }
 
 describe('Knowledge page', () => {
-  describe('when the server has no Knowledge instances', () => {
-    it('explains how to register one', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ instances: [] })));
-      renderPage();
-      expect(await screen.findByText('No Knowledge instances')).toBeTruthy();
-    });
-  });
+  describe.each([
+    ['does not register the Knowledge routes', 404],
+    ['has no Knowledge instances', 200],
+  ])('when the server %s', (_condition, status) => {
+    const withoutKnowledge = () => server.use(http.get(api, () => HttpResponse.json({ instances: [] }, { status })));
 
-  describe('when the server does not register the Knowledge routes', () => {
-    it('explains how to opt into them', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
+    it('links to the Knowledge docs', async () => {
+      withoutKnowledge();
       renderPage();
-      expect(await screen.findByText('Knowledge browsing is not enabled')).toBeTruthy();
+      expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
+      expect(screen.getByRole('link', { name: /Knowledge documentation/ }).getAttribute('href')).toBe(
+        'https://mastra.ai/docs/knowledge/overview',
+      );
     });
   });
 
