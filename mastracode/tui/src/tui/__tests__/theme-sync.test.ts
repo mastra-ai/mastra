@@ -159,6 +159,18 @@ describe('theme follows terminal light/dark switches', () => {
     expect(terminal.written).not.toContain('\x1b]11;?');
   });
 
+  it('keeps a /theme choice made while the background query is in flight', async () => {
+    start();
+    terminal.background = 'rgb:fafa/fafa/fafa';
+    terminal.replyDelayMs = 100;
+
+    terminal.send(LIGHT_REPORT);
+    settings.theme = 'dark';
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    expect(getThemeMode()).toBe('dark');
+  });
+
   it('re-checks the background on resume after a suspend', async () => {
     start();
     sync.pause();

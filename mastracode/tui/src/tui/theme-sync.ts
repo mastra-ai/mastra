@@ -65,7 +65,8 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
     const pref = currentThemePreference();
     if (!isDetectionDependentPreference(pref)) return;
     const detection = await detect(scheme);
-    if (!detection || disposed) return;
+    // A /theme command during the query wins over this sync.
+    if (!detection || disposed || currentThemePreference() !== pref) return;
 
     const before = { mode: getThemeMode(), bg: getContrastBg() };
     const result = await applyThemePreference(pref, { detect: async () => detection });
