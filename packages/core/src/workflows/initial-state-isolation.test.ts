@@ -34,6 +34,33 @@ function build({ validateInputs, withStateSchema }: { validateInputs: boolean; w
     .commit();
 }
 
+type Nested = { tags: string[]; meta: { count: number }; sparse: unknown[] };
+
+function buildNested() {
+  const mutate = createStep({
+    id: 'mutate',
+    inputSchema: z.object({}),
+    outputSchema: z.object({ sparseKeys: z.array(z.string()), sparseLength: z.number() }),
+    execute: async ({ state }) => {
+      const s = state as Nested;
+      const seen = { sparseKeys: Object.keys(s.sparse), sparseLength: s.sparse.length };
+      s.tags.push('mutated');
+      s.meta.count += 1;
+      s.sparse.push('mutated');
+      return seen;
+    },
+  });
+
+  return createWorkflow({
+    id: 'initial-state-nested',
+    inputSchema: z.object({}),
+    outputSchema: z.object({ sparseKeys: z.array(z.string()), sparseLength: z.number() }),
+    options: { validateInputs: false },
+  })
+    .then(mutate)
+    .commit();
+}
+
 describe('initialState isolation across runs', () => {
   it.each([
     { validateInputs: false, withStateSchema: true },
@@ -51,5 +78,41 @@ describe('initialState isolation across runs', () => {
     expect(first.status === 'success' && first.result).toEqual({ total: 10 });
     expect(second.status === 'success' && second.result).toEqual({ total: 10 });
     expect(initialState).toEqual({});
+  });
+
+  it('a step mutating nested state reaches neither the caller seed nor an earlier run', async () => {
+    const workflow = buildNested();
+    // eslint-disable-next-line no-sparse-arrays
+    const initialState: Nested = { tags: ['a'], meta: { count: 0 }, sparse: ['x', , 'z'] };
+
+    const first = await (
+      await workflow.createRun()
+    ).start({
+      inputData: {},
+      initialState,
+      outputOptions: { includeState: true },
+    });
+    const firstState = structuredClone((first as { state?: unknown }).state);
+    const second = await (
+      await workflow.createRun()
+    ).start({
+      inputData: {},
+      initialState,
+      outputOptions: { includeState: true },
+    });
+
+    expect(first.status).toBe('success');
+    expect(second.status).toBe('success');
+    // The step sees the seed's holes and length, not a compacted copy.
+    expect(first.status === 'success' && first.result).toEqual({ sparseKeys: ['0', '2'], sparseLength: 3 });
+    expect(second.status === 'success' && second.result).toEqual({ sparseKeys: ['0', '2'], sparseLength: 3 });
+
+    expect(initialState.tags).toEqual(['a']);
+    expect(initialState.meta).toEqual({ count: 0 });
+    expect(initialState.sparse.length).toBe(3);
+    expect(Object.keys(initialState.sparse)).toEqual(['0', '2']);
+
+    // The second run didn't write through to the state the first run handed back.
+    expect((first as { state?: unknown }).state).toEqual(firstState);
   });
 });
