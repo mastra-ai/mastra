@@ -18,11 +18,6 @@
     "zai-org/glm-5.3"
   ],
   "reasoning": {
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "google/gemma-4-31b-it": [
       {
         "type": "toggle"
@@ -33,13 +28,18 @@
         "type": "toggle"
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
     "MiniMaxAI/MiniMax-M3.1-Flash": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
+    "qwen/qwen3.8-27b": [
       {
         "type": "toggle"
       }

@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "72.0.0",
+  "version": "73.0.0-alpha.4",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"
@@ -194,7 +194,6 @@
     "@codemirror/language": "^6.13.1",
     "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/merge": "^6.12.3",
-    "@codemirror/search": "^6.7.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
     "@dagrejs/dagre": "^1.1.8",
@@ -223,7 +222,6 @@
     "nanoid": "^5.1.16",
     "papaparse": "^5.7.0",
     "prettier": "^3.9.10",
-    "prism-react-renderer": "^2.4.1",
     "react-day-picker": "^9.14.0",
     "react-hook-form": "^7.91.0",
     "react-markdown": "^9.1.0",
@@ -240,7 +238,7 @@
   "peerDependencies": {
     "@mastra/ai-sdk": "workspace:^",
     "@mastra/client-js": "workspace:^",
-    "@mastra/core": ">=1.87.0-alpha.12 <2.0.0-0",
+    "@mastra/core": ">=1.88.0-alpha.4 <2.0.0-0",
     "@mastra/memory": ">=1.21.0-0 <2.0.0-0",
     "@mastra/react": "workspace:*",
     "@tanstack/react-query": "^5.90.21",
@@ -257,6 +255,7 @@
     "@mastra/client-js": "workspace:^",
     "@mastra/core": "workspace:*",
     "@mastra/memory": "workspace:*",
+    "@mastra/psychoscript": "workspace:*",
     "@mastra/react": "workspace:*",
     "@mastra/schema-compat": "workspace:*",
     "@modelcontextprotocol/client": "2.4.0",

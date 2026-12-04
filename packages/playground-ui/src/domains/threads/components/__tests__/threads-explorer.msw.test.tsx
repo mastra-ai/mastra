@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse, QueryTraceThreadsResult } from '@mastra/client-js';
+import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@mastra/react/hooks/observability';
+import type { SavedViewsSource } from '@mastra/react/hooks/observability';
 import type { ThreadQueryArgs } from '@mastra/react/hooks/traces';
+import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,11 +17,9 @@ import {
   threadRowsPage,
 } from '../../__tests__/fixtures/threads';
 import { StudioThreadsExplorer } from './studio-threads-explorer';
-import { OBSERVABILITY_LIST_POLL_INTERVAL_MS } from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
-import { SavedViewsProvider } from '@/domains/observability/saved-views';
-import type { SavedViewsSource } from '@/domains/observability/saved-views';
 import { createInMemorySavedViewsSource } from '@/domains/observability/saved-views/__tests__/fixtures/in-memory-source';
+import { SavedViewsHost } from '@/domains/observability/saved-views/__tests__/fixtures/saved-views-host';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { useFixedChartSize } from '@/test/chart-size';
 import { server } from '@/test/msw-server';
@@ -71,22 +72,14 @@ const renderExplorerAtUrl = (initial: string, savedViews?: SavedViewsSource) => 
       )}
     </SearchParamsHost>
   );
-  renderWithProviders(
-    savedViews ? (
-      <SavedViewsProvider source={savedViews} queryKeyScope={['test']}>
-        {explorer}
-      </SavedViewsProvider>
-    ) : (
-      explorer
-    ),
-  );
+  renderWithProviders(savedViews ? <SavedViewsHost source={savedViews}>{explorer}</SavedViewsHost> : explorer);
   return { queries };
 };
 
 /** The explorer next to the traces and spans column selections, which live in their own storage. */
 function ExplorerWithOtherListsColumns() {
-  const traces = useTraceColumnPreferences();
-  const spans = useTraceColumnPreferences({ scope: 'spans' });
+  const traces = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
+  const spans = useTraceColumnPreferences({ scope: 'spans', storageKey: useTraceColumnPreferencesStorageKey('spans') });
   return (
     <>
       <StudioThreadsExplorer selectedThreadId={undefined} onSelectedThreadChange={() => {}} />

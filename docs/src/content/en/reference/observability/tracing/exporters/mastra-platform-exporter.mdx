@@ -60,8 +60,13 @@ interface MastraPlatformExporterConfig extends BaseExporterConfig {
   /** Maximum retry attempts for collector batches. Default: 3 */
   maxRetries?: number
 
-  /** Mastra Observability access token (from env or config) */
-  accessToken?: string
+  /**
+   * Mastra Observability access token.
+   * A string is captured at construction. A function is called before every
+   * request and is not cached by the exporter, so a long-lived host can rotate
+   * a short-lived token.
+   */
+  accessToken?: string | (() => string | Promise<string>)
 
   /** Project ID for project-scoped collector routes (letters, numbers, hyphens, underscores) */
   projectId?: string

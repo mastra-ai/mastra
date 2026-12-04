@@ -133,7 +133,7 @@ import {
 import { computeScheduleDefinitionHash } from '../workflows/scheduler';
 import type { WorkflowScheduleConfig, SchedulerConfig, Scheduler } from '../workflows/scheduler';
 import { computeNextFire, toEpochMs } from '../workflows/scheduler/cron';
-import type { WorkflowRunStatus } from '../workflows/types';
+import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import type { AnyWorkspace, RegisteredWorkspace, Workspace } from '../workspace';
 import {
   declaredSchedulesOf,
@@ -928,6 +928,26 @@ const RECOVERY_OWNERSHIP_BATCH_SIZE = 100;
 const RECOVERY_LISTING_CONCURRENCY = 5;
 // The statuses of the runs a recovery pass looks at.
 const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'waiting'];
+
+/**
+ * Whether a `pending` run's stored snapshot is a top-level start that was written: an evented start stores the run
+ * `pending`, marked `startRequested`, until a worker takes it, while a run that was only created carries no mark. The
+ * input can't tell them apart, as a start without input stores none. A nested run is left to its parent.
+ */
+function isStartedTopLevelRun(snapshot: unknown): boolean {
+  const parsed =
+    typeof snapshot === 'string' ? safeParseSnapshot(snapshot) : (snapshot as WorkflowRunState | undefined);
+  return parsed?.startRequested === true && !parsed.parentWorkflow;
+}
+
+/** `snapshot` parsed, or undefined when it isn't JSON. */
+function safeParseSnapshot(snapshot: string): WorkflowRunState | undefined {
+  try {
+    return JSON.parse(snapshot) as WorkflowRunState;
+  } catch {
+    return undefined;
+  }
+}
 const DEFAULT_WORKFLOW_SCAN_INTERVAL_MS = 60_000;
 // A run the last pass found in its grace period moves the next pass up, but never closer than this,
 // so runs that keep coming due at once can't turn the loop into a busy one.
@@ -4402,8 +4422,9 @@ export class Mastra<
     // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
     // has already unsubscribed: an event kept local now would reach nobody.
     if (this.#workflowIntakeStopped) return false;
+    // A worker still starting has not subscribed yet: a local-only event would reach nobody.
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
-    return !!orchestration?.isRunning;
+    return !!orchestration?.isStarted;
   }
 
   /**
@@ -4968,6 +4989,17 @@ export class Mastra<
               if (!runs.has(run.runId) && !this.#brokerOwnsRun(workflow, run.runId)) {
                 runs.set(run.runId, run);
               }
+            }
+          }
+          // An evented start is stored `pending` with its input until a worker takes it. Here no broker redelivers
+          // it, so a start whose process stopped before a worker took it is restarted like a run that stopped while
+          // running. Read in full: a summary has no input to tell it from a run that was only created.
+          if (workflow.engineType === 'evented' && !redelivers) {
+            const { runs: pendingRuns } = await this.#recoveryListings.run(() =>
+              workflowsStore.listWorkflowRuns({ workflowName: workflow.id, status: 'pending', perPage: false }),
+            );
+            for (const run of pendingRuns) {
+              if (!runs.has(run.runId) && isStartedTopLevelRun(run.snapshot)) runs.set(run.runId, run);
             }
           }
 
@@ -8052,6 +8084,21 @@ export class Mastra<
     await this.#pubsub.unsubscribe(topic, this.#ackingTopicListener(listener));
   }
 
+  /**
+   * @internal Registers what a workflow event may need on this instance: the durable loop
+   * workflow of every agent added so far, and the experiment workflow for experiment events.
+   * Workers that process this instance's events with their own processor call it before each event;
+   * it does the same setup handleWorkflowEvent does.
+   */
+  async __prepareWorkflowEvent(event: Event): Promise<void> {
+    this.#initializeDurableAgents();
+    // A process that never started the experiment (e.g. one handling a pushed
+    // event per request) still has to resolve the experiment workflow.
+    if (event.data?.workflowId === EXPERIMENT_WORKFLOW_ID) {
+      await this.__ensureExperimentWorkflow();
+    }
+  }
+
   /** Build native durable agents' engines and register their workflows, so event ownership checks can find them. */
   #initializeDurableAgents(): void {
     for (const agent of Object.values(this.#agents ?? {})) {
@@ -8314,8 +8361,12 @@ export class Mastra<
       // that is already running: `SchedulerWorker.init()` replaces its
       // scheduler with a fresh, never-started instance, so `stopWorkers()`
       // would stop the replacement and orphan the original tick loop (#31010).
-      // Guard before `init()`, matching the lazy startup path.
-      if (worker.isRunning) continue;
+      // Guard before `init()`, matching the lazy startup path. A start still in
+      // flight is awaited so this call doesn't report success before it lands.
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       // shutdown() began while this start was still loading.
       if (this.#shuttingDown) return;
       await worker.init(deps);
@@ -8523,7 +8574,10 @@ export class Mastra<
     for (const worker of this.#workers) {
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
-      if (worker.isRunning) continue;
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();

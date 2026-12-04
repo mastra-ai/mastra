@@ -15,7 +15,11 @@ import type { Mastra } from '../../mastra';
 import { resolveExportedSpanId } from '../../observability';
 import type { AIModelGenerationSpan, ExportedSpan, Span, SpanType } from '../../observability';
 import type { RequestContext } from '../../request-context';
-import { MASTRA_DURABLE_AUTO_RESUME_KEY, MASTRA_DURABLE_SEGMENTS_KEY } from '../request-context-snapshot';
+import {
+  MASTRA_DURABLE_AUTO_RESUME_KEY,
+  MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY,
+  MASTRA_DURABLE_SEGMENTS_KEY,
+} from '../request-context-snapshot';
 import { DurableStepIds, MAP_FINAL_OUTPUT_STEP_ID } from './constants';
 import { getExecutionClaim, resolveLeaseProvider } from './execution-fence';
 import type { RunRegistryEntry } from './types';
@@ -98,6 +102,28 @@ export function segmentAutoResume(
   const all = requestContext?.getRaw?.(MASTRA_DURABLE_AUTO_RESUME_KEY);
   const value = all && typeof all === 'object' ? (all as Record<string, unknown>)[runId] : undefined;
   return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Record whether the process resuming `runId` holds output processors the resume call passed. The run's persisted
+ * `callOutputProcessors` only describes the call that started it; this travels with the resumed segment to every
+ * step, so a worker that lacks those processors does not build structured output from text they still rewrite.
+ */
+export function carrySegmentCallOutputProcessors(requestContext: RequestContext, runId: string, value: boolean): void {
+  const current = requestContext.getRaw(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY);
+  requestContext.setRaw(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY, {
+    ...(current && typeof current === 'object' ? current : {}),
+    [runId]: value,
+  });
+}
+
+/** Whether the resume of the current execution of `runId` carried call-time output processors. */
+export function segmentCallOutputProcessors(
+  requestContext: Pick<RequestContext, 'getRaw'> | undefined,
+  runId: string,
+): boolean {
+  const all = requestContext?.getRaw?.(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY);
+  return all && typeof all === 'object' ? (all as Record<string, unknown>)[runId] === true : false;
 }
 
 /**

@@ -1,12 +1,17 @@
-import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
-import { useFallbackModelQuery, useDefaultModelQuery, useProvidersQuery } from '@mastra/react/hooks/factory';
+import {
+  newChatCatalogTarget,
+  useFallbackModelQuery,
+  useDefaultModelQuery,
+  useProvidersQuery,
+} from '@mastra/react/hooks/factory';
+import { useFactoryQuery } from '../../../../hooks/useFactories';
+import { useFactoryProjectQuery } from '../../../../hooks/useFactoryDefaultModel';
 import { isConnectedAt } from '../../settings/components/provider-credential';
 import { sessionDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
 import type { ModelDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
 import type { FactoryProject } from '@internal/factory-contract';
 import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import {
-  newChatCatalogTarget,
   routedDefaultModelId,
   routedModelDefaults,
 } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
@@ -29,9 +34,9 @@ export function useDraftModelGuards(
   factoryId: string | undefined,
   kind: ChatSessionContextApi['kind'],
 ): DraftModelGuards {
-  const factoryQuery = useSessionHost().data.useProject(factoryId);
+  const factoryQuery = useFactoryQuery(factoryId);
   const activeFactory = factoryQuery.data;
-  const projectQuery = useSessionHost().data.useProjectSettings(activeFactory?.id);
+  const projectQuery = useFactoryProjectQuery(activeFactory?.id);
   const personalDefaultQuery = useDefaultModelQuery();
   const providersQuery = useProvidersQuery();
   const storedScope = projectQuery.data?.modelScope;

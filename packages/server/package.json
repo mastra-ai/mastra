@@ -1,6 +1,6 @@
 {
   "name": "@mastra/server",
-  "version": "1.87.0",
+  "version": "1.88.0-alpha.4",
   "description": "",
   "type": "module",
   "files": [
@@ -136,7 +136,6 @@
     "@mastra/agent-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:^",
-    "@mastra/schema-compat": "workspace:*",
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",
@@ -164,6 +163,7 @@
     "node": ">=22.13.0"
   },
   "dependencies": {
+    "@mastra/schema-compat": "workspace:*",
     "hono": "^4.13.13"
   }
 }

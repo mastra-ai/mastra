@@ -52,7 +52,7 @@ function setup(
   const queue = [...results];
   const reads: Array<string | undefined> = [];
   let bindings: AlertBinding[] = bound ?? [
-    { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01') },
+    { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') },
   ];
   const sync = createAlertSync({
     organizationId: async () => 'org-1',
@@ -102,7 +102,7 @@ function setup(
 
 /** `createdAt` of the default binding, as the cursor records it. */
 const BOUND_AT = '2026-11-01T00:00:00.000Z';
-const committed = { status: 'committed', workItemId: 'w1', board: 'work', created: true, reopened: false } as const;
+const committed = { status: 'committed', workItemId: 'w1', board: 'work', created: true, reopened: false, filedIncident: true } as const;
 
 describe('createAlertSync', () => {
   it('starts a newly bound project from the incidents still open, then tails the log', async () => {
@@ -131,6 +131,13 @@ describe('createAlertSync', () => {
       ['i1', 'http://factory/w1', 'platform'],
       ['i1', 'http://factory/w1', 'platform'],
     ]);
+  });
+
+  it("doesn't ack a card that only noted the incident's early resolve", async () => {
+    const { sync, append, acks } = setup([{ ...committed, created: false, filedIncident: false }]);
+    append('i2', 'alert.resolved');
+    await sync();
+    expect(acks).toEqual([]);
   });
 
   it('holds a project on an unfiled create, then resumes from it', async () => {
@@ -188,8 +195,8 @@ describe('createAlertSync', () => {
   it("lets a severity raise file a card only where the binding takes it, and reach every card's owner", async () => {
     const { sync, append, ingested, creates } = setup([], {
       bound: [
-        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01') },
-        { factoryProjectId: 'fp-2', labels: ['platform-project:p2'], createdAt: new Date('2026-11-02') },
+        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') },
+        { factoryProjectId: 'fp-2', labels: ['platform-project:p2'], createdAt: new Date('2026-11-02'), approvedAt: new Date('2026-11-02') },
       ],
     });
     await sync();
@@ -202,8 +209,8 @@ describe('createAlertSync', () => {
   it("routes a first fire by its binding's labels and follows the incident everywhere after", async () => {
     const { sync, append, ingested } = setup([], {
       bound: [
-        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01') },
-        { factoryProjectId: 'fp-2', labels: ['platform-project:p2'], createdAt: new Date('2026-11-02') },
+        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') },
+        { factoryProjectId: 'fp-2', labels: ['platform-project:p2'], createdAt: new Date('2026-11-02'), approvedAt: new Date('2026-11-02') },
       ],
     });
     await sync();
@@ -222,8 +229,8 @@ describe('createAlertSync', () => {
   it('takes a below-floor severity only where the binding names it', async () => {
     const { sync, append, ingested, floors } = setup([], {
       bound: [
-        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01') },
-        { factoryProjectId: 'fp-2', labels: ['severity:warning'], createdAt: new Date('2026-11-02') },
+        { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') },
+        { factoryProjectId: 'fp-2', labels: ['severity:warning'], createdAt: new Date('2026-11-02'), approvedAt: new Date('2026-11-02') },
       ],
     });
     await sync();
@@ -249,7 +256,7 @@ describe('createAlertSync', () => {
     append('i4');
     append('i4', 'alert.resolved');
     append('i4');
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     reads.length = 0;
     await sync();
     expect(reads[0]).toBe('1-0');
@@ -280,10 +287,10 @@ describe('createAlertSync', () => {
     append('i2', 'alert.resolved');
     append('i1', 'alert.resolved');
     append('i3');
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     // The catch-up stops at i1's recovery, then the project is rebound before it retries.
     await sync();
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-06') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-06'), approvedAt: new Date('2026-11-06') }]);
     await sync();
     expect(ingested).toEqual([
       'fp-1:i1:alert.opened',
@@ -303,7 +310,7 @@ describe('createAlertSync', () => {
     append('i2');
     append('i2', 'alert.resolved');
     append('i3');
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     await sync();
     expect(ingested).toEqual([
       'fp-1:i1:alert.opened',
@@ -331,7 +338,7 @@ describe('createAlertSync', () => {
     await sync();
     append('i1', 'alert.resolved');
     ackDown = false;
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     await sync();
     // The opening replays onto the card it filed (so the ack lands) and the recovery goes through.
     expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.opened', 'fp-1:i1:alert.resolved']);
@@ -346,7 +353,7 @@ describe('createAlertSync', () => {
     const { sync, append, ingested, filedOnly, cursor, bind } = setup(
       [committed, { status: 'replayed', card: { workItemId: 'w1', board: 'work' } }, { status: 'missing' }],
       {
-        bound: [{ factoryProjectId: 'fp-1', labels: ['platform-project:p1'], createdAt: new Date('2026-11-01') }],
+        bound: [{ factoryProjectId: 'fp-1', labels: ['platform-project:p1'], createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') }],
         ack: async ack => {
           if (ackDown) throw new Error('platform down');
           acks.push(ack.incidentId);
@@ -359,7 +366,7 @@ describe('createAlertSync', () => {
     await sync();
     ackDown = false;
     append('i2', 'alert.opened', { projectId: 'p1' });
-    bind([{ factoryProjectId: 'fp-1', labels: ['platform-project:p2'], createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: ['platform-project:p2'], createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     await sync();
     // Both openings replay only onto a card that holds them: i1's card is acked, i2 files nothing.
     expect(ingested).toEqual(['fp-1:i1:alert.opened', 'fp-1:i1:alert.opened', 'fp-1:i2:alert.opened']);
@@ -384,7 +391,7 @@ describe('createAlertSync', () => {
     append('i2');
     append('i2', 'alert.severity_raised', { severity: 'critical' });
     append('i2', 'alert.resolved');
-    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05') }]);
+    bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
     await sync();
     expect(ingested).toEqual([
       'fp-1:i1:alert.opened',
@@ -407,13 +414,14 @@ describe('createAlertSync', () => {
   });
 
   it('drops the place of a project that no longer exists', async () => {
-    const { sync, append, cursor, bind } = setup([], {
-      bound: [{ factoryProjectId: 'fp-gone', labels: null, createdAt: new Date('2026-11-01') }],
+    const { sync, append, cursor, seedCursor, bind } = setup([], {
+      bound: [{ factoryProjectId: 'fp-gone', labels: null, createdAt: new Date('2026-11-01'), approvedAt: new Date('2026-11-01') }],
     });
+    seedCursor({ projects: { 'fp-gone': { after: '1-0', boundAt: '2026-11-01T00:00:00.000Z' } } });
     append('i1');
     bind([]);
     await sync();
-    expect(cursor()).toEqual({});
+    expect(cursor().projects?.['fp-gone']).toBeUndefined();
   });
 
   it("scans a newly bound project's log a few pages per sync before feeding it", async () => {
@@ -496,8 +504,73 @@ describe('AlertReadClient', () => {
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
     now = Date.parse('2026-11-13T10:12:00Z');
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
+    // Three minutes left: still reused.
+    expect(mint).toHaveBeenCalledTimes(1);
     now = Date.parse('2026-11-13T10:13:30Z');
     await client.read('org-1', 'inc-1', { method: 'GET', path: '/traces' });
     expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  it('sets a project up once when it is bound, before applying its events, and retries a failed setup', async () => {
+    const calls: string[] = [];
+    let fail = true;
+    const env = setup([], {
+      projectBound: async ({ orgId, factoryProjectId }) => {
+        calls.push(`${orgId}/${factoryProjectId}`);
+        if (fail) throw new Error('boards not ready');
+      },
+    });
+    env.append('i1');
+    const first = await env.sync();
+    expect(first.errors).toEqual([{ projectId: 'fp-1', error: 'boards not ready' }]);
+    expect(env.ingested).toEqual([]);
+    expect(env.cursor().projects?.['fp-1']).toBeUndefined();
+
+    fail = false;
+    await env.sync();
+    await env.sync();
+    expect(calls).toEqual(['org-1/fp-1', 'org-1/fp-1']);
+    expect(env.ingested).toEqual(['fp-1:i1:alert.opened']);
+
+    env.bind([]);
+    await env.sync();
+    env.bind([{ factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-05'), approvedAt: new Date('2026-11-05') }]);
+    await env.sync();
+    expect(calls).toEqual(['org-1/fp-1', 'org-1/fp-1', 'org-1/fp-1']);
+  });
+
+  it('leaves a binding no admin approved inert: no board setup, no reads, no cards, until one approves it', async () => {
+    const calls: string[] = [];
+    const unapproved = { factoryProjectId: 'fp-1', labels: null, createdAt: new Date('2026-11-01'), approvedAt: null };
+    const env = setup([], {
+      bound: [unapproved],
+      projectBound: async ({ factoryProjectId }) => void calls.push(factoryProjectId),
+    });
+    env.append('i1');
+    const summary = await env.sync();
+    expect(summary.projects).toBe(0);
+    expect(calls).toEqual([]);
+    expect(env.reads).toEqual([]);
+    expect(env.ingested).toEqual([]);
+    expect(env.cursor().projects).toBeUndefined();
+
+    env.bind([{ ...unapproved, approvedAt: new Date('2026-11-02') }]);
+    await env.sync();
+    expect(calls).toEqual(['fp-1']);
+    expect(env.ingested).toEqual(['fp-1:i1:alert.opened']);
+  });
+
+  it('sets up a project bound before setup existed, once, keeping its place', async () => {
+    const calls: string[] = [];
+    const env = setup([], { projectBound: async ({ factoryProjectId }) => void calls.push(factoryProjectId) });
+    env.append('i1');
+    env.append('i2');
+    env.append('i3');
+    env.seedCursor({ projects: { 'fp-1': { after: '2-0' } } });
+    await env.sync();
+    await env.sync();
+    expect(calls).toEqual(['fp-1']);
+    expect(env.ingested).toEqual(['fp-1:i3:alert.opened']);
+    expect(env.cursor().projects?.['fp-1']).toEqual({ after: '3-0', boundAt: BOUND_AT, boardSetUp: true });
   });
 });

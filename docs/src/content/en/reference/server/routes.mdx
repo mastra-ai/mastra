@@ -612,7 +612,7 @@ Post to `/api/datasets/:datasetId/experiments` with `start: false` to create the
 {
   start?: boolean;              // false creates the experiment without running it. Defaults to true.
   id?: string;                  // Caller-supplied experiment id (e.g. a workflow run id) for idempotent creates
-  targetType?: 'agent' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
+  targetType?: 'agent' | 'agent-controller' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
   targetId?: string;
   scorerIds?: string[];         // Run-level scorer ids, resolved server-side. Requires a target when start is false.
   name?: string;
@@ -643,6 +643,7 @@ Returns `{ experimentId, status, totalItems, datasetVersion }` when `start` is `
 ```typescript oxfmt:false
 {
   attempt?: number;             // Zero-based repetition index. Defaults to 0.
+  agentModel?: { provider: string; modelId: string }; // Model for an agent or agent-controller target, for this item only
   requestContext?: Record<string, unknown>; // Merged with the item's own request context (item wins)
 }
 ```

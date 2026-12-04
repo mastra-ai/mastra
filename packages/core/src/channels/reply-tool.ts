@@ -227,31 +227,28 @@ export class ChannelReplyStreamProcessor implements Processor {
       // preview: its call failed, or ran on another process, which posted the reply whole.
       delete args[part.payload.toolCallId];
       delete called[part.payload.toolCallId];
-      const streams = replyStreams(requestContext);
-      const stream = streams.get(part.payload.toolCallId);
-      streams.delete(part.payload.toolCallId);
-      await stream?.discard();
+      await discardStream(requestContext, part.payload.toolCallId);
     } else if (part.type === 'tool-call' && part.payload.toolCallId in args) {
       called[part.payload.toolCallId] = true;
-    } else if (part.type === 'finish') {
+    } else if (part.type === 'step-finish') {
       // A durable tool step runs its result through the output processors on the process
       // that ran it, so a call that ran on another process never reaches the branch above.
-      // Its reply was posted, or failed, there; what is left of a finished call is a preview.
+      // By the step's end its reply was posted, or failed, there; what is left is a preview.
+      // On one process the tool has already taken its stream out of the run's streams.
+      for (const toolCallId of Object.keys(called)) {
+        delete args[toolCallId];
+        delete called[toolCallId];
+        await discardStream(requestContext, toolCallId);
+      }
+    } else if (RUN_END.has(part.type)) {
+      // A call the model finished writing ran, or is held, elsewhere: its post is a preview.
+      // One it never finished will not run, so its post keeps the text shown so far.
       for (const toolCallId of Object.keys(args)) {
-        if (!called[toolCallId]) {
-          await closeStream(requestContext, toolCallId);
-          continue;
-        }
-        const streams = replyStreams(requestContext);
-        const stream = streams.get(toolCallId);
-        streams.delete(toolCallId);
-        await stream?.discard();
+        if (called[toolCallId]) await discardStream(requestContext, toolCallId);
+        else await closeStream(requestContext, toolCallId);
       }
       state.args = {};
       state.called = {};
-    } else if (RUN_END.has(part.type)) {
-      for (const toolCallId of Object.keys(args)) await closeStream(requestContext, toolCallId);
-      state.args = {};
     }
     return part;
   }
@@ -309,6 +306,14 @@ async function closeStream(requestContext: RequestContext, toolCallId: string): 
   if (!stream) return;
   streams.delete(toolCallId);
   await stream.close();
+}
+
+/** Deletes a streamed post that is only a preview of a reply posted, or failed, elsewhere. */
+async function discardStream(requestContext: RequestContext, toolCallId: string): Promise<void> {
+  const streams = replyStreams(requestContext);
+  const stream = streams.get(toolCallId);
+  streams.delete(toolCallId);
+  await stream?.discard();
 }
 
 const ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };

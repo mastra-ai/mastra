@@ -1,5 +1,5 @@
 {
-  "attachment": ["MiniMax-M3", "MiniMax-M3.1-Flash"],
+  "attachment": ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M4"],
   "temperature": [
     "MiniMax-M2",
     "MiniMax-M2.1",
@@ -20,6 +20,12 @@
     "MiniMax-M3": [
       {
         "type": "toggle"
+      }
+    ],
+    "MiniMax-M4": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ]
   }
