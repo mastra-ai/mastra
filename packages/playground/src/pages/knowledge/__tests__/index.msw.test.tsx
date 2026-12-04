@@ -11,6 +11,7 @@ import {
   knowledgeGraph,
   knowledgeGraphWithGrants,
   knowledgeInstances,
+  noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
@@ -100,10 +101,18 @@ function withChangeStream() {
 
 describe('Knowledge page', () => {
   describe.each([
-    ['does not register the Knowledge routes', 404, 'Set up Knowledge'],
-    ['lists no Knowledge instances the caller can read', 200, 'No Knowledge instances'],
-  ])('when the server %s', (_condition, status, title) => {
-    const withoutKnowledge = () => server.use(http.get(api, () => HttpResponse.json({ instances: [] }, { status })));
+    [
+      'does not register the Knowledge routes',
+      () => HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+      'Set up Knowledge',
+    ],
+    [
+      'lists no Knowledge instances the caller can read',
+      () => HttpResponse.json(noKnowledgeInstances),
+      'No Knowledge instances',
+    ],
+  ])('when the server %s', (_condition, respond, title) => {
+    const withoutKnowledge = () => server.use(http.get(api, respond));
 
     it('links to the Knowledge docs', async () => {
       withoutKnowledge();
