@@ -33,6 +33,37 @@
   --gray-alpha-9: rgb(255 255 255 / 75%);
   --gray-alpha-10: rgb(255 255 255 / 90%);
 
+  /*
+   * Tones: one hue per role colour, for text and icons (`-tone`), solid fills and edges
+   * (`-tone-fill`), and the source of soft tints (`-tone-bright`). Status colours, badges
+   * and product identity are mixed from these; the numbered ramps below stay for
+   * everything else.
+   */
+  --red-tone: oklch(0.6976 0.193 23.54);
+  --red-tone-fill: oklch(0.5747 0.2044 23.68);
+  --red-tone-bright: oklch(0.648 0.2354 23.74);
+  --orange-tone: oklch(0.7472 0.1616 44.06);
+  --orange-tone-fill: oklch(0.6118 0.1749 43.89);
+  --orange-tone-bright: oklch(0.6118 0.1749 43.89);
+  --amber-tone: oklch(0.7718 0.1633 69.71);
+  --amber-tone-fill: oklch(0.6452 0.1425 64.48);
+  --amber-tone-bright: oklch(0.7526 0.1667 64.03);
+  --green-tone: oklch(0.7496 0.1623 154.54);
+  --green-tone-fill: oklch(0.6036 0.148 154.42);
+  --green-tone-bright: oklch(0.7135 0.1743 154.55);
+  --cyan-tone: oklch(0.7582 0.103 180.07);
+  --cyan-tone-fill: oklch(0.622 0.1102 180.62);
+  --cyan-tone-bright: oklch(0.622 0.1102 180.62);
+  --blue-tone: oklch(0.7433 0.134 255.93);
+  --blue-tone-fill: oklch(0.5603 0.179 255.59);
+  --blue-tone-bright: oklch(0.5603 0.179 255.59);
+  --purple-tone: oklch(0.7256 0.1586 294.12);
+  --purple-tone-fill: oklch(0.5453 0.2034 294.04);
+  --purple-tone-bright: oklch(0.5453 0.2034 294.04);
+  --pink-tone: oklch(0.7293 0.1893 355.65);
+  --pink-tone-fill: oklch(0.5913 0.2162 355.44);
+  --pink-tone-bright: oklch(0.5913 0.2162 355.44);
+
   --red-50: oklch(0.97 0.013 24);
   --red-100: oklch(0.94 0.029 24);
   --red-200: oklch(0.88 0.062 24);
@@ -242,6 +273,31 @@ html.light {
   --gray-alpha-8: rgb(0 0 0 / 60%);
   --gray-alpha-9: rgb(0 0 0 / 75%);
   --gray-alpha-10: rgb(0 0 0 / 90%);
+
+  --red-tone: oklch(0.5527 0.199 23.57);
+  --red-tone-fill: oklch(0.6042 0.218 23.74);
+  --red-tone-bright: oklch(0.6382 0.2372 23.53);
+  --orange-tone: oklch(0.5652 0.165 43.79);
+  --orange-tone-fill: oklch(0.665 0.1902 43.83);
+  --orange-tone-bright: oklch(0.665 0.1902 43.83);
+  --amber-tone: oklch(0.5675 0.1287 63.66);
+  --amber-tone-fill: oklch(0.6878 0.1521 64.33);
+  --amber-tone-bright: oklch(0.7496 0.1663 63.82);
+  --green-tone: oklch(0.5415 0.1347 154.68);
+  --green-tone-fill: oklch(0.652 0.1601 154.34);
+  --green-tone-bright: oklch(0.7135 0.1743 154.55);
+  --cyan-tone: oklch(0.5439 0.098 181.02);
+  --cyan-tone-fill: oklch(0.6512 0.1153 180.66);
+  --cyan-tone-bright: oklch(0.6512 0.1153 180.66);
+  --blue-tone: oklch(0.5435 0.1768 255.46);
+  --blue-tone-fill: oklch(0.6085 0.1941 255.49);
+  --blue-tone-bright: oklch(0.6085 0.1941 255.49);
+  --purple-tone: oklch(0.5262 0.2 293.82);
+  --purple-tone-fill: oklch(0.5692 0.2115 294.32);
+  --purple-tone-bright: oklch(0.5692 0.2115 294.32);
+  --pink-tone: oklch(0.5534 0.2062 355.24);
+  --pink-tone-fill: oklch(0.62 0.2259 355.79);
+  --pink-tone-bright: oklch(0.62 0.2259 355.79);
 }
 
 @theme static {

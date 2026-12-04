@@ -552,7 +552,7 @@ describe('theme.css export', () => {
     }
   });
 
-  it('resolves chromatic roles to opaque ramp values in both themes', () => {
+  it('resolves chromatic roles to opaque values in both themes', () => {
     const { darkVariables, lightVariables } = getThemeVariables(themeCss);
     const roles =
       /^(?:destructive|warning|success|info)-(?:subtle|edge|indicator|subtle-foreground)$|^product-|^chart-(?:blue|blue-deep|amber|green|purple|orange|pink|red|sequential-[1-5])$|^span-(?!type-)|^syntax-(?:string|keyword|literal|name|link)$/;
@@ -562,8 +562,14 @@ describe('theme.css export', () => {
       expect(tokens.length).toBe(63);
       for (const token of tokens) {
         const value = resolveToken(token, variables);
-        expect(value).toMatch(/^oklch\(/);
-        expect(oklchAlpha(value)).toBe(1);
+        // A tint mixed into a surface is opaque when every colour in the mix is.
+        const colors = value.startsWith('color-mix(') ? [...value.matchAll(/oklch\([^)]*\)/g)].map(m => m[0]) : [value];
+        expect(value).not.toContain('transparent');
+        expect(colors.length).toBeGreaterThan(0);
+        for (const color of colors) {
+          expect(color).toMatch(/^oklch\(/);
+          expect(oklchAlpha(color)).toBe(1);
+        }
       }
     }
     expect(resolveToken('success-subtle', darkVariables)).not.toBe(resolveToken('success-subtle', lightVariables));
