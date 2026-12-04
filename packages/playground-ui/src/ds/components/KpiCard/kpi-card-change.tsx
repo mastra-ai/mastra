@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { Badge } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconArrowDownRight } from '@/ds/icons/central/IconArrowDownRight';
@@ -23,7 +24,10 @@ function formatChange(changePct: number) {
   return `${changePct > 0 ? '+' : ''}${changePct.toFixed(digits)}%`;
 }
 
-/** The change badge beside a `KpiCard` value; the comparison and the previous value show on hover. */
+/**
+ * The change badge beside a `KpiCard` value. The comparison and the previous value show on hover or
+ * keyboard focus, and a tap toggles them on touch, which has no hover.
+ */
 export function KpiCardChange({
   changePct,
   comparison = 'vs prior period',
@@ -40,10 +44,25 @@ export function KpiCardChange({
   const Icon = changePct >= 0 ? IconArrowUpRight : IconArrowDownRight;
   const formattedChange = formatChange(changePct);
   const description = previous ? `${comparison} (${previous})` : comparison;
+  const [open, setOpen] = useState(false);
+  const tap = useRef<{ wasOpen: boolean }>(undefined);
 
   return (
-    <Tooltip>
-      <TooltipTrigger render={<span tabIndex={0} className="inline-flex cursor-default rounded-full select-none" />}>
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        onPointerDown={event => {
+          tap.current = event.pointerType === 'touch' ? { wasOpen: open } : undefined;
+          if (tap.current) event.preventBaseUIHandler();
+        }}
+        onClick={event => {
+          const touch = tap.current;
+          tap.current = undefined;
+          if (!touch) return;
+          event.preventBaseUIHandler();
+          setOpen(!touch.wasOpen);
+        }}
+        render={<span tabIndex={0} className="inline-flex cursor-default rounded-full select-none" />}
+      >
         <Badge
           variant={changeVariant(changePct, lowerIsBetter)}
           emphasis="strong"

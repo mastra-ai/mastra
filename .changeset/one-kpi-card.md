@@ -1,5 +1,5 @@
 ---
-'@mastra/playground-ui': minor
+'@mastra/playground-ui': major
 ---
 
 Added `KpiCard`, one card for every headline figure: a muted label with an optional icon, the value, and an optional change badge whose tooltip names the comparison and the previous value. Loading, no data and error keep the card's size, so a row of cards no longer shifts as figures arrive. `MetricsCardGroup` now lays out six cards as three and three instead of five and one.

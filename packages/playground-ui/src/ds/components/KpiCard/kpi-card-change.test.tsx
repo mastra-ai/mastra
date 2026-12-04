@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { TooltipProvider } from '../Tooltip';
 import { KpiCardChange } from './kpi-card-change';
 
 describe('KpiCardChange', () => {
@@ -37,5 +41,25 @@ describe('KpiCardChange comparison', () => {
   it('keeps the comparison for screen readers and the tooltip', () => {
     const html = renderToStaticMarkup(<KpiCardChange changePct={5} previous="10" />);
     expect(html).toContain('class="sr-only">+5.0% vs prior period (10)<');
+  });
+});
+
+describe('KpiCardChange on touch', () => {
+  afterEach(cleanup);
+
+  it('shows the previous value on a tap and hides it on the next, since touch has no hover', async () => {
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider delay={0}>
+        <KpiCardChange changePct={18.2} comparison="vs previous 7d" previous="10.5K" />
+      </TooltipProvider>,
+    );
+    const badge = screen.getByText('+18%');
+
+    await user.pointer({ keys: '[TouchA]', target: badge });
+    expect((await screen.findByRole('tooltip')).textContent).toBe('vs previous 7d (10.5K)');
+
+    await user.pointer({ keys: '[TouchA]', target: badge });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
   });
 });
