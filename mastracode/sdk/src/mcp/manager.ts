@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from '
 import { dirname, join } from 'node:path';
 import type {
   MCPClient,
+  MCPInputRequestHandler,
   MCPServerSettledResult,
   MastraMCPServerDefinition,
   OAuthClientInformation,
@@ -177,6 +178,15 @@ class FileOAuthStorage implements OAuthStorage {
  * `clientId` is needed.
  */
 const DEFAULT_OAUTH_CONFIG: McpHttpOAuthConfig = { redirectUrl: DEFAULT_OAUTH_REDIRECT_URL };
+
+// Mastra Code has no UI for answering MCP task input requests. Without a handler the MCP
+// client suspends the tool call, and nothing in Mastra Code resumes it, so the run would hang.
+// Declining lets the server fail or finish the task with a normal tool result or error.
+const declineInputRequests: MCPInputRequestHandler = async () => ({ action: 'decline' });
+
+function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks' | 'inputRequests'> {
+  return cfg.tasks ? { tasks: cfg.tasks, inputRequests: declineInputRequests } : {};
+}
 
 function getOAuthStoragePath(projectDir: string, name: string, cfg: McpHttpServerConfig): string {
   // The fingerprint always uses the resolved redirect URL so a bare `url`
@@ -397,6 +407,7 @@ export function createMcpManager(
           url: new URL(httpCfg.url),
           requestInit: httpCfg.headers ? { headers: httpCfg.headers } : undefined,
           authProvider: createOAuthProvider(name, httpCfg),
+          ...taskDefs(httpCfg),
         };
       } else {
         defs[name] = {
@@ -405,6 +416,7 @@ export function createMcpManager(
           env: cfg.env,
           ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
           stderr: 'pipe',
+          ...taskDefs(cfg),
         };
       }
     }
