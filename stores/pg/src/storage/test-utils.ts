@@ -5,6 +5,7 @@ import type { MemoryStorage, StorageColumn, TABLE_NAMES } from '@mastra/core/sto
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PostgresStoreConfig } from '../shared/config';
+import type { TxClient } from './client';
 import { PgDB } from './db';
 import { MemoryPG } from './domains/memory';
 import { exportSchemas, PostgresStore } from '.';
@@ -16,7 +17,30 @@ export const TEST_CONFIG: PostgresStoreConfig = {
   database: process.env.POSTGRES_DB || 'postgres',
   user: process.env.POSTGRES_USER || 'postgres',
   password: process.env.POSTGRES_PASSWORD || 'postgres',
+  // Local switch, not set in CI: PG_TEST_PIPELINE=true runs every suite built on TEST_CONFIG, including the
+  // shared conformance and engine cases, on pipelined connections. CI covers pipelining through test files
+  // that build a pipelined store themselves.
+  ...(process.env.PG_TEST_PIPELINE === 'true' && { pipeline: true }),
 } as PostgresStoreConfig;
+
+/**
+ * `t` behind a `TxClient` written by hand with only the members it had before flights, as user code
+ * and the knowledge support template's writer lock write it. This file is type-checked (test files
+ * are not), so the literal below fails `tsc` if `flight` ever becomes required again.
+ */
+export function txClientWithoutFlight(t: TxClient): TxClient {
+  const client: TxClient = {
+    none: (query, values) => t.none(query, values),
+    one: (query, values) => t.one(query, values),
+    oneOrNone: (query, values) => t.oneOrNone(query, values),
+    any: (query, values) => t.any(query, values),
+    manyOrNone: (query, values) => t.manyOrNone(query, values),
+    many: (query, values) => t.many(query, values),
+    query: (query, values) => t.query(query, values),
+    batch: promises => t.batch(promises),
+  };
+  return client;
+}
 
 export const connectionString = `postgresql://${(TEST_CONFIG as any).user}:${(TEST_CONFIG as any).password}@${(TEST_CONFIG as any).host}:${(TEST_CONFIG as any).port}/${(TEST_CONFIG as any).database}`;
 

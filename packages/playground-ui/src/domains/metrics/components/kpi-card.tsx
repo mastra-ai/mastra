@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useCardUpdating } from './card-updating-context';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
 
 export type KpiCardProps = {
@@ -14,46 +15,18 @@ export type KpiCardProps = {
   previous?: string;
   /** Names the window the change compares against, e.g. "vs previous 7d". */
   comparison?: string;
-  isLoading?: boolean;
-  /** A new range is loading: the previous values stay on screen, dimmed. */
-  isUpdating?: boolean;
-  /** The data failed to load: a dash and an error note replace the value and the detail. */
-  isError?: boolean;
 };
 
-/** One headline number, with its change and the previous value. Group them in `MetricsCardGroup`. */
-export function KpiCard({ label, icon: Icon, isError = false, isUpdating = false, ...reading }: KpiCardProps) {
+/**
+ * One headline number, with its change and the previous value. Group them in `MetricsCardGroup`.
+ * While the host loads the number, it renders `KpiCardSkeleton`; on failure, `KpiCardError`; while it
+ * loads a newer number over the one shown, it wraps the card in `CardUpdating`.
+ */
+export function KpiCard({ label, icon, value, change, lowerIsBetter, detail, previous, comparison }: KpiCardProps) {
   return (
-    <MetricsKpiCard busy={!isError && reading.isLoading} stale={!isError && isUpdating}>
-      <MetricsKpiCard.Label icon={Icon && <Icon />}>{label}</MetricsKpiCard.Label>
-      {isError ? <KpiError /> : <KpiReading {...reading} />}
-    </MetricsKpiCard>
-  );
-}
-
-function KpiError() {
-  return (
-    <>
+    <MetricsKpiCard stale={useCardUpdating()}>
+      <KpiLabel label={label} icon={icon} />
       <MetricsKpiCard.ValueRow className="mt-1">
-        <MetricsKpiCard.Value>—</MetricsKpiCard.Value>
-      </MetricsKpiCard.ValueRow>
-      <MetricsKpiCard.Footer detail={<span className="text-destructive-foreground">Couldn't load</span>} />
-    </>
-  );
-}
-
-function KpiReading({
-  value,
-  change,
-  lowerIsBetter,
-  detail,
-  previous,
-  comparison,
-  isLoading = false,
-}: Omit<KpiCardProps, 'label' | 'icon' | 'isError' | 'isUpdating'>) {
-  return (
-    <>
-      <MetricsKpiCard.ValueRow className="mt-1" isLoading={isLoading}>
         <MetricsKpiCard.Value>{value}</MetricsKpiCard.Value>
         {change !== undefined && (
           <MetricsKpiCard.Change
@@ -68,8 +41,37 @@ function KpiReading({
         detail={detail}
         // Without a change there is nothing to compare: a lone "vs 0" would read as data.
         prevValue={change === undefined ? undefined : previous}
-        isLoading={isLoading}
       />
-    </>
+    </MetricsKpiCard>
   );
+}
+
+export type KpiCardStateProps = Pick<KpiCardProps, 'label' | 'icon'>;
+
+/** A `KpiCard` while the host loads its number: skeletons in the value's and the footer's place. */
+export function KpiCardSkeleton({ label, icon }: KpiCardStateProps) {
+  return (
+    <MetricsKpiCard busy stale={useCardUpdating()}>
+      <KpiLabel label={label} icon={icon} />
+      <MetricsKpiCard.ValueRow className="mt-1" isLoading />
+      <MetricsKpiCard.Footer detail={undefined} isLoading />
+    </MetricsKpiCard>
+  );
+}
+
+/** A `KpiCard` whose number failed to load: a dash and an error note. */
+export function KpiCardError({ label, icon }: KpiCardStateProps) {
+  return (
+    <MetricsKpiCard>
+      <KpiLabel label={label} icon={icon} />
+      <MetricsKpiCard.ValueRow className="mt-1">
+        <MetricsKpiCard.Value>—</MetricsKpiCard.Value>
+      </MetricsKpiCard.ValueRow>
+      <MetricsKpiCard.Footer detail={<span className="text-destructive-foreground">Couldn't load</span>} />
+    </MetricsKpiCard>
+  );
+}
+
+function KpiLabel({ label, icon: Icon }: KpiCardStateProps) {
+  return <MetricsKpiCard.Label icon={Icon && <Icon />}>{label}</MetricsKpiCard.Label>;
 }

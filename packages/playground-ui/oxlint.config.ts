@@ -6,31 +6,44 @@ import rootConfig from '../../oxlint.config.ts';
 // the records it draws. They never take loading or error flags either: the host picks the part to
 // render (`XxxSkeleton` while loading, `XxxError` on failure, the part itself once data arrives).
 const NEVER_FETCH_MESSAGE =
-  'Domain components never fetch. Call the data hook at the call site (the host app) and pass the ' +
-  'records down as props; export the hook from `hooks/` instead.';
+  'Domain components never fetch. The host app calls the data hook from `@mastra/react/hooks/<domain>` ' +
+  'and passes the records down as props.';
 const NO_LOADING_PROPS_MESSAGE =
   'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
   'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
   'For an action, return a promise from the callback and let the component track it.';
 
-// Value imports of hooks that read from the server. Pure UI hooks (useState, useTracePanel…) pass.
+// Modules whose hooks read from the server.
+const SERVER_HOOK_MODULES = ['^@mastra\\/react(\\/|$)', '^@tanstack\\/react-query$'];
+// Value imports of hooks that read from the server, or that only a host calls. Pure UI hooks (useState,
+// useTracePanel…) pass.
 const FETCHING_HOOK_MODULES = [
-  '^@mastra\\/react(\\/|$)',
-  '^@tanstack\\/react-query$',
-  '^@\\/domains\\/capabilities(\\/|$)',
-  '^@\\/domains\\/scores\\/hooks(\\/|$)',
+  ...SERVER_HOOK_MODULES,
   '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
-  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|spans-filter-bar-fields|threads-filter-bar-fields|target-filter-fields|target-agent-tools)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|target-filter-fields|target-agent-tools)$',
 ];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData|Flagging|Tagging|Requesting|Importing|Creating|Duplicating|Renaming)\\w*|is[A-Z]\\w*Loading|loading)$';
 
+/**
+ * Flags a value import of a hook whose name matches `names` from one of `modules`, and a value
+ * re-export of a server hook: a domain barrel hands hosts its own hooks, never `@mastra/react`'s.
+ */
+const fetchingHookImports = (names: string, modules = FETCHING_HOOK_MODULES) =>
+  [
+    ...modules.map(
+      pattern =>
+        `ImportDeclaration[importKind!="type"][source.value=/${pattern}/] > ImportSpecifier[importKind!="type"][imported.name=/${names}/]`,
+    ),
+    ...SERVER_HOOK_MODULES.flatMap(pattern => [
+      `ExportNamedDeclaration[exportKind!="type"][source.value=/${pattern}/] > ExportSpecifier[exportKind!="type"][local.name=/${names}/]`,
+      `ExportAllDeclaration[exportKind!="type"][source.value=/${pattern}/]`,
+    ]),
+  ].join(', ');
+
 const neverFetchSelectors = [
   {
-    selector: FETCHING_HOOK_MODULES.map(
-      pattern =>
-        `ImportDeclaration[importKind!="type"][source.value=/${pattern}/] > ImportSpecifier[importKind!="type"][imported.name=/^use[A-Z]/]`,
-    ).join(', '),
+    selector: fetchingHookImports('^use[A-Z]'),
     message: NEVER_FETCH_MESSAGE,
   },
   {
@@ -120,7 +133,7 @@ export default defineConfig({
     },
     {
       files: [
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{ts,tsx}',
         'src/domains/factory/{board,board-page,card,new-board}/**/*.{ts,tsx}',
         'src/domains/factory/{settings,settings-pages}/**/*.{ts,tsx}',
         'src/domains/factory/models/**/*.{ts,tsx}',
@@ -142,14 +155,31 @@ export default defineConfig({
       rules: { 'mastra/restricted-syntax': ['error', neverFetchSelectors[0], noHookMemberSelector] },
     },
     {
-      // Hooks are what the host calls to fetch; tests and stories play the host.
+      // A domain's own hooks hold UI state (picks, columns, saved views) and may return loading flags,
+      // but they don't fetch either. `useMetricsQueryFilters` only turns the page's picks into a window.
       files: [
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/hooks/**',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/use-*.{ts,tsx}',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/__tests__/**',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/hooks/**',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/use-*.{ts,tsx}',
+      ],
+      rules: {
+        'mastra/restricted-syntax': [
+          'error',
+          {
+            selector: fetchingHookImports('^use(?!MetricsQueryFilters$)[A-Z]', SERVER_HOOK_MODULES),
+            message: NEVER_FETCH_MESSAGE,
+          },
+        ],
+      },
+    },
+    {
+      // Tests and stories play the host.
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/__tests__/**',
         // Pure helpers over records: a record's own `isError` field is data, not a loading flag.
         'src/domains/{datasets,experiments}/**/utils/**',
-        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{test,stories}.{ts,tsx}',
+        // A pure field builder: `loading` turns on a filter field's suggestion spinner, a design-system state.
+        'src/domains/{logs/log-filters,metrics/metrics-filters}.ts',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{test,stories}.{ts,tsx}',
         'src/domains/factory/card-session/**/__tests__/**',
         'src/domains/factory/{board,board-page,card,new-board}/**/*.{test,stories}.{ts,tsx}',
         'src/domains/factory/{settings,settings-pages}/**/__tests__/**',
