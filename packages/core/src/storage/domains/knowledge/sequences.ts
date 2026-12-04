@@ -405,10 +405,11 @@ export abstract class KnowledgeSequencesStorage {
   }
   /**
    * Upserts `items` in order, in one transaction, each as {@link upsertItem} would after the ones
-   * before it: an item may name a parent or anchor written earlier in the call, and an `externalId`
-   * may repeat. Results come in input order. Any refusal refuses the whole call and writes nothing,
-   * unless `refusals` is `'report'`: then a refused item gets `{ status: 'refused', error }` in its
-   * slot, writes nothing, and the items after it are planned as if it was never sent.
+   * before it: an item may name an `after` / `before` anchor written earlier in the call, and an
+   * `externalId` may repeat. Results come in input order. Any refusal refuses the whole call and
+   * writes nothing, unless `refusals` is `'report'`: then a refused item gets
+   * `{ status: 'refused', error }` in its slot, writes nothing, and the items after it are planned
+   * as if it was never sent.
    * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
    * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
    * neighbour on its own. An empty call writes and checks nothing.
