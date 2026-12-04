@@ -15,6 +15,7 @@ npm install @mastra/psychoscript
 ```typescript
 import { Agent } from '@mastra/core/agent';
 import { PsychoscriptCodeModeProcessor } from '@mastra/psychoscript';
+import { getOrder, refund } from './tools/orders';
 
 const agent = new Agent({
   id: 'support',
@@ -41,4 +42,8 @@ For a tool that defines `toModelOutput`, a program receives what the model would
 
 ## Changelog
 
-See the [package changelog](https://github.com/mastra-ai/mastra/blob/main/code-mode/psychoscript/CHANGELOG.md).
+See the [package changelog](https://github.com/mastra-ai/mastra/blob/main/code-mode/psychoscript/CHANGELOG.md) for version history and release notes.
+
+## Support
+
+We have an [open community Discord](https://discord.gg/mastra-ai). Come and say hello and let us know if you have any questions or need any help getting things running.
