@@ -48,7 +48,7 @@ function loadInBrowserLikeContext(entry: string): Record<string, unknown> {
 }
 
 // Studio imports this entry in the browser to normalize trace search text the same way Core storage does.
-describe.skipIf(!existsSync(path.join(distDir, 'index.js')))(`${specifier} build output`, () => {
+describe(`${specifier} build output`, () => {
   it('resolves through the package exports for import and require', () => {
     expect(fileURLToPath(import.meta.resolve(specifier))).toBe(path.join(distDir, 'storage/trace-query-text.js'));
     expect(require.resolve(specifier)).toBe(path.join(distDir, 'storage/trace-query-text.cjs'));
