@@ -135,15 +135,17 @@ function parseHttpDateParts(parts: HttpDateParts): number | undefined {
  * year with those digits that is not more than 50 years after `now`, so a date
  * that would land far in the future steps back a century.
  */
-function rfc850Year(twoDigitYear: string, day: string, month: string, timeOfDay: string, now: number): string {
+function rfc850Year(twoDigitYear: string, parts: Omit<HttpDateParts, 'year'>, now: number): string {
   const digits = Number(twoDigitYear);
   const base = digits < 50 ? 2000 + digits : 1900 + digits;
-  const candidate = Date.parse(`${day} ${month} ${base} ${timeOfDay} GMT`);
+  // Same normalization as the final timestamp, so a leap second at the cutoff
+  // is compared as the second after `:59`, not as the start of its minute.
+  const candidate = parseHttpDateParts({ ...parts, year: String(base) });
 
   const limit = new Date(now);
   limit.setUTCFullYear(limit.getUTCFullYear() + 50);
 
-  return String(Number.isFinite(candidate) && candidate > limit.getTime() ? base - 100 : base);
+  return String(candidate !== undefined && candidate > limit.getTime() ? base - 100 : base);
 }
 
 /**
@@ -165,7 +167,7 @@ function parseHttpDate(value: string, now: number): number | undefined {
   if (rfc850 !== null) {
     const [, weekday, day, month, twoDigitYear, hour, minute, second] = rfc850;
     if (!weekday || !day || !month || !twoDigitYear || !hour || !minute || !second) return undefined;
-    const year = rfc850Year(twoDigitYear, day, month, `${hour}:${minute}:${second}`, now);
+    const year = rfc850Year(twoDigitYear, { weekday, day, month, hour, minute, second }, now);
     return parseHttpDateParts({ weekday, day, month, year, hour, minute, second });
   }
 

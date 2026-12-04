@@ -193,6 +193,20 @@ describe('getRetryAfterMs', () => {
     ).toBe(Date.parse('2049-09-15T12:00:05.000Z') - SEP_15_NOON_NOW);
   });
 
+  it('keeps an RFC 850 leap second that lands exactly on the 50-year cutoff', () => {
+    // 23:59:60 on 31 Dec 2049 is 2050-01-01T00:00:00Z, exactly 50 years after this clock.
+    const now = Date.parse('2000-01-01T00:00:00.000Z');
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Friday, 31-Dec-49 23:59:60 GMT' }), now)).toBe(
+      Date.parse('2050-01-01T00:00:00.000Z') - now,
+    );
+  });
+
+  it('steps an RFC 850 leap second just beyond the 50-year cutoff back a century', () => {
+    // One second earlier clock: the leap second is now past the cutoff, so `49` reads as 1949.
+    const now = Date.parse('1999-12-31T23:59:59.000Z');
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Friday, 31-Dec-49 23:59:60 GMT' }), now)).toBeUndefined();
+  });
+
   it('reads RFC 850 year 50 as 1950 rather than 2050', () => {
     expect(
       getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Friday, 01-Jan-50 00:00:00 GMT' }), SEP_15_NOON_NOW),
