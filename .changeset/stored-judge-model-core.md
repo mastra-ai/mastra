@@ -7,11 +7,13 @@ A scorer's `judge.model` can now be a function of `requestContext`, resolved eac
 ```ts
 createScorer({
   id: 'helpfulness',
+  description: 'Rates how helpful the answer is',
   judge: {
     model: async ({ requestContext }) => ({
       id: 'openai/gpt-4o',
       apiKey: await resolveJudgeKey(requestContext),
     }),
+    instructions: 'You rate how helpful an answer is to the question asked.',
   },
 });
 ```
