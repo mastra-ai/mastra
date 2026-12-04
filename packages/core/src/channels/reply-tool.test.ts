@@ -37,7 +37,7 @@ function channelRun({
     platform: 'slack',
     ...(textDisplay ? { textDisplay } : {}),
     streaming: { enabled: streaming },
-    chatThread: { post },
+    chatThread: { id: 'slack:C1:1', post },
   });
   requestContext.set('controller', {
     threadId: 'thread-1',
@@ -554,6 +554,37 @@ describe('a run that answers without reply_in_thread', () => {
     ]);
 
     expect(post).toHaveBeenCalledWith({ markdown: 'Done — all green.' });
+  });
+
+  it.each([
+    ['a string', 'Pablo acked all three tasks.'],
+    ['markdown', { markdown: 'Pablo acked all three tasks.' }],
+  ])('posts no repeat of an answer posted into the thread with postMessage as %s', async (_form, message) => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', { threadId: 'slack:C1:1', message }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:1' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts the answer when postMessage put it in another thread', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', { threadId: 'slack:C1:2', message: 'Pablo acked all three tasks.' }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:2' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).toHaveBeenCalledWith({ markdown: 'Pablo acked all three tasks.' });
   });
 
   it('posts nothing for a linked run that did not come in on the channel', async () => {

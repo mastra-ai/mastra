@@ -8,4 +8,4 @@ Fixed channel runs whose plain-text answer never reached the chat thread. When a
 - the run posted a progress note before writing its answer
 - the run's reply was refused by the tool or failed to post
 
-An ending that only signs off or repeats a reply already in the thread is not posted.
+An ending that only signs off or repeats a reply already in the thread is not posted, including a reply the run posted with the channel's `postMessage` tool.

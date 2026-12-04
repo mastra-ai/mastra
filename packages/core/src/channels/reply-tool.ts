@@ -6,6 +6,7 @@ import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStr
 import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
+import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
 import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor';
@@ -263,10 +264,19 @@ export class ChannelReplyStreamProcessor implements Processor {
    */
   async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
     if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
-    const text = unsentAnswer(result.steps);
+    const { text, replies } = runEnding(result.steps);
     if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);
     if (render?.textDisplay !== 'hidden') return messageList;
+    const posted = replies.filter(reply => reply.thread === undefined || reply.thread === render.chatThread.id);
+    if (
+      posted.length &&
+      restates(
+        text,
+        posted.map(reply => reply.text),
+      )
+    )
+      return messageList;
     try {
       await render.chatThread.post({ markdown: text });
     } catch (error) {
@@ -278,45 +288,57 @@ export class ChannelReplyStreamProcessor implements Processor {
 
 const EMPTY_MESSAGE = '<empty_message>';
 
+/** The channel tool a model falls back to for posting when `reply_in_thread` fails. */
+const POST_TOOL_NAME: ChannelToolName = 'postMessage';
+
 /** Ways a run ends without an answer to post. A suspended run posts when it finishes. */
 const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
 
+/** A post the run made: `reply_in_thread` always posts to the run's thread, `postMessage` names one. */
+type PostedReply = { text: string; thread?: string };
+
 /**
- * The text a run ended its turn with, unless the thread already has it: the ending is
- * posted unless it restates a reply the run posted. A sign-off after the answer stays
+ * The text a run ended its turn with, and the replies it posted. The ending is posted
+ * unless it restates a reply in the run's thread: a sign-off after the answer stays
  * out; an answer written after a progress note goes in, wherever the note came.
  * Only a call whose result says it posted counts as a reply. A call the tool refused
  * records an error result, and one whose post failed records a tool error.
  */
-function unsentAnswer(steps: OutputResult['steps']): string | undefined {
-  const posted: string[] = [];
+function runEnding(steps: OutputResult['steps']): { text?: string; replies: PostedReply[] } {
+  const replies: PostedReply[] = [];
   let ending = '';
   for (const step of steps) {
     ending = '';
-    const replyTexts = new Map<string, string>();
+    const inputs = new Map<string, unknown>();
     for (const part of step.content ?? []) {
       if (part.type === 'text') {
         ending += part.text;
       } else if (part.type === 'tool-call') {
         ending = '';
-        if (part.toolName === REPLY_TOOL_NAME) {
-          replyTexts.set(part.toolCallId, String((part.input as { text?: unknown } | undefined)?.text ?? ''));
-        }
-      } else if (part.type === 'tool-result' && part.toolName === REPLY_TOOL_NAME && postedReply(part.output)) {
-        posted.push(replyTexts.get(part.toolCallId) ?? '');
+        inputs.set(part.toolCallId, part.input);
+      } else if (part.type === 'tool-result') {
+        const reply = postedReply(part.toolName, inputs.get(part.toolCallId), part.output);
+        if (reply) replies.push(reply);
       }
     }
   }
   const text = ending.trim();
-  if (!text || text === EMPTY_MESSAGE) return undefined;
-  if (posted.length && restates(text, posted)) return undefined;
-  return text;
+  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replies };
 }
 
-/** A tool result as the model saw it: `{ type: 'json', value }`, from every engine. */
-function postedReply(output: unknown): boolean {
-  const { type, value } = (output ?? {}) as { type?: unknown; value?: { posted?: unknown } };
-  return type === 'json' && value?.posted === true;
+/** A tool result as the model saw it, `{ type: 'json', value }` on every engine. */
+function postedReply(toolName: string, input: unknown, output: unknown): PostedReply | undefined {
+  const { type, value } = (output ?? {}) as { type?: unknown; value?: { posted?: unknown; threadId?: unknown } };
+  if (type !== 'json') return undefined;
+  if (toolName === REPLY_TOOL_NAME && value?.posted === true) {
+    return { text: String((input as { text?: unknown } | undefined)?.text ?? '') };
+  }
+  if (toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
+    const message = (input as { message?: unknown } | undefined)?.message;
+    const { markdown, raw } = (message ?? {}) as { markdown?: unknown; raw?: unknown };
+    return { text: String(typeof message === 'string' ? message : (markdown ?? raw ?? '')), thread: value.threadId };
+  }
+  return undefined;
 }
 
 /**

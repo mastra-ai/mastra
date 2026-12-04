@@ -35,12 +35,20 @@ const LONG_ANSWER =
 const RESTATED =
   'Done! All three tasks are complete: pack a blanket, sandwiches and lemonade the night before, then pick a shady spot near the lake and enjoy.';
 
+/** The chat thread the run came in on. */
+const OWN_THREAD = 'slack:C1:1';
+
 /**
  * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`rejected` adds
  * a key the tool's schema refuses, as models do; `alongside` adds a plain tool call to the same
- * step, like `task_complete`), or the final text.
+ * step, like `task_complete`), a `postMessage` call into a chat thread (the run's own by default),
+ * or the final text.
  */
-type Step = { note: true } | { reply: string; rejected?: true; alongside?: true } | { text: string };
+type Step =
+  | { note: true }
+  | { reply: string; rejected?: true; alongside?: true }
+  | { post: string; to?: string }
+  | { text: string };
 
 function model(steps: Step[]) {
   let call = 0;
@@ -66,11 +74,20 @@ function model(steps: Step[]) {
                 },
                 ...(step.alongside ? [note(`c${call}b`)] : []),
               ]
-            : [
-                { type: 'text-start', id: 't' },
-                { type: 'text-delta', id: 't', delta: step.text },
-                { type: 'text-end', id: 't' },
-              ];
+            : 'post' in step
+              ? [
+                  {
+                    type: 'tool-call',
+                    toolCallId: `c${call}`,
+                    toolName: 'postMessage',
+                    input: JSON.stringify({ threadId: step.to ?? OWN_THREAD, message: step.post }),
+                  },
+                ]
+              : [
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: step.text },
+                  { type: 'text-end', id: 't' },
+                ];
       return {
         stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
           { type: 'stream-start', warnings: [] },
@@ -120,7 +137,7 @@ describe('a channel run that answers in plain text', () => {
         textDisplay: 'hidden',
         streaming: { enabled: false },
         chatThread: {
-          id: 'slack:C1:1',
+          id: OWN_THREAD,
           async post({ markdown }: { markdown: string }) {
             if (failPosts.includes(markdown)) throw new Error('Slack is unreachable');
             posted.push(markdown);
@@ -146,6 +163,16 @@ describe('a channel run that answers in plain text', () => {
             description: 'Take a note',
             inputSchema: z.object({ text: z.string() }),
             execute: async ({ text }) => ({ noted: text }),
+          }),
+          // Stands in for the channel's `postMessage` tool: same input and result.
+          postMessage: createTool({
+            id: 'postMessage',
+            description: 'Post a message to a chat thread',
+            inputSchema: z.object({ threadId: z.string(), message: z.string() }),
+            execute: async ({ threadId, message }) => {
+              if (threadId === OWN_THREAD) posted.push(message);
+              return { messageId: `p${posted.length}`, threadId };
+            },
           }),
         },
         inputProcessors: [
@@ -280,6 +307,24 @@ describe('a channel run that answers in plain text', () => {
     'posts the answer when the tool refused the run’s reply, on %s',
     async (_name, engine, workers, reads) => {
       expect(await run(engine, workers, reads, [{ reply: NOTE, rejected: true }, { text: ANSWER }])).toEqual([ANSWER]);
+    },
+  );
+
+  // Technical: when `reply_in_thread` fails, models fall back to the channel's `postMessage` tool and
+  // then end with the same answer. Only a post into the run's own thread puts the answer there.
+  it.each(topologies)(
+    'posts no repeat of an answer the run posted into its thread with postMessage, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ post: ANSWER }, { text: ANSWER }])).toEqual([ANSWER]);
+    },
+  );
+
+  it.each(topologies)(
+    'posts the answer the run posted only into another thread, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ post: ANSWER, to: 'slack:C1:2' }, { text: ANSWER }])).toEqual([
+        ANSWER,
+      ]);
     },
   );
 
