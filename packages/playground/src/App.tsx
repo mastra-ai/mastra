@@ -1,5 +1,4 @@
 import { coreFeatures } from '@mastra/core/features';
-import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { KeyboardShortcutsProvider } from '@mastra/playground-ui/keyboard/keyboard-shortcuts-context';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { MastraReactProvider } from '@mastra/react';
@@ -7,6 +6,7 @@ import { createFetchWithRefresh } from '@mastra/react/hooks/auth';
 import { useMemo } from 'react';
 import { createBrowserRouter, RouterProvider, Outlet, useNavigate, redirect } from 'react-router';
 import type { LoaderFunctionArgs, RouteObject } from 'react-router';
+import { StudioBootShell } from './components/studio-boot-shell';
 import { AgentBuilderRootLayout } from './domains/agent-builder/layouts/agent-builder-root-layout';
 import { RoutePermissionGuard } from './domains/auth/components/route-permission-guard';
 import { RoutePermissionsGate } from './domains/auth/components/route-permissions-gate';
@@ -536,8 +536,8 @@ function App() {
   if (isLoading) {
     // Config is loaded from localStorage. However, there might be a race condition
     // between the first tanstack resolution and the React useLayoutEffect where headers are not set yet on the first HTTP request.
-    // The instance probe can also be slow, so show the same spinner as RoutePermissionsGate instead of a blank page.
-    return <BrandLoader fill="screen" />;
+    // The instance probe can also be slow, so show the shell (as RoutePermissionsGate does) instead of a blank page.
+    return <StudioBootShell />;
   }
 
   if (!baseUrl) {
