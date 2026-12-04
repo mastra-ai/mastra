@@ -1,5 +1,5 @@
 ---
-'@mastra/platform-workspace': minor
+'@mastra/platform-workspace': major
 ---
 
 Removed the Railway backend from `PlatformSandbox`. Platform sandboxes now always run on E2B, and the provider can no longer be configured.

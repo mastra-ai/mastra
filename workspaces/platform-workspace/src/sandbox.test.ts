@@ -1004,10 +1004,8 @@ describe('PlatformSandbox', () => {
   });
 
   it('treats an explicit timeout: 0 as "no timeout" on the exec path', async () => {
-    // "No timeout" is expressed by not passing a wall-clock cap to the
-    // runner, so the exec runs to completion regardless of elapsed time. A
-    // truthy check that dropped `timeout: 0` would silently swap it for the
-    // default, which is exactly the bug this test guards against.
+    // E2B reads `timeoutMs: 0` as "no limit" but an omitted `timeoutMs` as its
+    // 60s default, so the explicit 0 must reach the runner unchanged.
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const fetchMock = vi
       .fn()
@@ -1029,7 +1027,29 @@ describe('PlatformSandbox', () => {
     // Would have been `timedOut: true, exitCode: 124` if the 0 got converted
     // to a "default short timeout" — the whole point of the original bug.
     expect(result).toMatchObject({ exitCode: 0, timedOut: false });
-    expect(calls[0]!.options).not.toHaveProperty('timeoutMs');
+    expect(calls[0]!.options).toHaveProperty('timeoutMs', 0);
+  });
+
+  it('forwards a positive timeout to the exec runner as its deadline', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(leaseResponse());
+    const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bExecRunner: runner,
+    });
+
+    await sandbox._start();
+    await sandbox.executeCommand('sleep', ['1'], { timeout: 5_000 });
+
+    expect(calls[0]!.options).toHaveProperty('timeoutMs', 5_000);
   });
 
   describe('exec lease', () => {

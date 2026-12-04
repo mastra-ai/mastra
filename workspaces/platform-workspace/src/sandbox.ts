@@ -1090,7 +1090,8 @@ export class PlatformSandbox extends MastraSandbox {
         command: fullCommand,
         ...(leaseCwd !== undefined && { cwd: leaseCwd }),
         ...(filteredEnv !== undefined && { env: filteredEnv }),
-        ...(effectiveTimeout != null && effectiveTimeout > 0 && { timeoutMs: effectiveTimeout }),
+        // E2B treats a missing timeoutMs as its 60s default and 0 as no limit.
+        ...(effectiveTimeout != null && effectiveTimeout >= 0 && { timeoutMs: effectiveTimeout }),
       };
       const result = await this._e2bExecRunner(lease, execOptions);
       lastResult = result;
