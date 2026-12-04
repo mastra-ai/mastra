@@ -24,6 +24,28 @@ describe('RequestContext', () => {
       expect([...requestContext.entries()]).toEqual([['tenant', 'a']]);
       expect(requestContext.toJSON()).toEqual({ tenant: 'a' });
       expect(new RequestContext([['tenant', 'a']])).toEqual(requestContext);
+      expect(Object.keys(requestContext)).toEqual(Object.keys(new RequestContext()));
+    });
+
+    // Studio wraps the context in a Proxy that forwards everything but `get`, so methods run with
+    // the proxy as `this`.
+    it('keeps working behind a Proxy', () => {
+      const requestContext = new RequestContext([['tenant', 'a']]);
+      const proxied = new Proxy(requestContext, {
+        get(target, prop) {
+          if (prop === 'get') return (key: string) => target.get(key) ?? `<${key}>`;
+          return Reflect.get(target, prop);
+        },
+      });
+
+      proxied.set('tenant', 'b');
+      expect(proxied.get('tenant')).toBe('b');
+      proxied.delete('tenant');
+      expect(proxied.get('tenant')).toBe('<tenant>');
+      proxied.set('region', 'eu');
+      proxied.clear();
+      expect(proxied.size()).toBe(0);
+      expect(proxied.__getWriteCount()).toBe(4);
     });
   });
 

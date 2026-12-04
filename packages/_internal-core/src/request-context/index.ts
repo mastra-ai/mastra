@@ -331,14 +331,17 @@ let _probeBudgetRemaining = 0;
  */
 export class RequestContext<Values extends Record<string, any> | unknown = unknown> {
   private registry = new Map<string, unknown>();
-  // Counts every write, so a cache can tell that the context changed even when a value was put back.
-  #writeCount = 0;
+  // Counts every write, so a cache can tell that the context changed even when a value was put
+  // back. Defined in the constructor as a non-enumerable property, so it stays out of spreads,
+  // `Object.keys` and deep equality, and, unlike a `#private` field, works through a `Proxy`.
+  declare private writeCount: number;
 
   constructor(
     iterable?: Values extends Record<string, any>
       ? RecordToTuple<Partial<Values>>
       : Iterable<readonly [string, unknown]>,
   ) {
+    Object.defineProperty(this, 'writeCount', { value: 0, writable: true, enumerable: false });
     if (iterable && typeof iterable === 'object' && typeof (iterable as any)[Symbol.iterator] !== 'function') {
       this.registry = new Map(Object.entries(iterable));
     } else {
@@ -358,7 +361,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
   ): void {
     // The type assertion `key as string` is safe because K always extends string ultimately.
     this.registry.set(key as string, value);
-    this.#writeCount++;
+    this.writeCount++;
   }
 
   /**
@@ -371,7 +374,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    */
   public setRaw(key: string, value: unknown): void {
     this.registry.set(key, value);
-    this.#writeCount++;
+    this.writeCount++;
   }
 
   /**
@@ -419,7 +422,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * Declared schema keys stay strictly typed. For runtime-only keys, use {@link deleteRaw}.
    */
   public delete<K extends (Values extends Record<string, any> ? keyof Values : string)>(key: K): boolean {
-    this.#writeCount++;
+    this.writeCount++;
     return this.registry.delete(key);
   }
 
@@ -427,7 +430,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * Delete a runtime-only key from the open map.
    */
   public deleteRaw(key: string): boolean {
-    this.#writeCount++;
+    this.writeCount++;
     return this.registry.delete(key);
   }
 
@@ -436,7 +439,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    */
   public clear(): void {
     this.registry.clear();
-    this.#writeCount++;
+    this.writeCount++;
   }
 
   /**
@@ -445,7 +448,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * @internal
    */
   public __getWriteCount(): number {
-    return this.#writeCount;
+    return this.writeCount;
   }
 
   /**

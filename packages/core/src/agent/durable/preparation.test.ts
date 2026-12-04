@@ -247,6 +247,23 @@ describe('durable preparation', () => {
     expect(setup.calls).toEqual(expected);
   });
 
+  it('prepares a run whose request context is behind a Proxy', async () => {
+    const setup = createDynamicAgent();
+    // Forwards everything, so every method runs with the proxy as `this`.
+    const requestContext = new Proxy(probeContext(), { get: (target, prop) => Reflect.get(target, prop) });
+
+    const { registryEntry } = await prepareForDurableExecution({
+      agent: setup.agent,
+      mastra: setup.mastra,
+      messages: 'Hello',
+      requestContext,
+      options: { memory: memoryOptions },
+    });
+
+    expect(registryEntry.memory).toBe(setup.memory);
+    expect(setup.calls).toEqual({ workspace: 3, memory: 3, inputProcessors: 2 });
+  });
+
   it('gives the input and the LLM-request lanes the same instances of the configured processors', async () => {
     // A processor that keeps state per instance must see processInput and processLLMRequest on one object.
     const instancesThatRanInput: Processor[] = [];

@@ -1067,6 +1067,19 @@ function contextEntriesOf(requestContext: RequestContext | undefined): Map<strin
   return new Map(requestContext.entries() as Iterable<[string, unknown]>);
 }
 
+/**
+ * How many writes the request context has had, or undefined when that cannot be read (an object
+ * without the count, or one whose read throws), which then gets no memo.
+ */
+function contextWriteCountOf(requestContext: RequestContext | undefined): number | undefined {
+  try {
+    const count = requestContext?.__getWriteCount?.();
+    return typeof count === 'number' ? count : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether two copies of a context's entries hold the same keys with the same values by identity. */
 function sameContextEntries(before: Map<string, unknown>, now: Map<string, unknown>): boolean {
   if (before.size !== now.size) return false;
@@ -2591,7 +2604,7 @@ export class Agent<
     if (!scope || scope.overlapped || scope.paused) return resolve();
     // Taken before the resolver runs, so a resolver that writes the context invalidates its own entry.
     const entries = contextEntriesOf(requestContext);
-    const writeCount = requestContext!.__getWriteCount?.();
+    const writeCount = contextWriteCountOf(requestContext);
     if (!entries || writeCount === undefined) return resolve();
 
     const cached = scope.resolutions.get(key);
@@ -2608,7 +2621,7 @@ export class Agent<
     // too, so the next call retries. Registered before any caller awaits `resolution`, so callers
     // resume with the entry already checked.
     resolution.then(() => {
-      if (requestContext!.__getWriteCount() !== writeCount) drop();
+      if (contextWriteCountOf(requestContext) !== writeCount) drop();
     }, drop);
     return resolution;
   }
