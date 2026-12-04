@@ -6,4 +6,4 @@ Fixed agents on the evented engine losing their non-identity scopes, such as `or
 
 Fixed scopes written by an input processor while a durable run was prepared being saved with the run. Tools on a worker, and resumed or recovered runs, treated them as granted. The run now saves only the scopes Core granted it.
 
-**Upgrade note:** Durable runs suspended before this release do not have a verified grant. On cold resume, they run without non-identity scopes such as `org:<id>`. Passing those scopes to `agent.resume()` returns `AGENT_SCOPES_CONFLICT`; start a new run if it needs those scopes. The run's thread and resource scopes are unaffected.
+**Upgrade note:** Durable runs suspended before this release do not have a verified grant. On cold resume, they run without non-identity scopes such as `org:<id>`. Passing those scopes to `agent.resume()` rejects with `AGENT_SCOPES_CONFLICT`; start a new run if it needs those scopes. Runs recovered after a crash also continue without those scopes. The run's thread and resource scopes are unaffected.
