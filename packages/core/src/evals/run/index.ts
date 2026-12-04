@@ -923,6 +923,7 @@ function validateEvalsInputs(
         }
         if (Array.isArray(turn.gates) && turn.gates.length > 0) {
           hasAnyTurnAssertions = true;
+          warnDuplicateScorerIds(turn.gates, `data[${i}].turns[${t}].gates`);
         }
         if (Array.isArray(turn.scorers) && turn.scorers.length > 0) {
           hasAnyTurnAssertions = true;
@@ -932,6 +933,10 @@ function validateEvalsInputs(
               validateThresholdConfig(entry.threshold, entry.scorer.id);
             }
           }
+          warnDuplicateScorerIds(
+            (turn.scorers as ScorerEntry[]).map(entry => (isScorerWithThreshold(entry) ? entry.scorer : entry)),
+            `data[${i}].turns[${t}].scorers`,
+          );
         }
       }
     }

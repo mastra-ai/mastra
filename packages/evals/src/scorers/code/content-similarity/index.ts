@@ -35,9 +35,12 @@ function compareWithWhitespace(first: string, second: string): number {
   return (2 * matches) / (first.length + second.length - 2);
 }
 
-export function createContentSimilarityScorer(
-  { ignoreCase, ignoreWhitespace = true, id, name }: ContentSimilarityOptions = { ignoreCase: true },
-) {
+export function createContentSimilarityScorer({
+  ignoreCase = true,
+  ignoreWhitespace = true,
+  id,
+  name,
+}: ContentSimilarityOptions = {}) {
   return createScorer({
     id: id ?? 'content-similarity-scorer',
     name: name ?? 'Content Similarity Scorer',

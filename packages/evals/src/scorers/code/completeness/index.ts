@@ -1,8 +1,8 @@
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
 import { getTextContentFromMastraDBMessage } from '../../utils';
-import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 import type { ScorerIdentityOptions } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase

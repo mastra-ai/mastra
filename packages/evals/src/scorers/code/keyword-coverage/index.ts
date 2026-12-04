@@ -1,8 +1,8 @@
 import { createScorer } from '@mastra/core/evals';
 import keyword_extractor from 'keyword-extractor';
 import { getTextContentFromMastraDBMessage } from '../../utils';
-import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 import type { ScorerIdentityOptions } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 export function createKeywordCoverageScorer(options: ScorerIdentityOptions = {}) {
   return createScorer({

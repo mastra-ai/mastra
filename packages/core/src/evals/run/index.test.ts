@@ -2257,6 +2257,61 @@ describe('runEvals', () => {
       expect(result.turnResults![0]!.thresholdResults![0]!.passed).toBe(false);
     });
 
+    it("warns on duplicate ids in a turn's gates", async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await runEvals({
+          data: [
+            {
+              turns: [
+                { input: 'A question', gates: [createMockScorer('turn-gate', 1), createMockScorer('turn-gate', 1)] },
+              ],
+            },
+          ],
+          target: createTurnAgent('turnDuplicateGateAgent'),
+        });
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Duplicate scorer id "turn-gate" in `data[0].turns[0].gates`'),
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it("warns on duplicate ids in a turn's scorers, with or without thresholds", async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await runEvals({
+          data: [
+            {
+              turns: [
+                { input: 'First', scorers: [createMockScorer('turn-unique', 1)] },
+                {
+                  input: 'Second',
+                  scorers: [
+                    createMockScorer('turn-score', 1),
+                    { scorer: createMockScorer('turn-score', 1), threshold: 0.5 },
+                  ],
+                  gates: [createMockScorer('turn-score', 1)],
+                },
+              ],
+            },
+          ],
+          target: createTurnAgent('turnDuplicateScorerAgent'),
+        });
+
+        const duplicates = warnSpy.mock.calls
+          .map(([msg]) => String(msg))
+          .filter(msg => msg.includes('Duplicate scorer id'));
+        expect(duplicates).toEqual([
+          expect.stringContaining('Duplicate scorer id "turn-score" in `data[0].turns[1].scorers`'),
+        ]);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
     it('rejects an empty turns array', async () => {
       const agent = createTurnAgent('emptyTurnsAgent');
       await expect(

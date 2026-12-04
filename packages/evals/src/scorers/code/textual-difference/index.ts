@@ -1,7 +1,7 @@
 import { createScorer } from '@mastra/core/evals';
 import { getTextContentFromMastraDBMessage } from '../../utils';
-import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 import type { ScorerIdentityOptions } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 /**
  * Calculates similarity ratio similar to SequenceMatcher.ratio()
