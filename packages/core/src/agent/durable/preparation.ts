@@ -425,10 +425,8 @@ async function prepareInScope<OUTPUT>(
       actor: execOptions?.actor,
     });
 
-  // The model, the agent instructions and the memory with its thread read resolve at once. The
-  // workspace waits for the model and the instructions, as it did before, because a request-context
-  // key they write may select it. Results are applied below in the order they used to resolve in,
-  // and nothing is written until all of them succeeded.
+  // The workspace waits for the model and the instructions because a request-context key they write
+  // may select it. Nothing is written until the whole group succeeded.
   const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
   const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
@@ -452,8 +450,6 @@ async function prepareInScope<OUTPUT>(
     resourceId,
   });
 
-  // Agent instructions stay ahead of workspace instructions whichever resolved first, as when the
-  // two resolved one after the other.
   if (instructions) {
     if (typeof instructions === 'string') {
       messageList.addSystem(instructions);
@@ -562,8 +558,7 @@ async function prepareInScope<OUTPUT>(
     logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
   }
 
-  // Resolve the processors now that the memory context is in place. The input, output and error
-  // lists resolve at once; the first failure in the order they used to resolve in is thrown.
+  // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
   const [
     inputProcessors,
@@ -1162,11 +1157,8 @@ async function prepareInScope<OUTPUT>(
 type SettledBranches<T extends readonly Promise<unknown>[]> = { -readonly [K in keyof T]: Awaited<T[K]> };
 
 /**
- * Waits for every branch, all started by the caller at once, then returns their values in order.
- * When branches fail, throws the error of the first one in `branches`, which lists them in the
- * order they ran one after another before, so the error a caller gets does not depend on which
- * branch settled first. Each branch is an `async` function, so one that throws counts as a
- * rejection, and waiting for all of them leaves no rejection unhandled.
+ * Waits for every branch, then returns their values in order. On failure it throws the error of the
+ * first failed branch by position, so the error does not depend on which branch settled first.
  */
 async function settleInOrder<const T extends readonly Promise<unknown>[]>(branches: T): Promise<SettledBranches<T>> {
   const settled = await Promise.allSettled(branches);

@@ -1572,8 +1572,8 @@ describe('durable preparation', () => {
       expect(unhandled).toEqual([]);
     });
 
-    // The workspace can pick a tenant's data from a request-context key, so it waits for the
-    // functions that ran before it on main and may write that key.
+    // The workspace can pick a tenant's data from a request-context key, so it waits for the model
+    // and instructions functions, which may write that key.
     it('routes the run and its tools to the workspace the model and instructions functions picked', async () => {
       const workspaces: Record<string, Workspace> = {
         a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
