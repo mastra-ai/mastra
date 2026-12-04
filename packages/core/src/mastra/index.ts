@@ -1224,6 +1224,8 @@ export class Mastra<
    * `startWorkers()` path will pick it up.
    */
   #workersStarted = false;
+  #explicitWorkerStarts = new Set<Promise<void>>();
+  #workerStarts = new Map<MastraWorker, Promise<void>>();
   #durableAgentsInitialized = false;
   /**
    * Set when something has signalled that the scheduler is needed at runtime
@@ -1270,6 +1272,7 @@ export class Mastra<
   // Callback registered against the pubsub when running in push mode so we can
   // unsubscribe it cleanly during stopWorkers().
   #pushSubscription?: { topic: string; cb: EventCallback };
+  #pushSubscriptionStart?: Promise<void>;
   // handleWorkflowEvent() calls started by the push subscription that have not
   // settled yet. stopWorkers() waits for these (bounded) after unsubscribing so
   // a step mid-execution is not abandoned by teardown.
@@ -8214,6 +8217,16 @@ export class Mastra<
    * without run fencing.
    */
   public async startWorkers(name?: string): Promise<void> {
+    const start = Promise.resolve().then(() => this.#startWorkers(name));
+    this.#explicitWorkerStarts.add(start);
+    try {
+      await start;
+    } finally {
+      this.#explicitWorkerStarts.delete(start);
+    }
+  }
+
+  async #startWorkers(name?: string): Promise<void> {
     // shutdown() is final: an instance being torn down starts nothing.
     if (this.#shuttingDown) return;
 
@@ -8325,16 +8338,9 @@ export class Mastra<
     }
 
     for (const worker of targets) {
-      // A sequential repeated `startWorkers()` must not reinitialize a worker
-      // that is already running: `SchedulerWorker.init()` replaces its
-      // scheduler with a fresh, never-started instance, so `stopWorkers()`
-      // would stop the replacement and orphan the original tick loop (#31010).
-      // Guard before `init()`, matching the lazy startup path.
-      if (worker.isRunning) continue;
       // shutdown() began while this start was still loading.
       if (this.#shuttingDown) return;
-      await worker.init(deps);
-      await worker.start();
+      await this.#startWorker(worker, deps);
     }
 
     // For push-mode pubsubs (e.g. EventEmitterPubSub) there is no
@@ -8385,6 +8391,23 @@ export class Mastra<
     }
   }
 
+  async #startWorker(worker: MastraWorker, deps: WorkerDeps): Promise<void> {
+    const pending = this.#workerStarts.get(worker);
+    if (pending) return pending;
+    // Reinitializing an already-running scheduler orphans its original timer (#31010).
+    if (worker.isRunning) return;
+    const start = Promise.resolve()
+      .then(async () => {
+        await worker.init(deps);
+        await worker.start();
+      })
+      .finally(() => {
+        this.#workerStarts.delete(worker);
+      });
+    this.#workerStarts.set(worker, start);
+    return start;
+  }
+
   /**
    * Wire `handleWorkflowEvent` directly to the pubsub when it is push-only
    * (no pull mode for an OrchestrationWorker to drive). Idempotent — no-op
@@ -8394,86 +8417,94 @@ export class Mastra<
   async #wirePushWorkflowSubscription(): Promise<void> {
     const modes = this.#pubsub.supportedModes ?? ['pull'];
     const pushOnly = modes.includes('push') && !modes.includes('pull');
-    if (pushOnly && !this.#pushSubscription) {
-      // Tracked so a concurrent stopWorkers() drain waits for the acknowledgement too.
-      const track = (delivery: Promise<unknown>) => {
-        this.#inFlightPushEvents.add(delivery);
-        void delivery.finally(() => this.#inFlightPushEvents.delete(delivery));
-      };
-      const cb: EventCallback = (event, ack, nack) => {
-        // On a push transport shared with other processes (e.g. Mastra Code
-        // sessions on a UnixSocketPubSub), each event broadcast on
-        // `workflows` goes to one process in the orchestration group, the
-        // same as the OrchestrationWorker's pull group. Events for internal
-        // workflows stay local (the pubsub proxy publishes them
-        // `localOnly`), but skip any that still arrive for a workflow this
-        // process registers in neither the internal nor the public registry.
-        // Without this guard the WEP would publish workflow.fail,
-        // propagating through workflows-finish and erroneously
-        // terminating the correct process's run.
-        const data = event.data as Record<string, unknown> | undefined;
-        const wfId = data?.workflowId as string | undefined;
-        const rId = data?.runId as string | undefined;
-        try {
-          this.#initializeDurableAgents();
-        } catch (error) {
-          this.#logger.error('Failed to initialize durable agents for push delivery', { error });
-          if (nack) track(nack().catch(err => this.#logger.error('Error nacking workflow event', err)));
-          return;
-        }
-        const delegated = this.__delegateWorkflowEvent(event);
-        if (!delegated && wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
-          if (ack) {
-            track(ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err)));
-          }
-          return;
-        }
+    if (!pushOnly || this.#pushSubscription) return;
+    if (!this.#pushSubscriptionStart) {
+      this.#pushSubscriptionStart = Promise.resolve()
+        .then(() => this.#subscribePushWorkflowEvents())
+        .finally(() => {
+          this.#pushSubscriptionStart = undefined;
+        });
+    }
+    await this.#pushSubscriptionStart;
+  }
 
-        const inFlight = (delegated ?? this.handleWorkflowEvent(event))
-          .then(result => {
-            if (result.ok) {
-              if (ack) {
-                return ack().catch(err =>
-                  this.#logger?.error?.('Error acking workflow event in push subscription', err),
-                );
-              }
-              return;
-            }
-            // Non-ok result: ask the transport to redeliver (nack) when the
-            // handle layer says retry. The WEP tracks per-event delivery
-            // attempts and eventually returns `retry: false` to break the
-            // loop and surface a terminal workflow.fail. For terminal
-            // failures we ack so the event is dropped from the transport.
-            if (result.retry) {
-              if (nack) {
-                return nack().catch(err =>
-                  this.#logger?.error?.('Error nacking workflow event in push subscription', err),
-                );
-              }
-              // Transport does not support nack. Do NOT ack — acking a
-              // retryable failure would drop the event and silently lose
-              // the workflow run. Log and let the transport's own delivery
-              // semantics decide (most non-ack transports redeliver until
-              // explicitly acked).
-              this.#logger?.error?.('Retryable workflow event cannot be requeued because nack is unavailable', {
-                type: event.type,
-                runId: event.runId,
-              });
-              return;
-            }
+  async #subscribePushWorkflowEvents(): Promise<void> {
+    // Tracked so a concurrent stopWorkers() drain waits for the acknowledgement too.
+    const track = (delivery: Promise<unknown>) => {
+      this.#inFlightPushEvents.add(delivery);
+      void delivery.finally(() => this.#inFlightPushEvents.delete(delivery));
+    };
+    const cb: EventCallback = (event, ack, nack) => {
+      // On a push transport shared with other processes (e.g. Mastra Code
+      // sessions on a UnixSocketPubSub), each event broadcast on
+      // `workflows` goes to one process in the orchestration group, the
+      // same as the OrchestrationWorker's pull group. Events for internal
+      // workflows stay local (the pubsub proxy publishes them
+      // `localOnly`), but skip any that still arrive for a workflow this
+      // process registers in neither the internal nor the public registry.
+      // Without this guard the WEP would publish workflow.fail,
+      // propagating through workflows-finish and erroneously
+      // terminating the correct process's run.
+      const data = event.data as Record<string, unknown> | undefined;
+      const wfId = data?.workflowId as string | undefined;
+      const rId = data?.runId as string | undefined;
+      try {
+        this.#initializeDurableAgents();
+      } catch (error) {
+        this.#logger.error('Failed to initialize durable agents for push delivery', { error });
+        if (nack) track(nack().catch(err => this.#logger.error('Error nacking workflow event', err)));
+        return;
+      }
+      const delegated = this.__delegateWorkflowEvent(event);
+      if (!delegated && wfId && rId && !this.#ownsWorkflow(wfId, rId, data?.parentWorkflow)) {
+        if (ack) {
+          track(ack().catch(err => this.#logger?.error?.('Error acking skipped workflow event', err)));
+        }
+        return;
+      }
+
+      const inFlight = (delegated ?? this.handleWorkflowEvent(event))
+        .then(result => {
+          if (result.ok) {
             if (ack) {
-              return ack().catch(err =>
-                this.#logger?.error?.('Error acking terminal workflow event in push subscription', err),
+              return ack().catch(err => this.#logger?.error?.('Error acking workflow event in push subscription', err));
+            }
+            return;
+          }
+          // Non-ok result: ask the transport to redeliver (nack) when the
+          // handle layer says retry. The WEP tracks per-event delivery
+          // attempts and eventually returns `retry: false` to break the
+          // loop and surface a terminal workflow.fail. For terminal
+          // failures we ack so the event is dropped from the transport.
+          if (result.retry) {
+            if (nack) {
+              return nack().catch(err =>
+                this.#logger?.error?.('Error nacking workflow event in push subscription', err),
               );
             }
-          })
-          .catch(err => this.#logger?.error?.('Unhandled error in workflow event push subscription', err));
-        track(inFlight);
-      };
-      await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
-      this.#pushSubscription = { topic: 'workflows', cb };
-      this.__registerWorkflowEventConsumer(event => this.handleWorkflowEvent(event));
-    }
+            // Transport does not support nack. Do NOT ack — acking a
+            // retryable failure would drop the event and silently lose
+            // the workflow run. Log and let the transport's own delivery
+            // semantics decide (most non-ack transports redeliver until
+            // explicitly acked).
+            this.#logger?.error?.('Retryable workflow event cannot be requeued because nack is unavailable', {
+              type: event.type,
+              runId: event.runId,
+            });
+            return;
+          }
+          if (ack) {
+            return ack().catch(err =>
+              this.#logger?.error?.('Error acking terminal workflow event in push subscription', err),
+            );
+          }
+        })
+        .catch(err => this.#logger?.error?.('Unhandled error in workflow event push subscription', err));
+      track(inFlight);
+    };
+    await this.#pubsub.subscribe('workflows', cb, { group: ORCHESTRATION_GROUP });
+    this.#pushSubscription = { topic: 'workflows', cb };
+    this.__registerWorkflowEventConsumer(event => this.handleWorkflowEvent(event));
   }
 
   /**
@@ -8538,10 +8569,8 @@ export class Mastra<
     for (const worker of this.#workers) {
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
-      if (worker.isRunning) continue;
       if (this.#shuttingDown) return;
-      await worker.init(deps);
-      await worker.start();
+      await this.#startWorker(worker, deps);
     }
 
     await this.#wirePushWorkflowSubscription();
@@ -8569,7 +8598,13 @@ export class Mastra<
     // teardown still set their request flags, so a later startWorkers() can
     // honor them, but they must not resurrect workers behind a stopped instance.
     this.#workersStarted = false;
-    // Released first, so another instance can lead recovery while this one drains.
+    // Explicit boot can still install subscriptions or start recovery. Join it
+    // before tearing either down, even for a named start with no lazy start.
+    if (this.#explicitWorkerStarts.size > 0) {
+      await Promise.allSettled(this.#explicitWorkerStarts);
+      this.#workersStarted = false;
+    }
+    // Release leadership before draining so another instance can lead recovery.
     this.#stopWorkflowRecoveryLoop?.();
     await this.#releaseRecoveryLeader();
 
