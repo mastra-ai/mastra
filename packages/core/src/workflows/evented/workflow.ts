@@ -2159,11 +2159,13 @@ export class EventedRun<
     // aggregation (aggregateBranchResults reads stepResults via storage).
     // It also carries the resume tracing context from the start: a worker in
     // another process that suspends this run has no live span to save it from.
-    // It is `pending` until a worker takes the start (see `startEventId`).
+    // It is `pending` until a worker takes the start (see `startEventId`), and marked as started so recovery tells it
+    // from a run that was only created, whatever its input.
     const initialRunSnapshot: WorkflowRunState = {
       runId: this.runId,
       serializedStepGraph: this.serializedStepGraph,
       status: 'pending',
+      startRequested: true,
       value: {},
       context: inputDataToUse != null ? ({ input: inputDataToUse } as any) : ({} as any),
       requestContext: withoutAuthToken(requestContext.toJSON()),
@@ -2307,11 +2309,13 @@ export class EventedRun<
     // Always persist the initial run record regardless of shouldPersistSnapshot.
     // The evented engine relies on this record for parallel branch result
     // aggregation (aggregateBranchResults reads stepResults via storage).
-    // It is `pending` until a worker takes the start (see `startEventId`).
+    // It is `pending` until a worker takes the start (see `startEventId`), and marked as started so recovery tells it
+    // from a run that was only created, whatever its input.
     const initialRunSnapshot: WorkflowRunState = {
       runId: this.runId,
       serializedStepGraph: this.serializedStepGraph,
       status: 'pending',
+      startRequested: true,
       value: {},
       context: inputDataToUse != null ? ({ input: inputDataToUse } as any) : ({} as any),
       requestContext: withoutAuthToken(requestContext.toJSON()),

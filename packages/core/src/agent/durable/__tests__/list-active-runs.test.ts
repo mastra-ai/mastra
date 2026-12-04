@@ -378,9 +378,9 @@ describe.each(['durable', 'evented'] as const)('Agent.listActiveRuns (%s)', engi
     expect(await agent.listActiveRuns({ threadId: 'target-thread', page: 2 })).toEqual(all);
   });
 
-  // An evented start is stored `pending` with its input until a worker takes it; a run only created has no input.
+  // An evented start is stored `pending`, marked as started, until a worker takes it; a run only created is not.
   it('lists a pending run whose start was written, and not one that was only created', async () => {
-    await seed(store, makeSnapshot('started', 'pending', { agentId: 'agent-A' }));
+    await seed(store, { ...makeSnapshot('started', 'pending', { agentId: 'agent-A' }), startRequested: true });
     await seed(store, { ...makeSnapshot('created', 'pending', { agentId: 'agent-A' }), context: {} as any });
 
     const { runs } = await agent.listActiveRuns();

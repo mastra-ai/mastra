@@ -485,6 +485,12 @@ export interface WorkflowRunState {
    * worker took it. A repeated delivery of this event finds it here.
    */
   startEventId?: string;
+  /**
+   * @internal Set by the evented `start()` and `startAsync()` on the `pending` run they write before the dispatch, so
+   * recovery can tell a started run no worker took yet from a run that was only created. The input can't tell: a
+   * start without input stores none.
+   */
+  startRequested?: true;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];

@@ -85,17 +85,11 @@ const unfencedStoresWarned = new WeakSet<WorkflowsStorage | MemoryStorage>();
 const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
 
 /**
- * Whether a run's snapshot counts as active for recovery: `running`, or `pending` with the run's input. A start
- * writes its run `pending` with the input until a worker takes it; a run created and never started has no input.
+ * Whether a run's snapshot counts as active for recovery: `running`, or `pending` and marked `startRequested`. A start
+ * writes its run `pending` with that mark until a worker takes it; a run created and never started has none.
  */
 function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
-  if (snapshot?.status === 'running') return true;
-  return (
-    snapshot?.status === 'pending' &&
-    snapshot.context != null &&
-    typeof snapshot.context === 'object' &&
-    Object.prototype.hasOwnProperty.call(snapshot.context, 'input')
-  );
+  return snapshot?.status === 'running' || (snapshot?.status === 'pending' && snapshot.startRequested === true);
 }
 
 export interface DurableWorkflowOptions {

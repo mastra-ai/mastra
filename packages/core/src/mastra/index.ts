@@ -931,19 +931,13 @@ const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'waiting']
 
 /**
  * Whether a `pending` run's stored snapshot is a top-level start that was written: an evented start stores the run
- * `pending` with its input until a worker takes it, while a run that was only created has no input. A nested run is
- * left to its parent.
+ * `pending`, marked `startRequested`, until a worker takes it, while a run that was only created carries no mark. The
+ * input can't tell them apart, as a start without input stores none. A nested run is left to its parent.
  */
 function isStartedTopLevelRun(snapshot: unknown): boolean {
   const parsed =
     typeof snapshot === 'string' ? safeParseSnapshot(snapshot) : (snapshot as WorkflowRunState | undefined);
-  const context = parsed?.context;
-  return (
-    !!context &&
-    typeof context === 'object' &&
-    Object.prototype.hasOwnProperty.call(context, 'input') &&
-    !parsed?.parentWorkflow
-  );
+  return parsed?.startRequested === true && !parsed.parentWorkflow;
 }
 
 /** `snapshot` parsed, or undefined when it isn't JSON. */

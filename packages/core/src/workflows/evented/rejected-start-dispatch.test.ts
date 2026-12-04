@@ -25,14 +25,16 @@ afterEach(async () => {
  * A one-step evented workflow on an in-memory store and an in-process bus. Its step waits for `gate` when one is set
  * and counts its runs. `starts` are the `workflow.start` events the bus delivered, in order.
  */
-async function host() {
+async function host({ inputless = false }: { inputless?: boolean } = {}) {
   const emitter = new EventEmitter();
   const pubsub = new EventEmitterPubSub(emitter);
   const state = { executions: 0, gate: undefined as Promise<void> | undefined };
+  // A workflow started without input stores none with its start.
+  const schema = inputless ? z.any() : z.object({ city: z.string() });
   const step = createStep({
     id: 'echo',
-    inputSchema: z.object({ city: z.string() }),
-    outputSchema: z.object({ city: z.string() }),
+    inputSchema: schema,
+    outputSchema: schema,
     execute: async ({ inputData }) => {
       state.executions++;
       await state.gate;
@@ -41,8 +43,8 @@ async function host() {
   });
   const workflow = createWorkflow({
     id: 'rejected-start',
-    inputSchema: z.object({ city: z.string() }),
-    outputSchema: z.object({ city: z.string() }),
+    inputSchema: schema,
+    outputSchema: schema,
   })
     .then(step)
     .commit();
@@ -245,23 +247,35 @@ describe('a start delivered twice', () => {
 describe('a start no worker took, on a pubsub that does not redeliver', () => {
   // The start is stored `pending` until a worker takes it. Its publish never went out and its caller never settled
   // it, as when that process stops; nothing redelivers it, so recovery restarts the run. A run only created is left.
-  it('is restarted by recovery and runs once; a run only created is left pending', async () => {
-    const h = await host();
-    h.pubsub.publish = async (topic, event) => {
-      if (topic === 'workflows' && event.type === 'workflow.start' && !(event.data as any)?.restart) {
-        return new Promise<void>(() => {});
-      }
-      return EventEmitterPubSub.prototype.publish.call(h.pubsub, topic, event);
-    };
-    const started = await h.workflow.createRun();
-    void started.start({ inputData: { city: 'Paris' } });
-    await vi.waitFor(async () => expect(await h.status(started.runId)).toBe('pending'));
-    const created = await h.workflow.createRun();
+  // A start without input stores none, so the start is recognized by its mark, not its input.
+  it.each([
+    { started: 'with input', inputless: false },
+    { started: 'without input', inputless: true },
+  ])(
+    'started $started: is restarted by recovery and runs once; a run only created is left pending',
+    async ({ inputless }) => {
+      const h = await host({ inputless });
+      h.pubsub.publish = async (topic, event) => {
+        if (topic === 'workflows' && event.type === 'workflow.start' && !(event.data as any)?.restart) {
+          return new Promise<void>(() => {});
+        }
+        return EventEmitterPubSub.prototype.publish.call(h.pubsub, topic, event);
+      };
+      const started = await h.workflow.createRun();
+      void started.start(inputless ? {} : { inputData: { city: 'Paris' } });
+      await vi.waitFor(async () => expect(await h.status(started.runId)).toBe('pending'));
+      const created = await h.workflow.createRun();
+      // The runs recovery picks: it opens each by id to restart it.
+      const opened = vi.spyOn(h.workflow, 'createRun');
 
-    await h.mastra.restartAllActiveWorkflowRuns();
+      await h.mastra.restartAllActiveWorkflowRuns();
 
-    await vi.waitFor(async () => expect(await h.status(started.runId)).toBe('success'));
-    expect(h.state.executions).toBe(1);
-    expect(await h.status(created.runId)).toBe('pending');
-  });
+      await vi.waitFor(async () => expect(await h.status(started.runId)).toBe('success'));
+      expect(h.state.executions).toBe(1);
+      const picked = opened.mock.calls.map(([options]) => options?.runId);
+      expect(picked).toContain(started.runId);
+      expect(picked).not.toContain(created.runId);
+      expect(await h.status(created.runId)).toBe('pending');
+    },
+  );
 });
