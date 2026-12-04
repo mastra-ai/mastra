@@ -1094,7 +1094,7 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     expect(output.split('\n')).toHaveLength(1);
   });
 
-  it('previews the last N output lines above the $ header of the shell box', () => {
+  it('previews the last N output lines at the bottom of the shell box', () => {
     const component = new ToolExecutionComponentEnhanced(
       'execute_command',
       { command: 'pnpm test', description: 'Running the tests', cwd: '/tmp/w' },
@@ -1112,12 +1112,12 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     const lines = renderInChat([component]);
     expect(lines).toEqual([
       expect.stringMatching(/^╭─+╮$/),
-      expect.stringMatching(/^│ line 15 +│$/),
-      expect.stringMatching(/^│ line 16 +│$/),
-      expect.stringMatching(/^├─+┤$/),
       expect.stringMatching(/^│ \$ \/tmp\/w +│$/),
       expect.stringMatching(/^├─+┤$/),
       expect.stringMatching(/^│ ✓ Running the tests +\d+ms │$/),
+      expect.stringMatching(/^├─+┤$/),
+      expect.stringMatching(/^│ line 15 +│$/),
+      expect.stringMatching(/^│ line 16 +│$/),
       expect.stringMatching(/^╰─+╯$/),
     ]);
   });
@@ -1139,14 +1139,14 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     // Until the running call prints something, the preview keeps the last output
     let lines = renderInChat([first, second]);
     expect(lines.filter(line => line.startsWith('╭'))).toHaveLength(1);
-    expect(lines.slice(1, 3)).toEqual([
+    expect(lines.slice(-3, -1)).toEqual([
       expect.stringMatching(/^│ built 2 +│$/),
       expect.stringMatching(/^│ built 3 +│$/),
     ]);
 
     second.appendStreamingOutput('stream 1\nstream 2\nstream 3');
     lines = renderInChat([first, second]);
-    expect(lines.slice(1, 3)).toEqual([
+    expect(lines.slice(-3, -1)).toEqual([
       expect.stringMatching(/^│ stream 2 +│$/),
       expect.stringMatching(/^│ stream 3 +│$/),
     ]);
@@ -1180,7 +1180,6 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     running.appendStreamingOutput('build line 2\nbuild line 3\n');
     const after = renderInChat(calls);
 
-    expect(after).toHaveLength(before.length);
     const runningRow = before.findIndex(line => line.includes('Running step 12'));
     expect(after.slice(0, runningRow)).toEqual(before.slice(0, runningRow));
     expect(after.slice(runningRow + 1).join('\n')).toContain('build line 3');
@@ -1209,7 +1208,7 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     reconcileChatBoundarySpacers(chat);
     const after = stripAnsi(chat.render(80).join('\n')).split('\n');
     expect(after).toHaveLength(before + 1);
-    expect(after.slice(1, 4)).toEqual([
+    expect(after.slice(-4, -1)).toEqual([
       expect.stringMatching(/^│ done +│/),
       expect.stringMatching(/^│ +│/),
       expect.stringMatching(/^│ +│/),
