@@ -133,7 +133,7 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
     name: 'maxEventValueBytes',
     type: 'number',
     description:
-      'Largest `input`, `output`, or log `message` in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`.',
+      "Largest `input`, `output`, or log `message` in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted, and a log line isn't streamed, though the result's `logs` still keep it.",
     isOptional: true,
     defaultValue: '4096',
   },

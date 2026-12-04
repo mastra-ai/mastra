@@ -4,10 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { TUIState } from '../../state.js';
 import {
   describeSuspension,
+  getFieldChoices,
   getResumeForm,
   handleGenericSuspension,
   parseFieldAnswer,
   resolveResumeSchema,
+  SKIP_CHOICE,
 } from '../suspension-prompt.js';
 import type { EventHandlerContext } from '../types.js';
 
@@ -120,6 +122,18 @@ describe('resume schema -> prompt', () => {
     expect(parseFieldAnswer(field('enum', { values: ['a'] }), '')).toEqual({ error: 'f is required' });
   });
 
+  it('puts a skip choice first only for optional select fields', () => {
+    const field = (required: boolean, values: Array<string | number | boolean>) =>
+      ({ name: 'f', kind: 'enum', values, required }) as const;
+    expect(getFieldChoices(field(false, ['a', 2]))).toEqual([SKIP_CHOICE, 'a', '2']);
+    expect(getFieldChoices(field(true, ['a', 2]))).toEqual(['a', '2']);
+    expect(getFieldChoices({ name: 'f', kind: 'string', required: false })).toBeUndefined();
+    expect(parseFieldAnswer(field(false, ['a']), SKIP_CHOICE)).toEqual({ omit: true });
+    expect(parseFieldAnswer(field(true, ['a']), SKIP_CHOICE)).toHaveProperty('error');
+    // An enum value spelled like the skip choice is still that value.
+    expect(parseFieldAnswer(field(false, [SKIP_CHOICE]), SKIP_CHOICE)).toEqual({ value: SKIP_CHOICE });
+  });
+
   it('sends an enum with null or non-scalar values to the JSON form', () => {
     const schema = (values: unknown[]) => ({ type: 'object', properties: { tier: { enum: values } } });
     expect(getResumeForm(schema(['low', 'high', null]))).toMatchObject({ kind: 'json' });
@@ -202,6 +216,71 @@ describe('handleGenericSuspension', () => {
     // Only an optional string field mentions how to send an empty string.
     expect(screen().includes('type "" for an empty string')).toBe(required.length === 0);
     type(answer);
+    await done;
+    const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+    expect({ ...resumeData }).toStrictEqual(expected);
+  });
+
+  it.each([
+    {
+      name: 'optional enum, Enter on the default (skip)',
+      property: { enum: ['low', 'high'] },
+      required: [],
+      keys: [],
+      expected: {},
+    },
+    {
+      name: 'optional boolean, Enter on the default (skip)',
+      property: { type: 'boolean' },
+      required: [],
+      keys: [],
+      expected: {},
+    },
+    {
+      name: 'optional enum, a chosen value',
+      property: { enum: ['low', 'high'] },
+      required: [],
+      keys: ['\x1b[B'],
+      expected: { pick: 'low' },
+    },
+    {
+      name: 'optional boolean, a chosen value',
+      property: { type: 'boolean' },
+      required: [],
+      keys: ['\x1b[B', '\x1b[B'],
+      expected: { pick: false },
+    },
+    {
+      name: 'required enum, Enter on the first value',
+      property: { enum: ['low', 'high'] },
+      required: ['pick'],
+      keys: [],
+      expected: { pick: 'low' },
+    },
+    {
+      name: 'required boolean, Enter on the first value',
+      property: { type: 'boolean' },
+      required: ['pick'],
+      keys: [],
+      expected: { pick: true },
+    },
+  ])('select field: $name', async ({ property, required, keys, expected }) => {
+    const { ctx, state, screen } = createCtx();
+    const done = handleGenericSuspension(
+      ctx,
+      'call-9',
+      'pick',
+      {},
+      {
+        type: 'object',
+        properties: { pick: property },
+        required,
+      },
+    );
+    // Only an optional field offers to leave it out.
+    expect(screen().includes('Skip (leave out)')).toBe(required.length === 0);
+    for (const key of keys) state.activeInlineQuestion!.handleInput(key);
+    state.activeInlineQuestion!.handleInput('\r');
     await done;
     const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
     expect({ ...resumeData }).toStrictEqual(expected);

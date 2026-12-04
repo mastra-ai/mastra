@@ -309,6 +309,14 @@ describe('concurrency and limits', () => {
     }
   });
 
+  it('streams no event for a log line when not even an empty message fits maxEventValueBytes', async () => {
+    for (const maxEventValueBytes of [1, 0]) {
+      const { result, events } = await run(`console.log('"hi"'); return 1`, { maxEventValueBytes });
+      expect(events.filter(e => e.type === 'code-mode-log')).toEqual([]);
+      expect(result.logs).toEqual(['"hi"']);
+    }
+  });
+
   it('keeps nested error messages in events and toolCalls within maxEventValueBytes as JSON, escapes included', async () => {
     const message = '"\\'.repeat(300);
     const failing = createTool({
@@ -336,6 +344,22 @@ describe('concurrency and limits', () => {
         expect(message.startsWith(capped.replace(TRUNCATION_MARKER, ''))).toBe(true);
         expect(capped.endsWith(TRUNCATION_MARKER)).toBe(maxEventValueBytes === 100);
       }
+    }
+
+    // `error.message` is required: when not even an empty one fits, the error is left out.
+    for (const maxEventValueBytes of [1, 0]) {
+      const { result, events } = await run(
+        `try { await tools.failing({}) } catch {} return 1`,
+        { maxEventValueBytes },
+        {
+          failing,
+        } as never,
+      );
+      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'error');
+      expect(ended).toBeDefined();
+      expect(ended).not.toHaveProperty('error');
+      expect(result.toolCalls?.[0]).toMatchObject({ tool: 'failing', status: 'error' });
+      expect(result.toolCalls?.[0]).not.toHaveProperty('error');
     }
   });
 

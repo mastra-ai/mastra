@@ -16,6 +16,7 @@ import { MessageBubble } from './MessageBubble';
 
 import { agentWorkingDirectory, isTurnDivider } from './signals';
 import { ApprovalCard, DefaultNotification, DefaultRunError, DefaultSuspension, useTranscriptSlots } from './slots';
+import { SuspensionResumeForm } from './SuspensionResumeForm';
 import { draws, messageText, renderableParts } from './transcript-parts';
 import type { DrawsDataPart } from './transcript-parts';
 import { isRecord } from './transcript-shared';
@@ -241,7 +242,8 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
     case 'notification_summary':
       return NotificationSummary ? <NotificationSummary entry={entry} /> : <DefaultNotification entry={entry} />;
     case 'suspension': {
-      // A resume schema's form belongs to the host's suspension card when it has one, else to the tool row.
+      // A resume schema's form belongs to the host's suspension card when it has one, else to the tool
+      // row, else to this entry.
       const answersWithForm = suspensionResumeSchema(entry) !== undefined;
       if (Suspension) {
         return redundantSuspension && !answersWithForm ? null : (
@@ -253,7 +255,16 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
         answersWithForm ||
         (isRecord(payload) && typeof payload.question === 'string' && payload.question.length > 0) ||
         (entry.toolName === 'submit_plan' && SubmitPlan !== undefined);
-      return redundantSuspension && answeredInline ? null : <DefaultSuspension prompt={entry} />;
+      if (redundantSuspension && answeredInline) return null;
+      const schema = suspensionResumeSchema(entry);
+      // Without a tool row to carry it, the schema's form stands on its own.
+      return schema ? (
+        <div className="my-2">
+          <SuspensionResumeForm prompt={entry} schema={schema} isSubmitting={isSubmitting} onRespond={onRespond} />
+        </div>
+      ) : (
+        <DefaultSuspension prompt={entry} />
+      );
     }
     case 'subagent':
       return Subagent ? <Subagent entry={entry} /> : null;

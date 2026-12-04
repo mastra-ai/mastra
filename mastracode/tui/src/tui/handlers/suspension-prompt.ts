@@ -100,6 +100,20 @@ export function getResumeForm(schema: Record<string, unknown> | undefined): Resu
 /** What an optional string field takes to send an empty string, since an empty answer leaves it out. */
 const EXPLICIT_EMPTY_STRING = '""';
 
+/** The choice that leaves an optional enum or boolean field out of the answer. */
+export const SKIP_CHOICE = 'Skip (leave out)';
+
+/**
+ * The options of an enum or boolean field, `undefined` for a text field. An optional field lists
+ * "Skip" first, so it is the highlighted default: Enter alone leaves the field out rather than
+ * picking a value the user never chose.
+ */
+export function getFieldChoices(field: ResumeField): string[] | undefined {
+  if (!field.values) return undefined;
+  const labels = field.values.map(String);
+  return field.required ? labels : [SKIP_CHOICE, ...labels];
+}
+
 /**
  * Reads one answer into the field's value: `{ value }`, `{ omit }` for a skipped optional field, or
  * `{ error }`. An empty answer leaves an optional field out. For a required field it is `""` when the
@@ -129,6 +143,8 @@ export function parseFieldAnswer(
     case 'boolean':
     case 'enum': {
       const match = field.values?.find(value => String(value) === text);
+      // A value that happens to read like the skip choice is still that value.
+      if (match === undefined && !field.required && text === SKIP_CHOICE) return { omit: true };
       return match === undefined
         ? { error: `${field.name} must be one of ${field.values?.join(', ')}` }
         : { value: match };
@@ -281,7 +297,7 @@ export function handleGenericSuspension(
 
     const show = (
       question: string,
-      options: { values?: Scalar[]; multiline?: boolean; retry?: boolean },
+      options: { choices?: string[]; multiline?: boolean; retry?: boolean },
       onAnswer: (a: string) => void,
     ) => {
       // A rejected answer is asked again in place rather than leaving the bad answer in the chat.
@@ -292,7 +308,7 @@ export function handleGenericSuspension(
       const component = new AskQuestionInlineComponent(
         {
           question,
-          options: options.values?.map(value => ({ label: String(value) })),
+          options: options.choices?.map(label => ({ label })),
           allowCustomResponse: false,
           allowEmptyInput: true,
           multiline: options.multiline,
@@ -333,7 +349,7 @@ export function handleGenericSuspension(
       const field = fields[index]!;
       // The first prompt carries what the tool is waiting for; the next ones only their field.
       const lines = index === 0 ? [...header, '', fieldLabel(field)] : [fieldLabel(field)];
-      show(withError(lines, error), { values: field.values, retry }, answer => {
+      show(withError(lines, error), { choices: getFieldChoices(field), retry }, answer => {
         const parsed = parseFieldAnswer(field, answer);
         if ('error' in parsed) return askField(fields, index, parsed.error);
         if ('value' in parsed) values[field.name] = parsed.value;

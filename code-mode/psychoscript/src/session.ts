@@ -349,12 +349,9 @@ export function createSession({
         ? undefined
         : capValue(outcome.output, settings.maxEventValueBytes, outcome.outputJson);
     if (output !== undefined) row.output = output;
-    if (outcome.error) {
-      row.error = {
-        ...outcome.error,
-        message: capJsonString(outcome.error.message, settings.maxEventValueBytes) ?? '',
-      };
-    }
+    // `error.message` is required, so an error whose message doesn't fit at all is left out.
+    const message = outcome.error && capJsonString(outcome.error.message, settings.maxEventValueBytes);
+    if (outcome.error && message !== undefined) row.error = { ...outcome.error, message };
     emitEnd(row);
   };
 
@@ -634,7 +631,9 @@ export function createSession({
       const text = args.map(formatLogArg).join(' ');
       const line = level === 'warn' || level === 'error' ? `[${level}] ${text}` : text;
       if (logs.push(line)) {
-        emit({ type: 'code-mode-log', message: capJsonString(line, settings.maxEventValueBytes) ?? '' });
+        // An event needs its message; when not even `""` fits the budget, only the result keeps the line.
+        const message = capJsonString(line, settings.maxEventValueBytes);
+        if (message !== undefined) emit({ type: 'code-mode-log', message });
       }
       return undefined;
     });
