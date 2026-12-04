@@ -19,7 +19,7 @@ It's a separate package from [`createCodeMode()`](/docs/agents/code-mode), with 
 npm install @mastra/psychoscript
 ```
 
-The package requires Node.js 24 or later and throws on older versions when the tool is created.
+The package requires Node.js 22.13 or later and throws on older versions when the tool is created.
 
 ## Add it to an agent
 
@@ -213,6 +213,13 @@ Nested calls are at-least-once. After a crash, a finished mutating call runs aga
 A checkpoint resumes only on the same psychoscript build. After you upgrade the package, a paused or interrupted program fails instead of resuming. A resumed program can call only the tools it could call when it started. If one of them was removed, a call to it fails with an error the program can catch.
 
 ## Studio and Mastra Code
+
+Mastra Code and Factory can run their coding agent with code mode. It's experimental and off by default:
+
+- In Mastra Code, turn on **Experimental Code Mode** in `/settings`, or set `"experimentalCodeMode": true` in `settings.json`, then restart.
+- In Factory, pass `experimentalCodeMode: true` in the Factory config.
+
+Each nested call goes through Mastra Code's approval rules and hooks, as a direct call does. The `execute` call itself doesn't ask unless you add a rule for it.
 
 Studio, Factory, and Mastra Code show each nested call as a row under the `execute` call, with its status and duration. Studio and Factory update rows while the program runs. Mastra Code shows them once the call ends.
 

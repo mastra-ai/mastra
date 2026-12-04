@@ -253,8 +253,7 @@ async function answerAndFinish(
   expect(screen.getByTestId('code-mode-result').textContent).toContain('L');
 }
 
-// @mastra/psychoscript refuses to build its tool on Node older than 24.
-describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a Code Mode call parked on a nested suspend', () => {
+describe('a Code Mode call parked on a nested suspend', () => {
   it(
     'asks through a form live, resumes the run with the answer and shows the result',
     { timeout: 30_000 },
