@@ -17,13 +17,16 @@ export type TraceScoresListViewProps = {
 };
 
 export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }: TraceScoresListViewProps) {
-  if (scores.scores.length === 0) return <TraceScoresListViewEmpty />;
-
   const { pagination } = scores;
+  const isEmpty = scores.scores.length === 0;
+  // An empty later page keeps its pager, so there is a way back.
+  if (isEmpty && !pagination.page) return <TraceScoresListViewEmpty />;
+
   const pageCount = pagination.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
 
   return (
     <div className="grid gap-2">
+      {isEmpty && <TraceScoresListViewEmpty />}
       <dl className="grid auto-rows-[minmax(1.5rem,auto)] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1">
         {scores.scores.map(score => (
           <TraceScoreLine key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />

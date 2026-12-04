@@ -22,10 +22,13 @@ export type TraceScoresTabViewProps = {
 };
 
 export function TraceScoresTabViewRoot({ scores, onScoreSelect, onPageChange }: TraceScoresTabViewProps) {
-  if (scores.scores.length === 0) return <TraceScoresTabViewEmpty />;
+  const isEmpty = scores.scores.length === 0;
+  // An empty later page keeps its pager, so there is a way back.
+  if (isEmpty && !scores.pagination?.page) return <TraceScoresTabViewEmpty />;
 
   return (
     <div className="grid content-start gap-3">
+      {isEmpty && <TraceScoresTabViewEmpty />}
       {scores.scores.map(score => (
         <TraceScoreCard key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
       ))}
