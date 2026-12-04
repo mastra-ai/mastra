@@ -8,7 +8,7 @@ import { heightTransition } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import { formatTimecode } from '@/utils/duration';
 
-const SEEK_STEP_SECONDS = 5;
+export const SEEK_STEP_SECONDS = 5;
 
 export interface VideoPlayerScrubberProps {
   time: number;
@@ -23,12 +23,25 @@ function percentOf(value: number, duration?: number) {
   return Math.min(Math.max(0, value / duration), 1) * 100;
 }
 
+interface PressedMarker {
+  time: number;
+  clientX: number;
+}
+
+const CLICK_SLOP_PX = 4;
+
+function markerAt(target: EventTarget) {
+  if (!(target instanceof Element)) return undefined;
+  return target.closest<HTMLElement>('[data-slot="video-player-marker"]') ?? undefined;
+}
+
 function firstValue(value: number | readonly number[]) {
   return [value].flat()[0] ?? 0;
 }
 
 export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, children }: VideoPlayerScrubberProps) {
   const hoverTimeRef = useRef<HTMLDivElement>(null);
+  const pressedMarkerRef = useRef<PressedMarker>(undefined);
 
   function followPointer(event: PointerEvent<HTMLDivElement>) {
     const bubble = hoverTimeRef.current;
@@ -40,9 +53,19 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
     bubble.style.left = `${Math.min(Math.max(half, offset), bounds.width - half)}px`;
   }
 
-  function seekToClickedMarker(event: MouseEvent<HTMLDivElement>) {
-    if (!(event.target instanceof Element)) return;
-    const marker = event.target.closest<HTMLElement>('[data-slot="video-player-marker"]');
+  function pressMarker(event: PointerEvent<HTMLDivElement>) {
+    const marker = markerAt(event.target);
+    pressedMarkerRef.current = marker ? { time: Number(marker.dataset.time), clientX: event.clientX } : undefined;
+  }
+
+  function releaseOnMarker(event: PointerEvent<HTMLDivElement>) {
+    const pressed = pressedMarkerRef.current;
+    pressedMarkerRef.current = undefined;
+    if (pressed && Math.abs(event.clientX - pressed.clientX) <= CLICK_SLOP_PX) onSeek(pressed.time);
+  }
+
+  function activateMarker(event: MouseEvent<HTMLDivElement>) {
+    const marker = markerAt(event.target);
     if (marker) onSeek(Number(marker.dataset.time));
   }
 
@@ -60,7 +83,9 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
     >
       <SliderPrimitive.Control
         onPointerMove={followPointer}
-        onClick={seekToClickedMarker}
+        onPointerDownCapture={pressMarker}
+        onPointerUpCapture={releaseOnMarker}
+        onClick={activateMarker}
         className="relative flex h-6 w-full cursor-pointer touch-none items-center select-none data-[disabled]:cursor-default"
       >
         <SliderPrimitive.Track

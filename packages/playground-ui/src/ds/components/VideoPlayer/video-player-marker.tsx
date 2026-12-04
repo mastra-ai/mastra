@@ -1,5 +1,5 @@
 import { use } from 'react';
-import type { PointerEvent, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { VideoPlayerDurationContext } from './video-player-duration-context';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip/tooltip';
@@ -23,15 +23,15 @@ export interface VideoPlayerMarkerProps {
   children: ReactNode;
 }
 
-function stopScrubberDrag(event: PointerEvent) {
-  event.stopPropagation();
+function isWithin(time: number, duration: number) {
+  return Number.isFinite(time) && time >= 0 && time <= duration;
 }
 
 export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPlayerMarkerProps) {
   const duration = use(VideoPlayerDurationContext);
-  if (duration === undefined) return null;
+  if (duration === undefined || !isWithin(time, duration)) return null;
 
-  const position = Math.min(Math.max(0, time / duration), 1) * 100;
+  const position = (time / duration) * 100;
   const timecode = formatTimecode(time * 1_000);
 
   return (
@@ -50,7 +50,6 @@ export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPla
               'transition-transform duration-fast ease-out-custom hover:scale-150 motion-reduce:transition-none',
               toneClasses[tone],
             )}
-            onPointerDown={stopScrubberDrag}
           />
         }
       >
@@ -59,9 +58,9 @@ export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPla
         </span>
       </TooltipTrigger>
       <TooltipContent>
-        <span className="flex items-center gap-2">
-          {children}
-          <Txt as="span" variant="caption" tone="muted" font="mono">
+        <span className="flex max-w-xs items-baseline gap-2">
+          <span className="min-w-0 wrap-anywhere">{children}</span>
+          <Txt as="span" variant="caption" tone="muted" font="mono" className="shrink-0">
             {timecode}
           </Txt>
         </span>

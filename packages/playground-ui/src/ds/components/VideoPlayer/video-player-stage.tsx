@@ -5,7 +5,7 @@ import { getVideoFailure } from './video-failure';
 import type { VideoFailure } from './video-failure';
 import { findAdjacentMarkerTime, readMarkerTimes } from './video-markers';
 import type { MarkerDirection } from './video-markers';
-import { VideoPlayerScrubber } from './video-player-scrubber';
+import { SEEK_STEP_SECONDS, VideoPlayerScrubber } from './video-player-scrubber';
 import { Button } from '@/ds/components/Button/Button';
 import { ShortcutHint } from '@/ds/components/Kbd/shortcut-hint';
 import { Spinner } from '@/ds/components/Spinner/spinner';
@@ -21,7 +21,6 @@ import { focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import { formatTimecode } from '@/utils/duration';
 
-const SEEK_STEP_SECONDS = 5;
 const DEFAULT_PLAYBACK_RATES = [1, 1.5, 2, 4];
 
 export interface VideoPlayerStageProps {

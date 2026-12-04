@@ -123,7 +123,18 @@ function getPlayer() {
   return screen.getByRole('group', { name: 'Session recording' });
 }
 
-beforeEach(installFakeMediaEngine);
+function installPointerCapture() {
+  Object.assign(Element.prototype, {
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    hasPointerCapture: () => false,
+  });
+}
+
+beforeEach(() => {
+  installFakeMediaEngine();
+  installPointerCapture();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -328,6 +339,21 @@ describe('VideoPlayer', () => {
       renderPlayer({ children: <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker> });
 
       expect(screen.queryByRole('button', { name: 'Clicked Deploy, 0:12' })).toBeNull();
+    });
+
+    it('leaves out a marker outside the video', () => {
+      renderPlayer({
+        children: (
+          <>
+            <VideoPlayer.Marker time={-1}>Before the start</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={90}>After the end</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={Number.NaN}>No time</VideoPlayer.Marker>
+          </>
+        ),
+      });
+      loadVideo(60);
+
+      expect(screen.queryAllByRole('button', { name: /Before the start|After the end|No time/ })).toHaveLength(0);
     });
 
     it('seeks to a marker when it is clicked', async () => {
