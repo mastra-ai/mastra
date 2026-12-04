@@ -1759,6 +1759,8 @@ export function createDurableToolCallStep() {
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
+        runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
         getMessages: messageList ? () => messageList.get.all.db() : undefined,
         workspace,

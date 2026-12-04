@@ -1,11 +1,12 @@
-import type { EntityType } from '@mastra/core/observability';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PropertyFilterCreator } from '@mastra/playground-ui/components/PropertyFilter';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
 import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
+import type { LogsListViewProps } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
 import { LogsToolbar } from '@mastra/playground-ui/domains/logs/components/logs-toolbar';
 import { NoLogsInfo } from '@mastra/playground-ui/domains/logs/components/no-logs-info';
 import { useLogsFilterPersistence } from '@mastra/playground-ui/domains/logs/hooks/use-logs-filter-persistence';
@@ -51,7 +52,7 @@ export default function LogsPage() {
 
   const { data: availableTags = [], isPending: isTagsLoading } = useTags();
   const { data: rootEntityNameSuggestions = [], isPending: isEntityNamesLoading } = useEntityNames({
-    entityType: url.selectedEntityOption?.entityType as EntityType | undefined,
+    entityType: url.selectedEntityOption?.entityType,
     rootOnly: true,
   });
   const { data: discoveredEnvironments = [], isPending: isEnvironmentsLoading } = useEnvironments();
@@ -99,7 +100,6 @@ export default function LogsPage() {
     isLoading: isLoadingLogs,
     error: logsError,
     isFetchingNextPage,
-    hasNextPage,
     setEndOfListElement,
   } = useLogs({ filters: logsFilters, orderBy });
 
@@ -152,7 +152,7 @@ export default function LogsPage() {
       </ActionRow>
 
       <LogsToolbar
-        isLoading={isLoadingLogs}
+        disabled={isLoadingLogs}
         filterFields={filterFields}
         filterTokens={url.filterTokens}
         onFilterTokensChange={url.handleFilterTokensChange}
@@ -170,7 +170,12 @@ export default function LogsPage() {
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <div className="flex h-full items-center justify-center">
-          <LogsErrorContent error={logsError} resource="logs" errorTitle="Failed to load logs" />
+          <LogsErrorContent
+            sessionExpired={<SessionExpired />}
+            error={logsError}
+            resource="logs"
+            errorTitle="Failed to load logs"
+          />
         </div>
       </PageLayout>
     );
@@ -190,12 +195,10 @@ export default function LogsPage() {
   return (
     <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
       <h1 className="sr-only">Logs</h1>
-      <LogsListView
-        logs={logs}
+      <LogsList
         isLoading={isLoadingLogs}
-        isFetchingNextPage={isFetchingNextPage}
-        hasNextPage={hasNextPage}
-        setEndOfListElement={setEndOfListElement}
+        logs={logs}
+        footer={<LogsListFooter isFetchingNextPage={isFetchingNextPage} setEndOfListElement={setEndOfListElement} />}
         logIdMap={logIdMap}
         featuredLogId={url.featuredLogId}
         onLogClick={handleLogClick}
@@ -219,4 +222,19 @@ export default function LogsPage() {
       />
     </PageLayout>
   );
+}
+
+/** The list, or its skeleton while the first page loads. */
+function LogsList({ isLoading, ...list }: LogsListViewProps & { isLoading: boolean }) {
+  if (isLoading) return <LogsListView.Skeleton />;
+  return <LogsListView {...list} />;
+}
+
+/** The paging footer: a loading line while the next page loads. */
+function LogsListFooter({
+  isFetchingNextPage,
+  setEndOfListElement,
+}: Pick<ReturnType<typeof useLogs>, 'isFetchingNextPage' | 'setEndOfListElement'>) {
+  if (isFetchingNextPage) return <LogsListView.LoadingMore setEndOfListElement={setEndOfListElement} />;
+  return <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />;
 }

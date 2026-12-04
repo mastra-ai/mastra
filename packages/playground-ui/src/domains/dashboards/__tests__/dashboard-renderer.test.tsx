@@ -35,6 +35,7 @@ import type {
   DashboardExpand,
 } from '../widget-kind';
 import { metricsWidget, modelsWidget as models, pickIn } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
 import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
 import { IconPin } from '@/ds/icons/central/IconPin';
@@ -169,6 +170,7 @@ function renderDashboard(
   return renderWithProviders(
     wrap(
       <DashboardRenderer
+        renderWidget={widget => <DashboardHostWidget {...widget} />}
         definition={definition}
         kinds={kinds}
         scope={scope?.dashboard ?? 'project'}
@@ -275,6 +277,25 @@ describe('DashboardRenderer', () => {
       expect(screen.getByTestId('note-b')).toBeDefined();
     });
 
+    it("keeps the host's own render error to its own widget", () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { container } = renderWithProviders(
+        <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
+          <DashboardRenderer
+            renderWidget={widget => {
+              if (widget.prepared.widget.id === 'a') throw new Error('Host failed.');
+              return <DashboardHostWidget {...widget} />;
+            }}
+            definition={definition(note('a', 'x'), note('b', 'Still here'))}
+            kinds={[noteKind]}
+            scope="project"
+          />
+        </MetricsProvider>,
+      );
+      expect(within(cell(container, 'a')).getByText('Host failed.')).toBeDefined();
+      expect(screen.getByTestId('note-b').textContent).toBe('Still here');
+    });
+
     it('keeps a failing request to its own widget', async () => {
       server.use(
         http.post(`${TEST_BASE_URL}/api/observability/metrics/aggregate`, () =>
@@ -327,6 +348,50 @@ describe('DashboardRenderer', () => {
       await waitFor(() => expect(within(widget).getAllByRole('row')).toHaveLength(3), { timeout: 5000 });
     }, 15_000);
 
+    it("shows the host's way back in when the session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(modelsWidget));
+      const widget = cell(container, 'models');
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it("shows the host's way back in when a metrics-only chart's session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it('loads a metrics-only chart again when Retry succeeds', async () => {
+      let failing = true;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          failing ? HttpResponse.json({ error: 'Failed to query metrics' }, { status: 500 }) : undefined,
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      const retry = await within(widget).findByRole('button', { name: 'Retry' }, { timeout: 5000 });
+
+      failing = false;
+      fireEvent.click(retry);
+
+      await waitFor(() =>
+        expect(within(widget).queryByText("Couldn't load this data. Try again in a moment.")).toBeNull(),
+      );
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
     it('renders a widget that threw again once the page filters change', () => {
       const page = (environment?: string) => (
         <MetricsProvider
@@ -336,6 +401,7 @@ describe('DashboardRenderer', () => {
           onFilterTokensChange={() => {}}
         >
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition({
               ...note('a', ''),
               kind: 'unfilteredFails',
@@ -604,6 +670,7 @@ describe('DashboardRenderer', () => {
       return (
         <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition(...widgets)}
             kinds={[noteKind, brokenKind]}
             scope="project"

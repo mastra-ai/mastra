@@ -77,12 +77,19 @@ export function MetricsTable<Row>({
   rowTitle,
   empty,
   pageSize,
+  page: controlledPage,
+  onPageChange,
   isLoading = false,
   'aria-label': ariaLabel,
   className,
 }: MetricsTableProps<Row>) {
   const [ownSort, setOwnSort] = useState(defaultSort);
-  const [page, setPage] = useState(0);
+  const [ownPage, setOwnPage] = useState(0);
+  const page = controlledPage ?? ownPage;
+  const setPage = (next: number) => {
+    setOwnPage(next);
+    onPageChange?.(next);
+  };
   const current = sort ?? ownSort;
   const sorted = sortRows(rows, columns, current);
   const pageCount = pageSize ? Math.ceil(sorted.length / pageSize) : 1;

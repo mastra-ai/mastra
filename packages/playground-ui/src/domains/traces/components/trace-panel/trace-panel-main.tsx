@@ -230,13 +230,20 @@ export function TracePanelSpansSkeleton() {
 export interface TracePanelSpansErrorProps {
   /** The error the host's request for the trace's spans failed with. */
   error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** The span tree's place when the host's request for the trace's spans failed. */
-export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
+export function TracePanelSpansError({ error, sessionExpired }: TracePanelSpansErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load trace" />
+      <TracesErrorContent
+        error={error}
+        resource="trace"
+        errorTitle="Failed to load trace"
+        sessionExpired={sessionExpired}
+      />
     </div>
   );
 }

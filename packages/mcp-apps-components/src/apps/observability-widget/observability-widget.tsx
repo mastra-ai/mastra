@@ -1,6 +1,7 @@
 import type { DashboardWidget } from '@mastra/core/storage/dashboards';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   BUILT_IN_WIDGET_KINDS,
   DashboardGrid,
@@ -114,6 +115,7 @@ function Widget({
   const sent = useToolResults(app, plan.status === 'ready' ? plan.requests : [], opened.project);
   return (
     <StatelessWidget
+      sessionExpired={<SessionExpired />}
       prepared={prepared}
       env={env}
       state={state}

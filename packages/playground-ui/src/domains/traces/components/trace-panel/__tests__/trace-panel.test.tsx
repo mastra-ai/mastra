@@ -15,10 +15,12 @@ import {
   stepLimitTraceStructure,
   unknownOutcomeTraceStructure,
 } from '../../__tests__/fixtures/trace-span-panel';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import { SpanDataPanel } from '../../span-data-panel';
 import { TracePanel } from '../index';
 import type { TracePanelFrameProps, TracePanelRootProps } from '../index';
 import { panelScorers, skillSignalTraceSpans } from './fixtures/trace-panel';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { recordRequests } from '@/test/record-requests';
 
 // jsdom reports zero-sized elements; give them a real size so the virtualized span tree
@@ -137,7 +139,7 @@ describe('TracePanel', () => {
               side={
                 <TracePanel.Side>
                   <TracePanel.SideView value="messages">
-                    <TracePanel.Messages spans={panelTraceSpans.spans} />
+                    <TracePanel.Messages renderToolCall={renderRecordedToolCall} spans={panelTraceSpans.spans} />
                   </TracePanel.SideView>
                   <TracePanel.SideView value="feedback" count={2}>
                     <p>Host feedback</p>
@@ -151,7 +153,7 @@ describe('TracePanel', () => {
                     <SpanDataPanel.Details />
                   </SpanDataPanel.Tab>
                   <SpanDataPanel.Tab value="output">
-                    <SpanDataPanel.Output traceSpans={panelTraceSpans.spans} />
+                    <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={panelTraceSpans.spans} />
                   </SpanDataPanel.Tab>
                 </TracePanel.SpanDetail>
               }
@@ -493,7 +495,7 @@ describe('TracePanel', () => {
                     <SpanDataPanel.Details />
                   </SpanDataPanel.Tab>
                   <SpanDataPanel.Tab value="output">
-                    <SpanDataPanel.Output />
+                    <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} />
                   </SpanDataPanel.Tab>
                 </TracePanel.SpanDetail>
               }
@@ -866,7 +868,7 @@ describe('TracePanel', () => {
               side={
                 <TracePanel.Side>
                   <TracePanel.SideView value="messages">
-                    <TracePanel.MessagesError error={new Error('store down')} />
+                    <TracePanel.MessagesError sessionExpired={<SessionExpired />} error={new Error('store down')} />
                   </TracePanel.SideView>
                 </TracePanel.Side>
               }
@@ -889,7 +891,7 @@ describe('TracePanel', () => {
               main={
                 <TracePanel.Main
                   toolbar={<TracePanel.SpansToolbar search={<TracePanel.Search />} />}
-                  spans={<TracePanel.SpansError error={new Error('store down')} />}
+                  spans={<TracePanel.SpansError sessionExpired={<SessionExpired />} error={new Error('store down')} />}
                 />
               }
             />
@@ -982,7 +984,7 @@ describe('TracePanel', () => {
               side={
                 <TracePanel.Side actions={<TracePanel.OpenFullThreadButton onClick={onOpenFullThread} />}>
                   <TracePanel.SideView value="messages">
-                    <TracePanel.Messages spans={panelTraceSpans.spans} />
+                    <TracePanel.Messages renderToolCall={renderRecordedToolCall} spans={panelTraceSpans.spans} />
                   </TracePanel.SideView>
                 </TracePanel.Side>
               }
