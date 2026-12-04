@@ -20,6 +20,7 @@
  */
 import type { BackgroundTaskManager } from '../background-tasks/manager';
 import { runIdleLoop } from '../loop/shared/stream-until-idle-helpers';
+import type { ResolvedScope } from '../loop/shared/stream-until-idle-helpers';
 import type { MastraModelOutput } from '../stream/base/output';
 import type { Agent } from './agent';
 import type { MessageListInput } from './message-list';
@@ -41,6 +42,10 @@ export interface StreamUntilIdleDeps {
    * `runStreamUntilIdle` falls through to a plain `agent.stream` call.
    */
   bgManager: BackgroundTaskManager | undefined;
+  /** The call's options merged with the agent's default options, used to pick the thread to watch. */
+  resolvedOptions?: Record<string, any>;
+  /** The thread to watch, when the caller already knows it. */
+  scope?: ResolvedScope;
 }
 
 /**
