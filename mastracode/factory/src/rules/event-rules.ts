@@ -53,8 +53,8 @@ export function composeEventRule<TContext>(
 }
 
 /**
- * Handler that answers one integration event: a handler the deployment set explicitly on the
- * integration, else the card's board handler composed over the integration default.
+ * Handler that answers one integration event: the card's board handler composed over the
+ * integration default.
  */
 export function selectEventRule<E extends string, TContext>(
   rules: EventRuleTable<E, TContext>,

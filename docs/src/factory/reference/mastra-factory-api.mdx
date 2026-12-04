@@ -412,7 +412,7 @@ Deprecated fields still parse, but they no longer change behavior: `title` (use 
 
 ### Board event overrides
 
-A board definition can answer an integration event for its own cards. The handler runs after any handler the deployment set explicitly on the integration and before the integration's default, so `null` switches that event off for cards on this board only.
+A board definition can answer an integration event for its own cards. A handler that returns a decision decides the event for that card, and `null` switches the built-in handler off for cards on this board only. When the board has no handler for the event, or its handler returns `undefined`, the integration's built-in handler runs as the fallback.
 
 ```typescript oxfmt:false
 events: {

@@ -554,13 +554,7 @@ const deliveryBoard = defineBoard({
 
 A board handler runs only for events bound to a card on that board. Events without a card yet — issue intake and filing a pull request's own card — always use the integration's handlers.
 
-For each event, Factory picks the handler in this order:
-
-1. A handler the deployment set explicitly in the integration's `rules` (for example `new PlatformGithubIntegration({ rules })`). Existing integration-level handlers keep working unchanged.
-2. The card's board handler. `null` switches the event off for cards on that board only; cards on other boards are unaffected.
-3. The integration default.
-
-A board handler that returns a decision replaces the default for that card. One that returns nothing lets the default run, so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
+Integrations take no `rules` option, so the card's board decides. A board handler that returns a decision decides the event for that card. `null` switches the built-in handler off for cards on that board only; cards on other boards are unaffected. When the board has no handler for the event, or its handler returns nothing, the integration's built-in handler runs as the fallback, so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
 
 Every integration rule context bound to a card carries `phase`: `{ id, kind, context?, nextPhases }`, describing what the card's current phase means on its board. `context` is the session context of a working phase (`role` carries the same value and is deprecated), `nextPhases` lists the phases the card may move to. `phase` is absent when the card sits in more than one stage or its board does not declare the phase.
 
@@ -1276,7 +1270,7 @@ Pull request events (GitHub and GitLab) work the same way, with these difference
 
 Only routes on the card's own board apply; a route naming another board is skipped. A route on the card's board with `moveToBoardKey` sends the card to that board's phase, keeping the same card: the old phase's session sandbox stops, the target phase's runner starts, and the old board's `nextPhases` don't matter. The target board must take the card (its phase exists and its lanes take the card), otherwise the route is skipped and the next one is tried; the skip is kept in the project's intake decision log as a `rule_skipped` entry naming the route, the target board and why. A move to another board fires no further routes, so two boards whose rules send cards to each other move a card once per event. For issue status events (`work_item.closed` and `work_item.reopened`), a route on the card's board that names the event owns it even when it is disabled or its `when` doesn't match: the card stays put. Pull request events differ, as above: when no enabled route takes the card, a merge or close still makes the rule's own move, and any other pull request event leaves the card where it is. Only on a board where no route names the event does the board's `sourceClosed` mapping apply, so custom boards keep closing as before. To stop closes from moving Work cards, disable both close routes: deleting them hands closes back to Work's `sourceClosed` mapping, which moves the card to Done or Canceled.
 
-A deployment that answers an event itself keeps routes out of it: a handler or `null` set explicitly on the integration's `rules` for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on, or `null` on the card's board handlers. An override that moves nothing really moves nothing. A board handler that wraps or returns the stock close move is different: that move still goes to the routes, as the stock handler's own would.
+A board that switches an event off keeps routes out of it: `null` on the card's board handler for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on means the event moves nothing for that card. A board handler that returns no decision leaves the built-in handler as the fallback, and its move goes to the routes as usual. A board handler that wraps or returns the stock close move is the same: that move still goes to the routes, as the stock handler's own would.
 
 #### Label and assignee changes move existing cards
 
