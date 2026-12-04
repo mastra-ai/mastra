@@ -167,19 +167,25 @@ async function resolveCursorMessage(
     throw new Error('Cursor is required');
   }
 
-  const rangeIds = parseRangeFormat(normalized);
-  if (rangeIds) {
-    return {
-      hint: `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`,
-      ...rangeIds,
-    };
-  }
-
+  // Try direct storage lookup first — message IDs may contain colons (e.g.
+  // "thread-history:<threadId>:<platformMessageId>") which would otherwise
+  // be misinterpreted as a range delimiter by parseRangeFormat.
   const memoryStore = await memory.getMemoryStore();
   const result = await memoryStore.listMessagesById({ messageIds: [normalized] });
   let message = result.messages.find(message => message.id === normalized) ?? null;
 
   if (!message) {
+    // The cursor wasn't found as a literal message ID. Before falling back to
+    // the recall scan, check whether it looks like a range string so we can
+    // return a helpful hint instead of a generic "not found" error.
+    const rangeIds = parseRangeFormat(normalized);
+    if (rangeIds) {
+      return {
+        hint: `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`,
+        ...rangeIds,
+      };
+    }
+
     message = await resolveCursorMessageByRecall(memory, normalized, access);
   }
 
@@ -570,9 +576,19 @@ export async function searchMessagesForResource({
     const observedLine = match.observedAt
       ? `- observed: ${formatTimestamp(match.observedAt)} (${formatRelativeTime(match.observedAt, now, timeZone)})`
       : undefined;
-    const sourceLine = match.range
-      ? `- source: raw messages from ID ${match.range.split(':')[0] ?? '(unknown)'} through ID ${match.range.split(':')[1] ?? '(unknown)'}`
-      : '- source: raw message range unavailable';
+    // parseRangeFormat drops colons from ambiguous IDs (e.g. "thread-history:<uuid>:<platformId>"),
+    // so check each comma-separated segment before parsing.
+    const rangeSegments = (match.range ?? '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const hasAmbiguousSegment = rangeSegments.some(s => s.split(':').length !== 2);
+    const rangeEndpoints = match.range && !hasAmbiguousSegment ? parseRangeFormat(match.range) : null;
+    const sourceLine = rangeEndpoints
+      ? `- source: raw messages from ID ${rangeEndpoints.startId} through ID ${rangeEndpoints.endId}`
+      : match.range
+        ? `- source: raw message range: ${match.range}`
+        : '- source: raw message range unavailable';
     const groupLine = match.groupId ? `- observation group: ${groupCursor(match.groupId, match.recordId)}` : undefined;
     const scoreLine = `- score: ${match.score.toFixed(2)}`;
 
@@ -1766,13 +1782,11 @@ export const recallTool = (
               },
               before: {
                 type: 'string',
-                description:
-                  'Only show results before this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").',
+                description: `Only show results before this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").`,
               },
               after: {
                 type: 'string',
-                description:
-                  'Only show results after this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").',
+                description: `Only show results after this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").`,
               },
             }
           : {
@@ -1838,8 +1852,9 @@ export const recallTool = (
           type: 'integer',
           minimum: 1,
           maximum: 20,
-          description:
-            'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.',
+          description: searchEnabled
+            ? 'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.'
+            : 'Maximum items per page: defaults to 20 for messages.',
         },
         detail: {
           type: 'string',

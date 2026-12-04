@@ -1,14 +1,20 @@
-import { useFallbackModelQuery } from '../../../../hooks/useAvailableModels';
-import { useDefaultModelQuery } from '../../../../hooks/use-default-model';
-import { useProvidersQuery } from '../../../../hooks/use-providers';
+import {
+  newChatCatalogTarget,
+  useFallbackModelQuery,
+  useDefaultModelQuery,
+  useProvidersQuery,
+} from '@mastra/react/hooks/factory';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useFactoryProjectQuery } from '../../../../hooks/useFactoryDefaultModel';
 import { isConnectedAt } from '../../settings/components/provider-credential';
-import { sessionDefaultsAnchor } from '../../settings/settingsSections';
-import type { ModelDefaultsAnchor } from '../../settings/settingsSections';
-import type { FactoryProject } from '../../workspaces/services/github';
-import type { ChatSessionContextApi } from '../context/ChatSessionContext';
-import { newChatCatalogTarget, routedDefaultModelId } from '../context/chatDefaultModel';
+import { sessionDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
+import type { ModelDefaultsAnchor } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionSettings';
+import type { FactoryProject } from '@internal/factory-contract';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import {
+  routedDefaultModelId,
+  routedModelDefaults,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
 
 export interface MissingCredentialGuard {
   modelId: string;
@@ -36,10 +42,9 @@ export function useDraftModelGuards(
   const storedScope = projectQuery.data?.modelScope;
   const draftScope = storedScope === 'hybrid' ? kind : storedScope;
   const routedToFactory = draftScope === 'factory';
-  const chosenModelId = routedDefaultModelId(draftScope, {
-    factory: projectQuery.data?.defaultModelId,
-    personal: personalDefaultQuery.data?.modelId,
-  });
+  const chosenModelId = routedDefaultModelId(
+    routedModelDefaults(draftScope, projectQuery.data, personalDefaultQuery.data),
+  );
   const fallbackModelQuery = useFallbackModelQuery({
     ...newChatCatalogTarget(routedToFactory ? 'factory' : 'user', activeFactory?.id),
     enabled: projectQuery.isSuccess,

@@ -1,12 +1,24 @@
+import {
+  isHumanActorId,
+  legacyGithubWorkItemBranch,
+  pullRequestBranch,
+  workItemBranch,
+  workItemBranchSource,
+  workItemSource,
+  workItemThreadTitle,
+} from '@internal/factory-contract';
+import type { FactoryRuleActor, WorkItemBranchSource, FactoryDispatchFailureCode } from '@internal/factory-contract';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentController } from '@mastra/core/agent-controller';
 import type { ApiRoute, IUserProvider } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
+
 import type { InlineSkill } from '@mastra/core/skills';
 import type { FactoryStorage } from '@mastra/core/storage';
 import type { FactorySandbox } from '@mastra/core/workspace';
-
+import { createDispatcherBoardEngine } from '../board-engine/engine.js';
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
   boardFlow,
   boardForWorkItem,
@@ -16,6 +28,7 @@ import {
   reviewedChangeRequest,
 } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
+import type { IntegrationBoardSetup } from '../boards/integration-board-setup.js';
 import { legacyPlanRoleFor, workLaneForRole } from '../boards/legacy-plan-role.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardCache, ProjectBoardSource } from '../boards/project-boards.js';
@@ -29,8 +42,6 @@ import type { FactoryBindingPreparationInput } from '../rules/dispatcher.js';
 import type { NotRoutedLookup } from '../rules/event-rules.js';
 import { FactoryStartCoordinator } from '../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import { workItemSource } from '../rules/types.js';
-import type { FactoryRuleActor } from '../rules/types.js';
 import { secretKeyMismatchHint, secretKeyProblem } from '../secret-encryption.js';
 import {
   createSourceControlSessionLookup,
@@ -43,7 +54,6 @@ import type { EnsuredFactorySourceSession, OrganizationModelSources } from '../s
 import type { LiveSessions } from '../session/live-sessions.js';
 import { repositoryChosenByRun, resolveRunRepositoryFromIntake } from '../session/work-item-repository.js';
 import type { StateSigner } from '../state-signing.js';
-import { isHumanActorId } from '../storage/domains/audit/actors.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
 import type { IntakeEvaluator, StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { ChannelIdentityStorage } from '../storage/domains/channel-identity/base.js';
@@ -64,15 +74,7 @@ import {
 } from '../storage/domains/source-control/base.js';
 import type { SourceControlStorage, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { VoiceSettingsStorage } from '../storage/domains/voice-settings/base.js';
-import type { FactoryDispatchFailureCode, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import {
-  legacyGithubWorkItemBranch,
-  pullRequestBranch,
-  workItemBranch,
-  workItemBranchSource,
-  workItemThreadTitle,
-} from '../work-item-branch.js';
-import type { WorkItemBranchSource } from '../work-item-branch.js';
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { buildAutomationRunRoutes } from './automation-runs.js';
 import { BoardRoutes } from './boards.js';
 import { ConfigRoutes } from './config.js';
@@ -163,7 +165,7 @@ export interface FactoryApiRoutesDeps {
   knowledgeScopes?: string[];
   /** Resolved Factory rule set, threaded from the host (no service locator). */
   configVersion: string;
-  /** Each project's boards; integrations use the code boards (`codeRegistry`). */
+  /** Board source for project routes and integration events. */
   boardRegistry: BoardRegistry | ProjectBoardSource;
   /** Forces an evaluator on every project; without it each project uses its own setting. */
   intakeEvaluator?: IntakeEvaluator;
@@ -173,6 +175,8 @@ export interface FactoryApiRoutesDeps {
     cache: ProjectBoardCache;
   };
   factoryTransitionService?: FactoryTransitionService;
+  /** The board engine routes and the run-start path submit moves to; wraps the transition service by default. */
+  factoryBoardEngine?: FactoryBoardEngine;
   sessionRetirement?: import('../sandbox/session-retirement.js').SessionRetirementCoordinator;
   /** Moves a thread with its observation vectors onto another memory resource. */
   moveThread?: (input: { threadId: string; resourceId: string }) => Promise<unknown>;
@@ -180,8 +184,14 @@ export interface FactoryApiRoutesDeps {
   renameThread?: (input: { threadId: string; title: string }) => Promise<unknown>;
   /** This process's dispatcher run slots, for the run queue; `undefined` until the dispatcher exists. */
   runSlots?: () => { inUse: number; cap: number; interactive: { inUse: number; cap: number } } | undefined;
+  /** Tells a project's open boards how a move answered `202` ended. */
+  announceMove?: (
+    scope: { orgId: string; factoryProjectId: string },
+    move: import('../feed-events.js').FeedMove,
+  ) => void;
   onFactoryRuntime?: (runtime: {
     transitionService: FactoryTransitionService;
+    boardEngine: FactoryBoardEngine;
     startCoordinator: FactoryStartCoordinator;
     prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
   }) => void;
@@ -601,6 +611,7 @@ export function buildIntegrationContext(
     keptCards?: CardSource;
     /** Which items intake turned away, so integrations run intake again when one changes. */
     notRouted?: NotRoutedLookup;
+    boardSetup?: IntegrationBoardSetup;
     factoryReady: boolean;
     domains: Pick<
       FactoryApiRoutesDeps['domains'],
@@ -656,6 +667,7 @@ export function buildIntegrationContext(
             boards: deps.boardRegistry,
             ...(deps.keptCards ? { keptCards: deps.keptCards } : {}),
             ...(deps.notRouted ? { notRouted: deps.notRouted } : {}),
+            ...(deps.boardSetup ? { boardSetup: deps.boardSetup } : {}),
           },
         }
       : {}),
@@ -838,8 +850,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
     const context = buildIntegrationContext(
       {
         ...deps,
-        // Integrations evaluate code behaviors and place new cards with the code boards.
-        boardRegistry: toBoardSource(deps.boardRegistry).codeRegistry,
         ...(deps.storedBoards ? { notRouted: deps.storedBoards.storage } : {}),
         stateSigner: deps.stateSigner,
         emitAudit,
@@ -889,11 +899,19 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         audit: deps.audit,
       }))
     : undefined;
-  const startCoordinator = transitionService
+  const boardEngine = transitionService
+    ? (deps.factoryBoardEngine ??
+      createDispatcherBoardEngine({
+        transitionService,
+        workItems: deps.domains.workItems,
+        boards: deps.boardRegistry,
+      }))
+    : undefined;
+  const startCoordinator = boardEngine
     ? new FactoryStartCoordinator(
         deps.controller,
         deps.domains.workItems,
-        transitionService,
+        boardEngine,
         request =>
           resolveFactorySourceControl({
             sourceControls,
@@ -906,9 +924,10 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         deps.boardRegistry,
       )
     : undefined;
-  if (transitionService && startCoordinator) {
+  if (transitionService && boardEngine && startCoordinator) {
     deps.onFactoryRuntime?.({
       transitionService,
+      boardEngine,
       startCoordinator,
       ...(sourceControlRegistrations.length > 0
         ? {
@@ -962,8 +981,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       modelCredentials: deps.domains.modelCredentials,
       modelDefaults: deps.domains.modelDefaults,
       sourceControlSessions,
-      sourceControls,
       workItems: deps.domains.workItems,
+      boards: deps.boardRegistry,
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,
@@ -1037,7 +1056,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           intakeRoutes: deps.storedBoards?.storage,
           intakeEvaluator: deps.intakeEvaluator,
           queueHealth: deps.domains.queueHealth,
-          transitionService,
+          boardEngine,
+          announceMove: deps.announceMove,
           startCoordinator,
           ...(sourceControlRegistrations.length > 0
             ? {
@@ -1071,10 +1091,11 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           boards: deps.storedBoards.cache,
         }).routes()
       : []),
-    ...(deps.factoryReady && deps.storedBoards
+    ...(deps.factoryReady && deps.storedBoards && boardEngine
       ? new IntakeRouteRoutes({
           auth: deps.auth,
           audit: deps.audit,
+          boardEngine,
           projects: deps.domains.projects,
           workItems: deps.domains.workItems,
           storage: deps.storedBoards.storage,

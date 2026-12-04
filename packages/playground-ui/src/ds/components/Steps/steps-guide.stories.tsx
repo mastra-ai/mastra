@@ -6,7 +6,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 
 const meta: Meta<typeof Steps> = {
-  title: 'Navigation/Steps/Guide',
+  title: 'Design System/Navigation/Steps/Guide',
   component: Steps,
   parameters: {
     layout: 'padded',
@@ -30,8 +30,7 @@ export const Default: Story = {
     <Steps>
       <Steps.Step title="Create an API key">
         <div>
-          <Button variant="primary" size="md">
-            <IconKey2 />
+          <Button icon={<IconKey2 />} variant="primary" size="md">
             Create API key
           </Button>
         </div>

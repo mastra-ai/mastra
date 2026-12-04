@@ -1,6 +1,6 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { IconArrowLeft } from '@mastra/playground-ui/icons/central/IconArrowLeft';
@@ -11,6 +11,7 @@ import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { useBuilderAgentAccess } from '../hooks/use-builder-agent-access';
 import { useRoleImpersonation } from '@/domains/auth/hooks/use-role-impersonation';
+import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
 import { Link } from '@/lib/link';
 
 export interface AgentBuilderRootLayoutProps {
@@ -22,11 +23,7 @@ export const AgentBuilderRootLayout = ({ paths }: AgentBuilderRootLayoutProps) =
   const { data: authCapabilities, isLoading } = useAuthCapabilities();
 
   if (isLoading) {
-    return (
-      <div className="flex h-screen w-full items-center justify-center">
-        <Spinner />
-      </div>
-    );
+    return <BrandLoader fill="screen" />;
   }
 
   if (authCapabilities?.enabled && !isAuthenticated(authCapabilities)) {
@@ -43,11 +40,7 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
   const { isLoading, denialReason, hasAgentFeature } = useBuilderAgentAccess();
 
   if (isLoading) {
-    return (
-      <div className="flex h-screen w-full items-center justify-center">
-        <Spinner />
-      </div>
-    );
+    return <BrandLoader fill="screen" />;
   }
 
   if (denialReason === 'permission-denied') {
@@ -87,6 +80,8 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
       <LinkComponentProvider Link={Link} navigate={navigate} paths={paths}>
         <Outlet />
         <Toaster position="bottom-right" />
+        {/* Opened from any model picker's notice, so it outlives the picker. */}
+        <ModelSetupGuide />
       </LinkComponentProvider>
     </TooltipProvider>
   );

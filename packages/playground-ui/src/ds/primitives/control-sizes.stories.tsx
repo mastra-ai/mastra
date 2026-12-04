@@ -25,7 +25,7 @@ import type { ControlSize } from '@/ds/primitives/control-size';
  * The dashed lines mark the row's top and bottom: a control that misses them is off the rung.
  */
 const meta: Meta = {
-  title: 'Foundations/Control sizes',
+  title: 'Design System/Foundations/Control sizes',
   parameters: { layout: 'padded' },
 };
 

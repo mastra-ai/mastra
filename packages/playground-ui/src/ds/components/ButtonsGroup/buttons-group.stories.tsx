@@ -14,7 +14,7 @@ import { IconScissors1 } from '@/ds/icons/central/IconScissors1';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 
 const meta: Meta<typeof ButtonsGroup> = {
-  title: 'Composite/ButtonsGroup',
+  title: 'Design System/Composite/ButtonsGroup',
   component: ButtonsGroup,
   parameters: {
     layout: 'centered',
@@ -131,18 +131,9 @@ export const Vertical: Story = {
 export const VerticalWithIcons: Story = {
   render: () => (
     <ButtonsGroup orientation="vertical">
-      <Button>
-        <IconSquareBehindSquare1 />
-        Copy
-      </Button>
-      <Button>
-        <IconScissors1 />
-        Cut
-      </Button>
-      <Button>
-        <IconClipboard2 />
-        Paste
-      </Button>
+      <Button icon={<IconSquareBehindSquare1 />}>Copy</Button>
+      <Button icon={<IconScissors1 />}>Cut</Button>
+      <Button icon={<IconClipboard2 />}>Paste</Button>
     </ButtonsGroup>
   ),
 };

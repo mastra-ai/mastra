@@ -4,9 +4,12 @@ import { evaluateGoal } from '../../../../loop/shared/steps/goal-core';
 import type { ChunkType } from '../../../../stream/types';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { createStep } from '../../../../workflows/workflow';
-import { getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
+import { getLiveRunRequestContext, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
 import { emitChunkEvent } from '../../stream-adapter';
-import { restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
+import type { DurableAgenticWorkflowInput } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { pipelineRequestContext, publishProcessedChunk, resolveOutputPipeline } from '../../utils/output-pipeline';
+import { DurableProcessorRebuildError, restoreCustomContext, restoreRequestContext } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
@@ -64,11 +67,14 @@ export function createDurableGoalStep() {
         goalConfig = (mastra as any)?.getAgentById?.(initData.agentId)?.__getGoalConfig?.();
       }
 
-      // Rebuild requestContext from serialized entries for resolvers. The signed-in
-      // user comes from the live run context, never from the run's starting request.
-      const liveRequestContext = registryEntry?.requestContext ?? params.requestContext;
-      const requestContext = restoreRequestContext(initData.requestContextEntries, liveRequestContext);
-      const customContext = restoreCustomContext(initData.requestContextEntries, liveRequestContext);
+      const liveRunContext = getLiveRunRequestContext(registryEntry, state.runId, params.requestContext);
+      const currentRequestContext = liveRunContext ?? params.requestContext;
+      const requestContext = restoreRequestContext(
+        initData.requestContextEntries,
+        params.requestContext,
+        liveRunContext,
+      );
+      const customContext = restoreCustomContext(initData.requestContextEntries, currentRequestContext);
 
       // No goal configured on the agent → nothing to judge.
       if (!goalConfig) return state;
@@ -106,14 +112,42 @@ export function createDurableGoalStep() {
         messageList: list,
         messageId: state.messageId,
         rotateMessageId: current => list().rotateResponseMessageId(current),
+        // Plain writes the goal's feedback signal through outputWriter, which runs the output processors.
+        // This step can run in a process that executed no other step of the run, so the processors are
+        // rebuilt here when missing; a failed rebuild fails the step.
         writeSignal: pubsub
           ? async data => {
-              await emitChunkEvent(pubsub, state.runId, data as ChunkType);
+              const pipeline = await resolveOutputPipeline({
+                mastra,
+                runId: state.runId,
+                input: getInitData() as DurableAgenticWorkflowInput,
+                requestContext: params.requestContext,
+                logger: mastra?.getLogger?.(),
+              });
+              await publishProcessedChunk(pubsub, state.runId, data as ChunkType, pipeline, {
+                requestContext: pipelineRequestContext(
+                  getRunRegistryEntry(state.runId, mastra),
+                  state.runId,
+                  params.requestContext,
+                ),
+                messageList: list(),
+                endSpansAfterProcessing: true,
+              });
             }
           : undefined,
+        // A failed rebuild fails the step; a failed publish stays best effort, as on plain.
+        isFatalSignalWriteError: error => error instanceof DurableProcessorRebuildError,
+        // Marked processed: plain enqueues the goal's status chunks past the output processors. A process
+        // without the call's own outputProcessors leaves every chunk to the reader, unmarked.
         emitChunk: chunk => {
           if (!pubsub) return;
-          return emitChunkEvent(pubsub, state.runId, chunk as any);
+          const leaves = leavesOutputProcessorsToCaller(
+            (getInitData() as DurableAgenticWorkflowInput).options,
+            getRunRegistryEntry(state.runId, mastra),
+            params.requestContext,
+            state.runId,
+          );
+          return emitChunkEvent(pubsub, state.runId, chunk as any, leaves ? undefined : true);
         },
       });
 

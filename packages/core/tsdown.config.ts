@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as babel from '@babel/core';
 import { generateTypes } from '@internal/types-builder';
+import { assertLatin1Dist } from '@internal/types-builder/check-ascii-output';
 import { defineConfig } from 'tsdown';
-import { findNonLatin1InDist } from './scripts/check-ascii-output.ts';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'package.json'), 'utf-8'));
 const { default: treeshakeDecoratorsBabelPlugin } = await import(
@@ -65,9 +65,22 @@ const dropBareBuiltinImports = {
  * Entries that browser apps import directly. Everything they load statically must not touch
  * `process` or `Buffer` (undefined in the browser), import Node built-ins or other packages besides
  * zod, or pull in agent/provider-registry chunks. `src/storage/dashboards-browser-entry.test.ts`
- * also loads the dashboards entry in a context without Node globals.
+ * also loads the dashboards entry in a context without Node globals, and
+ * `src/storage/trace-query-text-browser-entry.test.ts` and `src/storage/trace-aggregate-limits-browser-entry.test.ts`
+ * do the same for trace query text and trace aggregate limits through the package exports.
  */
-const browserSafeEntries = ['storage/dashboards.js', 'storage/dashboards.cjs'];
+const browserSafeEntries = [
+  'storage/dashboards.js',
+  'storage/dashboards.cjs',
+  'storage/trace-query-text.js',
+  'storage/trace-query-text.cjs',
+  'storage/trace-aggregate-limits.js',
+  'storage/trace-aggregate-limits.cjs',
+  'llm/reasoning/index.js',
+  'llm/reasoning/index.cjs',
+  'memory/om-events/index.js',
+  'memory/om-events/index.cjs',
+];
 
 function findBrowserUnsafeImports(distDir: string, entry: string): string[] {
   const problems: string[] = [];
@@ -104,12 +117,16 @@ export default defineConfig({
     'src/workflows/constants.ts',
     'src/storage/constants.ts',
     'src/storage/dashboards.ts',
+    'src/storage/trace-query-text.ts',
+    'src/storage/trace-aggregate-limits.ts',
     'src/workflows/builder/index.ts',
     'src/workflows/evented/index.ts',
     'src/loop/server.ts',
     'src/vector/filter/index.ts',
     'src/test-utils/llm-mock.ts',
     'src/a2a/client.ts',
+    'src/llm/reasoning/index.ts',
+    'src/memory/om-events/index.ts',
     'src/a2a/v1.ts',
     'src/processors/index.ts',
     'src/zod-to-json.ts',
@@ -142,7 +159,7 @@ export default defineConfig({
   // Escape non-ASCII in strings, templates, regex literals and identifiers (core's own code and
   // the third-party code inlined via `alwaysBundle`, such as tokenx). V8 stores a script at one
   // byte per character only when every character is Latin-1, so a single wider character doubles
-  // the memory a bundled Worker spends holding its own source. `findNonLatin1InDist` enforces it in
+  // the memory a bundled Worker spends holding its own source. `assertLatin1Dist` enforces it in
   // `onSuccess`.
   outputOptions: {
     charset: 'ascii',
@@ -239,14 +256,6 @@ export default defineConfig({
     }
     console.info(`✓ Checked browser-safe entries: ${browserSafeEntries.join(', ')}`);
 
-    const nonLatin1 = findNonLatin1InDist(distDir);
-    if (nonLatin1.length > 0) {
-      throw new Error(
-        `Published JavaScript contains characters above U+00FF in code. Write them as \\u escapes in source; ` +
-          `in bundled third-party code, check that \`charset: 'ascii'\` still applies:\n${nonLatin1.slice(0, 50).join('\n')}` +
-          (nonLatin1.length > 50 ? `\n...and ${nonLatin1.length - 50} more` : ''),
-      );
-    }
-    console.info('✓ Checked published JavaScript holds no characters above U+00FF outside comments');
+    assertLatin1Dist(distDir);
   },
 });

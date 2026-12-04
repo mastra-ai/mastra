@@ -1,4 +1,5 @@
 import type { GetScorerResponse } from '@mastra/client-js';
+import { useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 
 import type { TraceUsageSummary } from '../../trace-list-columns';
@@ -9,13 +10,13 @@ import { SpanScoring } from '@/domains/scores/components/span-scoring';
 import type { TriggerScorerArgs } from '@/domains/scores/components/span-scoring';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+import { Notice } from '@/ds/components/Notice';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
-import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 
 export interface TracePanelHeaderProps {
@@ -111,23 +112,33 @@ export function TracePanelOpenPageButton() {
 }
 
 export interface TracePanelDownloadButtonProps {
-  /** Loads and saves the trace; the host decides how (Studio: `useDownloadTraceJson`). */
-  onDownload: (traceId: string) => void;
-  /** A download is in flight: the button waits for it. */
-  isPending?: boolean;
+  /** Loads and saves the trace; the host decides how (Studio: its `useDownloadTraceJson`). The button waits for it to settle. */
+  onDownload: (traceId: string) => Promise<unknown>;
 }
 
-export function TracePanelDownloadButton({ onDownload, isPending = false }: TracePanelDownloadButtonProps) {
+export function TracePanelDownloadButton({ onDownload }: TracePanelDownloadButtonProps) {
   const { traceId } = useTracePanel();
+  const [isDownloading, setDownloading] = useState(false);
+  const download = async () => {
+    if (isDownloading) return;
+    setDownloading(true);
+    try {
+      await onDownload(traceId);
+    } catch {
+      // The host reports a failed download (e.g. with a toast); the button is ready for another try.
+    } finally {
+      setDownloading(false);
+    }
+  };
   return (
     <Button
       size="icon-sm"
       variant="ghost"
       tooltip="Download trace JSON"
-      disabled={isPending}
-      onClick={() => onDownload(traceId)}
+      onClick={() => void download()}
+      loading={isDownloading}
     >
-      {isPending ? <IconLoadingCircle className="animate-spin" /> : <IconArrowInbox />}
+      <IconArrowInbox />
     </Button>
   );
 }
@@ -137,15 +148,17 @@ export interface TracePanelDatasetButtonProps {
   onSaveAsDatasetItem: (args: { traceId: string; rootSpanId: string | undefined }) => void;
 }
 
+/** "Add to dataset", waiting for the root span the dataset item is built from. */
 export function TracePanelDatasetButton({ onSaveAsDatasetItem }: TracePanelDatasetButtonProps) {
   const { traceId, rootSpan } = useTracePanel();
   return (
     <Button
+      icon={<IconFloppyDisk1 />}
       size="sm"
       tooltip="Add the full trace to a dataset"
       onClick={() => onSaveAsDatasetItem({ traceId, rootSpanId: rootSpan?.spanId })}
+      disabled={!rootSpan}
     >
-      <IconFloppyDisk1 />
       Add to dataset
     </Button>
   );
@@ -160,51 +173,89 @@ export interface TracePanelScoreButtonProps {
 export function TracePanelScoreButton({ onClick }: TracePanelScoreButtonProps) {
   const { rootSpan, setScoring } = useTracePanel();
   return (
-    <Button variant="primary" size="sm" onClick={onClick ?? (() => setScoring(true))} disabled={!rootSpan}>
-      <IconGauge />
+    <Button
+      icon={<IconGauge />}
+      variant="primary"
+      size="sm"
+      onClick={onClick ?? (() => setScoring(true))}
+      disabled={!rootSpan}
+    >
       Score trace
     </Button>
   );
 }
 
 export interface TracePanelScoreDialogProps {
-  /** The scorers to offer (`listScorers`); `undefined` once loaded means they failed to load. */
-  scorers?: Record<string, GetScorerResponse>;
-  isLoadingScorers?: boolean;
-  /** Starts the picked scorer on the root span; resolve once it started. */
-  onTriggerScorer: (args: TriggerScorerArgs) => Promise<unknown>;
+  /**
+   * What the dialog holds: `TracePanel.ScorerPicker` once the host has the scorers, `TracePanel.ScorerPickerSkeleton`
+   * while it loads them, `TracePanel.ScorerPickerError` when that failed. The dialog stays mounted across them.
+   */
+  children: ReactNode;
 }
 
 /**
- * The scorer picker `TracePanel.ScoreButton` opens. Once a scorer started, the side column opens on
- * Scores. Render it next to `TracePanel.Frame`, not inside it: a dialog nested in the drawer would leave
- * its scorer list inert.
+ * The dialog `TracePanel.ScoreButton` opens. Render it next to `TracePanel.Frame`, not inside it: a dialog
+ * nested in the drawer would leave its scorer list inert.
  */
-export function TracePanelScoreDialog({ scorers, isLoadingScorers, onTriggerScorer }: TracePanelScoreDialogProps) {
-  const { traceId, rootSpan, isScoring, setScoring, setSideView } = useTracePanel();
+export function TracePanelScoreDialog({ children }: TracePanelScoreDialogProps) {
+  const { isScoring, setScoring } = useTracePanel();
   return (
     <Dialog open={isScoring} onOpenChange={setScoring}>
       <DialogContent size="lg">
         <DialogHeader>
           <DialogTitle>Score trace</DialogTitle>
         </DialogHeader>
-        {isScoring && traceId && rootSpan && (
-          <SpanScoring
-            traceId={traceId}
-            spanId={rootSpan.spanId}
-            entityType={rootSpan.entityType === 'agent' ? 'Agent' : 'Workflow'}
-            isTopLevelSpan={!rootSpan.parentSpanId}
-            scorers={scorers}
-            isLoadingScorers={isLoadingScorers}
-            onTriggerScorer={onTriggerScorer}
-            onSuccess={() => {
-              setScoring(false);
-              setSideView('scores');
-            }}
-          />
-        )}
+        {isScoring && children}
       </DialogContent>
     </Dialog>
+  );
+}
+
+export interface TracePanelScorerPickerProps {
+  /** The scorers to offer (`listScorers`). */
+  scorers: Record<string, GetScorerResponse>;
+  /** Starts the picked scorer on the root span; resolve once it started. */
+  onTriggerScorer: (args: TriggerScorerArgs) => Promise<unknown>;
+}
+
+/** Picks a scorer and starts it on the root span. Once it started, the dialog closes and the side column opens on Scores. */
+export function TracePanelScorerPicker({ scorers, onTriggerScorer }: TracePanelScorerPickerProps) {
+  const { traceId, rootSpan, setScoring, setSideView } = useTracePanel();
+  if (!traceId || !rootSpan) return null;
+  return (
+    <SpanScoring
+      traceId={traceId}
+      spanId={rootSpan.spanId}
+      entityType={rootSpan.entityType === 'agent' ? 'Agent' : 'Workflow'}
+      isTopLevelSpan={!rootSpan.parentSpanId}
+      scorers={scorers}
+      onTriggerScorer={onTriggerScorer}
+      onSuccess={() => {
+        setScoring(false);
+        setSideView('scores');
+      }}
+    />
+  );
+}
+
+/** The scorer picker while the host loads the scorers. */
+export function TracePanelScorerPickerSkeleton() {
+  return (
+    <DialogBody>
+      <div role="status" aria-label="Loading scorers" className="flex flex-col gap-2">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-8 w-full" />
+      </div>
+    </DialogBody>
+  );
+}
+
+/** The scorer picker when the scorers failed to load. */
+export function TracePanelScorerPickerError() {
+  return (
+    <DialogBody>
+      <Notice variant="destructive">Failed to load scorers.</Notice>
+    </DialogBody>
   );
 }
 
@@ -217,21 +268,10 @@ export interface TracePanelSummaryProps {
   stats?: ReactNode;
 }
 
-/** The summary row: what ran and how it ended on the left, the numbers on the right. Placeholders while the trace loads. */
+/** The summary row: what ran and how it ended on the left, the numbers on the right. Renders nothing without a root span. */
 export function TracePanelSummary({ entity, status, stats }: TracePanelSummaryProps) {
-  const { rootSpan, isLoading } = useTracePanel();
-  if (!rootSpan) {
-    if (!isLoading) return null;
-    return (
-      <DataPanel.Header>
-        <div role="status" aria-label="Loading trace summary" className="flex w-full items-center gap-2">
-          <Skeleton className="h-3 w-32" />
-          <Skeleton className="h-5 w-16 rounded-full" />
-          <Skeleton className="ml-auto h-3 w-48" />
-        </div>
-      </DataPanel.Header>
-    );
-  }
+  const { rootSpan } = useTracePanel();
+  if (!rootSpan) return null;
   return (
     <DataPanel.Header>
       {(entity || status) && (
@@ -241,6 +281,19 @@ export function TracePanelSummary({ entity, status, stats }: TracePanelSummaryPr
         </DataPanel.Metadata>
       )}
       {stats && <div className="ml-auto flex min-w-0">{stats}</div>}
+    </DataPanel.Header>
+  );
+}
+
+/** The summary row while the host loads the trace: render it in the frame's `summary` slot. */
+export function TracePanelSummarySkeleton() {
+  return (
+    <DataPanel.Header>
+      <div role="status" aria-label="Loading trace summary" className="flex w-full items-center gap-2">
+        <Skeleton className="h-3 w-32" />
+        <Skeleton className="h-5 w-16 rounded-full" />
+        <Skeleton className="ml-auto h-3 w-48" />
+      </div>
     </DataPanel.Header>
   );
 }

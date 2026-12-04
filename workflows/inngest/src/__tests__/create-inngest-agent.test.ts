@@ -13,6 +13,7 @@ import {
   AGENT_STREAM_TOPIC,
   AgentControlEventTypes,
   AgentStreamEventTypes,
+  DURABLE_CONTEXT_SEGMENT_KEY,
   DURABLE_STOP_WHEN_ERROR_ID,
   agentThreadStreamRuntime,
   createDurableAgentStream,
@@ -105,7 +106,7 @@ describe('createInngestAgent factory function', () => {
   });
 
   it.each(
-    (['durable', 'evented'] as const).flatMap(executionEngine =>
+    (['default', 'evented'] as const).flatMap(executionEngine =>
       [false, true].map(registerFirst => ({ executionEngine, registerFirst })),
     ),
   )(
@@ -135,8 +136,7 @@ describe('createInngestAgent factory function', () => {
       expect(agent.getPubSub()).toBe(registered.pubsub);
       expect(wrapped.pubsub).toBeInstanceOf(CachingPubSub);
       expect(wrapped.pubsub).not.toBe(registered.pubsub);
-      // Inngest has no core strategy accessor. Its Proxy must remain on the legacy compatibility path.
-      expect(Reflect.get(wrapped, '__getExecutionEngineStrategy')).toBeUndefined();
+      // Inngest's Proxy must remain on the legacy compatibility path.
       expect(isDurableAgentLike(wrapped)).toBe(true);
       host.addAgent(agent);
       expect(agent.__getExecutionEnginePolicy()).toBe(executionEngine);
@@ -1003,11 +1003,11 @@ describe('InngestAgent parity surface', () => {
   }
 
   it.each([
-    { closeOnSuspend: false, registrationOptions: { continuation: 'across-suspension' } },
-    { closeOnSuspend: true, registrationOptions: undefined },
+    { closeOnSuspend: false, continuation: 'across-suspension' },
+    { closeOnSuspend: true, continuation: undefined },
   ])(
     'registers stream() with continuation options when closeOnSuspend=$closeOnSuspend',
-    async ({ closeOnSuspend, registrationOptions }) => {
+    async ({ closeOnSuspend, continuation }) => {
       const durableAgent = makeIsolatedAgent(`thread-registration-${closeOnSuspend}`);
       const sendSpy = stubInngestSend();
       const registerSpy = vi.spyOn(agentThreadStreamRuntime, 'registerRun').mockResolvedValue(undefined);
@@ -1019,7 +1019,7 @@ describe('InngestAgent parity surface', () => {
           result.output,
           expect.objectContaining({ closeOnSuspend }),
           durableAgent.agent.getPubSub(),
-          registrationOptions,
+          expect.objectContaining({ continuation, stepOwner: expect.any(Function) }),
         );
       } finally {
         result.cleanup();
@@ -1227,7 +1227,14 @@ describe('InngestAgent parity surface', () => {
         await publishStepAndFinish(durableAgent, runId);
         await vi.waitFor(() => expect(fired).toEqual(['onFinish:anon:acme']));
         const resumeEvent = sendSpy.mock.calls.map(([event]) => event as any).find(event => event.data?.resume);
-        expect(resumeEvent.data.requestContext).toEqual({ tenant: 'acme' });
+        // No user, roles or permissions from the starting run. The other keys are the framework's
+        // segment-span carrier (#30812), null because this resume opened no spans, and the
+        // segment identity that keeps steps from reusing another caller's live context.
+        expect(resumeEvent.data.requestContext).toEqual({
+          tenant: 'acme',
+          mastra__durableSegments: { [runId]: null },
+          [DURABLE_CONTEXT_SEGMENT_KEY]: expect.any(String),
+        });
       } finally {
         result.cleanup();
         sendSpy.mockRestore();
@@ -1360,11 +1367,11 @@ describe('InngestAgent parity surface', () => {
   });
 
   it.each([
-    { closeOnSuspend: false, registrationOptions: { continuation: 'across-suspension' } },
-    { closeOnSuspend: true, registrationOptions: undefined },
+    { closeOnSuspend: false, continuation: 'across-suspension' },
+    { closeOnSuspend: true, continuation: undefined },
   ])(
     'registers a replacement thread run when resume() cannot continue and closeOnSuspend=$closeOnSuspend',
-    async ({ closeOnSuspend, registrationOptions }) => {
+    async ({ closeOnSuspend, continuation }) => {
       const durableAgent = makeIsolatedAgent(`resume-thread-replacement-${closeOnSuspend}`);
       setSuspendedSnapshot(durableAgent);
       const sendSpy = stubInngestSend();
@@ -1391,7 +1398,7 @@ describe('InngestAgent parity surface', () => {
             memory: { thread: 'thread-1', resource: 'user-1' },
           }),
           durableAgent.agent.getPubSub(),
-          registrationOptions,
+          expect.objectContaining({ continuation, stepOwner: expect.any(Function) }),
         );
       } finally {
         result.cleanup();
@@ -1696,6 +1703,9 @@ describe('InngestAgent parity surface', () => {
               userId: 'user-1',
               organizationId: 'org-2',
               requestId: 'request-1',
+              // The segment-span carrier every resume adds (#30812); no spans opened here.
+              mastra__durableSegments: { [runId]: null },
+              [DURABLE_CONTEXT_SEGMENT_KEY]: expect.any(String),
             },
             tracingOptions: {
               traceId: 'trace-1',

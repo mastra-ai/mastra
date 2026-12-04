@@ -44,6 +44,29 @@ export interface AgentStreamEvent<T = unknown> {
    * before it was published, so the stream consumer must not run them again.
    */
   outputProcessed?: boolean;
+  /**
+   * The producer built structured output from this `text-delta` chunk and publishes the object
+   * itself, so the stream consumer must not accumulate the text into an object again.
+   */
+  structuredOutputBuilt?: boolean;
+  /**
+   * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
+   * validation, absent when the text did not parse. A consumer that holds the live schema validates
+   * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
+   * as JSON.
+   */
+  objectResultRaw?: { value?: unknown };
+  /**
+   * Set on an `error` chunk that reports a structured-output validation or truncation failure, so
+   * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.
+   */
+  structuredOutputError?: boolean;
+  /**
+   * Set on a chunk its producer could not make final, which the plain engine would drop: a background task's result
+   * published after the run parked or ended. A produced thread stream does not take it; run-stream readers still do.
+   * @internal
+   */
+  notForThread?: boolean;
 }
 
 /**
@@ -51,10 +74,22 @@ export interface AgentStreamEvent<T = unknown> {
  * are published on and the replay cache that lets readers reconnect.
  */
 export interface AgentStreamsConfig {
-  /** Provisional naming/API: execution policy only. Native activation is deferred; wrappers remain unchanged. */
-  executionEngine?: 'durable' | 'evented' | false;
+  /** Select the default (in-process) or evented durable engine, or false for the plain Agent loop. */
+  executionEngine?: 'default' | 'evented' | false;
 
-  /** Provisional naming/API: snapshot persistence policy; not yet applied by native Agent. */
+  /** Maximum steps for the durable loop when neither defaultOptions nor the call sets a limit. */
+  maxSteps?: number;
+
+  /**
+   * Storage version for new durable runs. Version 2 uses the run journal when supported,
+   * otherwise the agent logs a warning and stores new runs as version 1.
+   * Existing runs keep their stored version.
+   * @default 1
+   * @experimental
+   */
+  storageVersion?: 1 | 2;
+
+  /** Snapshot persistence policy for durable execution. */
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
 
   /**

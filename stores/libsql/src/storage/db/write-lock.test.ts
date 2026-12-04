@@ -141,6 +141,73 @@ describe('LibSQL concurrent writes across domains (regression)', () => {
 
     expect(listed.experiments.map(e => e.id)).toContain(experiment.id);
   });
+
+  // Reproduces the stall and SQLITE_BUSY seen when an experiment runs on a file
+  // database: result writes hold an interactive write transaction open across
+  // awaits, and the runner's progress and status updates used to bypass
+  // withClientWriteLock, so their UPDATE landed on a second pooled connection,
+  // spun on SQLite's busy handler until busy_timeout, and failed.
+  it('completes two experiments that write results and progress at the same time', async () => {
+    store = new LibSQLStore({
+      id: 'experiment-update-lock',
+      url: `file:${path.join(tmpDir, 'experiments.db')}`,
+      connectionTimeoutMs: 250,
+    });
+    const experiments = store.stores.experiments;
+    await store.stores.datasets.init();
+    await experiments.init();
+
+    const itemCount = 10;
+    const runExperiment = async () => {
+      const experiment = await experiments.createExperiment({
+        datasetId: 'lock-dataset',
+        datasetVersion: 1,
+        targetType: 'workflow',
+        targetId: 'upper-workflow',
+        totalItems: itemCount,
+      });
+      await experiments.updateExperiment({ id: experiment.id, status: 'running', startedAt: new Date() });
+
+      let succeededCount = 0;
+      await Promise.all(
+        Array.from({ length: itemCount }, async (_, i) => {
+          await experiments.addExperimentResult({
+            experimentId: experiment.id,
+            itemId: `item-${i}`,
+            itemDatasetVersion: 1,
+            input: { text: `item ${i}` },
+            output: { result: `ITEM ${i}` },
+            groundTruth: null,
+            error: null,
+            startedAt: new Date(),
+            completedAt: new Date(),
+            retryCount: 0,
+          });
+          succeededCount++;
+          await experiments.updateExperiment({ id: experiment.id, succeededCount, failedCount: 0 });
+        }),
+      );
+
+      return experiments.updateExperiment({
+        id: experiment.id,
+        status: 'completed',
+        succeededCount,
+        completedAt: new Date(),
+      });
+    };
+
+    const finished = await Promise.all([runExperiment(), runExperiment()]);
+
+    for (const experiment of finished) {
+      expect(experiment.status).toBe('completed');
+      expect(experiment.succeededCount).toBe(itemCount);
+      const results = await experiments.listExperimentResults({
+        experimentId: experiment.id,
+        pagination: { page: 0, perPage: 100 },
+      });
+      expect(results.results).toHaveLength(itemCount);
+    }
+  });
 });
 
 describe('LibSQL observational-memory write-lock regression', () => {

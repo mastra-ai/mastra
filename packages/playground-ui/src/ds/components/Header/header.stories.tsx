@@ -9,7 +9,7 @@ import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { MainCard } from '@/ds/new/layout/app-shell/main-card';
 
 const meta: Meta<typeof Header> = {
-  title: 'Layout/Header',
+  title: 'Design System/Layout/Header',
   component: Header,
   parameters: {
     layout: 'fullscreen',
@@ -59,8 +59,7 @@ export const WithActions: Story = {
         <Button variant="ghost" size="icon-md">
           <IconMagnifyingGlass className="size-4" />
         </Button>
-        <Button size="md">
-          <IconPlusMedium className="size-4" />
+        <Button icon={<IconPlusMedium />} size="md">
           New agent
         </Button>
       </HeaderAction>
@@ -105,8 +104,7 @@ export const ComplexHeader: Story = {
         <Button variant="ghost" size="icon-md">
           <IconSettingsGear5 className="size-4" />
         </Button>
-        <Button size="md">
-          <IconPlusMedium className="size-4" />
+        <Button icon={<IconPlusMedium />} size="md">
           Create
         </Button>
       </HeaderAction>

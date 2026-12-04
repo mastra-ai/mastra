@@ -11,6 +11,12 @@ let archiveInstance:
     }
   | undefined;
 
+// The project-name check looks the project up on the platform; keep these
+// deploy tests off the network. It's covered in project/name-mismatch.test.ts.
+vi.mock('../project/name-mismatch.js', () => ({
+  warnOnProjectNameMismatch: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('../../utils/detect-project-type.js', () => ({
   detectProjectType: vi.fn().mockResolvedValue(undefined),
 }));
@@ -188,18 +194,26 @@ afterEach(() => {
 });
 
 describe('parseEnvFile', () => {
-  it('parses simple key=value pairs', async () => {
+  it.each([
+    ['parses simple key=value pairs', 'FOO=bar\nBAZ=qux'],
+    ['ignores lines without equals sign', 'FOO=bar\nINVALID_LINE\nBAZ=qux'],
+    ['strips export prefix from keys', 'export FOO=bar\nexport BAZ="qux"'],
+  ] as const)('%s', async (_title, input) => {
     const { parseEnvFile } = await import('./deploy.js');
 
-    const result = parseEnvFile('FOO=bar\nBAZ=qux');
+    const result = parseEnvFile(input);
     expect(result).toEqual({ FOO: 'bar', BAZ: 'qux' });
   });
 
-  it('ignores comments and empty lines', async () => {
+  it.each([
+    ['ignores comments and empty lines', '# comment\n\nFOO=bar\n  # another comment\n', 'bar'],
+    ['handles single-quoted values', "FOO='hello world'", 'hello world'],
+    ['trims whitespace from keys and values', '  FOO  =  bar  ', 'bar'],
+  ] as const)('%s', async (_title, input, FOO) => {
     const { parseEnvFile } = await import('./deploy.js');
 
-    const result = parseEnvFile('# comment\n\nFOO=bar\n  # another comment\n');
-    expect(result).toEqual({ FOO: 'bar' });
+    const result = parseEnvFile(input);
+    expect(result).toEqual({ FOO });
   });
 
   it('handles double-quoted values', async () => {
@@ -209,13 +223,6 @@ describe('parseEnvFile', () => {
     expect(result).toEqual({ FOO: 'hello world', BAR: 'with spaces' });
   });
 
-  it('handles single-quoted values', async () => {
-    const { parseEnvFile } = await import('./deploy.js');
-
-    const result = parseEnvFile("FOO='hello world'");
-    expect(result).toEqual({ FOO: 'hello world' });
-  });
-
   it('handles values with equals signs', async () => {
     const { parseEnvFile } = await import('./deploy.js');
 
@@ -223,32 +230,11 @@ describe('parseEnvFile', () => {
     expect(result).toEqual({ DB_URL: 'postgres://host:5432/db?sslmode=require' });
   });
 
-  it('ignores lines without equals sign', async () => {
-    const { parseEnvFile } = await import('./deploy.js');
-
-    const result = parseEnvFile('FOO=bar\nINVALID_LINE\nBAZ=qux');
-    expect(result).toEqual({ FOO: 'bar', BAZ: 'qux' });
-  });
-
   it('returns empty object for empty content', async () => {
     const { parseEnvFile } = await import('./deploy.js');
 
     const result = parseEnvFile('');
     expect(result).toEqual({});
-  });
-
-  it('trims whitespace from keys and values', async () => {
-    const { parseEnvFile } = await import('./deploy.js');
-
-    const result = parseEnvFile('  FOO  =  bar  ');
-    expect(result).toEqual({ FOO: 'bar' });
-  });
-
-  it('strips export prefix from keys', async () => {
-    const { parseEnvFile } = await import('./deploy.js');
-
-    const result = parseEnvFile('export FOO=bar\nexport BAZ="qux"');
-    expect(result).toEqual({ FOO: 'bar', BAZ: 'qux' });
   });
 });
 
@@ -655,6 +641,68 @@ describe('deployAction', () => {
         envVars: { API_KEY: 'test' },
         disablePlatformObservability: false,
       }),
+    );
+  });
+
+  it('deploys a linked project whose platform name an HTTP header cannot carry', async () => {
+    const { warnOnProjectNameMismatch } = await import('../project/name-mismatch.js');
+    // The platform renamed the project to a name outside Latin-1; the deploy shows it.
+    vi.mocked(warnOnProjectNameMismatch).mockResolvedValueOnce('应用');
+    const { access, readdir, readFile, stat } = await import('node:fs/promises');
+    const { fetchOrgs } = await import('../auth/api.js');
+    const { getCurrentOrgId, getToken } = await import('../auth/credentials.js');
+    const { fetchProjects, uploadDeploy, pollDeploy } = await import('./platform-api.js');
+    const { loadProjectConfig } = await import('./project-config.js');
+
+    vi.mocked(getToken).mockResolvedValue('test-token');
+    vi.mocked(getCurrentOrgId).mockResolvedValue('org-1');
+    vi.mocked(access).mockResolvedValue(undefined);
+    vi.mocked(stat).mockResolvedValue({ size: 1024 } as Awaited<ReturnType<typeof stat>>);
+    vi.mocked(fetchOrgs).mockResolvedValue([{ id: 'org-1', name: 'Test Org', role: 'admin', isCurrent: true }]);
+    vi.mocked(fetchProjects).mockResolvedValue([
+      {
+        id: 'proj-1',
+        name: 'my-app',
+        slug: 'my-app',
+        organizationId: 'org-1',
+        latestDeployId: null,
+        latestDeployStatus: null,
+        instanceUrl: null,
+        createdAt: null,
+        updatedAt: null,
+      },
+    ]);
+    vi.mocked(uploadDeploy).mockResolvedValue({ id: 'deploy-1', status: 'starting' });
+    vi.mocked(pollDeploy).mockResolvedValue({
+      id: 'deploy-1',
+      status: 'running',
+      instanceUrl: 'https://example.com',
+      error: null,
+    });
+    vi.mocked(loadProjectConfig).mockResolvedValue({
+      organizationId: 'org-1',
+      projectId: 'proj-1',
+      projectName: 'my-app',
+      projectSlug: 'my-app',
+    });
+    vi.mocked(readdir).mockResolvedValue([{ name: '.env', isFile: () => true }] as unknown as Awaited<
+      ReturnType<typeof readdir>
+    >);
+    vi.mocked(readFile).mockImplementation(async path => {
+      if (String(path).endsWith('.env')) return 'API_KEY=test';
+      return Buffer.from('zip-data');
+    });
+
+    const { deployAction } = await import('./deploy.js');
+
+    await expect(deployAction(undefined, { yes: true, skipBuild: true })).resolves.toBeUndefined();
+
+    expect(uploadDeploy).toHaveBeenCalledWith(
+      'test-token',
+      'org-1',
+      'proj-1',
+      expect.any(Buffer),
+      expect.objectContaining({ projectName: '应用' }),
     );
   });
 

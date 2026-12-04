@@ -95,10 +95,16 @@ export interface CreateAgentStreamPublisherOptions {
 }
 
 export interface AgentStreamProducer {
+  /**
+   * @param beforePublish - Runs in the event's queued task after the ownership check and before the event is
+   *   published; when it rejects, the event is not published and the call rejects. A produced thread stream writes the
+   *   event's thread part here, so it inherits the check and the per-claim order.
+   */
   publishEvent(
     event: Omit<Event, 'id' | 'createdAt'>,
     transport?: PubSub,
     options?: Parameters<PubSub['publish']>[2],
+    beforePublish?: () => Promise<void>,
   ): Promise<void>;
   /** Release this producer handle, not the run owner's handle or abort listener. */
   detach(): Promise<void>;
@@ -112,6 +118,7 @@ interface PublicationQueue {
     transport: PubSub,
     assertOwnership?: () => Promise<void>,
     options?: Parameters<PubSub['publish']>[2],
+    beforePublish?: () => Promise<void>,
   ): Promise<void>;
   flush(): Promise<void>;
 }
@@ -126,6 +133,8 @@ export interface AgentStreamPublisherCoordinator {
   listenForAbort(
     pubsub: PubSub,
     onAbortRequested: () => boolean | void,
+    /** Hears the run's `signal-available` events while the listener is attached. */
+    onSignalAvailable?: (signalId: string) => void,
   ): {
     ready: Promise<void>;
     detach(): Promise<void>;
@@ -157,9 +166,12 @@ export function createAgentStreamPublisherCoordinator(
         pending = initial;
       },
       enqueue,
-      publish(event, transport, assertOwnership, options) {
+      publish(event, transport, assertOwnership, options, beforePublish) {
         return enqueue(async () => {
           await assertOwnership?.();
+          // A produced stream's thread part goes first, so a run-stream reader cannot see the run end before its
+          // followers have the last part, and under the same check: a superseded execution writes neither.
+          await beforePublish?.();
           await transport.publish(AGENT_STREAM_TOPIC(runId), event, options);
         }, true);
       },
@@ -174,8 +186,8 @@ export function createAgentStreamPublisherCoordinator(
       const publications = createPublicationQueue();
       let released = false;
       const producer: AgentStreamProducer = {
-        async publishEvent(event, transport = pubsub, options) {
-          if (!released) await publications.publish(event, transport, assertOwnership, options);
+        async publishEvent(event, transport = pubsub, options, beforePublish) {
+          if (!released) await publications.publish(event, transport, assertOwnership, options, beforePublish);
         },
         async detach() {
           released = true;
@@ -205,13 +217,21 @@ export function createAgentStreamPublisherCoordinator(
       owners.set(publisherId, handle);
       return handle;
     },
-    listenForAbort(pubsub, onAbortRequested) {
+    listenForAbort(pubsub, onAbortRequested, onSignalAvailable) {
       let released = false;
       let unsubscribe: (() => Promise<void>) | undefined;
-      const ready = subscribeToAbortRequests(pubsub, runId, () => {
-        if (released) return false;
-        return onAbortRequested();
-      }).then(stop => {
+      const ready = subscribeToAbortRequests(
+        pubsub,
+        runId,
+        () => {
+          if (released) return false;
+          return onAbortRequested();
+        },
+        onSignalAvailable &&
+          (signalId => {
+            if (!released) onSignalAvailable(signalId);
+          }),
+      ).then(stop => {
         unsubscribe = stop;
       });
       let detached: Promise<void> | undefined;
@@ -385,11 +405,25 @@ function createOwnerHandle(
       // As with plain runs, a later publisher's record prevents old cleanup.
       if (record) {
         const current = await readAgentRunRecord(record.cache, record.agentId, runId, record.key);
-        if (current && current.publisherId !== publisherId) return false;
+        if (current && current.publisherId !== publisherId) {
+          // Expected when the run id was resumed or reused: the newer
+          // publisher's own lifecycle bounds the topics, so skipping here
+          // never leaks them.
+          logger?.info?.(
+            `[AgentStream:${runId}] skipping stream cleanup: the run record belongs to publisher ` +
+              `${current.publisherId}, not ${publisherId}`,
+          );
+          return false;
+        }
       }
       return true;
-    } catch {
+    } catch (error) {
       // Leave state to its TTL when ownership cannot be verified.
+      logger?.warn?.(
+        `[AgentStream:${runId}] skipping stream cleanup: ownership could not be verified; ` +
+          `the run's stream state is left to expire with its retention TTL`,
+        { error },
+      );
       return false;
     }
   };
@@ -406,9 +440,14 @@ function createOwnerHandle(
     if (runningRetryTimer) clearTimeout(runningRetryTimer);
     runningRetryTimer = undefined;
     for (const topic of [AGENT_STREAM_TOPIC(runId), AGENT_CONTROL_TOPIC(runId), abortAckTopic(runId)]) {
-      void pubsub.clearTopic(topic).catch(() => {});
+      void pubsub.clearTopic(topic).catch(error => {
+        logger?.warn?.(`[AgentStream:${runId}] failed to clear stream topic ${topic}`, { error });
+      });
     }
-    if (record) void deleteAgentRunRecord(record.cache, record.agentId, runId, record.key).catch(() => {});
+    if (record)
+      void deleteAgentRunRecord(record.cache, record.agentId, runId, record.key).catch(error => {
+        logger?.warn?.(`[AgentStream:${runId}] failed to delete the run record`, { error });
+      });
   };
 
   const scheduleCleanup = () => {

@@ -8,7 +8,7 @@ import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 const meta: Meta<typeof MainHeader> = {
-  title: 'Layout/MainHeader',
+  title: 'Design System/Layout/MainHeader',
   component: MainHeader,
   parameters: {
     layout: 'centered',
@@ -29,10 +29,7 @@ export const Default: Story = {
           <MainHeader.Description>Create and manage AI agents for your workflows</MainHeader.Description>
         </MainHeader.Column>
         <MainHeader.Column>
-          <Button>
-            <IconPencil />
-            Edit
-          </Button>
+          <Button icon={<IconPencil />}>Edit</Button>
         </MainHeader.Column>
       </MainHeader>
     </TooltipProvider>
@@ -121,10 +118,7 @@ export const WithSecondColumn: Story = {
         <MainHeader.Description>Create and manage AI agents for your workflows</MainHeader.Description>
       </MainHeader.Column>
       <MainHeader.Column>
-        <Button>
-          <IconPencil />
-          Edit
-        </Button>
+        <Button icon={<IconPencil />}>Edit</Button>
       </MainHeader.Column>
     </MainHeader>
   ),

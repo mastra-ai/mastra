@@ -7,7 +7,8 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google-v6';
 import { createGroq } from '@ai-sdk/groq-v7';
 import { createMistral } from '@ai-sdk/mistral-v6';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v6';
-import { createOpenAI } from '@ai-sdk/openai-v6';
+import { createOpenAI as createOpenAIV6 } from '@ai-sdk/openai-v6';
+import { createOpenAI as createOpenAIV7 } from '@ai-sdk/openai-v7';
 import { createPerplexity } from '@ai-sdk/perplexity-v6';
 import { createTogetherAI } from '@ai-sdk/togetherai-v7';
 import { createXai } from '@ai-sdk/xai-v7';
@@ -26,6 +27,7 @@ import type {
   TemperatureCapabilities,
 } from './base.js';
 import { EXCLUDED_PROVIDERS, MASTRA_USER_AGENT, PROVIDERS_WITH_INSTALLED_PACKAGES } from './constants.js';
+import { applyOpencodeSessionHeader } from './opencode-session-header.js';
 import { interpolateUrlTemplate } from './url-template.js';
 
 interface ModelsDevModelInfo {
@@ -114,6 +116,18 @@ function resolveApiKeyFromEnv(apiKeyEnvVar: ProviderConfig['apiKeyEnvVar']): str
 // which providers from models.dev should be included in the registry.
 // At runtime, buildUrl() and buildHeaders() use the pre-generated PROVIDER_REGISTRY instead.
 const PROVIDER_OVERRIDES: Record<string, Partial<ProviderConfig>> = {
+  'cloudflare-ai-gateway': {
+    url: 'https://gateway.ai.cloudflare.com/v1/${CLOUDFLARE_ACCOUNT_ID}/${CLOUDFLARE_GATEWAY_ID}/compat',
+    apiKeyEnvVar: 'CLOUDFLARE_API_TOKEN',
+    npm: '@ai-sdk/openai-compatible',
+    modelOverrides: {},
+  },
+  cohere: {
+    url: 'https://api.cohere.ai/compatibility/v1',
+    apiKeyEnvVar: 'COHERE_API_KEY',
+    npm: '@ai-sdk/openai-compatible',
+    modelOverrides: {},
+  },
   google: {
     apiKeyEnvVar: ['GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
   },
@@ -236,11 +250,11 @@ export class ModelsDevGateway extends MastraModelGateway {
         // Collect per-model endpoint/shape/SDK overrides. Some providers serve
         // individual models over a different endpoint or request shape than the
         // provider default (e.g. OpenAI Responses vs chat-completions).
-        const modelOverrides: Record<string, ModelProviderOverride> = {};
+        const catalogModelOverrides: Record<string, ModelProviderOverride> = {};
         for (const [modelId, modelInfo] of allModels) {
           const ov = modelInfo?.provider;
           if (ov && (ov.api || ov.shape || ov.npm)) {
-            modelOverrides[modelId] = { api: ov.api, shape: ov.shape, npm: ov.npm };
+            catalogModelOverrides[modelId] = { api: ov.api, shape: ov.shape, npm: ov.npm };
           }
         }
 
@@ -265,6 +279,8 @@ export class ModelsDevGateway extends MastraModelGateway {
           ? PROVIDER_OVERRIDES[normalizedId]?.apiKeyHeader || 'Authorization'
           : undefined;
 
+        const npm = PROVIDER_OVERRIDES[normalizedId]?.npm ?? providerInfo.npm;
+        const modelOverrides = PROVIDER_OVERRIDES[normalizedId]?.modelOverrides ?? catalogModelOverrides;
         providerConfigs[normalizedId] = {
           url,
           apiKeyEnvVar,
@@ -276,13 +292,7 @@ export class ModelsDevGateway extends MastraModelGateway {
           gateway: `models.dev`,
           // Only store npm when it's a non-default SDK (not openai-compatible/gateway) to keep the registry small
           // Overrides take priority (e.g., moonshotai uses @ai-sdk/anthropic, not the openai-compatible listed in models.dev)
-          npm:
-            PROVIDER_OVERRIDES[normalizedId]?.npm ||
-            (providerInfo.npm &&
-            providerInfo.npm !== '@ai-sdk/openai-compatible' &&
-            providerInfo.npm !== '@ai-sdk/gateway'
-              ? providerInfo.npm
-              : undefined),
+          npm: npm !== '@ai-sdk/openai-compatible' && npm !== '@ai-sdk/gateway' ? npm : undefined,
           modelOverrides: Object.keys(modelOverrides).length > 0 ? modelOverrides : undefined,
           deprecatedModels: deprecatedModelIds.length > 0 ? deprecatedModelIds : undefined,
         };
@@ -348,7 +358,7 @@ export class ModelsDevGateway extends MastraModelGateway {
       return;
     }
 
-    return interpolateUrlTemplate(template, envVars);
+    return interpolateUrlTemplate(template, envVars, { rejectBlank: providerId === 'cloudflare-ai-gateway' });
   }
 
   getApiKey(modelId: string): Promise<string> {
@@ -364,7 +374,7 @@ export class ModelsDevGateway extends MastraModelGateway {
 
     const apiKey = resolveApiKeyFromEnv(config.apiKeyEnvVar);
 
-    if (!apiKey) {
+    if (!apiKey || ((provider === 'cloudflare-ai-gateway' || provider === 'cohere') && apiKey.trim() === '')) {
       const envVarDisplay = Array.isArray(config.apiKeyEnvVar) ? config.apiKeyEnvVar.join(' or ') : config.apiKeyEnvVar;
       throw new Error(`Could not find API key process.env.${envVarDisplay} for model id ${modelId}`);
     }
@@ -385,19 +395,23 @@ export class ModelsDevGateway extends MastraModelGateway {
   }): Promise<GatewayLanguageModel> {
     const baseURL = this.buildUrl(`${providerId}/${modelId}`);
 
-    const mastraHeaders = { 'User-Agent': MASTRA_USER_AGENT, ...headers };
+    // OpenCode Go requires an `x-opencode-session` header on inference requests.
+    // Applied here so it covers every SDK this provider can route to (the
+    // OpenAI-compatible default and an `modelOverrides` entry using
+    // `@ai-sdk/anthropic` alike); it is a no-op for every other provider.
+    const mastraHeaders = applyOpencodeSessionHeader(providerId, { 'User-Agent': MASTRA_USER_AGENT, ...headers });
 
     // Per-model override: a model may be served over a different request shape
     // than its provider default (e.g. the OpenAI Responses API while the provider
     // default is chat-completions). Honor `shape` for any provider.
     const override = this.providerConfigs[providerId]?.modelOverrides?.[modelId];
     if (override?.shape === 'responses') {
-      return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
+      return createOpenAIV7({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
     }
 
     switch (providerId) {
       case 'openai':
-        return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
+        return createOpenAIV7({ apiKey, baseURL, headers: mastraHeaders }).responses(modelId);
       case 'gemini':
       case 'google':
         return createGoogleGenerativeAI({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
@@ -455,7 +469,7 @@ export class ModelsDevGateway extends MastraModelGateway {
 
         if (npm === '@ai-sdk/openai') {
           if (!baseURL) throw new Error(`No API URL found for ${providerId}/${modelId}`);
-          return createOpenAI({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
+          return createOpenAIV6({ apiKey, baseURL, headers: mastraHeaders }).chat(modelId);
         }
 
         if (npm === '@ai-sdk/google') {

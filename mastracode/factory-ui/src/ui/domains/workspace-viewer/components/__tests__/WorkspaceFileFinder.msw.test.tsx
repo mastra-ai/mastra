@@ -8,15 +8,22 @@ import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import { queryKeys } from '../../../../../api/keys';
 import { createQueryClient } from '../../../../../query-client';
-import type { WorkspaceFileIndex, WorkspaceTreeEntry } from '../../../../../api/types';
-import type { TimelineEntry } from '../../../chat/services/transcript';
-import { useRefreshWorkspaceFilesOnToolCalls } from '../../useRefreshWorkspaceFilesOnToolCalls';
+import type { WorkspaceFileIndex, WorkspaceTreeEntry } from '@internal/factory-contract';
+import { useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { useOnWorkspaceFilesChanged } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/useOnWorkspaceFilesChanged';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const TREE_URL = `${TEST_BASE_URL}/web/workspace/tree`;
 const FILE_URL = `${TEST_BASE_URL}/web/workspace/file`;
 const FILES_URL = `${TEST_BASE_URL}/web/workspace/files`;
 const CHANGES_URL = `${TEST_BASE_URL}/web/workspace/changes`;
+
+/** The session's file-change signal wired to the shared workspace refresh, as the host wires it. */
+function useRefreshFilesOnToolCalls(workspacePath: string, transcript: readonly TimelineEntry[]) {
+  useOnWorkspaceFilesChanged(workspacePath, transcript, useWorkspaceRefresh().onWorkspaceFilesChanged);
+}
+
 const WORKSPACE = 'session-1';
 
 const TREE: Record<string, WorkspaceTreeEntry[]> = {
@@ -129,7 +136,7 @@ const FINISHED_WRITE: TimelineEntry = {
 };
 
 function ViewerBesideTranscript({ transcript }: { transcript: readonly TimelineEntry[] }) {
-  useRefreshWorkspaceFilesOnToolCalls(WORKSPACE, transcript);
+  useRefreshFilesOnToolCalls(WORKSPACE, transcript);
   return <WorkspaceViewerPanel workspacePath={WORKSPACE} />;
 }
 
@@ -297,10 +304,10 @@ describe('Go to file', () => {
     await waitFor(() => expect(client.getQueryState(queryKeys.workspaceTree(WORKSPACE, ''))?.dataUpdateCount).toBe(2));
     expect(treeRequests).toHaveLength(treeReads + 1);
     expect(heldRequests).toBe(1);
-    expect(screen.getByRole('button', { name: 'Refreshing workspace files' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refresh workspace files', busy: true })).toBeInTheDocument();
 
     release();
-    expect(await screen.findByRole('button', { name: 'Refresh workspace files' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Refresh workspace files', busy: false })).toBeEnabled();
   });
 
   it('opens a file from one checkout of a multi-repository session and shows it inside that checkout', async () => {

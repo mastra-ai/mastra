@@ -8,6 +8,13 @@ import { http, HttpResponse } from 'msw';
 import { toast } from 'sonner';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  agentIdWithVersions,
+  agentVersionsResponse,
+  emptyAgentVersionsResponse,
+  latestAgentVersionId,
+  publishedAgentVersionId,
+} from '../../__tests__/fixtures/agent-versions';
 import { buildDataset, buildListDatasetsResponse } from '../../__tests__/fixtures/datasets';
 import { itemScorers } from '../../__tests__/fixtures/item-scorers';
 import {
@@ -68,6 +75,9 @@ function setupHandlers({
     http.get(`${BASE_URL}/api/datasets/:datasetId/versions`, ({ params }) =>
       HttpResponse.json(params.datasetId === 'dataset-1' ? datasetVersionsResponse : emptyVersionsResponse),
     ),
+    http.get(`${BASE_URL}/api/stored/agents/:agentId/versions`, ({ params }) =>
+      HttpResponse.json(params.agentId === agentIdWithVersions ? agentVersionsResponse : emptyAgentVersionsResponse),
+    ),
     http.get(`${BASE_URL}/api/agents`, () => HttpResponse.json(targetAgents)),
     http.get(`${BASE_URL}/api/workflows`, () => HttpResponse.json({})),
     http.get(`${BASE_URL}/api/scores/scorers`, () => HttpResponse.json(scorers)),
@@ -121,6 +131,7 @@ function renderDialog(props: Partial<ExperimentTriggerDialogProps> = {}) {
 
 const targetField = () => screen.getByRole<HTMLInputElement>('combobox', { name: /^Target/ });
 const datasetField = () => screen.getByRole<HTMLInputElement>('combobox', { name: /^Dataset(?! version)/ });
+const agentVersionField = () => screen.getByRole<HTMLInputElement>('combobox', { name: /^Agent version/ });
 const scorersField = () => screen.getByRole<HTMLInputElement>('combobox', { name: /^Scorers/ });
 const runButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Run experiment' });
 const advancedToggle = () => screen.getByRole('button', { name: 'Advanced' });
@@ -135,10 +146,22 @@ async function choose(field: HTMLInputElement, option: string) {
   fireEvent.click(await screen.findByRole('option', { name: option }));
 }
 
+/** The model picker's trigger: its title is the picked `provider/model`. */
+const modelTrigger = () => screen.getByRole('button', { name: /^Model:/ });
+
 async function pickAgentOne() {
   await waitFor(() => expect(targetField().disabled).toBe(false));
   await choose(targetField(), 'Agent One');
   await waitFor(() => expect(targetField().value).toBe('Agent One'));
+}
+
+/**
+ * Picks an agent version. An option's accessible name runs its label into its created-at description
+ * ("v1Created …"), so the label is matched at the start of the name rather than in full.
+ */
+async function chooseAgentVersion(field: HTMLInputElement, option: string) {
+  fireEvent.keyDown(field, { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: new RegExp(`^${option}`) }));
 }
 
 async function openAdvanced() {
@@ -193,6 +216,65 @@ describe('ExperimentTriggerDialog', () => {
       await pickAgentOne();
       fireEvent.keyDown(targetField(), { key: 'Enter', ctrlKey: true });
       await waitFor(() => expect(triggerCalls).toHaveLength(1));
+    });
+  });
+
+  describe('when the datasets fail to load', () => {
+    it('says so in place of the dataset field and loads them again from "Try again"', async () => {
+      setupHandlers();
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse(defaultDatasets)),
+        ),
+      );
+      renderDialog();
+
+      // The client retries a failed read itself before the dialog reports it.
+      expect(await screen.findByText('Could not load the datasets.', {}, { timeout: 3000 })).toBeDefined();
+      expect(screen.queryByRole('combobox', { name: /^Dataset(?! version)/ })).toBeNull();
+
+      fail = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(datasetField().value).toBe('Dataset 1'));
+    });
+  });
+
+  describe('when a later page of datasets fails to load', () => {
+    it('keeps the loaded datasets pickable and lists the missing one after "Try again"', async () => {
+      const laterDataset = buildDataset({ id: 'dataset-3', name: 'Dataset 3' });
+      const { triggerCalls } = setupHandlers({ datasets: [...defaultDatasets, laterDataset] });
+      let fail = true;
+      server.use(
+        http.get(`${BASE_URL}/api/datasets`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') === '0') {
+            const first = buildListDatasetsResponse(defaultDatasets);
+            return HttpResponse.json({ ...first, pagination: { ...first.pagination, total: 3, hasMore: true } });
+          }
+          return fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(buildListDatasetsResponse([laterDataset]));
+        }),
+      );
+      renderDialog();
+
+      expect(await screen.findByText('Some datasets could not be loaded.', {}, { timeout: 3000 })).toBeDefined();
+      await choose(datasetField(), 'Dataset 2');
+      await waitFor(() => expect(datasetField().value).toBe('Dataset 2'));
+
+      fail = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      await waitFor(() => expect(screen.queryByText('Some datasets could not be loaded.')).toBeNull());
+      await choose(datasetField(), 'Dataset 3');
+      await pickAgentOne();
+      fireEvent.click(runButton());
+
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].datasetId).toBe('dataset-3');
     });
   });
 
@@ -254,6 +336,157 @@ describe('ExperimentTriggerDialog', () => {
       expect(triggerCalls[0].datasetId).toBe('dataset-2');
       expect(triggerCalls[0].body.version).toBeUndefined();
     });
+
+    it('pre-fills the agent version a rerun pinned and sends it', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog({
+        initialDatasetId: 'dataset-1',
+        initialTargetType: 'agent',
+        initialTargetId: 'agent-1',
+        initialAgentVersion: publishedAgentVersionId,
+      });
+
+      await waitFor(() => expect(targetField().value).toBe('Agent One'));
+      await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+
+      fireEvent.click(runButton());
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body.agentVersion).toBe(publishedAgentVersionId);
+    });
+
+    it('keeps a rerun pinned to the newest version pinned instead of calling it Latest', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog({
+        initialDatasetId: 'dataset-1',
+        initialTargetType: 'agent',
+        initialTargetId: 'agent-1',
+        initialAgentVersion: latestAgentVersionId,
+      });
+
+      await waitFor(() => expect(targetField().value).toBe('Agent One'));
+      await waitFor(() => expect(agentVersionField().value).toBe('v2'));
+
+      fireEvent.click(runButton());
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body.agentVersion).toBe(latestAgentVersionId);
+    });
+  });
+
+  describe('agent version', () => {
+    it('offers the target agent its versions and starts on Latest', async () => {
+      setupHandlers();
+      renderDialog();
+      await pickAgentOne();
+
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+      fireEvent.keyDown(agentVersionField(), { key: 'ArrowDown' });
+      expect(await screen.findByRole('option', { name: /^v2/ })).toBeDefined();
+      expect(screen.getByRole('option', { name: /^v1/ })).toBeDefined();
+    });
+
+    it('sends the picked version id rather than its number', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog();
+      await pickAgentOne();
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+
+      await chooseAgentVersion(agentVersionField(), 'v1');
+      await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+      fireEvent.click(runButton());
+
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body.agentVersion).toBe(publishedAgentVersionId);
+      expect(triggerCalls[0].body.agentVersion).not.toBe(1);
+    });
+
+    it('sends no agent version while Latest is picked', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog();
+      await pickAgentOne();
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+
+      fireEvent.click(runButton());
+
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body).not.toHaveProperty('agentVersion');
+    });
+
+    it('forgets the pinned version when Latest is picked back', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog();
+      await pickAgentOne();
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+
+      await chooseAgentVersion(agentVersionField(), 'v1');
+      await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+      await chooseAgentVersion(agentVersionField(), 'Latest');
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+      fireEvent.click(runButton());
+
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body).not.toHaveProperty('agentVersion');
+    });
+
+    it('forgets the pinned version when another target is picked', async () => {
+      const { triggerCalls } = setupHandlers();
+      renderDialog();
+      await pickAgentOne();
+      await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+      await chooseAgentVersion(agentVersionField(), 'v1');
+      await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+
+      await choose(targetField(), 'Agent Two');
+      await waitFor(() => expect(targetField().value).toBe('Agent Two'));
+      expect(screen.queryByRole('combobox', { name: /^Agent version/ })).toBeNull();
+
+      fireEvent.click(runButton());
+      await waitFor(() => expect(triggerCalls).toHaveLength(1));
+      expect(triggerCalls[0].body).toMatchObject({ targetType: 'agent', targetId: 'agent-2' });
+      expect(triggerCalls[0].body).not.toHaveProperty('agentVersion');
+    });
+
+    it('offers no agent version for an agent without versions', async () => {
+      setupHandlers();
+      renderDialog();
+      await waitFor(() => expect(targetField().disabled).toBe(false));
+      await choose(targetField(), 'Agent Two');
+
+      await waitFor(() => expect(targetField().value).toBe('Agent Two'));
+      expect(screen.queryByRole('combobox', { name: /^Agent version/ })).toBeNull();
+    });
+
+    // A pinned version swaps in the agent's stored instructions and tools, but not its model:
+    // applyStoredOverrides never overrides the model of a code-defined agent, so the run still uses the
+    // model the agent is configured with (packages/core/src/agent/__tests__/agent-model-override.test.ts).
+    // The dialog must show that model even when the version was saved on another one.
+    describe('when the pinned version was saved on another model', () => {
+      it("keeps showing the agent's own model while the version is pinned", async () => {
+        setupHandlers();
+        renderDialog();
+        await pickAgentOne();
+        await waitFor(() => expect(modelTrigger().title).toBe('openai/gpt-4o-mini'));
+
+        await chooseAgentVersion(agentVersionField(), 'v1');
+
+        await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+        expect(modelTrigger().title).toBe('openai/gpt-4o-mini');
+      });
+
+      it('sends the version only, leaving the model to the agent', async () => {
+        const { triggerCalls } = setupHandlers();
+        renderDialog();
+        await pickAgentOne();
+        await waitFor(() => expect(agentVersionField().value).toBe('Latest'));
+
+        await chooseAgentVersion(agentVersionField(), 'v1');
+        await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+        fireEvent.click(runButton());
+
+        await waitFor(() => expect(triggerCalls).toHaveLength(1));
+        expect(triggerCalls[0].body.agentVersion).toBe(publishedAgentVersionId);
+        expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
+      });
+    });
   });
 
   describe('Advanced', () => {
@@ -285,32 +518,22 @@ describe('ExperimentTriggerDialog', () => {
   });
 
   describe('model override', () => {
-    const providerField = () => screen.getByRole('combobox', { name: 'Model provider' });
-    const modelField = () => screen.getByRole('combobox', { name: 'Model' });
-
-    /**
-     * The model pickers are buttons, not text inputs, so a click opens them. A provider option's name starts
-     * with its logo and connection status, so options are matched on how their name ends.
-     */
-    async function pick(field: HTMLElement, option: string) {
-      fireEvent.click(field);
-      await pickOpenOption(option);
-    }
-
-    async function pickOpenOption(option: string) {
-      fireEvent.click(await screen.findByRole('option', { name: name => name.endsWith(option) }));
-    }
-
-    /** Picking a provider opens the model list straight away, as in the composer. */
-    async function pickModel(provider: string, model: string) {
-      await pick(providerField(), provider);
-      await pickOpenOption(model);
-      await waitFor(() => expect(modelField().textContent).toContain(model));
+    /** Opens the picker, filters to the provider unless it already is, and picks the model. */
+    async function pickModel(providerName: string, model: string) {
+      fireEvent.click(modelTrigger());
+      const filter = await screen.findByRole('button', { name: providerName });
+      if (filter.getAttribute('aria-pressed') !== 'true') fireEvent.click(filter);
+      // An option's title is its model id; its name is the readable one ("GPT-4o").
+      const options = await screen.findAllByRole('option');
+      const option = options.find(candidate => candidate.getAttribute('title') === model);
+      if (!option) throw new Error(`No ${model} option`);
+      fireEvent.click(option);
+      await waitFor(() => expect(modelTrigger().title).toMatch(new RegExp(`/${model}$`)));
     }
 
     async function openModelOverride() {
       await pickAgentOne();
-      await screen.findByRole('combobox', { name: 'Model provider' });
+      await screen.findByRole('button', { name: /^Model:/ });
     }
 
     describe('when an agent is the target', () => {
@@ -320,9 +543,7 @@ describe('ExperimentTriggerDialog', () => {
         await openModelOverride();
 
         expect(advancedToggle().getAttribute('aria-expanded')).toBe('false');
-        await waitFor(() => expect(providerField().textContent).toContain('OpenAI'));
-        expect(modelField().textContent).toContain('gpt-4o-mini');
-        expect(screen.queryByRole('button', { name: "Use the agent's model" })).toBeNull();
+        await waitFor(() => expect(modelTrigger().title).toBe('openai/gpt-4o-mini'));
       });
 
       it('runs the agent on the picked provider and model', async () => {
@@ -373,39 +594,15 @@ describe('ExperimentTriggerDialog', () => {
         expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
       });
 
-      it('sends no override when only a provider is picked', async () => {
-        const { triggerCalls } = setupHandlers();
-        renderDialog();
-        await openModelOverride();
-
-        await pick(providerField(), 'Anthropic');
-        fireEvent.click(runButton());
-
-        await waitFor(() => expect(triggerCalls).toHaveLength(1));
-        expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
-      });
-
-      it("drops the picked model when the provider changes, so it never pairs with another provider's model", async () => {
-        const { triggerCalls } = setupHandlers();
-        renderDialog();
-        await openModelOverride();
-
-        await pickModel('OpenAI', 'gpt-4o');
-        await pick(providerField(), 'Anthropic');
-        fireEvent.click(runButton());
-
-        await waitFor(() => expect(triggerCalls).toHaveLength(1));
-        expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
-      });
-
       it("goes back to the agent's own model on reset", async () => {
         const { triggerCalls } = setupHandlers();
         renderDialog();
         await openModelOverride();
 
         await pickModel('OpenAI', 'gpt-4o');
-        fireEvent.click(screen.getByRole('button', { name: "Use the agent's model" }));
-        await waitFor(() => expect(modelField().textContent).toContain('gpt-4o-mini'));
+        fireEvent.click(modelTrigger());
+        fireEvent.click(await screen.findByRole('option', { name: "Use the agent's model" }));
+        await waitFor(() => expect(modelTrigger().title).toBe('openai/gpt-4o-mini'));
         fireEvent.click(runButton());
 
         await waitFor(() => expect(triggerCalls).toHaveLength(1));
@@ -419,7 +616,6 @@ describe('ExperimentTriggerDialog', () => {
 
         await pickModel('Anthropic', 'claude-haiku-4-5');
         await pickModel('OpenAI', 'gpt-4o-mini');
-        expect(screen.queryByRole('button', { name: "Use the agent's model" })).toBeNull();
         fireEvent.click(runButton());
 
         await waitFor(() => expect(triggerCalls).toHaveLength(1));
@@ -434,30 +630,51 @@ describe('ExperimentTriggerDialog', () => {
 
         await pickModel('Anthropic', 'claude-haiku-4-5');
         await choose(targetField(), 'Agent Two');
-        await waitFor(() => expect(providerField().textContent).toContain('OpenAI'));
-        expect(modelField().textContent).toContain('gpt-4o-mini');
+        await waitFor(() => expect(modelTrigger().title).toBe('openai/gpt-4o-mini'));
         fireEvent.click(runButton());
 
         await waitFor(() => expect(triggerCalls).toHaveLength(1));
         expect(triggerCalls[0].body).toMatchObject({ targetType: 'agent', targetId: 'agent-2' });
         expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
       });
+
+      // An explicit pick is what the run will use, and pinning a version does not clear it.
+      describe('when a version saved on another model is pinned', () => {
+        it('keeps a picked model when a version is pinned, and sends both', async () => {
+          const { triggerCalls } = setupHandlers();
+          renderDialog();
+          await openModelOverride();
+
+          await pickModel('Anthropic', 'claude-haiku-4-5');
+          await chooseAgentVersion(agentVersionField(), 'v1');
+          await waitFor(() => expect(agentVersionField().value).toBe('v1'));
+
+          await waitFor(() => expect(modelTrigger().title).toBe('anthropic/claude-haiku-4-5'));
+          fireEvent.click(runButton());
+
+          await waitFor(() => expect(triggerCalls).toHaveLength(1));
+          expect(triggerCalls[0].body.agentVersion).toBe(publishedAgentVersionId);
+          expect(triggerCalls[0].body.agentModel).toEqual({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+        });
+      });
     });
 
     describe('when the target is not an agent', () => {
-      it('offers no model and sends none', async () => {
+      it('offers no model or agent version, and sends neither', async () => {
         const { triggerCalls } = setupHandlers({ scorers: itemScorers });
         renderDialog();
         await openModelOverride();
         await pickModel('OpenAI', 'gpt-4o');
 
         await choose(targetField(), 'Quality scorer');
-        await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull());
+        expect(screen.queryByRole('combobox', { name: /^Agent version/ })).toBeNull();
         fireEvent.click(runButton());
 
         await waitFor(() => expect(triggerCalls).toHaveLength(1));
         expect(triggerCalls[0].body).toMatchObject({ targetType: 'scorer', targetId: 'quality' });
         expect(triggerCalls[0].body).not.toHaveProperty('agentModel');
+        expect(triggerCalls[0].body).not.toHaveProperty('agentVersion');
         expect(triggerCalls[0].body.name).toMatch(/^quality-scorer-[0-9a-f]{4}$/);
       });
     });
@@ -469,7 +686,7 @@ describe('ExperimentTriggerDialog', () => {
         await pickAgentOne();
 
         expect(await screen.findByText('Locked by admin')).toBeDefined();
-        expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull();
         fireEvent.click(runButton());
 
         await waitFor(() => expect(triggerCalls).toHaveLength(1));
