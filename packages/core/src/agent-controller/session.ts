@@ -175,8 +175,7 @@ function isSubagentModelKey(key: string): boolean {
 }
 
 function threadDerivedStateKeys(state: Record<string, unknown>, extraKeys: readonly string[] = []): string[] {
-  const keys = [...THREAD_DERIVED_STATE_KEYS, ...extraKeys, ...Object.keys(state).filter(isSubagentModelKey)];
-  return extraKeys.length > 0 ? [...new Set(keys)] : keys;
+  return [...THREAD_DERIVED_STATE_KEYS, ...extraKeys, ...Object.keys(state).filter(isSubagentModelKey)];
 }
 
 /** Version marker for thread metadata using the single-model persistence format. */
@@ -670,11 +669,9 @@ export class SessionThread {
   #set({
     threadId,
     preserveStartupSelection = false,
-    seedPreferences,
   }: {
     threadId: string;
     preserveStartupSelection?: boolean;
-    seedPreferences?: Record<string, unknown>;
   }): number {
     this.#threadId = threadId;
     this.#hasBoundThread = true;
@@ -682,25 +679,22 @@ export class SessionThread {
     if (this.#session) {
       if (preserveStartupSelection) {
         // First materialization adopts the pending choices without resetting them.
-        (this.#session.state as SessionState).rebind([], seedPreferences);
+        (this.#session.state as SessionState).rebind([]);
       } else {
-        // Capture the previous thread's mode/model on its retained source before
-        // rebinding state, then emit mode_changed/model_changed only after both
-        // selection and thread-derived state belong to the new thread.
-        const previousModeId = this.#session.mode.get();
-        const previousModelId = this.#session.model.get();
-        this.#session.resetThreadSelection();
-        this.#session.resetThreadDerivedState(seedPreferences);
-        this.#emitResetThreadSelection(previousModeId, previousModelId);
+        this.#resetThreadSelection();
+        this.#session.resetThreadDerivedState();
       }
       this.#session.resetTokenUsage();
     }
     return this.#bindingGeneration;
   }
 
-  #emitResetThreadSelection(previousModeId: string, previousModelId: string): void {
+  #resetThreadSelection(): void {
     const session = this.#session;
     if (!session) return;
+    const previousModeId = session.mode.get();
+    const previousModelId = session.model.get();
+    session.resetThreadSelection();
     const modeId = session.mode.get();
     const modelId = session.model.get();
     if (modeId !== previousModeId) {
@@ -734,11 +728,8 @@ export class SessionThread {
     this.#threadId = null;
     this.#bindingGeneration++;
     if (this.#session) {
-      const previousModeId = this.#session.mode.get();
-      const previousModelId = this.#session.model.get();
-      this.#session.resetThreadSelection();
+      this.#resetThreadSelection();
       this.#session.resetThreadDerivedState();
-      this.#emitResetThreadSelection(previousModeId, previousModelId);
       this.#session.resetTokenUsage();
     }
   }
@@ -843,18 +834,11 @@ export class SessionThread {
     ) {
       throw new Error(`Thread not found: ${threadId}`);
     }
-    const inheritedDerived = this.#pickInheritedDerivedMetadata(thread.metadata);
-    const cloneMetadata =
-      metadata !== undefined
-        ? Object.keys(inheritedDerived).length > 0
-          ? { ...inheritedDerived, ...metadata }
-          : metadata
-        : thread.metadata;
     return this.#cloneThread({
       sourceThreadId: thread.id,
       resourceId: this.#getResourceId(),
       title: thread.title,
-      metadata: cloneMetadata,
+      metadata: metadata ? { ...this.#inheritedDerivedMetadata(thread.metadata), ...metadata } : thread.metadata,
       options,
       requestContext,
     });
@@ -1108,23 +1092,17 @@ export class SessionThread {
     const modelId =
       (preserveStartupSelection ? session.model.get() : session.model.getDefault()) || mode.defaultModelId;
 
-    const customMetadata: Record<string, unknown> = {};
-    for (const source of [session.getDefaultThreadMetadata(), callerMetadata]) {
-      if (!source) continue;
-      for (const [key, value] of Object.entries(source)) {
-        if (value !== undefined && !isReservedThreadMetadataKey(key)) {
-          customMetadata[key] = value;
-        }
-      }
-    }
-
+    // Host defaults, then caller metadata; controller-owned keys stay authoritative.
+    const customMetadata = Object.fromEntries(
+      Object.entries({ ...session.getDefaultThreadMetadata(), ...callerMetadata }).filter(
+        ([key, value]) => value !== undefined && !isReservedThreadMetadataKey(key),
+      ),
+    );
     const metadata: Record<string, unknown> = { ...customMetadata, [MODE_ID_KEY]: modeId };
     if (preserveStartupSelection) {
       const state = session.state.get() as Record<string, unknown>;
       for (const key of threadDerivedStateKeys(state, session.getExtraThreadDerivedStateKeys())) {
-        if (state[key] !== undefined && !Object.prototype.hasOwnProperty.call(customMetadata, key)) {
-          metadata[key] = state[key];
-        }
+        if (state[key] !== undefined && !(key in customMetadata)) metadata[key] = state[key];
       }
     }
     if (modelId) {
@@ -1195,11 +1173,9 @@ export class SessionThread {
       }
     }
 
-    const { validated: seededPreferences } = await (session.state as SessionState).sanitizePersistedPreferences(
-      metadata,
-    );
     this.cleanupSubscription();
-    this.#set({ threadId: thread.id, preserveStartupSelection, seedPreferences: seededPreferences });
+    const bindingGeneration = this.#set({ threadId: thread.id, preserveStartupSelection });
+    await this.#hydrateExtraDerivedState(metadata, thread.id, bindingGeneration);
 
     if (modelId) {
       session.model.set({ modelId });
@@ -1252,17 +1228,6 @@ export class SessionThread {
     return this.#runLifecycle(() => this.#clone(options));
   }
 
-  #pickInheritedDerivedMetadata(sourceMeta: Record<string, unknown> | undefined): Record<string, unknown> {
-    const inheritedDerived: Record<string, unknown> = {};
-    if (!sourceMeta) return inheritedDerived;
-    for (const key of this.#owner.getExtraThreadDerivedStateKeys()) {
-      if (Object.prototype.hasOwnProperty.call(sourceMeta, key) && sourceMeta[key] !== undefined) {
-        inheritedDerived[key] = sourceMeta[key];
-      }
-    }
-    return inheritedDerived;
-  }
-
   async #clone({
     sourceThreadId,
     title,
@@ -1284,21 +1249,43 @@ export class SessionThread {
     }
     // Only allow cloning from a source thread this session owns.
     const sourceThread = this.#store?.hasStorage() ? await this.#requireOwnedThread({ threadId: sourceId }) : undefined;
-    // Carry only host-declared thread-derived keys from the source thread (never ownerId,
-    // tokenUsage, model/mode, or clone bookkeeping); explicit caller metadata overrides them.
-    const inheritedDerived = this.#pickInheritedDerivedMetadata(sourceThread?.metadata);
-    const cloneMetadata =
-      Object.keys(inheritedDerived).length > 0 || metadata !== undefined
-        ? { ...inheritedDerived, ...metadata }
-        : undefined;
     return this.#cloneThread({
       sourceThreadId: sourceId,
       resourceId: resourceId ?? this.#owner.identity.getResourceId(),
       title,
-      metadata: cloneMetadata,
+      // Only host-declared thread-derived keys travel; explicit caller metadata wins.
+      metadata: { ...this.#inheritedDerivedMetadata(sourceThread?.metadata), ...metadata },
       options,
       requestContext,
     });
+  }
+
+  #inheritedDerivedMetadata(sourceMetadata: Record<string, unknown> | undefined): Record<string, unknown> {
+    const inherited: Record<string, unknown> = {};
+    for (const key of this.#owner.getExtraThreadDerivedStateKeys()) {
+      if (sourceMetadata?.[key] !== undefined) inherited[key] = sourceMetadata[key];
+    }
+    return inherited;
+  }
+
+  /** Hydrate host-declared thread-derived keys from thread metadata, one key at a time. */
+  async #hydrateExtraDerivedState(
+    metadata: Record<string, unknown> | undefined,
+    threadId: string,
+    bindingGeneration: number,
+  ): Promise<void> {
+    for (const key of this.#owner.getExtraThreadDerivedStateKeys()) {
+      const value = metadata?.[key];
+      if (value === undefined) continue;
+      try {
+        await (this.#owner.state as SessionState).hydrate({ [key]: value }, () =>
+          this.#isCurrentBinding(threadId, bindingGeneration),
+        );
+      } catch {
+        // Persisted value no longer valid for the current state schema.
+      }
+      if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+    }
   }
 
   async #cloneThread({
@@ -1350,12 +1337,9 @@ export class SessionThread {
       await store.releaseLock(oldThreadId);
     }
 
-    const seededPreferences = (
-      await (session.state as SessionState).sanitizePersistedPreferences(clonedThread.metadata ?? {})
-    ).validated;
     this.cleanupSubscription();
-    this.#set({ threadId: clonedThread.id, seedPreferences: seededPreferences });
-    await this.loadMetadata({ preserveTokenUsageOnFailure: false, fallbackMetadata: clonedThread.metadata });
+    this.#set({ threadId: clonedThread.id });
+    await this.loadMetadata({ preserveTokenUsageOnFailure: false });
     session.resetTokenUsage();
     session.emit({ type: 'thread_created', thread: clonedThread });
     await this.ensureCurrentSubscription(requestContext);
@@ -1393,10 +1377,9 @@ export class SessionThread {
     // binding to it, so a session can never switch onto a thread owned by
     // another resource. Release the just-acquired lock if the check fails so we
     // never leave a foreign thread locked.
-    let targetThread: AgentControllerThread | undefined;
     if (store?.hasStorage()) {
       try {
-        targetThread = await this.#requireOwnedThread({ threadId });
+        await this.#requireOwnedThread({ threadId });
       } catch (err) {
         // Release the just-acquired foreign lock and restore the previous
         // thread's lock so the still-bound session is not left unlocked.
@@ -1408,13 +1391,10 @@ export class SessionThread {
       }
     }
 
-    const seededPreferences = targetThread
-      ? (await (session.state as SessionState).sanitizePersistedPreferences(targetThread.metadata ?? {})).validated
-      : undefined;
     this.cleanupSubscription();
-    const bindingGeneration = this.#set({ threadId, seedPreferences: seededPreferences });
+    const bindingGeneration = this.#set({ threadId });
 
-    await this.loadMetadata({ preserveTokenUsageOnFailure: false, fallbackMetadata: targetThread?.metadata });
+    await this.loadMetadata({ preserveTokenUsageOnFailure: false });
     if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
 
     if (emitEvent) {
@@ -1462,22 +1442,6 @@ export class SessionThread {
     session.emit({ type: 'thread_deleted', threadId });
   }
 
-  async #hydratePersistedPreferences(
-    metadata: Record<string, unknown> | undefined,
-    threadId: string,
-    bindingGeneration: number,
-  ): Promise<void> {
-    if (!metadata) return;
-    const session = this.#owner;
-    const { raw } = await (session.state as SessionState).sanitizePersistedPreferences(metadata);
-    if (!this.#isCurrentBinding(threadId, bindingGeneration) || Object.keys(raw).length === 0) return;
-    try {
-      await (session.state as SessionState).hydrate(raw, () => this.#isCurrentBinding(threadId, bindingGeneration));
-    } catch {
-      // Invalid persisted metadata values must not block sibling keys or model selection.
-    }
-  }
-
   /**
    * Hydrate the session's per-thread settings from the active thread's metadata:
    * token usage, the persisted mode (restored first), the selected model, and
@@ -1486,11 +1450,7 @@ export class SessionThread {
    */
   async loadMetadata({
     preserveTokenUsageOnFailure = true,
-    fallbackMetadata,
-  }: {
-    preserveTokenUsageOnFailure?: boolean;
-    fallbackMetadata?: Record<string, unknown>;
-  } = {}): Promise<void> {
+  }: { preserveTokenUsageOnFailure?: boolean } = {}): Promise<void> {
     const session = this.#owner;
     const store = this.#store;
     const threadId = this.#threadId;
@@ -1504,8 +1464,6 @@ export class SessionThread {
 
     if (!preserveTokenUsageOnFailure) session.resetTokenUsage();
 
-    let hydratedPreferences = false;
-    let loadedMeta: Record<string, unknown> | undefined;
     try {
       const thread = await store.getById({ threadId });
       if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
@@ -1516,7 +1474,6 @@ export class SessionThread {
       session.resetThreadDerivedState();
 
       const meta = thread?.metadata as Record<string, unknown> | undefined;
-      loadedMeta = meta;
       const savedUsage = meta?.tokenUsage as TokenUsage | undefined;
       if (savedUsage) {
         session.setTokenUsage({
@@ -1537,30 +1494,41 @@ export class SessionThread {
         session.mode.set({ modeId: savedModeId });
       }
 
+      const updates: Record<string, unknown> = {};
+      // Restore schema prerequisites before validating persisted preferences.
+      // Observer/reflector selection intent is restored with its IDs; a legacy
+      // concrete ID without a selection remains an explicit selection.
+      const observerSelection = meta?.observerModelSelection;
+      if (typeof observerSelection === 'string') {
+        updates.observerModelSelection = observerSelection;
+        updates.observerModelId = observerSelection === 'auto' ? undefined : observerSelection;
+      } else if (typeof meta?.observerModelId === 'string') {
+        updates.observerModelId = meta.observerModelId;
+        updates.observerModelSelection = meta.observerModelId;
+      }
+      const reflectorSelection = meta?.reflectorModelSelection;
+      if (typeof reflectorSelection === 'string') {
+        updates.reflectorModelSelection = reflectorSelection;
+        updates.reflectorModelId = reflectorSelection === 'auto' ? undefined : reflectorSelection;
+      } else if (typeof meta?.reflectorModelId === 'string') {
+        updates.reflectorModelId = meta.reflectorModelId;
+        updates.reflectorModelSelection = meta.reflectorModelId;
+      }
       const hasObservationThreshold = typeof meta?.observationThreshold === 'number';
       const hasReflectionThreshold = typeof meta?.reflectionThreshold === 'number';
+      if (hasObservationThreshold) updates.observationThreshold = meta.observationThreshold;
+      if (hasReflectionThreshold) updates.reflectionThreshold = meta.reflectionThreshold;
 
-      // Validate all thread-derived keys together (OM overrides, host-declared
-      // keys, built-in preferences, subagent models) so cross-field refinements
-      // coupling host and built-in keys survive hydration. Pass the accepted raw
-      // inputs to hydrate() so schema transforms run once, not twice.
-      const { raw: rawPreferences } = meta
-        ? await (session.state as SessionState).sanitizePersistedPreferences(meta)
-        : { raw: {} as Record<string, unknown> };
-      if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
-
-      const applySanitizedPreferences = async () => {
-        if (Object.keys(rawPreferences).length > 0) {
-          try {
-            await (session.state as SessionState).hydrate(rawPreferences, () =>
-              this.#isCurrentBinding(threadId, bindingGeneration),
-            );
-          } catch {
-            // Persisted preference no longer valid for the current state schema.
-          }
+      if (Object.keys(updates).length > 0) {
+        try {
+          await (session.state as SessionState).hydrate(updates, () =>
+            this.#isCurrentBinding(threadId, bindingGeneration),
+          );
+        } catch {
+          // Old OM overrides must not prevent restoring the model selection.
         }
-        hydratedPreferences = true;
-      };
+        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+      }
 
       const currentModeId = session.mode.get();
       const persistedModelId = await migratePersistedModelSelection({
@@ -1570,10 +1538,8 @@ export class SessionThread {
         onResolved: async (modelId, metadata) => {
           if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
           session.model.set({ modelId });
-          await applySanitizedPreferences();
-          if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
           const thinkingLevel = metadata.thinkingLevel;
-          if (thinkingLevel !== undefined && rawPreferences.thinkingLevel !== thinkingLevel) {
+          if (thinkingLevel !== undefined) {
             try {
               await (session.state as SessionState).hydrate({ thinkingLevel }, () =>
                 this.#isCurrentBinding(threadId, bindingGeneration),
@@ -1594,10 +1560,6 @@ export class SessionThread {
           session.model.set({ modelId: currentMode.defaultModelId });
         }
       }
-      if (!hydratedPreferences) {
-        await applySanitizedPreferences();
-        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
-      }
 
       const modeId = session.mode.get();
       const modelId = session.model.get();
@@ -1612,6 +1574,24 @@ export class SessionThread {
             | AgentControllerThinkingLevel
             | undefined,
         });
+      }
+
+      for (const key of [
+        ...PERSISTED_STATE_KEYS,
+        ...session.getExtraThreadDerivedStateKeys(),
+        ...Object.keys(meta ?? {}).filter(isSubagentModelKey),
+      ]) {
+        if (key === 'thinkingLevel' && persistedModelId) continue;
+        const value = meta?.[key];
+        if (value === undefined) continue;
+        try {
+          await (session.state as SessionState).hydrate({ [key]: value }, () =>
+            this.#isCurrentBinding(threadId, bindingGeneration),
+          );
+        } catch {
+          // Persisted preference no longer valid for the current state schema.
+        }
+        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
       }
 
       if (!hasObservationThreshold) {
@@ -1630,12 +1610,7 @@ export class SessionThread {
     } catch {
       // Explicit same-thread refreshes preserve live thread-derived state on
       // transient read failures. Lifecycle rebinds reset usage before loading
-      // so a prior thread's tally cannot leak into the new projection, and fall
-      // back to the already-fetched thread snapshot so transient read failures
-      // never silently drop persisted derived keys.
-      if (!hydratedPreferences) {
-        await this.#hydratePersistedPreferences(loadedMeta ?? fallbackMetadata, threadId, bindingGeneration);
-      }
+      // so a prior thread's tally cannot leak into the new projection.
     }
   }
 }
@@ -3235,6 +3210,7 @@ type SessionStateUpdater<TState, TResult> = AgentControllerRequestStateUpdater<T
 interface SessionStateOptions<TState> {
   initialState?: Partial<TState>;
   stateSchema?: PublicSchema<TState, any>;
+  /** Host-declared state keys that belong to the active thread, like the built-in thread-derived keys. */
   threadDerivedStateKeys?: readonly string[];
 }
 
@@ -3273,15 +3249,13 @@ class SessionState<TState = unknown> {
   readonly #extraThreadDerivedKeys: readonly string[];
 
   constructor(
-    { initialState, stateSchema, threadDerivedStateKeys: extraKeys }: SessionStateOptions<TState>,
+    { initialState, stateSchema, threadDerivedStateKeys: extraKeys = [] }: SessionStateOptions<TState>,
     bus: SessionBus,
     capturePersistSetting?: () => PersistSettingFn | undefined,
     getBinding: () => { resourceId: string; threadId: string | null } = () => ({ resourceId: '', threadId: null }),
     private readonly getSelection: () => { modeId: string; modelId: string } = () => ({ modeId: '', modelId: '' }),
   ) {
-    this.#extraThreadDerivedKeys = extraKeys
-      ? [...new Set(extraKeys.filter(key => !isReservedThreadMetadataKey(key)))]
-      : [];
+    this.#extraThreadDerivedKeys = extraKeys;
     this.#schema = stateSchema ? toStandardSchema(stateSchema) : undefined;
     this.#initialState = {
       ...this.getSchemaDefaults(),
@@ -3296,14 +3270,6 @@ class SessionState<TState = unknown> {
 
   #threadDerivedKeys(state: Record<string, unknown>): string[] {
     return threadDerivedStateKeys(state, this.#extraThreadDerivedKeys);
-  }
-
-  #isThreadDerivedKey(key: string): boolean {
-    return (
-      (THREAD_DERIVED_STATE_KEYS as readonly string[]).includes(key) ||
-      this.#extraThreadDerivedKeys.includes(key) ||
-      isSubagentModelKey(key)
-    );
   }
 
   #newSource(state: Record<string, unknown>): StateSource {
@@ -3348,173 +3314,6 @@ class SessionState<TState = unknown> {
 
   captureSelection(): void {
     this.#source.selection = this.getSelection();
-  }
-
-  /**
-   * Validate a batch of candidate thread-derived metadata values against the
-   * state schema. Tries the full batch first so cross-field refinements pass
-   * together; strips offending keyed fields iteratively when a sibling is
-   * obsolete; tests largest subsets (bounded) for unkeyed object-level
-   * refinements; and falls back to per-key checks.
-   *
-   * Returns both `raw` (original pre-transform inputs for callers that will
-   * pass them into `hydrate()`) and `validated` (transformed outputs for
-   * direct seeding into `StateSource`).
-   */
-  async #validatePreferenceCandidates(
-    candidates: Record<string, unknown>,
-    explicitClears?: ReadonlySet<string>,
-  ): Promise<{ raw: Record<string, unknown>; validated: Record<string, unknown> }> {
-    if (Object.keys(candidates).length === 0) return { raw: {}, validated: {} };
-    if (!this.#schema) return { raw: { ...candidates }, validated: { ...candidates } };
-
-    const initial = this.#initialState as Record<string, unknown>;
-    const current: Record<string, unknown> = { ...(this.#state as Record<string, unknown>) };
-    for (const key of this.#threadDerivedKeys({ ...current, ...initial })) {
-      if (initial[key] === undefined) delete current[key];
-      else current[key] = initial[key];
-    }
-
-    const extractAccepted = (
-      keys: readonly string[],
-      source: Record<string, unknown>,
-      validated: Record<string, unknown>,
-    ): { raw: Record<string, unknown>; validated: Record<string, unknown> } => {
-      const raw: Record<string, unknown> = {};
-      const out: Record<string, unknown> = {};
-      for (const key of keys) {
-        if (validated[key] !== undefined || explicitClears?.has(key)) {
-          raw[key] = source[key];
-          out[key] = validated[key];
-        }
-      }
-      return { raw, validated: out };
-    };
-
-    const remaining: Record<string, unknown> = { ...candidates };
-    while (Object.keys(remaining).length > 0) {
-      try {
-        const result = await this.#schema['~standard'].validate({ ...current, ...remaining });
-        if (!result.issues) {
-          return extractAccepted(Object.keys(remaining), remaining, result.value as Record<string, unknown>);
-        }
-        const offendingKeys = new Set<string>();
-        for (const issue of result.issues) {
-          const first = issue.path?.[0];
-          const pathKey =
-            typeof first === 'string'
-              ? first
-              : first && typeof first === 'object' && 'key' in first && typeof first.key === 'string'
-                ? first.key
-                : undefined;
-          if (pathKey && Object.prototype.hasOwnProperty.call(remaining, pathKey)) {
-            offendingKeys.add(pathKey);
-          }
-        }
-        if (offendingKeys.size === 0) break;
-        for (const key of offendingKeys) delete remaining[key];
-      } catch {
-        break;
-      }
-    }
-
-    // Object-level refinements have no field path; probe largest subsets first
-    // (bounded) so valid coupled pairs survive when an obsolete sibling fails.
-    const remainingKeys = Object.keys(remaining);
-    if (remainingKeys.length >= 2) {
-      let probes = 0;
-      const maxProbes = 64;
-      const collectSubsets = (size: number, start: number, picked: string[], out: string[][], limit: number): void => {
-        if (out.length >= limit) return;
-        if (picked.length === size) {
-          out.push([...picked]);
-          return;
-        }
-        for (let i = start; i <= remainingKeys.length - (size - picked.length); i++) {
-          picked.push(remainingKeys[i]!);
-          collectSubsets(size, i + 1, picked, out, limit);
-          picked.pop();
-          if (out.length >= limit) return;
-        }
-      };
-      for (let size = remainingKeys.length - 1; size >= 2 && probes < maxProbes; size--) {
-        const subsets: string[][] = [];
-        collectSubsets(size, 0, [], subsets, maxProbes - probes);
-        for (const subset of subsets) {
-          probes++;
-          const candidate: Record<string, unknown> = { ...current };
-          for (const key of subset) candidate[key] = remaining[key];
-          try {
-            const result = await this.#schema['~standard'].validate(candidate);
-            if (!result.issues) {
-              return extractAccepted(subset, remaining, result.value as Record<string, unknown>);
-            }
-          } catch {
-            // Continue searching smaller subsets.
-          }
-        }
-      }
-    }
-
-    const raw: Record<string, unknown> = {};
-    const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(remaining)) {
-      try {
-        const result = await this.#schema['~standard'].validate({ ...current, [key]: value });
-        if (!result.issues) {
-          const validated = result.value as Record<string, unknown>;
-          if (validated[key] !== undefined || explicitClears?.has(key)) {
-            current[key] = validated[key];
-            raw[key] = value;
-            out[key] = validated[key];
-          }
-        }
-      } catch {
-        // Ignore key that cannot be validated against the current schema.
-      }
-    }
-    return { raw, validated: out };
-  }
-
-  /**
-   * Normalize and filter persisted thread metadata against the state schema so
-   * obsolete values never leak into `getState()` or block valid sibling keys
-   * (including cross-field refinements coupling built-in and host-declared keys).
-   */
-  async sanitizePersistedPreferences(
-    metadata: Record<string, unknown>,
-  ): Promise<{ raw: Record<string, unknown>; validated: Record<string, unknown> }> {
-    const normalized: Record<string, unknown> = { ...metadata };
-    const explicitClears = new Set<string>();
-    const observerSelection = metadata.observerModelSelection;
-    if (typeof observerSelection === 'string') {
-      normalized.observerModelSelection = observerSelection;
-      normalized.observerModelId = observerSelection === 'auto' ? undefined : observerSelection;
-      if (observerSelection === 'auto') explicitClears.add('observerModelId');
-    } else if (typeof metadata.observerModelId === 'string') {
-      normalized.observerModelId = metadata.observerModelId;
-      normalized.observerModelSelection = metadata.observerModelId;
-    }
-    const reflectorSelection = metadata.reflectorModelSelection;
-    if (typeof reflectorSelection === 'string') {
-      normalized.reflectorModelSelection = reflectorSelection;
-      normalized.reflectorModelId = reflectorSelection === 'auto' ? undefined : reflectorSelection;
-      if (reflectorSelection === 'auto') explicitClears.add('reflectorModelId');
-    } else if (typeof metadata.reflectorModelId === 'string') {
-      normalized.reflectorModelId = metadata.reflectorModelId;
-      normalized.reflectorModelSelection = metadata.reflectorModelId;
-    }
-
-    const candidates: Record<string, unknown> = {};
-    for (const key of this.#threadDerivedKeys(normalized)) {
-      if (
-        Object.prototype.hasOwnProperty.call(normalized, key) &&
-        (normalized[key] !== undefined || explicitClears.has(key))
-      ) {
-        candidates[key] = normalized[key];
-      }
-    }
-    return this.#validatePreferenceCandidates(candidates, explicitClears);
   }
 
   /** Internal source handle. Run-held handles follow runScope reachability; temporary owners may release explicitly. */
@@ -3644,7 +3443,13 @@ class SessionState<TState = unknown> {
     }
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
-    const visibleKeys = changedKeys.filter(key => source === this.#source || !this.#isThreadDerivedKey(key));
+    const visibleKeys = changedKeys.filter(
+      key =>
+        source === this.#source ||
+        (!(THREAD_DERIVED_STATE_KEYS as readonly string[]).includes(key) &&
+          !this.#extraThreadDerivedKeys.includes(key) &&
+          !isSubagentModelKey(key)),
+    );
     if (visibleKeys.length > 0) {
       this.#bus.emit({ type: 'state_changed', state: this.get() as Record<string, unknown>, changedKeys: visibleKeys });
     }
@@ -3655,33 +3460,15 @@ class SessionState<TState = unknown> {
     return true;
   }
 
-  rebind(keys: readonly string[], seedPreferences?: Record<string, unknown>): void {
+  rebind(keys: readonly string[]): void {
     const binding = this.#getBinding();
     const previous = this.#source;
     const before = this.get() as Record<string, unknown>;
     const retained = this.#pruneSources().find(
       source => source.resourceId === binding.resourceId && source.threadId === binding.threadId,
     );
-    if (retained) {
-      if (seedPreferences !== undefined) {
-        const initial = this.#initialState as Record<string, unknown>;
-        for (const key of this.#threadDerivedKeys({ ...retained.preferences, ...seedPreferences })) {
-          if (retained.writtenKeys.has(key)) continue;
-          if (Object.prototype.hasOwnProperty.call(seedPreferences, key)) {
-            retained.preferences[key] = seedPreferences[key];
-          } else {
-            retained.preferences[key] = initial[key];
-          }
-        }
-      }
-      this.#source = retained;
-    } else {
-      this.#source = this.#newSource(
-        keys.length === 0
-          ? { ...before, ...seedPreferences }
-          : { ...(this.#initialState as Record<string, unknown>), ...seedPreferences },
-      );
-    }
+    this.#source =
+      retained ?? this.#newSource(keys.length === 0 ? before : (this.#initialState as Record<string, unknown>));
     if (previous !== this.#source) this.#pruneSources();
     const after = this.get() as Record<string, unknown>;
     const changedKeys = this.#threadDerivedKeys({ ...before, ...after }).filter(key => before[key] !== after[key]);
@@ -4699,9 +4486,13 @@ export class Session<TState = unknown> {
     this.#tags = tags
       ? Object.fromEntries(Object.entries(tags).filter(([key]) => !isReservedThreadMetadataKey(key)))
       : {};
-    this.#extraThreadDerivedKeys = state?.threadDerivedStateKeys
-      ? [...new Set(state.threadDerivedStateKeys.filter(key => !isReservedThreadMetadataKey(key)))]
-      : [];
+    this.#extraThreadDerivedKeys = [
+      ...new Set(
+        (state?.threadDerivedStateKeys ?? []).filter(
+          key => !isReservedThreadMetadataKey(key) && !(THREAD_DERIVED_STATE_KEYS as readonly string[]).includes(key),
+        ),
+      ),
+    ];
     this.#defaultThreadMetadata = defaultThreadMetadata;
     this.identity = new SessionIdentity({ resourceId, id, ownerId });
     this.thread = new SessionThread(() => this.identity.getResourceId());
@@ -4718,7 +4509,7 @@ export class Session<TState = unknown> {
     });
     this.#bus.setDisplayState(this.displayState);
     const sessionState = new SessionState(
-      state ?? { initialState: {} as TState },
+      { ...(state ?? { initialState: {} as TState }), threadDerivedStateKeys: this.#extraThreadDerivedKeys },
       this.#bus,
       () => {
         const threadId = this.thread.getId();
@@ -4779,22 +4570,19 @@ export class Session<TState = unknown> {
     this.model.reset();
   }
 
-  /** @internal Host-declared session-state keys derived from the active thread. */
+  /** @internal Host-declared state keys whose durable source is the active thread. */
   getExtraThreadDerivedStateKeys(): readonly string[] {
     return this.#extraThreadDerivedKeys;
   }
 
-  /** @internal Host-supplied default metadata merged into newly created threads. */
+  /** @internal Host defaults merged into every new thread row. */
   getDefaultThreadMetadata(): Record<string, unknown> | undefined {
     return this.#defaultThreadMetadata?.();
   }
 
   /** @internal Reset state fields whose durable source is the active thread. */
-  resetThreadDerivedState(seedPreferences?: Record<string, unknown>): void {
-    (this.state as SessionState<TState>).rebind(
-      [...THREAD_DERIVED_STATE_KEYS, ...this.#extraThreadDerivedKeys],
-      seedPreferences,
-    );
+  resetThreadDerivedState(): void {
+    (this.state as SessionState<TState>).rebind([...THREAD_DERIVED_STATE_KEYS, ...this.#extraThreadDerivedKeys]);
   }
 
   /**

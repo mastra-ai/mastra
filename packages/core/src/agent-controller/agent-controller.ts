@@ -844,10 +844,7 @@ export class AgentController<TState = {}> {
         }
         await this.config.threadLock?.acquire(existingThread.id);
         session.thread.set({ threadId: existingThread.id });
-        await session.thread.loadMetadata({
-          preserveTokenUsageOnFailure: false,
-          fallbackMetadata: existingThread.metadata,
-        });
+        await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
       } else {
         await session.thread.create({ id: overrides.threadId, metadata: overrides.metadata, requestContext });
@@ -884,10 +881,7 @@ export class AgentController<TState = {}> {
         const mostRecent = [...candidates].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0]!;
         await this.config.threadLock?.acquire(mostRecent.id);
         session.thread.set({ threadId: mostRecent.id });
-        await session.thread.loadMetadata({
-          preserveTokenUsageOnFailure: false,
-          fallbackMetadata: mostRecent.metadata,
-        });
+        await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
       }
     }
@@ -2841,9 +2835,8 @@ export class AgentController<TState = {}> {
             validModeIds: this.config.modes.map(mode => mode.id),
             set: (key, value) => persistSetting({ key, value }),
           })) ?? session.model.getDefault();
-        const { validated: preferences } = await state.sanitizePersistedPreferences(metadata);
         view = state.retain(
-          { resourceId, threadId, preferences, selection: { modeId, modelId }, persistSetting },
+          { resourceId, threadId, preferences: metadata, selection: { modeId, modelId }, persistSetting },
           retained,
         );
       }
