@@ -56,7 +56,7 @@ describe('AppShell', () => {
     });
 
     it('reserves a sidebar column beside the content from lg', () => {
-      const frameClasses = markup.match(/data-slot="app-shell-frame" class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+      const frameClasses = markup.match(/data-slot="app-shell-frame"[^>]*? class="([^"]*)"/)?.[1].split(/\s+/) ?? [];
       expect(frameClasses).toEqual(expect.arrayContaining(['lg:grid', 'lg:grid-cols-[auto_minmax(0,1fr)]']));
     });
 

@@ -44,6 +44,7 @@ export function AppShell({
       <div
         data-slot="app-shell-frame"
         // The mobile sidebar's panel and scrim fill the frame, so they open below the banner.
+        data-sidebar-reveal-container=""
         className={cn(
           'relative min-h-0 flex-1',
           sidebar && 'lg:grid lg:grid-cols-[auto_minmax(0,1fr)] lg:grid-rows-[1fr]',

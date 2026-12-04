@@ -319,9 +319,24 @@ describe('Sidebar mobile reveal', () => {
       expect(frame?.contains(screen.getByRole('button', { name: 'Install app' }))).toBe(false);
       for (const layer of ['panel', 'scrim']) {
         const element = document.querySelector(`[data-sidebar-reveal-layer="${layer}"]`);
-        expect(frame?.contains(element)).toBe(true);
-        expect(element?.classList.contains('fixed')).toBe(false);
+        expect(element?.closest('[data-sidebar-reveal-container]')).toBe(frame);
+        expect(element?.classList.contains('in-data-[sidebar-reveal-container]:absolute')).toBe(true);
       }
+    });
+  });
+
+  describe('when the sidebar is used without AppShell', () => {
+    it('covers the viewport and clears the notch itself, like any drawer', () => {
+      render(<SidebarProvider>{navigationSidebar}</SidebarProvider>);
+      const panel = document.querySelector('[data-sidebar-reveal-layer="panel"]');
+      const scrimLayer = document.querySelector('[data-sidebar-reveal-layer="scrim"]');
+
+      for (const element of [panel, scrimLayer]) {
+        expect(element?.closest('[data-sidebar-reveal-container]')).toBeNull();
+        expect(element?.classList.contains('fixed')).toBe(true);
+      }
+      expect(panel?.classList.contains('pt-[env(safe-area-inset-top)]')).toBe(true);
+      expect(panel?.classList.contains('bg-sidebar')).toBe(true);
     });
   });
 
