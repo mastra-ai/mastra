@@ -6,12 +6,6 @@ html:has([data-slot='app-shell']) {
   overscroll-behavior-y: none;
 }
 
-/* The reveal's panel and scrim fill the shell, not the viewport, so anything the
-   app renders above the shell, like a banner, stays in view when the sidebar opens. */
-[data-sidebar-reveal] [data-slot='app-shell'] {
-  position: relative;
-}
-
-[data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-slot='app-shell'] {
+[data-sidebar-reveal][data-sidebar-mobile-present='true'] [data-slot='app-shell-frame'] {
   overflow-x: clip;
 }

@@ -1,23 +1,15 @@
 ---
-'@mastra/playground-ui': patch
+'@mastra/playground-ui': minor
 ---
 
-The mobile sidebar now opens inside `AppShell` instead of over the whole screen. Anything an app renders above the shell, like a banner, stays visible while the sidebar is open, the same way the page stays below it. The sidebar also no longer paints its own background: it shows the app's background behind the shell, like the page does.
-
-The sidebar no longer pads its top for the notch. Apps that set `viewport-fit=cover` now clear it once on the frame around `AppShell`, which covers banners, the page, and the sidebar alike.
-
-Before, the sidebar panel padded itself:
+Added a `banner` slot to `AppShell` for full-width rows above the sidebar and the page, such as an install prompt or a server problem. The mobile sidebar now opens inside `AppShell`, below those rows, instead of over the whole screen. While it is open the rows fade, because their buttons can't be reached until it closes.
 
 ```tsx
-<AppShell>…</AppShell>
+<AppShell banner={<InstallBanner />} sidebar={<AppSidebar />} mobileHeader={<MobileHeader />}>
+  <Page />
+</AppShell>
 ```
 
-After, the frame pads:
+`AppShell` now clears the notch itself under `viewport-fit=cover`, for whichever row is on top. Before, only the open mobile sidebar did, so the page header could sit under the notch. Apps without `viewport-fit=cover` see no change.
 
-```tsx
-<div className="flex h-dvh flex-col pt-[env(safe-area-inset-top)]">
-  <AppShell>…</AppShell>
-</div>
-```
-
-Apps without `viewport-fit=cover` have no top inset and need no change.
+The mobile sidebar also no longer paints its own background. It shows the app's background behind the shell, like the page does.

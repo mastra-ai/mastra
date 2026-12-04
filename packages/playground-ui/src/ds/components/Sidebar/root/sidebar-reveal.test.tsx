@@ -34,18 +34,18 @@ const navigationSidebar = (
   </Sidebar>
 );
 
-function app(page: ReactNode, sidebar: ReactNode) {
+function app(page: ReactNode, sidebar: ReactNode, banner?: ReactNode) {
   return (
     <SidebarProvider>
-      <AppShell mobileHeader={<Sidebar.MobileTrigger />} sidebar={sidebar}>
+      <AppShell banner={banner} mobileHeader={<Sidebar.MobileTrigger />} sidebar={sidebar}>
         {page}
       </AppShell>
     </SidebarProvider>
   );
 }
 
-function renderApp(page: ReactNode = <p>Agent overview</p>) {
-  const view = render(app(page, navigationSidebar));
+function renderApp(page: ReactNode = <p>Agent overview</p>, banner?: ReactNode) {
+  const view = render(app(page, navigationSidebar, banner));
   const panel = document.querySelector('[data-sidebar-reveal-layer="panel"]');
   if (!panel) throw new Error('Sidebar reveal panel was not rendered');
   Object.defineProperty(panel, 'offsetWidth', { configurable: true, value: PANEL_WIDTH });
@@ -297,6 +297,19 @@ describe('Sidebar mobile reveal', () => {
 
       fireEvent.click(scrim());
       expect(dismiss.closest('[inert]')).toBeNull();
+    });
+  });
+
+  describe('when navigation is open under a banner', () => {
+    it('keeps the banner out of reach until navigation closes', () => {
+      renderApp(<p>Agent overview</p>, <button type="button">Install app</button>);
+      const install = screen.getByRole('button', { name: 'Install app' });
+
+      fireEvent.click(trigger());
+      expect(install.closest('[inert]')).not.toBeNull();
+
+      fireEvent.click(scrim());
+      expect(install.closest('[inert]')).toBeNull();
     });
   });
 
