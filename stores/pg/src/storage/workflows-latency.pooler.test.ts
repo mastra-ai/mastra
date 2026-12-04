@@ -119,6 +119,22 @@ const cases: Case[] = [
     },
   },
   {
+    name: 'appendWorkflowRunEntriesContinuing starting a step after its predecessor, with a fence',
+    trips: { pipelined: 2, plain: 6 },
+    prepare: async setup => {
+      const { runId, fence } = await claimedRun(setup, { prev: result('success', 'e0') });
+      return w =>
+        w.appendWorkflowRunEntriesContinuing({
+          workflowName,
+          runId,
+          steps: { next: result('running', 'e1') },
+          startGuard: { eventId: 'e1' },
+          continued: { stepId: 'prev', eventId: 'e0' },
+          fence,
+        });
+    },
+  },
+  {
     name: 'appendWorkflowRunEntries rejected as completed',
     trips: { pipelined: 3, plain: 5 },
     prepare: async setup => {

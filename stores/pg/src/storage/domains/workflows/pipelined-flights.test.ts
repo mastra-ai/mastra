@@ -388,6 +388,83 @@ describe.each([
     });
   });
 
+  describe('a continuing append', () => {
+    it('starts a step and marks its predecessor in two round trips: fence, lock and guard read, then the append with COMMIT', async () => {
+      const runId = await storedRun({ prev: succeeded('e0', 'kept') });
+      const { current } = await takenOver(runId);
+
+      const trips = await tripsOf(() =>
+        workflows.appendWorkflowRunEntriesContinuing({
+          workflowName,
+          runId,
+          steps: { next: running('e1') },
+          startGuard: { eventId: 'e1' },
+          continued: { stepId: 'prev', eventId: 'e0' },
+          fence: current,
+        }),
+      );
+
+      expect(trips).toEqual(expected([4, 2]));
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'fence', 'lock', 'read'],
+          ['append', 'COMMIT'],
+        ]),
+      );
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['prev', 'next'] });
+      expect(steps?.next).toMatchObject({ status: 'running', metadata: { startedBy: 'e1' } });
+      expect(steps?.prev).toMatchObject({ output: 'kept', metadata: { startedBy: 'e0', __continuationStarted: true } });
+    });
+
+    it('prunes a step by name in two round trips: lock and guard read, then the append with COMMIT', async () => {
+      const runId = await storedRun({ first: succeeded('e1', 'kept') });
+
+      const trips = await tripsOf(() =>
+        workflows.appendWorkflowRunEntriesContinuing({
+          workflowName,
+          runId,
+          steps: {},
+          completionGuard: { eventId: 'e1', pruneOnly: true },
+          continued: { stepId: 'first' },
+        }),
+      );
+
+      expect(trips).toEqual(expected([3, 2]));
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([
+          ['BEGIN', 'lock', 'read'],
+          ['append', 'COMMIT'],
+        ]),
+      );
+      const steps = await workflows.loadWorkflowRunSteps({ workflowName, runId, stepIds: ['first'] });
+      expect(steps?.first).toMatchObject({
+        output: 'kept',
+        metadata: { startedBy: 'e1', __continuationStarted: true },
+      });
+    });
+
+    it("rejects a stale writer's continuing append with one conflict", async () => {
+      const runId = await storedRun({ prev: succeeded('e0') });
+      const { stale } = await takenOver(runId);
+
+      sent.length = 0;
+      const { error, conflicts } = await inFenceScope(stale, () =>
+        workflows.appendWorkflowRunEntriesContinuing({
+          workflowName,
+          runId,
+          steps: { next: running('e1') },
+          startGuard: { eventId: 'e1' },
+          continued: { stepId: 'prev', eventId: 'e0' },
+        }),
+      );
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      // Plain: BEGIN, the fence check alone, ROLLBACK.
+      expect(sizes(roundTrips(sent))).toEqual(expected([4, 1], 3));
+    });
+  });
+
   describe('a step result merge', () => {
     it('merges in two round trips: fence, lock and step read, then the append with COMMIT', async () => {
       // A foreach step's output merges element by element with the stored one, which the first flight read.
