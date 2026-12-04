@@ -171,4 +171,26 @@ describe('Workspace page', () => {
       expect(screen.queryByRole('status', { name: 'Loading workspaces' })).toBeNull();
     });
   });
+
+  describe('while the selected workspace loads', () => {
+    it('keeps the file view skeleton until its capabilities arrive, then shows the files', async () => {
+      useWorkspace({ auth: authDisabledCapabilities });
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      server.use(
+        http.get(`${api}/${workspaceId}`, async () => {
+          await gate;
+          return HttpResponse.json(workspaceInfo);
+        }),
+      );
+      renderPage();
+
+      const status = await screen.findByRole('status', { name: 'Loading workspace' });
+      expect(status.textContent).toContain('Files');
+
+      release();
+      await waitForTree();
+      expect(screen.queryByRole('status', { name: 'Loading workspace' })).toBeNull();
+    });
+  });
 });

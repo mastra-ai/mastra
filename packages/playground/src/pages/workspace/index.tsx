@@ -423,6 +423,13 @@ export default function Workspace() {
           </div>
         )}
 
+        {/* The file view keeps its skeleton while the selected workspace's capabilities load. */}
+        {isLoadingInfo && !hasFilesystem && !hasDynamicFilesystem && (
+          <div className="min-h-0 flex-1">
+            <WorkspaceTreeViewSkeleton label="Loading workspace" />
+          </div>
+        )}
+
         {hasDynamicFilesystem && !isLoadingInfo && (
           <div className="min-h-0 flex-1">
             <EmptyState
