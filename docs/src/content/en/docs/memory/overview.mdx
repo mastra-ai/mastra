@@ -205,7 +205,7 @@ export const memoryAgent = new Agent({
 
 Observational Memory needs a storage adapter that supports it. With any other adapter, such as Cloudflare D1, the agent call fails before the model runs:
 
-- `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error. The `cause` of either has the code `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and names the adapter.
+- `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error. The `cause` of either has `cause.code` set to `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and a message that names the adapter.
 - `memory.getInputProcessors()` and `memory.getOutputProcessors()` throw the same error, so you can't build an observational-memory processor on these adapters.
 
 `memory.omEngine` resolves to `null` on these adapters, so `memory.getContext()` and `memory.cloneThread()` skip observations instead of failing. To fix the error, switch to a supported adapter, or set `observationalMemory: false`. An observational-memory processor backed by a supported adapter, added to both the agent's `inputProcessors` and `outputProcessors`, also works because it replaces the one from `observationalMemory: true`.

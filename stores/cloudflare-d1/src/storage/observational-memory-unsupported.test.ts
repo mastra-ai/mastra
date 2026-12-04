@@ -7,7 +7,7 @@ import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { Memory } from '@mastra/memory';
 import { Miniflare } from 'miniflare';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { D1Store } from '.';
 
@@ -79,11 +79,18 @@ describe('Observational memory on D1 (unsupported store)', () => {
   it('throws when observational memory is configured', async () => {
     const memory = await createMemory('om_config');
     const { agent, prompts } = createAgent(memory);
+    const consoleError = vi.spyOn(console, 'error');
 
-    await expect(
-      agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-config', resource: 'user-1' } }),
-    ).rejects.toThrow(unsupportedError);
-    expect(prompts).toHaveLength(0);
+    try {
+      await expect(
+        agent.generate('My favourite colour is teal.', { memory: { thread: 'thread-config', resource: 'user-1' } }),
+      ).rejects.toThrow(unsupportedError);
+      expect(prompts).toHaveLength(0);
+      // The refusal reaches the caller, so it must not also be logged as a crash.
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it('refuses to build an observational-memory processor whose engine stores in D1', async () => {
