@@ -130,7 +130,7 @@ const filesystem = new GCSFilesystem({
     name: 'readOnly',
     type: 'boolean',
     description:
-      'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
+      'When true, workspace write tools are disabled. Sandbox mounts with credentials stay writable because gcsfuse is not mounted read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
   },

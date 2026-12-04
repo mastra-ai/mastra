@@ -185,8 +185,8 @@ Transcribes audio using OpenAI's Whisper model.
   content={[
   {
     name: 'audioStream',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to transcribe.',
+    type: 'NodeJS.ReadableStream | Int16Array',
+    description: 'Audio stream or PCM samples to transcribe.',
     isOptional: false,
   },
   {

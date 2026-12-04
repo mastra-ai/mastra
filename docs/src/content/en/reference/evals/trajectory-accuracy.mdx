@@ -340,8 +340,8 @@ Only checks that each expected step is present. Order is ignored, and extra step
   runId: string,
   preprocessStepResult: {
     actualTrajectory: Trajectory,
-    expectedTrajectory: Trajectory,
-    comparison: {
+    expectedTrajectory?: Trajectory,
+    comparison?: {
       score: number,
       matchedSteps: number,
       totalExpectedSteps: number,
@@ -352,7 +352,8 @@ Only checks that each expected step is present. Order is ignored, and extra step
       repeatedSteps: string[]
     },
     actualStepNames: string[],
-    expectedStepNames: string[]
+    expectedStepNames: string[],
+    error?: string
   },
   score: number
 }
