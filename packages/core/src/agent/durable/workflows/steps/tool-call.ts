@@ -77,7 +77,7 @@ import { defineLazyWriter } from '../../../../workflows/utils';
 import { createStep } from '../../../../workflows/workflow';
 import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
-import type { MastraDBMessage } from '../../../message-list/state/types';
+import type { MastraDBMessage, MastraToolInvocationPart } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
 import { resolveDeclineReason } from '../../../tool-approval';
@@ -1172,19 +1172,88 @@ export function createDurableToolCallStep() {
         );
         return recalled && { saved: recalled.value.messages.find(message => message.id === messageId) };
       };
+      const findRetained = (list: MessageList | undefined, messageId: string) =>
+        list?.get.all.db().find(message => message.id === messageId);
+      const backgroundTask = (part: MastraToolInvocationPart) =>
+        part.providerMetadata?.mastra?.backgroundTask as { taskId?: string; status?: string } | undefined;
+      const terminalTaskId = (part: MastraToolInvocationPart) => {
+        const task = backgroundTask(part);
+        return task?.status === 'completed' || task?.status === 'failed' ? task.taskId : undefined;
+      };
+      const recallAndRefresh = async (
+        list: MessageList | undefined,
+        threadMemory: NonNullable<typeof memory>,
+        threadId: string,
+        resourceId: string,
+        messageId: string,
+      ) => {
+        const priorResults = new Map<string, string>();
+        for (const part of findRetained(list, messageId)?.content.parts ?? []) {
+          if (part.type !== 'tool-invocation') continue;
+          const taskId = terminalTaskId(part);
+          if (taskId) priorResults.set(part.toolInvocation.toolCallId, taskId);
+        }
+        const recalled = await recallSaved(threadMemory, threadId, resourceId, messageId);
+        const retained = findRetained(list, messageId);
+        const saved = recalled?.saved;
+        if (!saved || !retained) return recalled && { saved, retained };
+
+        // A sibling can apply its result while recall is in flight, even if its save is still
+        // queued. Overlay only those new terminal parts; suspension/approval metadata stays saved-row authoritative.
+        const newResults = new Map<string, MastraToolInvocationPart>();
+        for (const part of retained.content.parts) {
+          if (part.type !== 'tool-invocation') continue;
+          const id = part.toolInvocation.toolCallId;
+          const taskId = terminalTaskId(part);
+          if (id !== toolCallId && taskId && priorResults.get(id) !== taskId) newResults.set(id, part);
+        }
+        const applied = new Set<string>();
+        const parts = saved.content.parts.map(part => {
+          if (part.type !== 'tool-invocation') return part;
+          const id = part.toolInvocation.toolCallId;
+          const result = newResults.get(id);
+          const savedTask = backgroundTask(part);
+          if (
+            !result ||
+            (savedTask?.taskId && savedTask.taskId !== terminalTaskId(result)) ||
+            (part.toolInvocation.state !== 'call' && savedTask?.status !== 'running')
+          ) {
+            return part;
+          }
+          applied.add(id);
+          return result;
+        });
+        const localTasks = retained.content.metadata?.backgroundTasks as Record<string, unknown> | undefined;
+        const backgroundTasks = { ...(saved.content.metadata?.backgroundTasks as Record<string, unknown> | undefined) };
+        for (const id of applied) {
+          if (localTasks?.[id]) backgroundTasks[id] = localTasks[id];
+        }
+        const toolInvocations = saved.content.toolInvocations?.map(invocation =>
+          applied.has(invocation.toolCallId)
+            ? (retained.content.toolInvocations?.find(local => local.toolCallId === invocation.toolCallId) ??
+              invocation)
+            : invocation,
+        );
+        retained.content = applied.size
+          ? {
+              ...saved.content,
+              parts,
+              ...(toolInvocations && { toolInvocations }),
+              metadata: { ...saved.content.metadata, backgroundTasks },
+            }
+          : saved.content;
+        return { saved, retained };
+      };
       // A background task records its start and suspension on the retained tool call message long
       // after this step read it, so each of those writes starts from the saved copy (see onExecution).
       // An unsaved response holds writes storage has not seen yet; any other copy can be stale.
       const mayBeStale = (list: MessageList) => !list.get.response.db().some(hasInvocation);
-      // Returns whether the retained copy was replaced.
       const refreshRetainedInvocation = async (list: MessageList) => {
         if (!memory || !state?.threadId || !state.resourceId) return false;
         const retained = [...list.get.all.db()].reverse().find(hasInvocation);
         if (!retained) return false;
-        const recalled = await recallSaved(memory, state.threadId, state.resourceId, retained.id);
-        if (!recalled?.saved) return false;
-        retained.content = recalled.saved.content;
-        return true;
+        const refreshed = await recallAndRefresh(list, memory, state.threadId, state.resourceId, retained.id);
+        return !!(refreshed?.saved && refreshed.retained);
       };
       const recoverInvocation = async () => {
         if (recoveryAttempted) return;
@@ -1214,15 +1283,14 @@ export function createDurableToolCallStep() {
           current = [...(transcript?.get.all.db() ?? [])].reverse().find(hasInvocation);
         }
         if (!current) return;
-        const recalled = await recallSaved(memory, state.threadId, state.resourceId, current.id);
-        if (!recalled) return;
-        const retained = persistMessageList?.get.all.db().find(message => message.id === current.id);
-        if (retained) {
-          // Not an unsaved response (checked above), so this copy holds no local writes and
-          // can only be stale. Suspending tools run one at a time, so no sibling writes it meanwhile.
-          if (recalled.saved) retained.content = recalled.saved.content;
-          return;
-        }
+        const recalled = await recallAndRefresh(
+          persistMessageList,
+          memory,
+          state.threadId,
+          state.resourceId,
+          current.id,
+        );
+        if (!recalled || recalled.retained) return;
         const invocation = recalled.saved ?? current;
         // A throwaway list keeps the long-lived registry list from holding a copy that drifts from storage.
         persistMessageList = createRunMessageList({

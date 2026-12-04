@@ -485,6 +485,144 @@ describe('evented agent cross-process tool suspension persistence (#30123)', () 
       expect(snapshot?.status).toBe('suspended');
     });
   }, 15_000);
+  it.each(['recoverInvocation', 'refreshRetainedInvocation'])(
+    'preserves a sibling result applied during %s',
+    async recallPath => {
+      pubsub = new CrossProcessToolStepPubSub('same-process');
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const recall = memory.recall.bind(memory);
+      const address = { threadId: 'thread-1', resourceId: 'user-1', perPage: false } as const;
+      const releaseLookup = Promise.withResolvers<void>();
+      const releaseAsk = Promise.withResolvers<void>();
+      const resultApplied = Promise.withResolvers<void>();
+      const result = { colour: 'green' };
+      const update = MessageList.prototype.updateToolInvocation;
+      const updates = vi.spyOn(MessageList.prototype, 'updateToolInvocation').mockImplementation(function (
+        this: MessageList,
+        ...args
+      ) {
+        const updated = update.apply(this, args);
+        const invocation = args[0].toolInvocation;
+        if (
+          updated &&
+          invocation.toolCallId === 'call-1' &&
+          invocation.state === 'result' &&
+          (invocation.result as { colour?: string } | undefined)?.colour === 'green'
+        ) {
+          resultApplied.resolve();
+        }
+        return updated;
+      });
+      const invocationOf = (message: Awaited<ReturnType<typeof recall>>['messages'][number]) =>
+        message.content.parts.find(
+          part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === 'call-1',
+        );
+      let captured: Awaited<ReturnType<typeof recall>>['messages'][number] | undefined;
+      let armed = false;
+      const recalls = vi.spyOn(memory, 'recall').mockImplementation(async args => {
+        const isTarget = armed && !captured && new Error().stack?.includes(recallPath);
+        const recalled = await recall(args);
+        if (isTarget && !captured) {
+          const row = recalled.messages.find(invocationOf);
+          if (row) {
+            captured = structuredClone(row);
+            releaseLookup.resolve();
+            // The result's own save may be queued behind this read.
+            await resultApplied.promise;
+          }
+        }
+        return recalled;
+      });
+      const lookUp = createTool({
+        id: 'lookUp',
+        description: 'Looks up a colour',
+        inputSchema: z.object({ question: z.string() }),
+        execute: async () => {
+          await releaseLookup.promise;
+          return result;
+        },
+      });
+      const askColour = createTool({
+        id: 'askColour',
+        description: 'Asks the user for a colour',
+        inputSchema: z.object({ question: z.string() }),
+        suspendSchema: z.object({ question: z.string() }),
+        execute: async (input, context) => {
+          await releaseAsk.promise;
+          return context?.agent?.suspend({ question: input.question });
+        },
+      });
+      const agent = new Agent({
+        id: 'colour-agent',
+        name: 'colour-agent',
+        instructions: 'Look up a colour and ask for one.',
+        model: makeModel(['call-1', 'call-2'], id => (id === 'call-1' ? 'lookUp' : 'askColour')) as any,
+        tools: { lookUp, askColour },
+        backgroundTasks: { tools: { lookUp: true, askColour: true } },
+        memory,
+      });
+      // These barriers exercise a late suspend on the v1 retained-list path.
+      // The rest of this suite and the background lifecycle suite also run with v2.
+      const evented = createEventedAgent({ agent, storageVersion: 1 });
+      mastra = new Mastra({
+        logger: false,
+        storage,
+        pubsub,
+        backgroundTasks: { enabled: true },
+        agents: { [evented.id]: evented },
+      });
+      try {
+        await mastra.startWorkers();
+        const stream = await mastra.getAgentById(evented.id).stream('Look up and ask for a colour', {
+          memory: { thread: address.threadId, resource: address.resourceId },
+        });
+        try {
+          for await (const _chunk of stream.output.fullStream) {
+          }
+        } finally {
+          stream.cleanup();
+        }
+        armed = true;
+        releaseAsk.resolve();
+        await vi.waitFor(() => expect(captured).toBeDefined(), { timeout: 3000 });
+        expect(invocationOf(captured!)).toMatchObject({
+          providerMetadata: { mastra: { backgroundTask: { status: 'running' } } },
+        });
+        const row = await vi.waitFor(
+          async () => {
+            const { messages } = await recall(address);
+            const rows = messages.filter(invocationOf);
+            expect(rows).toHaveLength(1);
+            expect(rows[0]?.content.metadata).toMatchObject({
+              suspendedTools: { 'call-2': { toolName: 'askColour' } },
+            });
+            return rows[0]!;
+          },
+          { timeout: 3000 },
+        );
+        expect(row.id).toBe(captured!.id);
+        expect(row.content.metadata).toMatchObject({
+          backgroundTasks: { 'call-1': { completedAt: expect.anything() } },
+        });
+        expect(Object.keys((row.content.metadata?.suspendedTools as Record<string, unknown>) ?? {})).toEqual([
+          'call-2',
+        ]);
+        expect(invocationOf(row)).toMatchObject({
+          toolInvocation: { state: 'result', result },
+          providerMetadata: { mastra: { backgroundTask: { status: 'completed' } } },
+        });
+      } finally {
+        releaseLookup.resolve();
+        releaseAsk.resolve();
+        resultApplied.resolve();
+        updates.mockRestore();
+        recalls.mockRestore();
+      }
+    },
+    15_000,
+  );
+
   it('keeps an answered sibling cleared when the next one starts as a background task in the starting process', async () => {
     const crossProcess = new CrossProcessToolStepPubSub('starting-process-tools');
     pubsub = crossProcess;
