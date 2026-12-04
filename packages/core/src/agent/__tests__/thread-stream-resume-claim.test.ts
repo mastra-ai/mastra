@@ -1571,8 +1571,8 @@ describe('thread identity on durable execution claims', () => {
     30_000,
   );
 
-  // A parked run whose lease lapsed is resumed, and the backend takes over one TTL to commit the resume's request for
-  // the free lease and longer to answer it. The resume gives up, reads the lease under its own owner (the request
+  // A parked run whose lease lapsed is resumed, and the backend commits the resume's request for the free lease but
+  // answers it only after the resume stopped waiting. The resume gives up, reads the lease under its own owner (the request
   // committed), asks for it again and goes on. The slow request's reply arrives while that retry is under way. The
   // resume went on with the lease, so that late reply must not hand it back to the parked run, which would leave the
   // resumed run renewing a lease it no longer holds.
@@ -1596,14 +1596,7 @@ describe('thread identity on durable execution claims', () => {
       if (ownerGeneration(owner) === undefined || owner === parkedOwner) return;
       resumeOwner = owner;
       requests++;
-      if (requests === 1) {
-        // The fault under test: the backend takes over one TTL to commit the request.
-        const askedAt = Date.now();
-        await vi.waitFor(() => expect(Date.now()).toBeGreaterThanOrEqual(askedAt + LEASE_TTL_MS + 50), {
-          timeout: 5 * LEASE_TTL_MS,
-          interval: 5,
-        });
-      } else if (requests === 2) {
+      if (requests === 2) {
         // The slow request answers now, while the resume's retry is under way; let its reply be handled first.
         firstReply.resolve();
         await new Promise(resolve => setImmediate(resolve));
@@ -1611,8 +1604,15 @@ describe('thread identity on durable execution claims', () => {
     };
     api.connection.afterAcquire = async owner => {
       if (owner !== resumeOwner) return;
-      if (requests === 1) await firstReply.promise;
-      else if (requests === 2) retryAnswered.resolve();
+      if (requests === 1) {
+        // The fault under test: the backend commits the request and answers only once the retry is under way. The
+        // committed lease is kept live until then, so the resume's read after it gives up finds it under its own owner
+        // however late this process runs; the retry's own grant sets its TTL back.
+        expect(await c.leases.renewLease(c.threadKey, owner, 60_000)).toBe(true);
+        await firstReply.promise;
+      } else if (requests === 2) {
+        retryAnswered.resolve();
+      }
     };
     api.connection.onTransfer = async (fromOwner, toOwner, transfer) => {
       // A hand-back of the resume's lease reaches the backend only after the resume's retry answered.
@@ -1651,16 +1651,20 @@ describe('thread identity on durable execution claims', () => {
     await vi.waitFor(() => expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }));
     await new Promise(resolve => setImmediate(resolve));
     await c.leases.releaseLease(c.threadKey, ANOTHER_HOLDER);
-    let unanswered = false;
+    let stalledAt: number | undefined;
     api.connection.beforeAcquire = async owner => {
       if (owner !== parkedOwner) return;
       api.connection.beforeAcquire = undefined;
-      unanswered = true;
+      stalledAt = Date.now();
       await new Promise<never>(() => {});
     };
 
     await expect(api.agent.approveToolCall({ runId, toolCallId: 'call-step' })).rejects.toThrow(/did not answer/);
-    expect(unanswered).toBe(true);
+    // The resume gave up on the request after two TTLs, not later: after that it only reads the owner, which answers at
+    // once here. The upper limit gives this process two TTLs of slack, and fails a bound twice as long.
+    const waitedMs = Date.now() - stalledAt!;
+    expect(waitedMs).toBeGreaterThanOrEqual(2 * LEASE_TTL_MS);
+    expect(waitedMs).toBeLessThan(4 * LEASE_TTL_MS);
     expect(c.executions.map(execution => execution.tool)).toEqual(['inspect']);
 
     const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
