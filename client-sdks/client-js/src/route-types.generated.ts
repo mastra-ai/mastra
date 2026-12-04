@@ -3616,6 +3616,16 @@ type Shared_Type_63 = {
   inputPreview?: (string | null) | undefined;
   outputPreview?: (string | null) | undefined;
   errorPreview?: (string | null) | undefined;
+  /** How this execution ended; null while it is still running */
+  outcome?: (string | null) | undefined;
+  /** Machine-readable cause of stopping, when known */
+  stopReason?: (string | null) | undefined;
+  /** Structured details behind stopReason, such as the limit that was hit; null when unknown */
+  stopReasonContext?:
+    | ({
+        [key: string]: unknown;
+      } | null)
+    | undefined;
   /** Database record creation time */
   createdAt: Date;
   /** Database record last update time */

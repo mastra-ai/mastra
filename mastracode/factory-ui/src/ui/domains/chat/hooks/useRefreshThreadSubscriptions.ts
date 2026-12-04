@@ -1,10 +1,11 @@
-import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 import type { ChangeRequestProvider } from '@internal/factory-contract';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
 import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
 
 function notificationKey(entries: TranscriptState['entries']): string {
   return entries
@@ -30,7 +31,7 @@ export function useRefreshThreadSubscriptions(
 ) {
   const { sessionId } = useChatSessionContext();
   const { transcript, busy } = useChatTranscript();
-  const pullRequestSubscriptions = useSessionHost().data.pullRequestSubscriptions;
+  const queryClient = useQueryClient();
   const notificationIds = notificationKey(transcript.entries);
   const sessionKey = `${sessionId}:${threadId}`;
   const previous = useRef({ busy, notificationIds, sessionKey });
@@ -47,6 +48,8 @@ export function useRefreshThreadSubscriptions(
     const newNotification = seen.notificationIds !== notificationIds;
     if (!runSettled && !newNotification) return;
     if (!active) return;
-    pullRequestSubscriptions?.invalidate(sessionId, threadId, provider);
-  }, [active, busy, notificationIds, provider, pullRequestSubscriptions, sessionId, sessionKey, threadId]);
+    void queryClient.invalidateQueries({
+      queryKey: factoryWebKeys.pullRequestSubscriptions(provider, sessionId, threadId),
+    });
+  }, [active, busy, notificationIds, provider, queryClient, sessionId, sessionKey, threadId]);
 }

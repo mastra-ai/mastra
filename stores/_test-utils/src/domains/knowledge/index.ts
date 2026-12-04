@@ -140,7 +140,7 @@ export function createKnowledgeLegacyUpgradeTests(fixture: KnowledgeLegacyUpgrad
 export { createKnowledgeHeldScopeTests } from './held-scopes';
 export { createKnowledgePersonaScopeTests } from './persona-scopes';
 export { createKnowledgeHostWriteTests } from './host-writes';
-export { createKnowledgePageStoreTests } from './pages';
+export { createKnowledgePageStoreTests, createKnowledgeUnicodeCaseSearchTests } from './pages';
 export { createKnowledgeSearchSnippetTests } from './search-snippets';
 export { createKnowledgeTransactionTests, knowledgeStoreThroughTransactions } from './transaction';
 export type { KnowledgeTransactionFixture, KnowledgeTransactionImporterRows } from './transaction';

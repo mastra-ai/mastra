@@ -5,7 +5,7 @@ import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'os';
 import getPort from 'get-port';
 import { execa, execaNode } from 'execa';
-import { timeout, activeProcesses } from './helpers';
+import { timeout, activeProcesses, waitForServer } from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
   beforeAll(() => {
@@ -93,6 +93,77 @@ assert.equal(subpathOnlyValue, 'c');`,
           );
           expect(importResult.exitCode, `${importResult.stdout}\n${importResult.stderr}`).toBe(0);
         } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+
+    it(
+      'should resolve a workspace package whose entry sits behind a nested manifest and a package.json directory',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-manifest-dir-${pkgManager}-`));
+        const controller = new AbortController();
+        let proc: ReturnType<typeof execaNode> | undefined;
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          // The leaf is a dependency of transitive-c only, so it resolves only from transitive-c's package root.
+          const leafDir = join(isolatedFixturePath, 'packages', 'manifest-dir-leaf');
+          await mkdir(leafDir, { recursive: true });
+          await writeFile(
+            join(leafDir, 'package.json'),
+            JSON.stringify({ name: '@inner/manifest-dir-leaf', version: '1.0.0', type: 'module', main: 'index.js' }),
+          );
+          await writeFile(join(leafDir, 'index.js'), "export const leafValue = 'c';\n");
+
+          // dist/esm/package.json only sets "type", so finding transitive-c's root means searching up past dist/,
+          // where package.json is a directory and must be skipped.
+          const transitivePackageDir = join(isolatedFixturePath, 'packages', 'transitive-c');
+          const esmDir = join(transitivePackageDir, 'dist', 'esm');
+          await mkdir(esmDir, { recursive: true });
+          await mkdir(join(transitivePackageDir, 'dist', 'package.json'));
+          await writeFile(join(esmDir, 'package.json'), JSON.stringify({ type: 'module' }));
+          await writeFile(
+            join(esmDir, 'index.js'),
+            "import { leafValue } from '@inner/manifest-dir-leaf';\n\nexport const valueC = leafValue;\n",
+          );
+          const transitivePackageJsonPath = join(transitivePackageDir, 'package.json');
+          const transitivePackageJson = JSON.parse(await readFile(transitivePackageJsonPath, 'utf-8'));
+          transitivePackageJson.main = 'dist/esm/index.js';
+          transitivePackageJson.dependencies['@inner/manifest-dir-leaf'] = 'workspace:*';
+          await writeFile(transitivePackageJsonPath, JSON.stringify(transitivePackageJson));
+          await execa(pkgManager, ['install', '--no-frozen-lockfile', '--config.minimum-release-age=0'], {
+            cwd: isolatedFixturePath,
+            env: process.env,
+          });
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          const buildResult = await execa(pkgManager, ['build'], { cwd: appDir, reject: false, env: process.env });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const port = await getPort();
+          let serverOutput = '';
+          proc = execaNode('index.mjs', {
+            cwd: join(appDir, '.mastra', 'output'),
+            cancelSignal: controller.signal,
+            env: { MASTRA_PORT: port.toString() },
+          });
+          activeProcesses.push({ controller, proc });
+          proc.stdout?.on('data', data => (serverOutput += data.toString()));
+          proc.stderr?.on('data', data => (serverOutput += data.toString()));
+          await waitForServer(port).catch(error => {
+            throw new Error(`${error.message}\n${serverOutput}`);
+          });
+
+          const res = await fetch(`http://localhost:${port}/transitive-workspace`);
+          expect(res.status, serverOutput).toBe(200);
+          await expect(res.json()).resolves.toMatchObject({ value: 'a -> b -> c' });
+        } finally {
+          if (proc) {
+            controller.abort();
+            await proc.catch(() => {});
+          }
           await rm(isolatedFixturePath, { recursive: true, force: true });
         }
       },
@@ -311,6 +382,89 @@ assert.equal(subpathOnlyValue, 'c');`,
           expect(buildResult.exitCode, output).toBe(1);
           expect(output).toContain('Missing "./missing" specifier in "@inner/subpath-only" package');
         } finally {
+          await rm(isolatedFixturePath, { recursive: true, force: true });
+        }
+      },
+      timeout,
+    );
+  });
+
+  describe('JSON Schema validation runtime', { concurrent: false }, () => {
+    // @mastra/server reaches the validator through `@mastra/schema-compat/validation-runtime`, which the app
+    // does not depend on. With `externals: false` the build has to find and bundle it on its own.
+    it(
+      'should validate JSON Schema tool input in a build that bundles every dependency',
+      async () => {
+        const isolatedFixturePath = await mkdtemp(join(tmpdir(), `mastra-monorepo-validation-runtime-${pkgManager}-`));
+        let controller: AbortController | undefined;
+        try {
+          await setupMonorepo(isolatedFixturePath, pkgManager);
+
+          const appDir = join(isolatedFixturePath, 'apps', 'custom');
+          await writeFile(
+            join(appDir, 'src', 'mastra', 'index.ts'),
+            `import { Mastra } from '@mastra/core/mastra';
+import { createTool } from '@mastra/core/tools';
+
+const add = createTool({
+  id: 'add',
+  description: 'Adds two integers',
+  inputSchema: {
+    type: 'object',
+    properties: { a: { type: 'integer' }, b: { type: 'integer' } },
+    required: ['a', 'b'],
+    additionalProperties: false,
+  } as any,
+  execute: async (input: any) => ({ sum: input.a + input.b }),
+});
+
+export const mastra = new Mastra({
+  tools: { add },
+  server: { port: process.env.MASTRA_PORT ? parseInt(process.env.MASTRA_PORT) : 3000 },
+  bundler: { externals: false, pnpmWorkspaceSettings: { blockExoticSubdeps: false } },
+});
+`,
+          );
+
+          const buildResult = await execa(pkgManager, ['build'], { cwd: appDir, reject: false, env: process.env });
+          expect(buildResult.exitCode, `${buildResult.stdout}\n${buildResult.stderr}`).toBe(0);
+
+          const outputDir = join(appDir, '.mastra', 'output');
+          const outputPackageJson = JSON.parse(await readFile(join(outputDir, 'package.json'), 'utf-8'));
+          expect(outputPackageJson.dependencies).not.toHaveProperty('@mastra/schema-compat');
+
+          const port = await getPort();
+          controller = new AbortController();
+          let serverOutput = '';
+          const proc = execaNode(join(outputDir, 'index.mjs'), [], {
+            cwd: outputDir,
+            cancelSignal: controller.signal,
+            reject: false,
+            env: { MASTRA_PORT: port.toString() },
+          });
+          activeProcesses.push({ controller, proc });
+          proc.stdout?.on('data', data => (serverOutput += data.toString()));
+          proc.stderr?.on('data', data => (serverOutput += data.toString()));
+          await waitForServer(port).catch(error => {
+            throw new Error(`${error.message}\n${serverOutput}`);
+          });
+
+          const execute = async (data: unknown) => {
+            const res = await fetch(`http://localhost:${port}/api/tools/add/execute`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ data }),
+            });
+            return res.json();
+          };
+
+          expect(await execute({ a: 2, b: 3 })).toEqual({ sum: 5 });
+
+          const rejected = await execute({ a: 2.5, b: 3 });
+          expect(rejected.error).toBe(true);
+          expect(rejected.message).toContain('a: must be integer');
+        } finally {
+          controller?.abort();
           await rm(isolatedFixturePath, { recursive: true, force: true });
         }
       },

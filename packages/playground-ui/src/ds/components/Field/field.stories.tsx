@@ -6,7 +6,7 @@ import { Textarea } from '../Textarea';
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, Fieldset, FieldsetLegend } from './field';
 
 const meta: Meta<typeof Field> = {
-  title: 'Elements/Field',
+  title: 'Design System/Elements/Field',
   component: Field,
   decorators: [
     Story => (

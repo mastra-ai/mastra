@@ -337,12 +337,49 @@ export function createKnowledgePagesCoreLoader(
 export const KNOWLEDGE_SEARCH_MAX_WORDS = 16;
 
 /**
+ * Longest search word, in characters (code points). Every store scans page text for each word, so a
+ * longer word only makes that scan slower; no real word or identifier needs more.
+ */
+export const KNOWLEDGE_SEARCH_MAX_WORD_LENGTH = 128;
+
+/**
+ * A keyword search the store refuses, such as one with a word over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters. Recognise it by `name`; adapters bundle their
+ * own copy.
+ * @experimental
+ */
+export class KnowledgeInvalidSearchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'KnowledgeInvalidSearchError';
+  }
+}
+
+/**
  * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
- * substring); an empty list means the search returns nothing.
+ * substring); an empty list means the search returns nothing. Throws
+ * {@link KnowledgeInvalidSearchError} for any word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
+ * characters rather than dropping or cutting it, which would match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
-  return [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].slice(0, KNOWLEDGE_SEARCH_MAX_WORDS);
+  const words: string[] = [];
+  for (const raw of query.split(/\s+/)) {
+    if (!raw) continue;
+    // Every word is checked, even past the 16 a search uses, so an over-long word is always refused.
+    // Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16 length is
+    // never below the code-point count, so only long words pay for the count.
+    const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
+    if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
+      throw new KnowledgeInvalidSearchError(
+        `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
+      );
+    }
+    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) continue;
+    const word = raw.toLowerCase();
+    if (!words.includes(word)) words.push(word);
+  }
+  return words;
 }
 
 /**

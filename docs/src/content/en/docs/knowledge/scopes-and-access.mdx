@@ -155,6 +155,32 @@ export const faq = new Agent({
 
 The function must return every `resource:` and `thread:` scope it receives. Memory uses them to identify the user and thread. The run fails if one is missing.
 
+### Agent identities
+
+Spread `knowledgeAgentScopes()` into your `scopes` to give each agent run an identity of its own. A run of an agent then also holds `agent:<agentId>`. With an `org:` scope it holds `agent:<agentId>:org:<orgId>`, and with a Memory resource it holds `agent:<agentId>:user:<resourceId>`. When the agent's `metadata.persona` has a `role` or `teamId`, the run also holds `agent:persona:role:<role>` or `agent:persona:team:<teamId>` scopes:
+
+```typescript
+import { Knowledge, knowledgeAgentScopes, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+
+const knowledge = new Knowledge({
+  storage,
+  scopes: { ...knowledgeMemoryScopes(), ...knowledgeAgentScopes() },
+})
+
+export const support = new Agent({
+  id: 'support',
+  name: 'Support',
+  instructions: 'You help customers with billing questions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  metadata: { persona: { role: 'support', teamId: 'billing' } },
+  knowledge,
+})
+```
+
+These identities grant nothing on their own. Name them in an access rule, for example `{ principal: 'agent:support:org:$orgId', role: 'viewer' }`, to give that agent access to a scope within the run's organization. `agent:support` binds no organization, so a rule naming it on a per-organization scope such as `team:$orgId:$teamId` grants access in every organization. Use it only for access you mean to share across organizations.
+
+`knowledgePersonaScopes()` adds a read-only convention on top: each agent reads its own `#persona` page, and every agent of a role or team reads that scope's `#rules` page, pinned into its context. To let one agent edit those rules, pass `agent:persona:role:<role>:edit` or `agent:persona:team:<teamId>:edit` in that run's scopes.
+
 ## How access is decided
 
 Each time a tool runs, Knowledge works out which scopes the run can reach and with which role:

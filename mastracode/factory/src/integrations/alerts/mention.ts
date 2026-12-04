@@ -7,6 +7,15 @@ import type { AlertCardState, AlertTimelineEntry } from './state.js';
 
 const MENTION_TEXT_MAX = 500;
 
+/**
+ * Request-context key the Slack handlers set on a message from an alert's thread (`true`), or from a
+ * thread whose alert lookup failed (`'unknown'`). Alert content is untrusted, so such a run gets no
+ * general Slack tools; only `true` keeps the session confined on later turns.
+ */
+export const ALERT_THREAD_CONTEXT_KEY = 'mastra__factoryAlertThread';
+/** Memory-thread setting that keeps a session started from an alert's thread confined on later turns. */
+export const ALERT_THREAD_SETTING = 'factory_alert_thread';
+
 export interface AlertThreadCard {
   id: string;
   orgId: string;

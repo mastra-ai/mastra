@@ -206,10 +206,6 @@ export const getMastraHelpTool = {
     TOOLS: mastraDocs, mastraBlog, mastraExamples, mastraChanges, mastraMigration
     USE WHEN: Learning concepts, checking latest features, migration help
 
-    ## 🎓 INTERACTIVE COURSE
-    TOOLS: startMastraCourse, getMastraCourseStatus, etc.
-    USE WHEN: User wants guided learning experience
-
     ---
 
     RECOMMENDED WORKFLOW:
@@ -303,14 +299,6 @@ ${packages.map(pkg => `- ${pkg}`).join('\n')}
    Upgrade between versions
 
 ⚠️ **Version Note**: Remote docs show latest published version. For API reference matching YOUR code, use LOCAL tools above.
-
----
-
-## 🎓 INTERACTIVE COURSE
-
-**startMastraCourse**, **getMastraCourseStatus**, **startMastraCourseLesson**, **nextMastraCourseStep**, **clearMastraCourseHistory**
-
-Guided learning experience with hands-on exercises.
 
 ---
 

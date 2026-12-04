@@ -795,6 +795,11 @@ const sidebars = {
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
             },
+            {
+              type: 'doc',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
+            },
           ],
         },
       ],

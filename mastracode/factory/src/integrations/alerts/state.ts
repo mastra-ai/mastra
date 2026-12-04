@@ -77,6 +77,8 @@ export type AlertPlan =
       bindThread?: AlertSlackThread;
       /** Set when this event records an incident's recovery. */
       recovered?: true;
+      /** Set when this event is a fire of an incident that has not recovered. */
+      firing?: true;
     };
 
 /** `rule:<id>` or `fp:<fingerprint>`. Per-group alerts would extend this (`rule:<id>:g:<hash>`); not built. */
@@ -209,7 +211,7 @@ function fire(input: PlanAlertEventInput, card: AlertCardView): AlertPlan {
       incidentId: event.incident.id,
     });
   }
-  return { kind: 'update', state, timeline, reopen, ...bind };
+  return { kind: 'update', state, timeline, reopen, ...bind, ...(resolvedAt ? {} : { firing: true as const }) };
 }
 
 /** Many fires close together collapse into one entry that counts them. */

@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router';
+import { BoardSettingsFocusPanel } from '../../../pages/board/BoardSettingsFocusPanel';
 import { RouterBoardSettingsHost } from '../../../pages/board/RouterBoardSettingsHost';
 import { describe, expect, it } from 'vitest';
 
@@ -13,7 +14,6 @@ import { renderWithProviders, waitForMutationsIdle } from '../../../../../e2e/ui
 import type { IntakeDryRunResponse, IntakeRouteInfo, IntakeTestResponse } from '../../../../api/types';
 import type { CanvasFocus } from '@mastra/playground-ui/domains/factory';
 import { FACTORY_ID, PROJECT_URL, rule, ruleId, serveRules } from '../../boardRules/__tests__/fixtures/rulesServer';
-import { RulePanel } from '@mastra/playground-ui/domains/factory';
 
 type RuleStats = IntakeDryRunResponse['boards'][number]['rules'][number];
 
@@ -85,11 +85,10 @@ function Canvas({ initial, backTo }: { initial: CanvasFocus; backTo?: string }) 
   if (!focus) return <p>Panel closed</p>;
   if ('test' in focus && !('rule' in focus)) return <p>Testing {focus.test}</p>;
   return (
-    <RulePanel
+    <BoardSettingsFocusPanel
       factoryId={FACTORY_ID}
       boardId="work"
-      focus={'rule' in focus ? { rule: focus.rule } : focus}
-      backTo={backTo}
+      focus={'rule' in focus ? { rule: focus.rule, test: backTo } : focus}
       onFocus={setFocus}
       onClose={() => setFocus(undefined)}
     />
@@ -457,41 +456,23 @@ describe('Rule panel', () => {
     expect(screen.getByRole('combobox', { name: 'Phase' })).toHaveTextContent('Pick a phase');
   });
 
-  it('warns a rule on a pull request event also matches outside authors, and adds the trusted condition in one click', async () => {
+  it('warns a rule on a pull request event also acts for people without write access, and adds the write-access condition in one click', async () => {
     const { state, sent } = serveRules({ rules: [everythingElse(), pushes()] });
     serveDryRun(() => state.rules);
     const user = userEvent.setup();
     const { client } = renderPanel({ rule: ruleId('pushes') });
 
-    const warning = 'Also matches pull requests from outside authors.';
+    const warning = 'Also acts on pull request events from people without write access.';
     expect(await screen.findByText(warning)).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Add: Pull request trusted is yes' }));
+    await user.click(screen.getByRole('button', { name: 'Add: Only people with write access' }));
     await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
 
     expect(sent.find(request => request.method === 'PATCH')?.body).toMatchObject({
-      when: { operator: 'AND', conditions: [{ field: 'pullRequest.trusted', operator: 'equals', value: true }] },
+      when: { operator: 'AND', conditions: [{ field: 'actor.trusted', operator: 'equals', value: true }] },
       expectedRevision: 1,
     });
-  });
-
-  it("notes an older rule skips outside authors' pull requests, and lets them match on request", async () => {
-    const { state, sent } = serveRules({ rules: [pushes({ outsiderPullRequestsGated: true })] });
-    serveDryRun(() => state.rules);
-    const user = userEvent.setup();
-    const { client } = renderPanel({ rule: ruleId('pushes') });
-
-    expect(await screen.findByText(/Skips outside authors. pull requests \(older rule\)/)).toBeVisible();
-    expect(screen.queryByText('Also matches pull requests from outside authors.')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Let outside authors match' }));
-    await waitForMutationsIdle(client);
-
-    expect(sent.find(request => request.method === 'PATCH')?.body).toEqual({
-      outsiderPullRequestsGated: false,
-      expectedRevision: 1,
-    });
-    await waitFor(() => expect(screen.queryByText(/older rule/)).not.toBeInTheDocument());
   });
 
   it('says how often a card-move rule was skipped lately, and links the latest item', async () => {

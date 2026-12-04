@@ -2,7 +2,6 @@
 import '@/test/inert-resize-observer';
 import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
-import { useQuery } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -61,18 +60,8 @@ const awaitingApproval: MastraDBMessage = {
   },
 };
 
-function useStaticQuery<T>(key: string, data: T) {
-  return useQuery({ queryKey: ['test-host', key], queryFn: () => data });
-}
-
 const data: SessionHostData = {
-  useProject: () => useStaticQuery('project', undefined),
-  useProjects: () => useStaticQuery('projects', []),
-  useProjectSettings: () => useStaticQuery('settings', undefined),
-  useViewer: () => useStaticQuery('viewer', { authEnabled: false }),
-  useUserSession: () =>
-    useQuery({ queryKey: ['test-host', 'session'], queryFn: () => Promise.reject(new Error('none')), enabled: false }),
-  useSessionList: () => useStaticQuery('sessions', { workspaces: [], userSessions: [] }),
+  viewer: { authEnabled: false },
   createUserSession: () => Promise.reject(new Error('not used')),
   answerParkedApproval: () => Promise.resolve(),
   onSessionTitleChanged: () => Promise.resolve(),

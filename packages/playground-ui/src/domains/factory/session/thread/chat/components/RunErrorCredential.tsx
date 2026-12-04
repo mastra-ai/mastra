@@ -1,7 +1,5 @@
-import { useAvailableModelsQuery } from '@mastra/react/hooks/factory';
+import { useChatModelCatalog } from '../context/useChatModelCatalog';
 import { useChatModels } from '../context/useChatModels';
-
-import { useChatModelScope } from '../context/useChatModelScope';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useModelCredential } from '../hooks/useModelCredential';
 import { HolderBadge } from './StatusLine/ModelCredential';
@@ -15,8 +13,7 @@ import { Txt } from '@/ds/components/Txt';
 export function RunErrorCredential({ entryId, modelId }: { entryId: string; modelId: string }) {
   const transcript = useChatTranscript();
   const { activeModelId } = useChatModels();
-  const { catalogTarget } = useChatModelScope();
-  const { data: models } = useAvailableModelsQuery(catalogTarget);
+  const models = useChatModelCatalog()?.models;
   const failedModels = models?.filter(
     model => model.id === modelId || model.id.slice(model.id.indexOf('/') + 1) === modelId,
   );

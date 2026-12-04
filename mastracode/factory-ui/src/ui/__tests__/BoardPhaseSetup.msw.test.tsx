@@ -290,7 +290,11 @@ describe('Board phase setup', () => {
     );
     const steps = await screen.findByRole('list', { name: 'Planning, step by step' });
     const toggle = await within(steps).findByRole('switch', { name: 'Planning: start automatically' });
-    revision = 3;
+    // The first switch reads the board and saves it.
+    await user.click(toggle);
+    await waitForMutationsIdle(client);
+    // Someone saves it meanwhile: the next switch saves against the version held, and is refused.
+    revision = 5;
     await user.click(toggle);
     await waitForMutationsIdle(client);
     expect(await within(steps).findByText('Didn’t save, try again')).toBeVisible();
@@ -298,7 +302,7 @@ describe('Board phase setup', () => {
     await expect.poll(() => client.isFetching()).toBe(0);
     await user.click(toggle);
     await waitForMutationsIdle(client);
-    expect(sentRevisions).toEqual([1, 3]);
+    expect(sentRevisions).toEqual([1, 2, 5]);
   });
 
   it("offers no switch to someone who can't edit the board", async () => {

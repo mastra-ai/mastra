@@ -1,3 +1,4 @@
+import type { ComponentProps } from 'react';
 import { suspensionResumeSchema } from '../services/transcript';
 import type { SubagentEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
@@ -5,6 +6,8 @@ import { SubmitPlanCard } from './SubmitPlanCard';
 import { ToolResume } from '@/domains/chat/tools/badges/tool-resume';
 import { withoutResumeSchema } from '@/domains/chat/tools/badges/tool-resume-schema';
 import { getCodeModeSuspension } from '@/domains/chat/tools/code-mode';
+import { useTranscriptSlots } from '@/domains/chat/transcript/components/slots';
+import type { TranscriptSlots } from '@/domains/chat/transcript/components/slots';
 import * as AskUser from '@/ds/components/ai/ask-user';
 import type { AskUserAnswer, AskUserPayload } from '@/ds/components/ai/ask-user';
 
@@ -75,20 +78,16 @@ function suspensionPayloadShape(payload: unknown): SuspendPayloadShape {
   };
 }
 
-export function SuspensionCard({
-  prompt,
-  isSubmitting,
-  onRespond,
-}: {
-  prompt: SuspensionPrompt;
-  isSubmitting: boolean;
-  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
-}) {
+/** The chat transcript's `Suspension` slot owns this contract, `isSubmitting` included. */
+type SuspensionCardProps = ComponentProps<NonNullable<TranscriptSlots['Suspension']>>;
+
+export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCardProps) {
   const payload = suspensionPayloadShape(prompt.suspendPayload);
+  const SubmitPlan = useTranscriptSlots().SubmitPlan ?? SubmitPlanCard;
 
   if (prompt.toolName === 'submit_plan') {
     return (
-      <SubmitPlanCard
+      <SubmitPlan
         toolCallId={prompt.toolCallId}
         input={prompt.suspendPayload}
         isSubmitting={isSubmitting}
@@ -156,12 +155,7 @@ function SchemaSuspensionCard({
   schema,
   isSubmitting,
   onRespond,
-}: {
-  prompt: SuspensionPrompt;
-  schema: Record<string, unknown>;
-  isSubmitting: boolean;
-  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
-}) {
+}: SuspensionCardProps & { schema: Record<string, unknown> }) {
   // A Code Mode program parks on its nested call: show that tool and what it asked.
   const nested = getCodeModeSuspension(prompt.suspendPayload);
   return (
@@ -183,10 +177,8 @@ function AskUserCard({
   payload,
   isSubmitting,
   onRespond,
-}: {
-  prompt: SuspensionPrompt;
+}: Pick<SuspensionCardProps, 'prompt' | 'isSubmitting'> & {
   payload: SuspendPayloadShape;
-  isSubmitting: boolean;
   onRespond: (toolCallId: string, resumeData: AskUserAnswer, promptId: string) => void;
 }) {
   const options = payload.options ?? [];

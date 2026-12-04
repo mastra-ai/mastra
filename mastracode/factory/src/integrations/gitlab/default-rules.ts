@@ -1,5 +1,10 @@
 import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
-import type { FactoryGitLabEventName, FactoryGitLabRuleContext, FactoryRuleHandler, WorkItemSourceRow } from '@internal/factory-contract';
+import type {
+  FactoryGitLabEventName,
+  FactoryGitLabRuleContext,
+  FactoryRuleHandler,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
 import {
   isPullRequestCard,
   isOpenPullRequestSource,
@@ -202,10 +207,7 @@ function mergeRequestUpdated(context: FactoryGitLabRuleContext) {
     !(attachedMergeRequest(context) && reviewing && reviewsThisMergeRequest(context))
   )
     return;
-  // A resting card has not started a review pass yet.
-  if (context.phase?.kind === 'resting') return;
-  // An untrusted push must not start review passes on demand.
-  if (!trustedGitLabActor(context) && !context.mergeRequest.factoryAuthored) return;
+  // The project's routes decide which pushes re-review (by `card.phase` and `actor.trusted`).
   return pullRequestMoveByRoutes('pull_request.synchronized', {
     idempotencyKey: `${context.ingress.id}:re-review-updated`,
     board: context.board,

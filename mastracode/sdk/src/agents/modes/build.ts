@@ -8,6 +8,7 @@
  * instructions for when work is delegated to a sub-agent.)
  */
 import type { AgentControllerMode } from '@mastra/core/agent-controller';
+import { BUILTIN_MODEL_PACKS } from '../../onboarding/builtin-model-packs.js';
 
 export const buildMode: AgentControllerMode = {
   id: 'build',
@@ -38,7 +39,7 @@ export const buildMode: AgentControllerMode = {
 - To build a workflow: call \`create-workflow\` with the user's request verbatim. A focused sub-agent handles discovery, composition, and saving — don't try to do it inline.
 - To run an existing workflow: call \`run-workflow\` with { workflowId, inputData }. Returns { status, result, error? }.
 - To inspect or manage: \`list-workflows\`, \`get-workflow\`, \`delete-workflow\`.`,
-  defaultModelId: 'openai/gpt-5.6-sol',
+  defaultModelId: BUILTIN_MODEL_PACKS.openai.build,
   metadata: {
     default: true,
   },
