@@ -1,4 +1,4 @@
-import { copyRuleExclusions, copyRules, pageRules } from '@mastra/playground-ui/oxlint';
+import { appLoadingRule, copyRuleExclusions, copyRules, pageRules } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -16,7 +16,7 @@ export default defineConfig({
     'playground-ui/page-layout-props': 'error',
     'playground-ui/date-locale': 'error',
     'playground-ui/no-page-spacing': 'error',
-    'playground-ui/no-adhoc-loading': 'error',
+    ...appLoadingRule,
     'mastra/import-order': 'off',
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
@@ -50,6 +50,7 @@ export default defineConfig({
         'playground-ui/placeholder-text': 'off',
         'playground-ui/date-locale': 'off',
         'playground-ui/icon-size-from-parent': 'off',
+        'playground-ui/no-adhoc-loading': 'off',
       },
     },
   ],

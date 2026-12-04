@@ -1,4 +1,9 @@
-import { copyRuleExclusions, pageRules, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import {
+  appLoadingRule,
+  copyRuleExclusions,
+  pageRules,
+  recommended as playgroundUiRules,
+} from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -91,9 +96,13 @@ export default defineConfig({
   overrides: [
     {
       files: ['src/**/*.{ts,tsx}'],
-      rules: playgroundUiRules,
+      rules: { ...playgroundUiRules, ...appLoadingRule },
     },
     copyRuleExclusions,
+    {
+      files: ['src/**/*.{test,spec}.*', 'src/**/*.stories.*', 'src/**/__tests__/**'],
+      rules: { 'playground-ui/no-adhoc-loading': 'off' },
+    },
     {
       files: ['src/pages/**/*.tsx'],
       rules: pageRules,

@@ -711,30 +711,22 @@ function dateLocale(context) {
 
 // --- no-adhoc-loading ------------------------------------------------------------------------------------
 // One way to show loading: the component that loads owns it (`Table`/`DataList` loading rows, a card's
-// `.Skeleton`, `SkeletonText` in a value's line box) and the shell or page layout owns the rest. So app code
-// doesn't draw its own: no `Spinner` or `BrandLoader` outside a prop (a button's `icon` while its action runs),
-// no `animate-pulse` / `animate-spin` classes, and no "Loading…" copy.
-// Options: { components: ['Spinner', 'BrandLoader'] }, the loader components to report.
+// `.Skeleton`, `SkeletonText` in a value's line box), the shell or page layout owns the rest, and a button
+// running its action is `<Button loading>` (it keeps its label). So app code draws no loader of its own: no
+// `Spinner` or `BrandLoader`, no `animate-pulse` / `animate-spin` classes, and no "Loading…" copy.
+// Options: { components: ['Spinner', 'BrandLoader'] }, the loader components to report. Apps add the raw
+// `Skeleton` primitive, so their skeletons come from the shared components: { components: [..., 'Skeleton'] }.
 const LOADING_COPY = /^\s*loading\b[^]*$/i;
 const LOADING_MESSAGE =
-  'Use the loading state of the component that loads (Table/DataList loading rows, a card .Skeleton, SkeletonText) or the page layout, not an ad-hoc loader. A spinner belongs only in a button while its action runs.';
+  'Use the loading state of the component that loads (Table/DataList loading rows, a card .Skeleton, SkeletonText), the page layout, or <Button loading>, not an ad-hoc loader.';
 
 function noAdhocLoading(context) {
   const { components = ['Spinner', 'BrandLoader'] } = context.options[0] ?? {};
   const names = new Set(components);
   const report = node => context.report({ node, message: LOADING_MESSAGE });
-  // Inside a prop (`icon={<Spinner />}`) the component decides where the spinner goes.
-  const inProp = node => {
-    for (let current = node.parent; current; current = current.parent) {
-      if (current.type === 'JSXAttribute') return true;
-      if (current.type === 'JSXElement' && current !== node) return false;
-    }
-    return false;
-  };
   const handlers = {
     JSXOpeningElement(node) {
-      const name = jsxName(node.name).split('.').pop();
-      if (names.has(name) && !inProp(node.parent)) report(node);
+      if (names.has(jsxName(node.name).split('.').pop())) report(node);
     },
     JSXText(node) {
       if (LOADING_COPY.test(node.value)) report(node);
@@ -776,6 +768,11 @@ export const copyRules = {
 
 export const pageRules = {
   'playground-ui/no-page-width': 'error',
+};
+
+// For apps: their skeletons come from the shared components, so the raw `Skeleton` primitive is reported too.
+export const appLoadingRule = {
+  'playground-ui/no-adhoc-loading': ['error', { components: ['Spinner', 'BrandLoader', 'Skeleton'] }],
 };
 
 export const copyRuleExclusions = {
