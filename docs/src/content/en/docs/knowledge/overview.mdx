@@ -113,13 +113,13 @@ Add Knowledge to your current configuration without replacing your agents, stora
 
 Use `@mastra/core` and `@mastra/server` 1.82.0 or later. If `@mastra/server` isn't a direct dependency, install the version that matches your `@mastra/core` version with your project's package manager. When upgrading, check the peer dependencies of your installed Mastra packages, including Memory and your storage adapter.
 
-Knowledge needs a storage provider with a Knowledge domain. LibSQL, PostgreSQL, MySQL, MongoDB, and the in-memory store support it. LibSQL needs `@mastra/libsql` 1.29.0 or later. Reuse your existing provider when it supports Knowledge. For a composite store, check which provider handles its `knowledge` domain.
+Knowledge needs a storage provider with a Knowledge domain. LibSQL, PostgreSQL, MySQL, MongoDB, and the in-memory store support it. Use at least `@mastra/libsql` 1.29.0, `@mastra/pg` 1.35.0, `@mastra/mysql` 0.16.0, or `@mastra/mongodb` 1.26.0. These releases drop any data left by the earlier experimental Knowledge store from 1.79.0. Reuse your existing provider when it supports Knowledge. For a composite store, check which provider handles its `knowledge` domain.
 
 Registered Knowledge inherits Mastra's storage when you omit its `storage` option. Mastra defaults to an in-memory store, so notes persist across restarts only when you configure a database-backed provider. If your application uses a provider without Knowledge support, supply a separate supported provider in the Knowledge instance's `storage` option without replacing your application's storage.
 
 ### Create the Knowledge instance
 
-If your project already has a Knowledge instance, reuse it. Otherwise, create one with tools enabled so agents can save and search notes:
+If your project already has a Knowledge instance, reuse it, and set its `tools` option to `true` unless you want agents to have read-only access. Otherwise, create one with tools enabled so agents can save and search notes:
 
 ```typescript title="src/mastra/knowledge.ts"
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
@@ -142,7 +142,7 @@ import { knowledge } from './knowledge'
 import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter'
 ```
 
-Merge the Knowledge registry and routes into the existing `new Mastra({ ... })` configuration. Keep the current registry entries, server options, and routes. Add `...KNOWLEDGE_ROUTES` only once:
+Merge the Knowledge registry and routes into the existing `new Mastra({ ... })` configuration. Keep the current registry entries, server options, and routes. If the instance is already registered, keep its key and add only the routes, because registering it a second time stops Mastra from starting. Add `...KNOWLEDGE_ROUTES` only once:
 
 ```typescript
 new Mastra({
@@ -180,7 +180,7 @@ For programmatic calls, pass the scopes the run holds, as shown in the [quicksta
 
 ### Verify the setup
 
-If your project uses server or Studio authentication, configure the Knowledge principal mapping described in [Control who sees what](/docs/studio/knowledge#control-who-sees-what). Studio needs this mapping to authorize browsing, even when programmatic agent calls already pass scopes.
+Without server or Studio authentication, the routes return every scope, page, and note to anyone who can reach the server, so use that only for a local or test project and add authentication before you deploy. With authentication, configure the Knowledge principal mapping described in [Control who sees what](/docs/studio/knowledge#control-who-sees-what). Studio needs this mapping to authorize browsing, even when programmatic agent calls already pass scopes.
 
 Run your project's typecheck and relevant tests, then restart `mastra dev`. Open **Knowledge** in Studio. The setup message should be replaced by the Knowledge explorer, with **No pages yet** for a new instance.
 
