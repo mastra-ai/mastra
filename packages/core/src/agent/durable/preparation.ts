@@ -425,14 +425,17 @@ async function prepareInScope<OUTPUT>(
       actor: execOptions?.actor,
     });
 
-  // The model, the agent instructions, the workspace and the memory with its thread read depend on
-  // none of each other, so they resolve at once. Their results are applied below in the order they
-  // used to resolve in, and nothing is written until all of them succeeded.
+  // The model, the agent instructions and the memory with its thread read resolve at once. The
+  // workspace waits for the model and the instructions, as it did before, because a request-context
+  // key they write may select it. Results are applied below in the order they used to resolve in,
+  // and nothing is written until all of them succeeded.
+  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
+  const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
   const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
     await settleInOrder([
-      resolveModel(typedAgent, requestContext, execOptions.model),
-      resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions),
-      resolveWorkspaceAndInstructions(typedAgent, requestContext),
+      modelResolution,
+      instructionsResolution,
+      resolveWorkspaceAfter([modelResolution, instructionsResolution], typedAgent, requestContext),
       resolveMemoryAndThread({
         agent: typedAgent,
         requestContext,
@@ -1224,6 +1227,16 @@ async function resolveWorkspaceAndInstructions(
     }
   }
   return { workspace, workspaceInstructions };
+}
+
+/** Resolves the workspace once `before` all resolved, and not at all when one of them rejects. */
+async function resolveWorkspaceAfter(
+  before: Promise<unknown>[],
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+): Promise<{ workspace: Workspace | undefined; workspaceInstructions: string | undefined }> {
+  await Promise.all(before);
+  return resolveWorkspaceAndInstructions(agent, requestContext);
 }
 
 /** Resolves the memory and reads the thread without writing, in a fixed order: authorization, thread read, ownership check. */

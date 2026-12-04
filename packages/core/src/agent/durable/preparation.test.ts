@@ -1314,8 +1314,8 @@ describe('durable preparation', () => {
   // never finish, so the bound turns that into a failure without waiting for the project's 120 s
   // timeout.
   describe('independent resolvers', { timeout: 15_000 }, () => {
-    it('resolves the model, instructions, workspace and memory of a preparation at the same time', async () => {
-      const latch = createLatch(['model', 'instructions', 'workspace', 'memory']);
+    it('resolves the model, instructions and memory of a preparation at the same time', async () => {
+      const latch = createLatch(['model', 'instructions', 'memory']);
       const workspace = new Workspace({ id: 'latched-workspace', filesystem: new LocalFilesystem({ basePath }) });
       const memory = new MockMemory();
       const agent = new Agent({
@@ -1329,10 +1329,7 @@ describe('durable preparation', () => {
           await latch.arrive('instructions');
           return 'You are a helpful assistant.';
         },
-        workspace: async () => {
-          await latch.arrive('workspace');
-          return workspace;
-        },
+        workspace: async () => workspace,
         memory: async () => {
           await latch.arrive('memory');
           return memory;
@@ -1345,7 +1342,7 @@ describe('durable preparation', () => {
         options: { memory: memoryOptions },
       });
 
-      expect(latch.startedBeforeRelease).toEqual(new Set(['model', 'instructions', 'workspace', 'memory']));
+      expect(latch.startedBeforeRelease).toEqual(new Set(['model', 'instructions', 'memory']));
       expect(registryEntry.workspace).toBe(workspace);
       expect(registryEntry.memory).toBe(memory);
     });
@@ -1521,21 +1518,21 @@ describe('durable preparation', () => {
     });
 
     it('throws the error of the resolver that runs first when two resolvers fail', async () => {
-      const workspaceFailed = deferred();
+      const memoryFailed = deferred();
       const agent = new Agent({
         id: 'failing-resolvers-agent',
         name: 'Failing Resolvers Agent',
         model: createTextModel() as LanguageModelV2,
-        // The instructions come before the workspace, so their error wins even though the workspace
+        // The instructions come before the memory, so their error wins even though the memory
         // failed first.
         instructions: async () => {
-          await workspaceFailed.promise;
+          await memoryFailed.promise;
           await drainPendingPromises();
           throw new Error('instructions unavailable');
         },
-        workspace: async () => {
-          workspaceFailed.resolve();
-          throw new Error('workspace unavailable');
+        memory: async () => {
+          memoryFailed.resolve();
+          throw new Error('memory unavailable');
         },
       });
 
@@ -1575,91 +1572,78 @@ describe('durable preparation', () => {
       expect(unhandled).toEqual([]);
     });
 
-    it('puts the agent instructions before the workspace instructions when the workspace resolves first', async () => {
-      const workspace = new Workspace({ id: 'instructed-workspace', filesystem: new LocalFilesystem({ basePath }) });
-      const workspaceInstructionsRead = deferred();
-      let workspaceInstructions: string | undefined;
-      const readWorkspaceInstructions = workspace.getInstructionsAsync.bind(workspace);
-      workspace.getInstructionsAsync = async opts => {
-        workspaceInstructions = await readWorkspaceInstructions(opts);
-        workspaceInstructionsRead.resolve();
-        return workspaceInstructions;
+    // The workspace can pick a tenant's data from a request-context key, so it waits for the
+    // functions that ran before it on main and may write that key.
+    it('routes the run and its tools to the workspace the model and instructions functions picked', async () => {
+      const workspaces: Record<string, Workspace> = {
+        a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
+        b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
       };
+      const routesSeenByWorkspace: string[] = [];
       const agent = new Agent({
-        id: 'instructed-agent',
-        name: 'Instructed Agent',
-        model: createTextModel() as LanguageModelV2,
-        instructions: async () => {
-          await workspaceInstructionsRead.promise;
+        id: 'routed-workspace-agent',
+        name: 'Routed Workspace Agent',
+        model: async ({ requestContext }) => {
+          await drainPendingPromises();
+          requestContext.set('region', 'eu');
+          return createTextModel() as LanguageModelV2;
+        },
+        instructions: async ({ requestContext }) => {
+          await drainPendingPromises();
+          requestContext.set('tenant', 'b');
           return 'You are a helpful assistant.';
         },
-        workspace,
+        workspace: ({ requestContext }) => {
+          const tenant = requestContext.get('tenant') as string;
+          routesSeenByWorkspace.push(`${tenant}/${requestContext.get('region')}`);
+          return workspaces[tenant];
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+
+      const { registryEntry, messageList } = await prepareForDurableExecution({
+        agent,
+        messages: 'Hello',
+        requestContext,
       });
 
-      const { messageList } = await prepareForDurableExecution({ agent, messages: 'Hello' });
-
-      expect(workspaceInstructions).toBeTruthy();
-      expect(messageList.getAllSystemMessages().map(message => message.content)).toEqual([
-        'You are a helpful assistant.',
-        workspaceInstructions,
-      ]);
+      expect(routesSeenByWorkspace.length).toBeGreaterThan(0);
+      expect(routesSeenByWorkspace.every(route => route === 'b/eu')).toBe(true);
+      expect(registryEntry.workspace).toBe(workspaces.b);
+      expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
+      // Agent instructions stay ahead of the workspace's.
+      expect(messageList.getAllSystemMessages()[0]?.content).toBe('You are a helpful assistant.');
     });
 
-    describe('a workspace routed by a request-context key', () => {
-      function createRoutedAgent({ instructionsRouteTo }: { instructionsRouteTo?: string } = {}) {
-        const workspaces: Record<string, Workspace> = {
-          a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath, readOnly: true }) }),
-          b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
-        };
-        const tenantsSeenByWorkspace: string[] = [];
+    it.each(['model', 'instructions'] as const)(
+      'does not resolve the workspace when the %s fails to resolve',
+      async failing => {
+        let workspaceCalls = 0;
         const agent = new Agent({
-          id: 'routed-workspace-agent',
-          name: 'Routed Workspace Agent',
-          instructions: async ({ requestContext }) => {
-            await Promise.resolve();
-            if (instructionsRouteTo) requestContext.set('tenant', instructionsRouteTo);
+          id: 'unresolved-workspace-agent',
+          name: 'Unresolved Workspace Agent',
+          model: async () => {
+            if (failing === 'model') throw new Error('model unavailable');
+            return createTextModel() as LanguageModelV2;
+          },
+          instructions: async () => {
+            if (failing === 'instructions') throw new Error('instructions unavailable');
             return 'You are a helpful assistant.';
           },
-          model: createTextModel() as LanguageModelV2,
-          workspace: ({ requestContext }) => {
-            const tenant = requestContext.get('tenant') as string;
-            tenantsSeenByWorkspace.push(tenant);
-            return workspaces[tenant];
+          workspace: () => {
+            workspaceCalls++;
+            return new Workspace({ id: 'never-resolved', filesystem: new LocalFilesystem({ basePath }) });
           },
         });
-        return { agent, workspaces, tenantsSeenByWorkspace };
-      }
 
-      // On main the instructions resolved first, so a key they wrote reached the workspace function.
-      // The two now start together, so the workspace function reads the key as the call set it.
-      it('does not see a key an async instructions function writes', async () => {
-        const { agent, workspaces, tenantsSeenByWorkspace } = createRoutedAgent({ instructionsRouteTo: 'b' });
-        const requestContext = new RequestContext();
-        requestContext.set('tenant', 'a');
+        await expect(prepareForDurableExecution({ agent, messages: 'Hello' })).rejects.toThrow(
+          `${failing} unavailable`,
+        );
 
-        const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
-
-        // The run's workspace comes from that first resolution. Later sites see the changed key and
-        // resolve again, so the tools come from the other workspace.
-        expect(tenantsSeenByWorkspace[0]).toBe('a');
-        expect(tenantsSeenByWorkspace.slice(1).every(tenant => tenant === 'b')).toBe(true);
-        expect(registryEntry.workspace).toBe(workspaces.a);
-        expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
-      });
-
-      // What a caller does instead: set the routing key before calling the agent, so every site sees it.
-      it('sees a key set on the request context before the call', async () => {
-        const { agent, workspaces, tenantsSeenByWorkspace } = createRoutedAgent();
-        const requestContext = new RequestContext();
-        requestContext.set('tenant', 'b');
-
-        const { registryEntry } = await prepareForDurableExecution({ agent, messages: 'Hello', requestContext });
-
-        expect(tenantsSeenByWorkspace.every(tenant => tenant === 'b')).toBe(true);
-        expect(registryEntry.workspace).toBe(workspaces.b);
-        expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
-      });
-    });
+        expect(workspaceCalls).toBe(0);
+      },
+    );
   });
 
   it('keeps the resolver calls of a plain generate() call', async () => {
