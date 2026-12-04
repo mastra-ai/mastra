@@ -19,7 +19,6 @@ import {
 import { getRequestContextInputSource } from '../request-context/input-source';
 import type { MastraModelOutput } from '../stream/base/output';
 import { getChunkProducedAt } from '../stream/base/produced-at';
-import { ToolCallRepeats } from '../stream/base/tool-call-repeats';
 import { isSignalChunkExcluded } from '../stream/signal-exclusions';
 import { stripModelSnapshots } from '../stream/strip-model-snapshots';
 import { ChunkFrom } from '../stream/types';
@@ -39,6 +38,7 @@ import type { AgentExecutionOptions } from './agent.types';
 import { DurableStepIds } from './durable/constants';
 import type { MessageListInput } from './message-list';
 import { createRecentRequests } from './recent-requests';
+import { RemoteStreamFilters } from './remote-stream-filters';
 import { liveRequestEntries, restoreRequestContext, snapshotRequestContextEntries } from './request-context-snapshot';
 import {
   clearRunLeaseFence,
@@ -9051,10 +9051,10 @@ export class AgentThreadStreamRuntime {
 
     const localStreamIds = new Set<string>();
     const replayedStreamIds = new Set<string>();
-    /** Streams that ended (completed, aborted, failed, discarded) or that a tripwire part closed. */
-    const endedStreamIds = new Set<string>();
-    /** Per remote stream, which tool calls a reader shows (see {@link ToolCallRepeats}). */
-    const toolCallRepeatsByStreamId = new Map<string, ToolCallRepeats>();
+    /** Ended streams, and per open or parked remote stream which tool calls a reader shows; both bounded. */
+    const remoteStreams = new RemoteStreamFilters();
+    /** Record that `streamId` ended (completed, aborted, failed, discarded) or that a tripwire part closed it. */
+    const endStream = (streamId: string) => remoteStreams.end(streamId);
     // Replayed runs whose origin no longer holds the thread lease (the run is
     // terminal or its process died). Their parts are buffered instead of being
     // yielded live: a retained backend replays every run's chunks to a fresh
@@ -9244,6 +9244,8 @@ export class AgentThreadStreamRuntime {
             type: 'error',
             payload: { error: new AgentThreadLeaseLostError(runId) },
           });
+          // The stream ended here with no terminal event, so nothing else drops its tracker. A parked one keeps it.
+          remoteStreams.forget(streamId);
         }
         remoteRun.done = true;
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
@@ -9504,7 +9506,7 @@ export class AgentThreadStreamRuntime {
         if (localStreamIds.has(data.streamId) || state.threadRunsByStreamId.has(data.streamId)) return;
         // A stream that ended, or that a tripwire part closed, takes nothing more: a late part would start the run
         // again for this subscriber, and a reader shows nothing of a stream after its tripwire.
-        if (endedStreamIds.has(data.streamId)) return;
+        if (remoteStreams.isEnded(data.streamId)) return;
         if (supersededStreamIds.has(data.streamId)) return;
         if (
           data.sourceId === this.#id &&
@@ -9546,9 +9548,7 @@ export class AgentThreadStreamRuntime {
         // A produced stream reaches followers as each step published it, without the reader in between that shows a
         // tool call once: a redelivered or retried step repeats its calls. The reader's own rule drops them here. A
         // relayed stream is already filtered by it, and the rule changes nothing a second time.
-        let repeats = toolCallRepeatsByStreamId.get(data.streamId);
-        if (!repeats) toolCallRepeatsByStreamId.set(data.streamId, (repeats = new ToolCallRepeats()));
-        if (!repeats.accept(data.part)) return;
+        if (!remoteStreams.accept(data.streamId, data.part)) return;
         stampPartProducedAt(data.part, data.producedAt ?? new Date(event.createdAt ?? Date.now()).getTime());
         const typedPart = data.part as { type?: string } | undefined;
         if (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') {
@@ -9556,14 +9556,14 @@ export class AgentThreadStreamRuntime {
         } else {
           remoteRunSuspensionPrompts.delete(data.streamId);
         }
-        if (typedPart?.type === 'tripwire') endedStreamIds.add(data.streamId);
+        if (typedPart?.type === 'tripwire') endStream(data.streamId);
         remoteRun.parts.push(data.part);
         while (remoteRun.waiters.length) remoteRun.waiters.shift()?.();
         return;
       }
       if (data.type === 'run-failed') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
-        endedStreamIds.add(eventStreamId);
+        endStream(eventStreamId);
         stopRemoteRunLeaseWatch(eventStreamId);
         remoteRunSuspensionPrompts.delete(eventStreamId);
         clearActiveIfCurrent(data.runId, data.streamId);
@@ -9597,7 +9597,7 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if (data.type === 'run-discarded') {
-        endedStreamIds.add(data.streamId);
+        endStream(data.streamId);
         discardStream(data.runId, data.streamId);
         // A session that subscribed here while a resume's registration was pending was seeded with that resume's
         // stream, not the parked one it replaced. The failed registration restored the parked record before announcing
@@ -9621,7 +9621,7 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-completed' || data.type === 'run-aborted' || data.type === 'run-suspended') {
         const eventStreamId = resolveTerminalEventStreamId(data.runId, data.type, data.streamId);
-        if (data.type !== 'run-suspended') endedStreamIds.add(eventStreamId);
+        if (data.type !== 'run-suspended') endStream(eventStreamId);
         // The run's producers end or park a produced stream this process registered while it may still be reading it.
         // Only the outcome is kept, and yielded after the stream's parts; the thread's active run, its suspension and
         // queued work change when the local record ends or parks, as for a relayed run.
