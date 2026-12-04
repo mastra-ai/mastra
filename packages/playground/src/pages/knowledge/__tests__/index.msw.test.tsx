@@ -100,15 +100,15 @@ function withChangeStream() {
 
 describe('Knowledge page', () => {
   describe.each([
-    ['does not register the Knowledge routes', 404],
-    ['has no Knowledge instances', 200],
-  ])('when the server %s', (_condition, status) => {
+    ['does not register the Knowledge routes', 404, 'Set up Knowledge'],
+    ['lists no Knowledge instances the caller can read', 200, 'No Knowledge instances'],
+  ])('when the server %s', (_condition, status, title) => {
     const withoutKnowledge = () => server.use(http.get(api, () => HttpResponse.json({ instances: [] }, { status })));
 
     it('links to the Knowledge docs', async () => {
       withoutKnowledge();
       renderPage();
-      expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
+      expect(await screen.findByText(title)).toBeTruthy();
       expect(screen.getByRole('link', { name: /Knowledge documentation/ }).getAttribute('href')).toBe(
         'https://mastra.ai/docs/knowledge/overview',
       );

@@ -4,12 +4,18 @@ import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/Ico
 
 const KNOWLEDGE_DOCS = 'https://mastra.ai/docs/knowledge/overview';
 
-export function KnowledgeSetup() {
+export function KnowledgeSetup({
+  title = 'Set up Knowledge',
+  description = 'Let your agent save and search notes across chats.',
+}: {
+  title?: string;
+  description?: string;
+}) {
   return (
     <EmptyState
       variant="fill"
-      titleSlot="Set up Knowledge"
-      descriptionSlot="Let your agent save and search notes across chats."
+      titleSlot={title}
+      descriptionSlot={description}
       actionSlot={
         <Button
           variant="ghost"

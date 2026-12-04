@@ -154,9 +154,13 @@ export default function KnowledgePage() {
     );
   }
   if (instances.data && instances.data.length === 0) {
+    // With auth the list holds only the instances this caller can read, so empty may mean no access.
     return (
       <Shell>
-        <KnowledgeSetup />
+        <KnowledgeSetup
+          title="No Knowledge instances"
+          description="None are registered on this server, or you don't have access to any."
+        />
       </Shell>
     );
   }
