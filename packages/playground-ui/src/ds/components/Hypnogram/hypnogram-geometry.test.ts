@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+
+import { HYPNOGRAM_LANE_HEIGHT, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
+import type { HypnogramSegment } from './hypnogram-types';
+
+const lanes = [{ id: 'awake' }, { id: 'light' }, { id: 'deep' }];
+const segment = (id: string, lane: string, start: number, end: number, extra: Partial<HypnogramSegment> = {}) => ({
+  id,
+  lane,
+  start,
+  end,
+  ...extra,
+});
+
+describe('hypnogramGeometry', () => {
+  it('places each segment in its lane, sized by its share of the width', () => {
+    const { boxes, height } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 0.25), segment('b', 'deep', 0.25, 1)],
+      202,
+    );
+
+    expect(height).toBe(3 * HYPNOGRAM_LANE_HEIGHT);
+    expect(boxes.map(({ segment: { id }, lane, x0, x1 }) => [id, lane, x0, x1])).toEqual([
+      ['a', 0, 1, 51],
+      ['b', 2, 51, 201],
+    ]);
+  });
+
+  it('keeps a very short segment visible', () => {
+    const { boxes } = hypnogramGeometry(lanes, [segment('a', 'awake', 0.5, 0.5001)], 200);
+
+    expect(boxes[0].x1 - boxes[0].x0).toBe(4);
+  });
+
+  it('shares one container between segments that follow each other in a lane', () => {
+    const { shells, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'light', 0, 0.3), segment('b', 'light', 0.3, 0.6), segment('c', 'deep', 0.6, 1)],
+      200,
+    );
+
+    expect(shells.map(shell => shell.ids)).toEqual([['a', 'b'], ['c']]);
+    expect(joins.map(({ from, to }) => [from.id, to.id])).toEqual([['b', 'c']]);
+  });
+
+  it('joins two lanes with a band that runs from one container to the other', () => {
+    const { shells, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'deep', 0, 0.5), segment('b', 'awake', 0.5, 1)],
+      200,
+    );
+    const [deep, awake] = shells.map(shell => shell.rect);
+    const [band] = joins;
+
+    // Going up: the gradient starts at the lower container and ends at the upper one.
+    expect(band.y0).toBe(deep.y);
+    expect(band.y1).toBe(awake.y + awake.height);
+    // It sits on the move, where one container ends and the next begins.
+    expect(Math.abs(band.x - 101)).toBeLessThanOrEqual(2.5);
+  });
+
+  it('keeps a point clear of the plot edge and skips lanes nobody listed', () => {
+    const { boxes, shells } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 1), segment('b', 'gone', 1, 1), segment('c', 'deep', 1, 1, { shape: 'point' })],
+      200,
+    );
+
+    expect(boxes.map(box => box.segment.id)).toEqual(['a', 'c']);
+    expect(boxes[1].x0).toBe(193);
+    expect(shells[1].rect).toMatchObject({ x: 186, width: 14 });
+  });
+});
+
+describe('hypnogramSegmentAt', () => {
+  const { boxes } = hypnogramGeometry(lanes, [segment('a', 'awake', 0, 0.25), segment('b', 'light', 0.5, 0.75)], 202);
+
+  it('finds the segment under the pointer, or the nearest one', () => {
+    expect(hypnogramSegmentAt(boxes, 20)?.id).toBe('a');
+    expect(hypnogramSegmentAt(boxes, 60)?.id).toBe('a');
+    expect(hypnogramSegmentAt(boxes, 95)?.id).toBe('b');
+    expect(hypnogramSegmentAt(boxes, 200)?.id).toBe('b');
+  });
+
+  it('finds nothing in an empty chart', () => {
+    expect(hypnogramSegmentAt([], 10)).toBeUndefined();
+  });
+});
