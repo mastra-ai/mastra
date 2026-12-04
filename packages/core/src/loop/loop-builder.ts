@@ -295,22 +295,23 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
     // Parallel tool results stream as each call finishes rather than after the slowest one
     // (#21902). The eager path keeps the plain step: an eager attempt can still be discarded.
     const earlyToolResults = new EarlyToolResultStream();
+    const streamEarly: LoopStep['execute'] = async params => {
+      const output = await toolCallStep.execute(params);
+      const llmExecutionResult = await params.getStepResultAsync(llmExecutionStep as any);
+      const emission = earlyToolResults.settle(output as ToolCallOutput | undefined, llmExecutionResult);
+      if (!emission) return output;
+      // The marker is saved with this item's output in a suspend snapshot, and a resumed run
+      // skips the call on the marker alone. Set it only once the result is committed, so a
+      // sibling's suspend can never persist a marker for a result that is not in history.
+      // A failed emission rethrows from the mapping step's `take()`; a tripwire ends the run there.
+      const outcome = await emission.catch(() => undefined);
+      return outcome?.ok ? { ...(output as object), streamedEarly: true } : output;
+    };
     const foreachToolCallStep: LoopStep = {
       ...toolCallStep,
-      execute: async params => {
-        const output = await toolCallStep.execute(params);
-        // Sequential batches leave every result to the mapping step; skip the step-result read.
-        if (!earlyToolResults.enabled) return output;
-        const llmExecutionResult = await params.getStepResultAsync(llmExecutionStep as any);
-        const emission = earlyToolResults.settle(output as ToolCallOutput | undefined, llmExecutionResult);
-        if (!emission) return output;
-        // The marker is saved with this item's output in a suspend snapshot, and a resumed run
-        // skips the call on the marker alone. Set it only once the result is committed, so a
-        // sibling's suspend can never persist a marker for a result that is not in history.
-        // A failed emission rethrows from the mapping step's `take()`; a tripwire ends the run there.
-        const outcome = await emission.catch(() => undefined);
-        return outcome?.ok ? { ...(output as object), streamedEarly: true } : output;
-      },
+      // Sequential batches leave every result to the mapping step. No async hop there, so a
+      // suspended call is saved as early as with the plain step.
+      execute: params => (earlyToolResults.enabled ? streamEarly(params) : toolCallStep.execute(params)),
     };
     const llmMappingStep = this.llmMappingStep(llmExecutionStep, earlyToolResults);
     const backgroundTaskCheckStep = this.backgroundTaskCheckStep();
