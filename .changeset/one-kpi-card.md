@@ -18,11 +18,12 @@ import { KpiCard, KpiCardChange } from '@mastra/playground-ui/components/KpiCard
 
 The cards no longer show a bottom line ("estimated", "vs 10.5K"): the previous value is in the change badge's tooltip. The KPI widget's `detail` option is still accepted but no longer shown.
 
-| Removed                                                         | Use instead                                               |
-| --------------------------------------------------------------- | --------------------------------------------------------- |
-| `MetricsKpiCard` and its parts, `MetricsCard.Kpi`               | `KpiCard`                                                 |
-| `MetricsKpiCard.Loading`, `KpiCardSkeleton`                     | `<KpiCard isLoading />`                                   |
-| `MetricsKpiCard.NoData`, `MetricsKpiCard.Error`, `KpiCardError` | `<KpiCard />` (no `value`), `<KpiCard error />`           |
-| `KpiCard` from `@mastra/playground-ui/domains/metrics`          | `KpiCard` from `@mastra/playground-ui/components/KpiCard` |
-| `MetricsFlexGrid`                                               | `MetricsCardGroup`                                        |
-| `ExperimentKpis.RunDuration`'s `avgItemDurationMs`              | (removed)                                                 |
+| Removed                                                         | Use instead                                                      |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `MetricsKpiCard` and its parts, `MetricsCard.Kpi`               | `KpiCard`                                                        |
+| `MetricsKpiCard.Change` (`prevValue`)                           | `KpiCardChange` (`previous`), passed as `<KpiCard change={…} />` |
+| `MetricsKpiCard.Loading`, `KpiCardSkeleton`                     | `<KpiCard isLoading />`                                          |
+| `MetricsKpiCard.NoData`, `MetricsKpiCard.Error`, `KpiCardError` | `<KpiCard />` (no `value`), `<KpiCard error />`                  |
+| `KpiCard` from `@mastra/playground-ui/domains/metrics`          | `KpiCard` from `@mastra/playground-ui/components/KpiCard`        |
+| `MetricsFlexGrid`                                               | `MetricsCardGroup`                                               |
+| `ExperimentKpis.RunDuration`'s `avgItemDurationMs`              | (removed)                                                        |
