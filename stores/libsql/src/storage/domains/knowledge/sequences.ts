@@ -213,17 +213,22 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   /** Tables a clear-all empties in the same transaction as the page tables. */
   readonly clearTables: string[] = [`"${T.itemLinks}"`, `"${T.items}"`, `"${T.sequences}"`];
 
-  /** Replaces the body-link rows of each item in `entries`: one delete and at most one insert. */
+  /**
+   * Replaces the body-link rows of each item in `entries`: at most one delete and one insert. An item
+   * stored for the first time by this call (`stored: false`) has no rows to delete.
+   */
   async #writeItemLinks(
     tx: Executor,
     sequenceId: string,
-    entries: Array<{ itemId: string; bodyLinks: KnowledgePageBodyLink[] }>,
+    entries: Array<{ itemId: string; bodyLinks: KnowledgePageBodyLink[]; stored?: boolean }>,
   ): Promise<void> {
-    if (entries.length === 0) return;
-    await tx.execute({
-      sql: `DELETE FROM "${T.itemLinks}" WHERE sequenceId = ? AND itemId IN (SELECT value FROM json_each(?))`,
-      args: [sequenceId, JSON.stringify(entries.map(entry => entry.itemId))],
-    });
+    const replaced = entries.filter(entry => entry.stored !== false).map(entry => entry.itemId);
+    if (replaced.length > 0) {
+      await tx.execute({
+        sql: `DELETE FROM "${T.itemLinks}" WHERE sequenceId = ? AND itemId IN (SELECT value FROM json_each(?))`,
+        args: [sequenceId, JSON.stringify(replaced)],
+      });
+    }
     const rows = entries.flatMap(({ itemId, bodyLinks }) =>
       bodyLinks.map(({ ref, toPageId, count }) => [itemId, ref, toPageId, count]),
     );
@@ -674,8 +679,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       await this.#writeItemLinks(
         tx,
         sequenceId,
-        writes.flatMap(({ item, bodyLinks }) =>
-          bodyLinks ? [{ itemId: written.get(item.externalId)?.id ?? item.id, bodyLinks }] : [],
+        writes.flatMap(({ item, bodyLinks, stored }) =>
+          bodyLinks ? [{ itemId: written.get(item.externalId)?.id ?? item.id, bodyLinks, stored }] : [],
         ),
       );
       const stored = storedResults(results, written);

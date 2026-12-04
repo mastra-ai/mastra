@@ -287,13 +287,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async #writeItemLinks(
     tx: Queryable,
     sequenceId: string,
-    entries: Array<{ itemId: string; bodyLinks: KnowledgePageBodyLink[] }>,
+    entries: Array<{ itemId: string; bodyLinks: KnowledgePageBodyLink[]; stored?: boolean }>,
   ): Promise<void> {
-    if (entries.length === 0) return;
-    await tx.none(`DELETE FROM ${this.#t.itemLinks} WHERE "sequenceId" = $1 AND "itemId" = ANY($2::text[])`, [
-      sequenceId,
-      entries.map(entry => entry.itemId),
-    ]);
+    // An item stored for the first time by this call has no rows to delete.
+    const replaced = entries.filter(entry => entry.stored !== false).map(entry => entry.itemId);
+    if (replaced.length > 0) {
+      await tx.none(`DELETE FROM ${this.#t.itemLinks} WHERE "sequenceId" = $1 AND "itemId" = ANY($2::text[])`, [
+        sequenceId,
+        replaced,
+      ]);
+    }
     const rows = entries.flatMap(({ itemId, bodyLinks }) => bodyLinks.map(link => ({ itemId, ...link })));
     if (rows.length === 0) return;
     await tx.none(
@@ -310,11 +313,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
 
   /** The body links of each planned write that carries them, keyed by the stored item's ID. */
   #linkEntries(
-    writes: Array<{ item: KnowledgeSequenceItemRecord; bodyLinks?: KnowledgePageBodyLink[] }>,
+    writes: Array<{ item: KnowledgeSequenceItemRecord; bodyLinks?: KnowledgePageBodyLink[]; stored?: boolean }>,
     stored: Map<string, KnowledgeSequenceItemRecord>,
   ) {
-    return writes.flatMap(({ item, bodyLinks }) =>
-      bodyLinks ? [{ itemId: stored.get(item.externalId)?.id ?? item.id, bodyLinks }] : [],
+    return writes.flatMap(({ item, bodyLinks, stored: before }) =>
+      bodyLinks ? [{ itemId: stored.get(item.externalId)?.id ?? item.id, bodyLinks, stored: before }] : [],
     );
   }
 

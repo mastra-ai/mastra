@@ -89,6 +89,23 @@ describe('knowledge_sequence: agents write their own items', () => {
     });
   });
 
+  it('indexes [[links]] in the item body on append and edit', async () => {
+    const log = await sequence('Deploys');
+    const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))
+      .page;
+    const rota = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota', body: 'Who.' })).page;
+    const into = async (pageId: string) =>
+      (await store.listPageLinks({ pageIds: [pageId], read: 'all' as never, direction: 'in' })).map(link => [
+        link.fromPageId,
+        link.kind,
+      ]);
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'see [[Runbook]]' });
+    expect(await into(runbook.id)).toEqual([[log.id, 'body']]);
+    await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: item.version, body: 'ask [[Rota]]' });
+    expect(await into(runbook.id)).toEqual([]);
+    expect(await into(rota.id)).toEqual([[log.id, 'body']]);
+  });
+
   it('refuses a write when the sequence page moves to another scope after the role check', async () => {
     const mine = await sequence('Private log', 'timeline', 'resource:u-acme');
     const [org] = await store.getScopesByAddress(['org:acme']);
