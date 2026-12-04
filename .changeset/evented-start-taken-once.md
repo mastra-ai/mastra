@@ -2,7 +2,7 @@
 '@mastra/core': patch
 ---
 
-Fixed evented workflow runs ending as failed while a worker still runs them. A PubSub backend such as Redis Streams can store a start event and still report the publish as failed. Before, `start()` then rejected and saved the run as failed, while the worker that got the event ran it anyway. Now `start()` and `startAsync()` wait for the run's result as for any dispatched run when a worker already took the start, and a worker drops a start whose run was already saved as failed or canceled.
+Fixed evented workflow runs ending as failed while a worker still runs them. A PubSub backend such as Redis Streams can store a start event and still report the publish as failed. Before, `start()` then rejected and saved the run as failed, while the worker that got the event ran it anyway. Now, when a worker already took the start, `start()` waits for the run's result as for any dispatched run, and `startAsync()` resolves with the run's `runId` instead of rejecting. A worker drops a start whose run was already saved as failed or canceled.
 
 A duplicate delivery of a start no longer runs the run again once it is past its start.
 
