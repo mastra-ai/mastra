@@ -6,8 +6,8 @@ import { ScrollArea } from '../ScrollArea';
 import { attachComposerEngagement, claimComposerPress, COMPOSER_FIT_EVENT } from './composer-engagement';
 import { observeComposerStatus } from './composer-status-presence';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
-import { mergeRefs } from '@/lib/merge-refs';
 import { useIsomorphicLayoutEffect } from '@/hooks/use-isomorphic-layout-effect';
+import { mergeRefs } from '@/lib/merge-refs';
 import { cn } from '@/lib/utils';
 
 import './composer.css';
