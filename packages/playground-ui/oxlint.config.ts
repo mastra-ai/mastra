@@ -75,6 +75,22 @@ export default defineConfig({
   settings: { tailwindcss: { entryPoint: './src/index.css' } },
   ignorePatterns: ['storybook-static/**'],
   rules: {
+    // Off in tests (root config), which run in Node.
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          {
+            name: '@mastra/core/storage',
+            allowTypeImports: true,
+            message:
+              'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
+              'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
+              '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
+          },
+        ],
+      },
+    ],
     'playground-ui/icon-button-size': 'error',
     'playground-ui/button-icon-prop': 'error',
     'typescript/no-unnecessary-type-assertion': 'error',

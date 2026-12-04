@@ -542,6 +542,16 @@
         "default": "./dist/storage/trace-query-text.cjs"
       }
     },
+    "./storage/trace-aggregate-limits": {
+      "import": {
+        "types": "./dist/storage/trace-aggregate-limits.d.ts",
+        "default": "./dist/storage/trace-aggregate-limits.js"
+      },
+      "require": {
+        "types": "./dist/storage/trace-aggregate-limits.d.ts",
+        "default": "./dist/storage/trace-aggregate-limits.cjs"
+      }
+    },
     "./stream": {
       "import": {
         "types": "./dist/stream/index.d.ts",
