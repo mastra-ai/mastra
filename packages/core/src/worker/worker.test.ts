@@ -222,12 +222,12 @@ describe('OrchestrationWorker', () => {
     async function startWith(resolveMastra: Config['resolveMastra'], config: Omit<Config, 'resolveMastra'> = {}) {
       const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
       const handled: unknown[] = [];
-      const handleSpy = vi.spyOn(WorkflowEventProcessor.prototype, 'handle').mockImplementation(async function (
-        this: any,
-      ) {
-        handled.push(this);
-        return { ok: true };
-      });
+      const handleSpy = vi
+        .spyOn(WorkflowEventProcessor.prototype, 'handle')
+        .mockImplementation(async function (this: any) {
+          handled.push(this);
+          return { ok: true };
+        });
       worker = new OrchestrationWorker({ ...config, resolveMastra });
       await worker.init(deps);
       await worker.start();
