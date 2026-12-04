@@ -63,7 +63,8 @@ import {
 import { getToolDefinitionsForTracing } from '../../../../stream/aisdk/v5/compat/prepare-tools';
 import { execute, sendsNativeResponseFormat } from '../../../../stream/aisdk/v5/execute';
 import { MastraModelOutput, persistProcessorDataChunk } from '../../../../stream/base/output';
-import type { ChunkType, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
+import { StructuredOutputAccumulator } from '../../../../stream/base/output-format-handlers';
+import type { ChunkType, MastraFinishReason, TextDeltaPayload, ToolCallPayload } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import { withToolPayloadTransformProviderMetadata } from '../../../../tools/payload-transform';
 import { findProviderToolByName, inferProviderExecuted } from '../../../../tools/provider-tool-utils';
@@ -79,6 +80,7 @@ import { isDownloadAssetsError } from '../../../message-list/prompt/download-ass
 import { startRunStep } from '../../../run-lease-fence';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
+import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
 import { TripWire } from '../../../trip-wire';
 import { isSupportedLanguageModel } from '../../../utils';
 import { ensureRemoteAbortListener, publishSignalAvailable, readRunDeadline } from '../../abort-transport';
@@ -91,7 +93,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentCallOutputProcessors, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -99,6 +101,7 @@ import {
   emitIterationStartEvent,
   publishStepStartChunk,
 } from '../../stream-adapter';
+import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
 import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -478,12 +481,24 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const emitFatalErrorBail = async (
         fatalError: Error,
         modelId: string,
-        { signalPreempted = false, modelRejectedBeforeStream = false } = {},
+        {
+          signalPreempted = false,
+          modelRejectedBeforeStream = false,
+          structuredOutputError = false,
+          attemptUsage,
+        }: {
+          signalPreempted?: boolean;
+          modelRejectedBeforeStream?: boolean;
+          /** Marks the error chunk as a structured-output failure for readers. */
+          structuredOutputError?: boolean;
+          /** Usage of a model call that completed before the step failed; plain reports it. */
+          attemptUsage?: any;
+        } = {},
       ): Promise<DurableLLMStepOutput> => {
         ownership?.throwIfLost();
         // Even an empty failing request must replace the previous step's request.
         getRunRegistryEntry(runId, mastra as Mastra | undefined)?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
-        const usage = {
+        const usage = attemptUsage ?? {
           inputTokens: undefined,
           outputTokens: undefined,
           totalTokens: undefined,
@@ -501,16 +516,22 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         // Emit the deferred error chunk so consumers see it
         if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'error',
+          await emitChunkEvent(
+            pubsub,
             runId,
-            from: ChunkFrom.AGENT,
-            // Serialize explicitly: a raw Error JSON-stringifies to `{}` on plain
-            // transports, which destroys the producer stack and makes crashes
-            // unattributable on the consumer side. Own fields (statusCode, ...)
-            // are kept so the caller sees the full provider error.
-            payload: { error: serializeError(fatalError) },
-          });
+            {
+              type: 'error',
+              runId,
+              from: ChunkFrom.AGENT,
+              // Serialize explicitly: a raw Error JSON-stringifies to `{}` on plain
+              // transports, which destroys the producer stack and makes crashes
+              // unattributable on the consumer side. Own fields (statusCode, ...)
+              // are kept so the caller sees the full provider error.
+              payload: { error: serializeError(fatalError) },
+            },
+            undefined,
+            structuredOutputError ? { structuredOutputError: true } : undefined,
+          );
 
           if (!signalPreempted) {
             // Emit step-finish so MastraModelOutput resolves finishReason to 'error'.
@@ -541,6 +562,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             warnings: [],
             isContinued: false,
             ...(signalPreempted ? { signalPreempted: true } : {}),
+            ...(attemptUsage ? { totalUsage: attemptUsage } : {}),
           },
           metadata: { modelId },
           state: typedInput.state,
@@ -2027,6 +2049,66 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 }
               : undefined;
 
+            // Direct-mode structured output is built here, from the text this step publishes, so every
+            // reader of the run stream gets `object` and `object-result`, also one without the schema
+            // (COR-1547). Only text in final form may feed it: this process ran the output processors,
+            // or none are configured. Otherwise the reader that runs the processors builds it, as before.
+            // The live schema keeps Zod refinements and transforms; a remote worker has only the
+            // persisted one, like finalize.
+            const liveStructuredOutput = registryEntry?.structuredOutput;
+            // A call that passed its own outputProcessors runs them only where the run was prepared.
+            // Elsewhere this process publishes text those processors still rewrite in the reader, so
+            // the reader builds the object from the processed text, as before.
+            // The persisted marker only knows the call that started the run; a resume that passed its own
+            // processors says so on the segment's request context.
+            const lacksCallOutputProcessors =
+              (execOptions.callOutputProcessors === true || segmentCallOutputProcessors(requestContext, runId)) &&
+              !registryEntry?.holdsCallOutputProcessors;
+            const objectAccumulator =
+              pubsub &&
+              structuredOutputConfig?.schema &&
+              !structuredOutputConfig.structuringModelConfig &&
+              !structuredOutputConfig.hasStructuringModel &&
+              !lacksCallOutputProcessors &&
+              // An input processor or prepareStep may give this step its own schema. Plain validates
+              // the step with it, but the producer only knows the run-level schema and must not fail
+              // the run with the wrong one, so the reader builds, as before this phase.
+              structuredOutput?.schema === structuredOutputConfig.schema &&
+              (effectiveOutputProcessors.length === 0 || registryEntry?.processorStates)
+                ? new StructuredOutputAccumulator<unknown>({
+                    structuredOutput: {
+                      schema:
+                        liveStructuredOutput?.schema ??
+                        toLiveStructuredOutputSchema(
+                          structuredOutputConfig.schema,
+                          structuredOutputConfig.nullToUndefined,
+                        ),
+                      errorStrategy: liveStructuredOutput
+                        ? liveStructuredOutput.errorStrategy
+                        : structuredOutputConfig.errorStrategy,
+                      fallbackValue: liveStructuredOutput
+                        ? liveStructuredOutput.fallbackValue
+                        : structuredOutputConfig.fallbackValue,
+                    },
+                    logger: logger as any,
+                  })
+                : undefined;
+            // Publishes the attempt's final structured result once processOutputStep has settled; set
+            // when the model stream ends with a result that is not a strict validation failure.
+            let heldObjectResult: (() => Promise<void>) | undefined;
+            /**
+             * Publishes the partial object a text delta completes. Call it before publishing the delta:
+             * the plain engine's transformer enqueues the object ahead of the text that completed it.
+             * @returns The marks to publish the delta with, so readers do not build the object again
+             */
+            const publishObjectFor = async (chunk: ChunkType): Promise<ChunkEventStructuredOutputMarks | undefined> => {
+              if (!pubsub || !objectAccumulator || chunk.type !== 'text-delta') return undefined;
+              const objectChunk = await objectAccumulator.appendText(chunk);
+              // Marked processed: the plain step forwards object chunks past the output processors.
+              if (objectChunk) await emitChunkEvent(pubsub, runId, { ...objectChunk, runId } as ChunkType, true);
+              return { structuredOutputBuilt: true };
+            };
+
             const releaseStreamActivity = markRunActive(runId);
             // A run that loses its thread lease while this request streams lets the request finish before it stops.
             const settleRequest = startRunStep(registryEntry);
@@ -2347,6 +2429,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // Set when output processors ran on this chunk: the processed chunk
                 // (what the client received), or null when a processor dropped it.
                 let processedChunk: typeof clientChunk | null | undefined;
+                // A pending client tool call makes this step's text narration, not the answer.
+                if (rawChunk.type === 'tool-call') objectAccumulator?.observe(rawChunk);
                 if (rawChunk.type === 'step-finish') {
                   recordProcessedChunk(rawChunk);
                   registryEntry?.runScope?.set(LOCAL_MODEL_REQUEST_KEY, request);
@@ -2389,7 +2473,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           recordProcessedChunk(chunk);
                           trackOpenReasoning(chunk, openReasoningIds);
                           try {
-                            await emitChunkEvent(pubsub, runId, chunk, true);
+                            // Processors may release held text here too, so build from what they emit.
+                            const marks = await publishObjectFor(chunk);
+                            await emitChunkEvent(pubsub, runId, chunk, true, marks);
                           } catch (error) {
                             ownership?.throwIfLost();
                             throw new DurableChunkPublishError(error);
@@ -2423,7 +2509,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                     // none are configured; another worker may own those processors.
                     if (effectiveOutputProcessors.length === 0) recordProcessedChunk(clientChunk);
                     trackOpenReasoning(clientChunk, openReasoningIds);
-                    await emitChunkEvent(pubsub, runId, clientChunk);
+                    const marks = await publishObjectFor(clientChunk);
+                    await emitChunkEvent(pubsub, runId, clientChunk, undefined, marks);
                   }
                 }
 
@@ -2737,7 +2824,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   }
                   if (r.part == null) continue;
                   trackOpenReasoning(r.part, openReasoningIds);
-                  await emitChunkEvent(pubsub, runId, r.part, true);
+                  // Released text never passed through processAndEmitChunk, but it is part of the answer.
+                  const marks = await publishObjectFor(r.part);
+                  await emitChunkEvent(pubsub, runId, r.part, true, marks);
                   if (r.part.type === 'tool-result') releasedToolResultIds.push(r.part.payload.toolCallId);
                   collectedChunks.push({
                     type: r.part.type,
@@ -2750,6 +2839,109 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               throwIfInterrupted();
               interruptible = false;
               stopListening?.();
+              // Finalize only now: the held parts released above belong to the answer, and the
+              // model's finish became the deferred step-finish the loop predicate publishes later,
+              // so object-result reaches readers before it, as on the plain engine.
+              if (
+                pubsub &&
+                objectAccumulator &&
+                !outputStreamBlocked &&
+                // A processToolResult tripwire stopped the stream: the step reports that rejection
+                // below, as plain does, so the text before it must not be judged as the answer.
+                !toolResultTripwire &&
+                !executionAbortSignal?.aborted &&
+                !outputStream.error
+              ) {
+                const finalization = await objectAccumulator.finalize(finishReason as MastraFinishReason);
+                // Validation can be slow (async refinements). A cancellation that arrived meanwhile ends
+                // the step as an abort, through the catch below, as on plain: the caller no longer waits
+                // for the answer, so neither its result nor a validation failure is reported.
+                if (executionAbortSignal?.aborted) {
+                  const abortError = new Error('The run was cancelled while its answer was validated');
+                  abortError.name = 'AbortError';
+                  throw abortError;
+                }
+                // A validation (or truncation) failure under errorStrategy 'strict' fails the step, as on
+                // the plain engine (D1). finalize() returns the error itself, so the step needs no
+                // isStructuredOutputError lookup to tell it from a provider error. Like plain, it goes to
+                // processAPIError and nowhere else: model retries and fallback models would only send the
+                // same request again.
+                if (finalization?.error) {
+                  const structuredOutputError = finalization.error;
+                  const errorEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+                  if (errorEntry?.errorProcessors?.length) {
+                    let retry = false;
+                    try {
+                      const runner = new ProcessorRunner({
+                        lateSignalSink,
+                        inputProcessors: errorEntry.inputProcessors ?? [],
+                        outputProcessors: errorEntry.outputProcessors ?? [],
+                        errorProcessors: errorEntry.errorProcessors,
+                        logger: logger as any,
+                        agentName: typedInput.agentName ?? typedInput.agentId,
+                        agent: errorEntry.agent,
+                        processorStates: errorEntry.processorStates,
+                      });
+                      ({ retry } = await runner.runProcessAPIError({
+                        error: structuredOutputError,
+                        messages: messageList.get.all.db(),
+                        messageList,
+                        messageId: currentMessageId,
+                        rotateResponseMessageId,
+                        stepNumber: inputData.stepIndex ?? 0,
+                        steps: expandDurableSteps(previousSteps),
+                        retryCount: processorRetryCount,
+                        requestContext,
+                      }));
+                      ownership?.throwIfLost();
+                    } catch (processorError) {
+                      ownership?.throwIfLost();
+                      logger?.debug?.(`processAPIError handler failed: ${processorError}`, { runId });
+                    }
+                    // A cancellation that arrived while the error processors ran ends the step as an
+                    // abort, through the catch below, instead of starting another attempt or
+                    // reporting a validation error for a run the caller cancelled.
+                    if (executionAbortSignal?.aborted) {
+                      const abortError = new Error('The run was cancelled while error processors ran');
+                      abortError.name = 'AbortError';
+                      throw abortError;
+                    }
+                    if (retry && maxProcessorRetries !== undefined && processorRetryCount < maxProcessorRetries) {
+                      // The retry starts a new attempt with its own step-start, which drops this
+                      // attempt's text on the reader side. It does not consume a model retry.
+                      cleanupToolObservabilitySpans(true);
+                      failInference?.(structuredOutputError);
+                      processorRetryCount++;
+                      attempt--;
+                      continue;
+                    }
+                  }
+                  // Published before the step-finish emitFatalErrorBail publishes, so the reader fails
+                  // the step before it ends, and marked so it drops the step's pending tool calls. The
+                  // terminal error record keeps the streamed answer and appends the error, as plain does.
+                  cleanupToolObservabilitySpans(true);
+                  terminalAttemptContext?.recordTerminalError(structuredOutputError);
+                  return emitFatalErrorBail(structuredOutputError, currentModel.modelId, {
+                    structuredOutputError: true,
+                    attemptUsage: usage,
+                  });
+                }
+                // Held until processOutputStep has settled: an answer it rejects for good must not reach
+                // the run topic as a final result, because a later tripwire cannot retract it from
+                // readers that forward it at once (COR-1709 tracks plain, which still emits it).
+                const finalChunks = finalization?.chunks ?? [];
+                if (finalChunks.length > 0) {
+                  heldObjectResult = async () => {
+                    for (const chunk of finalChunks) {
+                      // Marked processed: the plain step forwards object chunks past the output processors.
+                      // The raw value lets a reader with the live schema validate it again (see objectResultRaw).
+                      await emitChunkEvent(pubsub, runId, { ...chunk, runId } as ChunkType, true, {
+                        objectResultRaw: finalization?.raw ?? {},
+                      });
+                    }
+                  };
+                }
+              }
               // Clean up any unclosed observability spans after successful stream completion.
               // Pending provider tool calls are only flushed on terminal steps — when the loop
               // continues, the deferred result creates the real span in a later invocation.
@@ -2761,6 +2953,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
                 const kept = await getToolResultRunner().discardHeldParts(registryEntry.processorStates);
                 if (pubsub) {
+                  // Kept parts are control parts only (discardHeldParts drops held content), so none
+                  // of them feeds the object.
                   for (const part of kept) await emitChunkEvent(pubsub, runId, part, true);
                 }
               }
@@ -3155,6 +3349,17 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               typedInput.options?.maxProcessorRetries !== undefined &&
               processorRetryCount < typedInput.options.maxProcessorRetries;
             const shouldRetry = retryRequested && canRetry;
+
+            // The answer is settled: publish its structured result when processOutputStep accepted it,
+            // or asked for a retry (plain readers get the rejected attempt's result followed by the
+            // retry's step-finish, so the frames stay the same). A terminal rejection publishes none.
+            // Either way it precedes the deferred step-finish, which the loop predicate publishes later.
+            // The run may have been cancelled, or its claim lost, while the answer was judged; a final
+            // result published now would reach readers after the cancellation.
+            ownership?.throwIfLost();
+            if (heldObjectResult && !executionAbortSignal?.aborted && (!processOutputStepTripwire || shouldRetry)) {
+              await heldObjectResult();
+            }
 
             // Remove the rejected response so the retry doesn't send it back to the model, and
             // so a rejection that ends the run isn't persisted or returned (issue #26048).

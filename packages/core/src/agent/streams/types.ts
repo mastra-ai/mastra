@@ -44,6 +44,23 @@ export interface AgentStreamEvent<T = unknown> {
    * before it was published, so the stream consumer must not run them again.
    */
   outputProcessed?: boolean;
+  /**
+   * The producer built structured output from this `text-delta` chunk and publishes the object
+   * itself, so the stream consumer must not accumulate the text into an object again.
+   */
+  structuredOutputBuilt?: boolean;
+  /**
+   * Set on an `object-result` chunk the producer built. `value` is the parsed answer before schema
+   * validation, absent when the text did not parse. A consumer that holds the live schema validates
+   * `value` itself, so Zod transforms run once, in the consumer, on a value that crossed the pubsub
+   * as JSON.
+   */
+  objectResultRaw?: { value?: unknown };
+  /**
+   * Set on an `error` chunk that reports a structured-output validation or truncation failure, so
+   * the consumer treats it as the plain engine treats its own: it drops the step's pending tool calls.
+   */
+  structuredOutputError?: boolean;
 }
 
 /**

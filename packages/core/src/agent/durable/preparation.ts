@@ -990,6 +990,9 @@ async function prepareInScope<OUTPUT>(
       // driven by the resolved list from the run registry).
       hasErrorProcessors: hasConfiguredErrorProcessors,
       emptyErrorProcessorOverride: execOptions?.errorProcessors?.length === 0 ? true : undefined,
+      // Tells a worker that did not prepare the run that the call's output processors still apply
+      // to its text, in the reader, so it must not build structured output from it.
+      callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
@@ -1150,6 +1153,7 @@ async function prepareInScope<OUTPUT>(
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.
     returnScorerData: execOptions?.returnScorerData,
+    holdsCallOutputProcessors: execOptions?.outputProcessors ? true : undefined,
     cleanup: () => {},
   };
 
