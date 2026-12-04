@@ -16,6 +16,11 @@ const script = fileURLToPath(new URL('./publish-packages.mjs', import.meta.url))
 // PUT responses are delayed so concurrent publishes overlap, and every PUT is
 // checked against the dependencies that had finished publishing when it arrived.
 //
+// `GET /<name>` is the install metadata (abbreviated packument) and lists a
+// version, with a tarball under `/-/tarball/`, only once npm would serve it:
+// `installableAfter` delays that per package after its publish, and
+// `neverInstallable` never lists it, like a version npm staged.
+//
 // `tlogConflict` answers a package's next N PUTs with the 409 npm's provenance
 // signing gets from the sigstore transparency log. With `uploadedDespiteConflict`
 // the version still lands, but GETs only see it `lagMs` later, like npm's CDN.
@@ -31,10 +36,13 @@ async function startRegistry(
     lagMs = 0,
     latest = {},
     failDistTag = [],
+    installableAfter = {},
+    neverInstallable = [],
   } = {},
 ) {
   const versions = new Set(published);
   const visibleAt = new Map();
+  const installableAt = new Map();
   const conflicts = new Map(Object.entries(tlogConflict));
   const failures = new Map(Object.entries(failPut));
   const hangs = new Map(Object.entries(hangPut));
@@ -47,6 +55,7 @@ async function startRegistry(
     failures,
     distTags: Object.fromEntries(Object.entries(latest).map(([pkg, version]) => [pkg, { latest: version }])),
     distTagPuts: [],
+    metadataReads: [],
   };
   const server = createServer((req, res) => {
     let body = '';
@@ -70,6 +79,29 @@ async function startRegistry(
         return;
       }
       const name = decodeURIComponent(req.url.slice(1));
+      const tarball = req.url.match(/^\/-\/tarball\/(.+)\/([^/]+)$/);
+      if (req.method === 'GET' && tarball) {
+        const ok = versions.has(`${decodeURIComponent(tarball[1])}@${decodeURIComponent(tarball[2])}`);
+        res.writeHead(ok ? 200 : 404);
+        res.end(ok ? 'tgz' : '');
+        return;
+      }
+      if (req.method === 'GET' && !name.slice(name.indexOf('/') + 1).includes('/')) {
+        state.metadataReads.push(name);
+        const listed = [...versions]
+          .filter(id => id.startsWith(`${name}@`) && !neverInstallable.includes(name))
+          .filter(id => Date.now() >= (installableAt.get(id) ?? 0))
+          .map(id => id.slice(name.length + 1));
+        const base = `http://${req.headers.host}/-/tarball/${encodeURIComponent(name)}`;
+        res.writeHead(listed.length ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            name,
+            versions: Object.fromEntries(listed.map(v => [v, { dist: { tarball: `${base}/${v}` } }])),
+          }),
+        );
+        return;
+      }
       if (req.method === 'GET') {
         const [, scope, rest] = req.url.match(/^\/(@[^%]+)%2f(.+)$/) ?? [];
         const id = scope ? `${scope}/${decodeURIComponent(rest).replace('/', '@')}` : '';
@@ -122,6 +154,7 @@ async function startRegistry(
           return;
         }
         versions.add(`${name}@${version}`);
+        installableAt.set(`${name}@${version}`, Date.now() + (installableAfter[name] ?? 0));
         state.distTags[name] = { ...state.distTags[name], ...packument['dist-tags'] };
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{}');
@@ -295,6 +328,43 @@ test('--move-latest points latest at every version once all are published, and a
   assert.equal(finish.status, 0, finish.output);
   assert.deepEqual(registry.state.distTagPuts.slice(failed), ['@fx/voice@1.0.0']);
   assert.match(finish.output, /Moved latest for 1 package\(s\); 4 were already there/);
+});
+
+test('--move-latest waits until npm serves every version before moving latest', async t => {
+  const registry = await startRegistry(t, {
+    published: ['@fx/stable@1.0.0'],
+    latest: { '@fx/stable': '1.0.0' },
+    installableAfter: { '@fx/core': 1500 },
+    dependencies: releaseDependencies,
+  });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+  });
+
+  assert.equal(status, 0, output);
+  assert.match(output, /Waiting for npm to serve 1 version\(s\)/);
+  const installable = output.indexOf('All 4 version(s) are installable');
+  assert.ok(installable !== -1, output);
+  assert.ok(installable < output.indexOf('latest: '), 'latest moved before every version was installable');
+  assert.equal(registry.state.distTagPuts.length, 4);
+  // @fx/stable was already latest, so its install metadata is never read.
+  assert.ok(!registry.state.metadataReads.includes('@fx/stable'));
+});
+
+test('--move-latest moves nothing when a version never becomes installable, like a staged one', async t => {
+  const registry = await startRegistry(t, { neverInstallable: ['@fx/voice'], dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1000',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /Not installable from .* latest was not moved: @fx\/voice@1\.0\.0\. Re-run/);
 });
 
 test('--move-latest leaves latest alone until every version is published', async t => {

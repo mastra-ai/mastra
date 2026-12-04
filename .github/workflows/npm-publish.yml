@@ -372,7 +372,9 @@ jobs:
   stable:
     needs: stable_build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Publishing, plus up to 40 minutes waiting for npm to serve the versions
+    # before latest moves.
+    timeout-minutes: 75
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
@@ -467,7 +469,8 @@ jobs:
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
       # On a release branch, publish under pre-latest so users see nothing while
-      # this runs or if it fails, then move latest once every version is on npm.
+      # this runs or if it fails, then move latest once npm serves every version
+      # to installs (1-25 minutes after the upload; up to 40 are waited out).
       # A re-run skips what is already published or moved.
       - name: Publish packages
         if: ${{ !inputs.dry_run }}
