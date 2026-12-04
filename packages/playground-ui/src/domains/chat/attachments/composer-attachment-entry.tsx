@@ -31,7 +31,7 @@ export function ComposerAttachmentEntry({
       >
         {children}
       </span>
-      <Txt as="span" variant="label" className="min-w-0 flex-1 truncate text-left">
+      <Txt as="span" variant="label" truncate align="start" className="min-w-0 flex-1">
         {filename}
       </Txt>
     </span>

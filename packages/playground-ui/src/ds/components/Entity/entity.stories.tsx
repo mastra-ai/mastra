@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { Card, CardContent } from '../Card';
 import { Entity, EntityIcon, EntityName, EntityDescription, EntityContent } from './Entity';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
@@ -56,6 +57,49 @@ export const WithCustomContent: Story = {
           <span className="rounded bg-muted px-2 py-1 text-caption">Active</span>
           <span className="rounded bg-muted px-2 py-1 text-caption">Primary</span>
         </div>
+      </EntityContent>
+    </Entity>
+  ),
+};
+
+/** `surface="nested"` for entities listed inside a card: the fill of a box in a card, kept on hover. */
+export const NestedInCard: Story = {
+  render: () => (
+    <Card className="w-90">
+      <CardContent>
+        <div className="flex flex-col gap-1">
+          <Entity surface="nested">
+            <EntityContent>
+              <EntityName variant="subheading">weather-lookup</EntityName>
+              <EntityDescription>Gets the forecast for a city</EntityDescription>
+            </EntityContent>
+          </Entity>
+          <Entity surface="nested" align="center" onClick={() => console.log('Entity clicked')}>
+            <EntityIcon className="mt-0">
+              <IconServer1 />
+            </EntityIcon>
+            <EntityContent>
+              <EntityName>Filesystem MCP</EntityName>
+              <EntityDescription>3 servers</EntityDescription>
+            </EntityContent>
+          </Entity>
+        </div>
+      </CardContent>
+    </Card>
+  ),
+};
+
+/** `interactive` shows the hover layer for an entity whose own stretched button takes the click. */
+export const InteractiveRow: Story = {
+  render: () => (
+    <Entity align="center" interactive className="relative w-75">
+      <EntityContent className="min-w-0">
+        <button
+          type="button"
+          className="w-full text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-border-focus"
+        >
+          <EntityName truncate>A connection with a name too long for its row</EntityName>
+        </button>
       </EntityContent>
     </Entity>
   ),

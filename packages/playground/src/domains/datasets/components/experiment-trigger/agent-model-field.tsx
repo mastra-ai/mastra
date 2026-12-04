@@ -23,7 +23,7 @@ export function AgentModelField({ value, agentModel, canReset, onValueChange, on
 
   if (policy.active && policy.pickerVisible === false) {
     return (
-      <Fieldset className="gap-2">
+      <Fieldset>
         <FieldsetLegend>Model</FieldsetLegend>
         <div>
           <Badge icon={<IconLock />}>Locked by admin</Badge>
@@ -33,7 +33,7 @@ export function AgentModelField({ value, agentModel, canReset, onValueChange, on
   }
 
   return (
-    <Fieldset className="min-w-0 gap-2">
+    <Fieldset className="min-w-0">
       <FieldsetLegend>Model</FieldsetLegend>
       <ModelField
         value={{ provider: value.provider, model: value.modelId }}

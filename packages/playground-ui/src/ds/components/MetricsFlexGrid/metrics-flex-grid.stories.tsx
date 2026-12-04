@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Card } from '../Card';
+import { Card, CardContent } from '../Card';
 import { MetricsFlexGrid } from './metrics-flex-grid';
 
 const meta: Meta<typeof MetricsFlexGrid> = {
@@ -13,21 +13,23 @@ const meta: Meta<typeof MetricsFlexGrid> = {
 export default meta;
 type Story = StoryObj<typeof MetricsFlexGrid>;
 
+function DemoCard({ label }: { label: string }) {
+  return (
+    <Card className="min-w-60">
+      <CardContent>
+        <p className="text-muted-foreground">{label}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
 export const Default: Story = {
   render: () => (
     <MetricsFlexGrid>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 1</p>
-      </Card>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 2</p>
-      </Card>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 3</p>
-      </Card>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 4</p>
-      </Card>
+      <DemoCard label="Card 1" />
+      <DemoCard label="Card 2" />
+      <DemoCard label="Card 3" />
+      <DemoCard label="Card 4" />
     </MetricsFlexGrid>
   ),
 };
@@ -35,12 +37,8 @@ export const Default: Story = {
 export const TwoItems: Story = {
   render: () => (
     <MetricsFlexGrid>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 1</p>
-      </Card>
-      <Card className="min-w-60 px-4 py-3">
-        <p className="text-muted-foreground">Card 2</p>
-      </Card>
+      <DemoCard label="Card 1" />
+      <DemoCard label="Card 2" />
     </MetricsFlexGrid>
   ),
 };

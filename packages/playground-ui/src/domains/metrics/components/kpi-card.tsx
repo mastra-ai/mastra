@@ -1,8 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { updatingFade, useCardUpdating } from './card-updating-context';
+import { useCardUpdating } from './card-updating-context';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
-import { cn } from '@/lib/utils';
 
 export type KpiCardProps = {
   label: string;
@@ -24,12 +23,10 @@ export type KpiCardProps = {
  * loads a newer number over the one shown, it wraps the card in `CardUpdating`.
  */
 export function KpiCard({ label, icon, value, change, lowerIsBetter, detail, previous, comparison }: KpiCardProps) {
-  const updating = useCardUpdating();
-  const fade = updatingFade(updating);
   return (
-    <MetricsKpiCard busy={updating}>
+    <MetricsKpiCard stale={useCardUpdating()}>
       <KpiLabel label={label} icon={icon} />
-      <MetricsKpiCard.ValueRow className={cn('mt-1', fade)}>
+      <MetricsKpiCard.ValueRow className="mt-1">
         <MetricsKpiCard.Value>{value}</MetricsKpiCard.Value>
         {change !== undefined && (
           <MetricsKpiCard.Change
@@ -44,7 +41,6 @@ export function KpiCard({ label, icon, value, change, lowerIsBetter, detail, pre
         detail={detail}
         // Without a change there is nothing to compare: a lone "vs 0" would read as data.
         prevValue={change === undefined ? undefined : previous}
-        className={fade}
       />
     </MetricsKpiCard>
   );
@@ -54,12 +50,11 @@ export type KpiCardStateProps = Pick<KpiCardProps, 'label' | 'icon'>;
 
 /** A `KpiCard` while the host loads its number: skeletons in the value's and the footer's place. */
 export function KpiCardSkeleton({ label, icon }: KpiCardStateProps) {
-  const fade = updatingFade(useCardUpdating());
   return (
-    <MetricsKpiCard busy>
+    <MetricsKpiCard busy stale={useCardUpdating()}>
       <KpiLabel label={label} icon={icon} />
-      <MetricsKpiCard.ValueRow className={cn('mt-1', fade)} isLoading />
-      <MetricsKpiCard.Footer detail={undefined} isLoading className={fade} />
+      <MetricsKpiCard.ValueRow className="mt-1" isLoading />
+      <MetricsKpiCard.Footer detail={undefined} isLoading />
     </MetricsKpiCard>
   );
 }

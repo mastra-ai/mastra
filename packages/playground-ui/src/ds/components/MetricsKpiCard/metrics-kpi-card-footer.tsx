@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { metricsKpiCardStaleStyles } from './metrics-kpi-card-root';
 import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
@@ -20,7 +21,11 @@ export function MetricsKpiCardFooter({
   isLoading?: boolean;
   className?: string;
 }) {
-  const frame = cn('mt-1 flex items-center justify-between gap-2 border-t border-border pt-2', className);
+  const frame = cn(
+    'mt-1 flex items-center justify-between gap-2 border-t border-border pt-2',
+    metricsKpiCardStaleStyles,
+    className,
+  );
   if (isLoading) {
     return (
       <div className={frame}>

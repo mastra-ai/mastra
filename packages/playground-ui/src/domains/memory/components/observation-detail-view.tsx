@@ -37,19 +37,19 @@ function priorityClasses(priority: ParsedItem['priority'], nested: boolean) {
   if (nested) {
     return {
       card: 'bg-transparent border-transparent',
-      text: 'text-muted-foreground',
+      text: 'muted' as const,
       time: 'text-muted-foreground',
     };
   }
   if (!priority) {
     return {
       card: 'border-border bg-background',
-      text: 'text-foreground',
+      text: 'ink' as const,
       time: 'text-muted-foreground',
     };
   }
   const tone = observationPriorityTone[priority];
-  return { card: tone.card, text: 'text-foreground', time: tone.time };
+  return { card: tone.card, text: 'ink' as const, time: tone.time };
 }
 
 function parseItem(line: string): ParsedItem | null {
@@ -170,7 +170,9 @@ function ObservationItems({ items, nested = false }: { items: ParsedItem[]; nest
                 )}
               </div>
               <div className={cn('min-w-0 flex-1 rounded-md border px-3 py-2', styles.card)}>
-                <Txt className={cn('break-words whitespace-pre-wrap', styles.text)}>{item.text}</Txt>
+                <Txt tone={styles.text} wrap="pre">
+                  {item.text}
+                </Txt>
                 {item.children.length > 0 && (
                   <div className="mt-3">
                     <ObservationItems items={item.children} nested />
@@ -189,13 +191,13 @@ function ObservationContent({ observations }: { observations: string }) {
   const sections = useMemo(() => parseObservations(observations), [observations]);
   if (sections.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" className="italic">
+      <Txt variant="caption" tone="muted">
         Initialized
       </Txt>
     );
   }
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {sections.map((section, i) => (
         <section key={`${section.title}-${i}`} className="space-y-3">
           <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
@@ -321,7 +323,7 @@ export function ObservationDetailView({
         {previousRecord && (
           <div className="border-b border-border px-4 py-2">
             <div className="flex items-start justify-end gap-3">
-              <Field orientation="horizontal" className="gap-1.5">
+              <Field orientation="horizontal">
                 <Checkbox checked={showDiff} onCheckedChange={v => setShowDiff(v === true)} />
                 <FieldLabel size="smaller">Show diff</FieldLabel>
               </Field>
@@ -337,13 +339,12 @@ export function ObservationDetailView({
                 codeB={activeObservations}
                 filename="observations.md"
                 layout="unified"
-                className="rounded-xl"
               />
             </Suspense>
           ) : activeObservations ? (
             <ObservationContent observations={activeObservations} />
           ) : (
-            <Txt variant="caption" tone="muted" className="italic">
+            <Txt variant="caption" tone="muted">
               {selected.isObserving || selected.isReflecting ? 'Processing…' : 'Initialized'}
             </Txt>
           )}

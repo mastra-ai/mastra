@@ -61,9 +61,11 @@ export function ComparisonSideCell({
 
   if (!data.present) {
     return (
-      <Txt tone="muted" className="py-5 text-center">
-        Not present in this experiment
-      </Txt>
+      <div className="py-4">
+        <Txt tone="muted" align="center">
+          Not present in this experiment
+        </Txt>
+      </div>
     );
   }
 

@@ -71,9 +71,11 @@ export function CodeModeCallsRoot({
         ),
       )}
       {omitted > 0 && (
-        <Txt as="p" variant="meta" tone="muted" className="px-1.5 py-1" data-testid="code-mode-calls-omitted">
-          {moreCalls(omitted)} not recorded
-        </Txt>
+        <div className="px-1.5 py-1">
+          <Txt as="p" variant="meta" tone="muted" data-testid="code-mode-calls-omitted">
+            {moreCalls(omitted)} not recorded
+          </Txt>
+        </div>
       )}
     </div>
   );
