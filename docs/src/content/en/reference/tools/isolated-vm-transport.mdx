@@ -7,12 +7,6 @@ packages:
 
 # IsolatedVmCodeModeTransport
 
-:::beta
-
-Breaking changes may occur without a major version bump until the API is stable.
-
-:::
-
 The `IsolatedVmCodeModeTransport` class runs [Code mode](/docs/agents/code-mode) programs in an in-process V8 isolate, backed by [isolated-vm](https://github.com/laverdet/isolated-vm). The isolate is the execution boundary, so no workspace sandbox is required: the program has no filesystem, network, process, or module access. Its only capabilities are the `external_*` functions, which call back into the real tools on the host.
 
 Compared to the default `StdioCodeModeTransport`, this transport spawns no processes and writes no temp files, which makes it a good fit for serverless and multi-tenant hosts where OS-level sandboxing isn't available.
@@ -72,6 +66,12 @@ const { tool, instructions } = createCodeMode(
   },
 ]}
 />
+
+## Execution limits
+
+When you create the transport through [`createCodeMode()`](/reference/tools/create-code-mode), the five [execution limits](/reference/tools/create-code-mode#execution-limits) apply to every run. Core enforces the call, concurrency, and result limits around each `external_*` call. The log caps (`maxLogBytes` and `maxLogLines`) are also passed into the transport, which bounds its captured console output while the program runs, so a chatty program can't grow the transport's memory without bound.
+
+The `memoryLimitMb` runtime budget in the constructor is independent of these limits. A multi-tenant host should set both: `memoryLimitMb` bounds the isolate itself, and the execution limits bound its calls, results, and logs.
 
 ## How it works
 

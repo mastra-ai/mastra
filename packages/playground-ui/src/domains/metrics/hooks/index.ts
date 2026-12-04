@@ -1,41 +1,21 @@
 export { MetricsProvider, useMetrics, isValidPreset, DATE_PRESETS } from './use-metrics';
-export type { DatePreset, DateRange } from './use-metrics';
+export type { DatePreset, DateRange, MetricsScope } from './use-metrics';
 export { useMetricsFilters } from './use-metrics-filters';
-export { useAgentRunsKpiMetrics } from '@mastra/react/hooks/metrics';
-export { useModelCostKpiMetrics } from '@mastra/react/hooks/metrics';
-export { useTotalTokensKpiMetrics } from '@mastra/react/hooks/metrics';
-export { useModelUsageCostMetrics, type ModelUsageRow } from '@mastra/react/hooks/metrics';
-export { useLatencyMetrics, type LatencyPoint } from '@mastra/react/hooks/metrics';
-export { useTraceVolumeMetrics, type VolumeRow } from '@mastra/react/hooks/metrics';
-export { useScoresMetrics, type ScorerSummary, type ScoresOverTimePoint } from '@mastra/react/hooks/metrics';
-export { useTokenUsageByAgentMetrics, type TokenUsageByAgentRow } from '@mastra/react/hooks/metrics';
-export {
-  useTokenUsageTimeSeries,
-  type TokenTimelinePoint,
-  type TokenUsageTimeSeriesData,
-  type TokenUsageTimeSeriesInterval,
-} from '@mastra/react/hooks/metrics';
-export { useActiveThreadsKpiMetrics } from '@mastra/react/hooks/metrics';
-export { useActiveResourcesKpiMetrics } from '@mastra/react/hooks/metrics';
-export { useTopActiveThreadsMetrics, type ActiveThreadRow } from '@mastra/react/hooks/metrics';
-export { useTopResourcesByThreadsMetrics, type ResourceThreadsRow } from '@mastra/react/hooks/metrics';
-export { useDrilldown } from './use-drilldown';
-export {
-  buildLogsDrilldownUrl,
-  buildTracesDrilldownUrl,
-  narrowWindowToBucket,
-  type DrilldownScope,
-  type DrilldownWindow,
-} from '../drilldown';
-export { chooseMetricsInterval, formatMetricsBucketLabel, type MetricsInterval } from '@mastra/react/hooks/metrics';
+export { useMetricsScope } from './use-metrics-scope';
+export { useBreakdownTableState, BREAKDOWN_DEFAULT_SORT, type BreakdownTableState } from './use-breakdown-table-state';
+export { buildLogsDrilldownUrl, buildTracesDrilldownUrl, type DrilldownScope, type TimeRange } from '../drilldown';
 export {
   applyMetricsPropertyFilterTokens,
   buildMetricsDimensionalFilter,
   clearSavedMetricsFilters,
+  createMetricsFilterBarFields,
   createMetricsPropertyFilterFields,
+  filterBarItemsToMetricsTokens,
   getMetricsPropertyFilterTokens,
   hasAnyMetricsFilterParams,
   loadMetricsFiltersFromStorage,
+  metricsTokensToFilterBarItems,
+  METRICS_FILTER_BAR_OPERATORS,
   saveMetricsFiltersToStorage,
   type MetricsDimensionalFilter,
   type MetricsPropertyFilterFieldId,

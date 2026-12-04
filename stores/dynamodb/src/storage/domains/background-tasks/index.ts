@@ -16,9 +16,24 @@ import { deleteTableData } from '../utils';
 
 const ENTITY = 'background_task';
 
+/**
+ * Serializes a JSON value for the DynamoDB entity's string attributes.
+ *
+ * The attributes hold a JSON document for every value, not just objects: a bare
+ * string or number was stored as-is, and `fromElectroRecord` then read it back
+ * as a different type (`'42'` became the number `42`, and a JSON-looking string
+ * became an object). Encoding every defined value keeps the round-trip
+ * lossless. `undefined`/`null` stay unset so a cleared attribute stays cleared
+ * instead of becoming the JSON string `'undefined'`.
+ *
+ * The entity's `jsonSetGet` helper stores strings verbatim and only decodes a
+ * value that starts with `{` or `[`, so this is the only place a string scalar
+ * is encoded and `fromElectroRecord` is the only place it is decoded.
+ * See mastra-ai/mastra#31613.
+ */
 function serializeJson(v: unknown): any {
-  if (typeof v === 'object' && v != null) return JSON.stringify(v);
-  return v ?? undefined;
+  if (v === undefined || v === null) return undefined;
+  return JSON.stringify(v);
 }
 
 function toElectroRecord(task: BackgroundTask): Record<string, unknown> {
@@ -45,15 +60,25 @@ function toElectroRecord(task: BackgroundTask): Record<string, unknown> {
     completedAtIso: task.completedAt?.toISOString(),
     ownerId: task.ownerId ?? undefined,
     leaseExpiresAtIso: task.leaseExpiresAt?.toISOString(),
+    expiresAtIso: task.expiresAt?.toISOString(),
+    metadata: serializeJson(task.metadata),
   };
 }
 
 function fromElectroRecord(data: Record<string, any>): BackgroundTask {
+  /**
+   * Decodes a JSON attribute written by `serializeJson`.
+   *
+   * Every defined value is stored as a JSON document, string scalars included,
+   * so any string has to be parsed — not just the ones that start with `{` or
+   * `[`. The try/catch fallback returns the raw string for legacy rows that
+   * were stored as plain text.
+   */
   const parseJson = (v: unknown): any => {
     if (v == null || v === '') return undefined;
     if (typeof v === 'string') {
       try {
-        if (v.startsWith('{') || v.startsWith('[')) return JSON.parse(v);
+        return JSON.parse(v);
       } catch {
         return v;
       }
@@ -83,10 +108,13 @@ function fromElectroRecord(data: Record<string, any>): BackgroundTask {
     completedAt: asDate(data.completedAtIso),
     ownerId: data.ownerId != null && data.ownerId !== '' ? String(data.ownerId) : undefined,
     leaseExpiresAt: asDate(data.leaseExpiresAtIso),
+    expiresAt: asDate(data.expiresAtIso),
+    metadata: parseJson(data.metadata),
   };
 }
 
 export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
+  override readonly supportsTaskExpiry = true;
   private service: Service<Record<string, any>>;
 
   constructor(config: DynamoDBDomainConfig) {
@@ -188,6 +216,20 @@ export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
           setFields.leaseExpiresAtIso = update.leaseExpiresAt.toISOString();
         }
       }
+      if ('expiresAt' in update) {
+        if (update.expiresAt === undefined || update.expiresAt === null) {
+          removeFields.push('expiresAtIso');
+        } else {
+          setFields.expiresAtIso = update.expiresAt.toISOString();
+        }
+      }
+      if ('metadata' in update) {
+        if (update.metadata === undefined || update.metadata === null) {
+          removeFields.push('metadata');
+        } else {
+          setFields.metadata = serializeJson(update.metadata);
+        }
+      }
 
       if (Object.keys(setFields).length === 0 && removeFields.length === 0) return false;
 
@@ -213,12 +255,21 @@ export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
             : eq(leaseExpiresAtIso, expectedLeaseExpiresAt.toISOString()),
         );
       }
+      if (options?.expectedSuspendedAt !== undefined) {
+        const expectedSuspendedAt = options.expectedSuspendedAt;
+        op = op.where(({ suspendedAtIso }: any, { eq, notExists }: any) =>
+          expectedSuspendedAt === null
+            ? notExists(suspendedAtIso)
+            : eq(suspendedAtIso, expectedSuspendedAt.toISOString()),
+        );
+      }
       await op.go();
     } catch (error: any) {
       const hadExpectedCondition =
         options?.expectedStatus !== undefined ||
         options?.expectedOwnerId !== undefined ||
-        options?.expectedLeaseExpiresAt !== undefined;
+        options?.expectedLeaseExpiresAt !== undefined ||
+        options?.expectedSuspendedAt !== undefined;
       if (hadExpectedCondition && error?.cause?.name === 'ConditionalCheckFailedException') return false;
       throw new MastraError(
         {
@@ -289,6 +340,9 @@ export class BackgroundTasksStorageDynamoDB extends BackgroundTasksStorage {
       if (filter.toolName) tasks = tasks.filter(t => t.toolName === filter.toolName);
       if (filter.toolCallId) tasks = tasks.filter(t => t.toolCallId === filter.toolCallId);
       if (filter.runId) tasks = tasks.filter(t => t.runId === filter.runId);
+      if (filter.hasExpiresAt !== undefined) {
+        tasks = tasks.filter(t => (t.expiresAt != null) === filter.hasExpiresAt);
+      }
 
       const dateCol = filter.dateFilterBy ?? 'createdAt';
       if (filter.fromDate) {

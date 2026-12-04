@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { OBSERVATION_ACTIVATION_TOKENS } from '../constants.js';
 import { LOCAL_KNOWLEDGE_ORG_ID } from '../knowledge-scope.js';
 
 const memoryConstructorMock = vi.fn();
+const memorySettledMock = vi.fn(async (): Promise<void> => {});
 const getOmScopeMock = vi.fn();
 const resolveModelMock = vi.fn();
+const activeHostRouteModelIdsMock = vi.fn((): string[] | undefined => undefined);
 const loadSettingsMock = vi.fn();
+const embedInSubprocessMock = vi.fn();
+const fastembedDoEmbedMock = vi.fn();
 
-vi.mock('@mastra/memory', () => ({
+vi.mock('@mastra/memory', async () => ({
+  resolveAutoModelId: (await vi.importActual<typeof import('@mastra/memory')>('@mastra/memory')).resolveAutoModelId,
   Memory: class {
     config: unknown;
 
@@ -15,26 +21,30 @@ vi.mock('@mastra/memory', () => ({
       memoryConstructorMock(config);
       this.config = config;
     }
-  },
-  Subconscious: class {
-    config: unknown;
 
-    constructor(config: unknown) {
-      this.config = config;
+    settled() {
+      return memorySettledMock.call(this);
     }
   },
 }));
 
 vi.mock('@mastra/fastembed', () => ({
-  fastembed: { small: 'fastembed-small' },
+  fastembed: { small: { doEmbed: fastembedDoEmbedMock } },
+}));
+
+vi.mock('./fastembed-subprocess.js', () => ({
+  embedInSubprocess: embedInSubprocessMock,
 }));
 
 vi.mock('../utils/project.js', () => ({
   getOmScope: getOmScopeMock,
 }));
 
-vi.mock('./model.js', () => ({
+vi.mock('./model.js', async () => ({
+  getActiveMemoryRoute: (await vi.importActual<typeof import('./model.js')>('./model.js')).getActiveMemoryRoute,
+  activeHostRouteModelIds: activeHostRouteModelIdsMock,
   resolveModel: resolveModelMock,
+  canUseProvider: () => false,
 }));
 
 vi.mock('../onboarding/settings.js', () => ({
@@ -53,10 +63,11 @@ type MemoryConfig = {
       enabled: boolean;
       temporalMarkers: boolean;
       retrieval: unknown;
-      experimental_subconscious?: { config: unknown };
       scope: 'thread' | 'resource';
       activateAfterIdle: unknown;
       activateOnProviderChange: boolean;
+      autoModels: Record<string, string>;
+      resolveModel: (modelId: string, context: { requestContext?: RequestContextStub }) => unknown;
       observation: {
         bufferTokens: unknown;
         bufferActivation: unknown;
@@ -92,12 +103,18 @@ function createRequestContext(
   const getState = () => state;
   const values = new Map<string, unknown>([
     ['user', { workosId: 'user-1', organizationId: 'org-1' }],
+    ...(typeof state.factoryProjectId === 'string' ? ([['mastra__factoryMemorySettings', null]] as const) : []),
     [
       'controller',
       {
         getState,
         threadId,
-        session: { id: sessionId, ownerId: 'mastracode-owner', state: { get: getState } },
+        session: {
+          id: sessionId,
+          ownerId: 'mastracode-owner',
+          modelId: (state.currentModelId as string | undefined) ?? '',
+          state: { get: getState },
+        },
       },
     ],
   ]);
@@ -138,12 +155,29 @@ async function createMemoryConfig(
 describe('getDynamicMemory', () => {
   beforeEach(() => {
     memoryConstructorMock.mockReset();
+    memorySettledMock.mockReset();
+    memorySettledMock.mockImplementation(async () => {});
     getOmScopeMock.mockReset();
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
-    delete process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS;
+    delete process.env.MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY;
+    delete process.env.MASTRACODE_DISABLE_TITLE_GENERATION;
+    vi.unstubAllEnvs();
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+  });
+
+  it('embeds observations in the worker process, never in this one', async () => {
+    embedInSubprocessMock.mockReset().mockResolvedValue({ embeddings: [[1]], warnings: [] });
+    fastembedDoEmbedMock.mockReset();
+    const { config } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'thread', { vector: true });
+    const embedder = config.embedder as { doEmbed: (options: { values: string[] }) => Promise<unknown> };
+
+    await expect(embedder.doEmbed({ values: ['a'] })).resolves.toEqual({ embeddings: [[1]], warnings: [] });
+    expect(embedInSubprocessMock).toHaveBeenCalledWith({ values: ['a'] });
+    expect(fastembedDoEmbedMock).not.toHaveBeenCalled();
   });
 
   it('wires Mastra Code observational memory activation defaults into core memory', async () => {
@@ -155,7 +189,7 @@ describe('getDynamicMemory', () => {
     expect(config.embedder).toBeUndefined();
 
     expect(config.options.generateTitle.model({ requestContext })).toEqual({
-      modelId: 'google/gemini-3.5-flash',
+      modelId: 'google/gemini-3.8-flash',
     });
 
     const om = config.options.observationalMemory;
@@ -184,216 +218,94 @@ describe('getDynamicMemory', () => {
     expect(om.observation.instruction).toContain('Do NOT observe or extract information from these messages');
     expect(om.reflection.instruction).toBeUndefined();
 
-    expect(om.observation.model({ requestContext })).toEqual({ modelId: 'google/gemini-3.5-flash' });
+    expect(om.autoModels).toMatchObject({ google: 'google/gemini-3.8-flash' });
+    expect(om.observation.model({ requestContext })).toBe('auto');
+    expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('user')).toEqual({ workosId: 'user-1', organizationId: 'org-1' });
-    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.5-flash', {
+    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.8-flash', {
+      remapForCodexOAuth: true,
+      requestContext,
+      anthropicPromptCacheScope: 'system',
+    });
+
+    // Memory routes its auto pick through Mastra Code's credential-aware resolver.
+    expect(om.resolveModel('openai/gpt-5.4-mini', { requestContext })).toEqual({ modelId: 'openai/gpt-5.4-mini' });
+    expect(resolveModelMock).toHaveBeenLastCalledWith('openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
       anthropicPromptCacheScope: 'system',
     });
   });
 
-  it('keeps Subconscious memory inert unless explicitly opted in', async () => {
-    const { config, requestContext } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'thread', {
-      vector: true,
+  it('resolves title generation for an auto observer from the active main model', async () => {
+    const { config, requestContext } = await createMemoryConfig({
+      projectPath: '/tmp/project',
+      observerModelSelection: 'auto',
+      currentModelId: 'mastra/openai/gpt-5.6-sol',
     });
 
-    expect(config.options.observationalMemory.experimental_subconscious).toBeUndefined();
-    expect(requestContext.get('organizationId')).toBeUndefined();
-  });
-
-  it('enables project-scoped Subconscious memory when explicitly opted in with vector storage', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const vector = { vector: true };
-    const { config, requestContext } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'thread', vector);
-
-    expect(config.vector).toBe(vector);
-    expect(config.embedder).toBe('fastembed-small');
-    expect(config.options.observationalMemory.experimental_subconscious?.config).toEqual({
-      defaultScope: 'resource',
-      maxScope: 'resource',
-      pins: true,
-    });
-    expect(requestContext.get('organizationId')).toBe(LOCAL_KNOWLEDGE_ORG_ID);
-    // Outside the factory there is no project id, so the knowledge scope is untouched.
-    expect(requestContext.get('knowledgeResourceId')).toBeUndefined();
-  });
-
-  it('prefers the factory org id from session state over the session owner for organizationId', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const { requestContext } = await createMemoryConfig(
-      {
-        projectPath: '/tmp/project',
-        factoryProjectId: 'project-1',
-        factoryOrgId: 'org-real',
-      },
-      'thread',
-      { vector: true },
-    );
-    expect(requestContext.set).toHaveBeenCalledWith('organizationId', 'org-real');
-    expect(requestContext.get('organizationId')).toBe('org-real');
-  });
-
-  it('curates local (TUI/studio) knowledge under the fixed local org, never the per-checkout session owner', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const { LOCAL_KNOWLEDGE_ORG_ID: exported } = await import('./memory.js');
-
-    const { requestContext } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'thread', { vector: true });
-    const org = requestContext.get('organizationId');
-    expect(org).toBe('local');
-    expect(org).toBe(exported);
-    expect(org).not.toBe('mastracode-owner');
-  });
-
-  it('refuses to curate for a factory session whose organization never resolved', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const { config, requestContext } = await createMemoryConfig(
-        { projectPath: '/tmp/project', factoryProjectId: 'project-1' },
-        'thread',
-        { vector: true },
-      );
-      expect(requestContext.get('organizationId')).toBeUndefined();
-      expect(requestContext.set).not.toHaveBeenCalledWith('organizationId', expect.anything());
-      expect(config.options.observationalMemory.experimental_subconscious).toBeUndefined();
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(errorSpy.mock.calls[0]?.[0]).toContain('Knowledge curation disabled');
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('refuses to curate for a projectless factory session marked unresolved', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const { config, requestContext } = await createMemoryConfig(
-        { projectPath: '/tmp/project', factoryOrgUnresolved: true },
-        'thread',
-        { vector: true },
-      );
-      expect(requestContext.get('organizationId')).toBeUndefined();
-      expect(config.options.observationalMemory.experimental_subconscious).toBeUndefined();
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('logs the refusal once per session, not once per memory resolution', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      vi.resetModules();
-      getOmScopeMock.mockReturnValue('thread');
-      const { getDynamicMemory } = await import('./memory.js');
-      const resolve = getDynamicMemory({ storage: true } as never, { vector: true } as never);
-      const requestContext = createRequestContext({ projectPath: '/tmp/project', factoryProjectId: 'project-1' });
-
-      resolve({ requestContext: requestContext as never });
-      resolve({ requestContext: requestContext as never });
-
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('logs the refusal once per session even across separate request contexts', async () => {
-    // The controller is read off the request context on every resolution, so it
-    // is a fresh object per request. Dedupe has to key on the session id, or a
-    // long-lived refusing session logs once per run forever.
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      vi.resetModules();
-      getOmScopeMock.mockReturnValue('thread');
-      const { getDynamicMemory } = await import('./memory.js');
-      const resolve = getDynamicMemory({ storage: true } as never, { vector: true } as never);
-      const state = { projectPath: '/tmp/project', factoryProjectId: 'project-1' };
-
-      resolve({ requestContext: createRequestContext(state, 'session-same') as never });
-      resolve({ requestContext: createRequestContext(state, 'session-same') as never });
-
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-
-      // A genuinely different session still gets its own error.
-      resolve({ requestContext: createRequestContext(state, 'session-other') as never });
-      expect(errorSpy).toHaveBeenCalledTimes(2);
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it.each([
-    ['refusing first', ['refusing', 'healthy']],
-    ['healthy first', ['healthy', 'refusing']],
-  ])('keeps a refusing and a healthy session apart in the memory cache (%s)', async (_label, order) => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      vi.resetModules();
-      getOmScopeMock.mockReturnValue('thread');
-      const { getDynamicMemory } = await import('./memory.js');
-      const resolve = getDynamicMemory({ storage: true } as never, { vector: true } as never);
-
-      const contexts: Record<string, RequestContextStub> = {
-        refusing: createRequestContext({ projectPath: '/tmp/project', factoryProjectId: 'project-1' }, 'session-bad'),
-        healthy: createRequestContext(
-          { projectPath: '/tmp/project', factoryProjectId: 'project-1', factoryOrgId: 'org-real' },
-          'session-good',
-        ),
-      };
-
-      const results: Record<string, MemoryConfig> = {};
-      for (const key of order) {
-        results[key] = (
-          resolve({ requestContext: contexts[key] as never }) as unknown as { config: MemoryConfig }
-        ).config;
-      }
-
-      expect(results.healthy.options.observationalMemory.experimental_subconscious).toBeDefined();
-      expect(results.refusing.options.observationalMemory.experimental_subconscious).toBeUndefined();
-      expect(contexts.healthy.get('organizationId')).toBe('org-real');
-      expect(contexts.refusing.get('organizationId')).toBeUndefined();
-    } finally {
-      errorSpy.mockRestore();
-    }
-  });
-
-  it('anchors the knowledge scope on the factory project id when present', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const { requestContext } = await createMemoryConfig(
-      {
-        projectPath: '/tmp/project',
-        factoryProjectId: 'project-1',
-      },
-      'thread',
-      { vector: true },
-    );
-    expect(requestContext.set).toHaveBeenCalledWith('knowledgeResourceId', 'project-1');
-    expect(requestContext.get('knowledgeResourceId')).toBe('project-1');
-  });
-
-  it('configures factory curation scope and limits', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
-    const vector = { vector: true };
-    const { config } = await createMemoryConfig(
-      { projectPath: '/tmp/project', factoryProjectId: 'project-1', factoryOrgId: 'org-real' },
-      'thread',
-      vector,
-    );
-    expect(config.options.observationalMemory.experimental_subconscious?.config).toEqual({
-      defaultScope: 'resource',
-      maxScope: 'resource',
-      pins: true,
-      maxSteps: 25,
+    expect(config.options.generateTitle.model({ requestContext })).toEqual({
+      modelId: 'mastra/openai/gpt-6-luna',
     });
   });
 
-  it('splits the memory cache between opted-in factory and non-factory sessions', async () => {
-    process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS = '1';
+  it('keeps storage-backed memory and title generation while suppressing OM work in generic E2E scenarios', async () => {
+    process.env.MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY = '1';
+
+    const { config } = await createMemoryConfig({ projectPath: '/tmp/project' });
+
+    expect(config.storage).toEqual({ storage: true });
+    expect(config.options.generateTitle).not.toBe(false);
+    expect(config.options.observationalMemory).toBe(false);
+  });
+
+  it('can suppress title generation independently from observational memory in E2E scenarios', async () => {
+    process.env.MASTRACODE_DISABLE_TITLE_GENERATION = '1';
+
+    const { config } = await createMemoryConfig({ projectPath: '/tmp/project' });
+
+    expect(config.options.generateTitle).toBe(false);
+    expect(config.options.observationalMemory).not.toBe(false);
+  });
+
+  it('falls back to auto when a Factory run has no authoritative settings result', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+    const { getDynamicMemory } = await import('./memory.js');
+    const requestContext = createRequestContext({
+      projectPath: '/tmp/project',
+      factoryProjectId: 'factory-project-1',
+      observerModelSelection: 'openai/stale-observer',
+      reflectorModelSelection: 'openai/stale-reflector',
+    });
+    requestContext.set('mastra__factoryMemorySettings', undefined);
+
+    const resolve = getDynamicMemory({ storage: true } as never);
+    const memory = resolve({ requestContext: requestContext as never }) as unknown as { config: MemoryConfig };
+    const unscopedContext = createRequestContext({
+      observerModelSelection: 'openai/stale-observer',
+      reflectorModelSelection: 'openai/stale-reflector',
+    });
+    unscopedContext.set('mastra__factoryMemorySettings', {
+      status: 'unavailable',
+      reason: 'storage unavailable',
+    });
+    const unscopedMemory = resolve({ requestContext: unscopedContext as never }) as unknown as { config: MemoryConfig };
+
+    expect(memory.config.storage).toEqual({ storage: true });
+    expect(memory.config.options.generateTitle).not.toBe(false);
+    const om = memory.config.options.observationalMemory;
+    expect(om.observation.model({ requestContext })).toBe('auto');
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(om.observation.messageTokens).toBe(30_000);
+    const unscopedOm = unscopedMemory.config.options.observationalMemory;
+    expect(unscopedOm.observation.model({ requestContext: unscopedContext })).toBe('auto');
+    expect(unscopedOm.reflection.model({ requestContext: unscopedContext })).toBe('auto');
+    expect(resolveModelMock).not.toHaveBeenCalled();
+  });
+
+  it('splits the memory cache between factory and non-factory sessions', async () => {
     vi.resetModules();
     memoryConstructorMock.mockClear();
     getOmScopeMock.mockReturnValue('thread');
@@ -408,6 +320,325 @@ describe('getDynamicMemory', () => {
     // A factory-conditional config must not be cross-served from the cache.
     expect(factoryMemory).not.toBe(nonFactoryMemory);
     expect(memoryConstructorMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses invocation-scoped Factory settings without mutating session OM state', async () => {
+    const state: Record<string, unknown> = {
+      observerModelSelection: 'openai/session-observer',
+      reflectorModelSelection: 'openai/session-reflector',
+    };
+    const { config, requestContext } = await createMemoryConfig(state);
+    const controllerContext = requestContext.get('controller');
+    requestContext.get = vi.fn(key =>
+      key === 'mastra__factoryMemorySettings'
+        ? { observerModelId: 'openai/factory-observer', reflectorModelId: null }
+        : key === 'controller'
+          ? { ...(controllerContext as object), session: { modelId: 'anthropic/claude-sonnet-4-5' } }
+          : undefined,
+    );
+
+    expect(config.options.observationalMemory.observation.model({ requestContext })).toEqual({
+      modelId: 'openai/factory-observer',
+    });
+    expect(config.options.observationalMemory.reflection.model({ requestContext })).toBe('auto');
+    expect(state).toEqual({
+      observerModelSelection: 'openai/session-observer',
+      reflectorModelSelection: 'openai/session-reflector',
+    });
+  });
+
+  it('applies the Factory row thresholds and observe-attachments over session state', async () => {
+    // Session hydration no longer copies the stored row into session state, so
+    // the request-context row is the only channel that reaches the running
+    // Memory for a Factory run.
+    const state: Record<string, unknown> = {
+      observationThreshold: 99_000,
+      reflectionThreshold: 88_000,
+      observeAttachments: true,
+    };
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+
+    const { getDynamicMemory } = await import('./memory.js');
+    const requestContext = createRequestContext(state);
+    const contextGet = requestContext.get;
+    requestContext.get = vi.fn(key =>
+      key === 'mastra__factoryMemorySettings'
+        ? { observationThreshold: 12_000, reflectionThreshold: 16_000, observeAttachments: false }
+        : contextGet(key),
+    );
+
+    const memory = getDynamicMemory(
+      { storage: true } as never,
+      undefined as never,
+    )({
+      requestContext: requestContext as never,
+    }) as unknown as { config: MemoryConfig };
+
+    const { observation, reflection } = memory.config.options.observationalMemory;
+    expect(observation.messageTokens).toBe(12_000);
+    expect(observation.observeAttachments).toBe(false);
+    expect(reflection.observationTokens).toBe(16_000);
+    // Session state is untouched: the row is read, never written back.
+    expect(state).toMatchObject({ observationThreshold: 99_000, reflectionThreshold: 88_000 });
+  });
+
+  it('uses Factory defaults for unset threshold and attachment columns', async () => {
+    const state: Record<string, unknown> = {
+      observationThreshold: 99_000,
+      observeAttachments: true,
+    };
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+
+    const { getDynamicMemory } = await import('./memory.js');
+    const requestContext = createRequestContext(state);
+    const contextGet = requestContext.get;
+    requestContext.get = vi.fn(key =>
+      key === 'mastra__factoryMemorySettings'
+        ? { observationThreshold: null, observeAttachments: null }
+        : contextGet(key),
+    );
+
+    const memory = getDynamicMemory(
+      { storage: true } as never,
+      undefined as never,
+    )({
+      requestContext: requestContext as never,
+    }) as unknown as { config: MemoryConfig };
+
+    const { observation } = memory.config.options.observationalMemory;
+    // Once a Factory row is present, its null columns mean the Factory defaults;
+    // stale values from session state must not override the settings UI.
+    expect(observation.messageTokens).toBe(30_000);
+    expect(observation.observeAttachments).toBe('auto');
+  });
+
+  it('reads a stored threshold below the activation buffer up to one the observer can run with', async () => {
+    // A row written before the thresholds route enforced the floor can still hold
+    // this value. `@mastra/memory` rejects the config at init and the rejection is
+    // unhandled, so the process exits rather than one run failing: neither the
+    // Factory row nor session state is trusted for this.
+    const build = async (state: Record<string, unknown>, factoryRow?: Record<string, unknown>) => {
+      vi.resetModules();
+      memoryConstructorMock.mockClear();
+      getOmScopeMock.mockReturnValue('thread');
+      const { getDynamicMemory } = await import('./memory.js');
+      const requestContext = createRequestContext(state);
+      if (factoryRow) {
+        const contextGet = requestContext.get;
+        requestContext.get = vi.fn(key => (key === 'mastra__factoryMemorySettings' ? factoryRow : contextGet(key)));
+      }
+      const memory = getDynamicMemory(
+        { storage: true } as never,
+        undefined as never,
+      )({
+        requestContext: requestContext as never,
+      }) as unknown as { config: MemoryConfig };
+      return memory.config.options.observationalMemory.observation;
+    };
+
+    const fromFactoryRow = await build({}, { observationThreshold: 1, observeAttachments: null });
+    expect(fromFactoryRow.messageTokens).toBe(OBSERVATION_ACTIVATION_TOKENS + 1);
+    expect(fromFactoryRow.messageTokens).toBeGreaterThan(fromFactoryRow.bufferActivation as number);
+
+    const fromSessionState = await build({ observationThreshold: 500 });
+    expect(fromSessionState.messageTokens).toBe(OBSERVATION_ACTIVATION_TOKENS + 1);
+
+    // A threshold that is already usable is left alone.
+    const usable = await build({}, { observationThreshold: 12_000 });
+    expect(usable.messageTokens).toBe(12_000);
+
+    // Resource scope configures no activation buffer, so lower thresholds are
+    // valid there and the clamp must not raise them.
+    const resourceScope = await build({ omScope: 'resource', observationThreshold: 500 });
+    expect(resourceScope.messageTokens).toBe(500);
+    expect(resourceScope.bufferActivation).toBeUndefined();
+  });
+
+  it('hands auto roles to Memory and reports the effective model on every invocation', async () => {
+    const state: Record<string, unknown> = {
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
+    };
+    const getState = () => state;
+    let modelId = 'anthropic/claude-opus-4-8';
+    const attributes = new Map<string, unknown>();
+    const requestContext = {
+      get: vi.fn((key: string) =>
+        key === 'controller'
+          ? {
+              getState,
+              session: {
+                get modelId() {
+                  return modelId;
+                },
+                state: { get: getState },
+              },
+            }
+          : attributes.get(key),
+      ),
+      set: vi.fn((key: string, value: unknown) => attributes.set(key, value)),
+    } as RequestContextStub;
+    const { config } = await createMemoryConfig(state);
+    const om = config.options.observationalMemory;
+
+    expect(om.observation.model({ requestContext })).toBe('auto');
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.observer.selectionMode')).toBe('auto');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
+    expect(requestContext.get('om.reflector.selectionMode')).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
+
+    modelId = 'openai/gpt-5.6-sol';
+    expect(om.observation.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('openai/gpt-6-luna');
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('openai/gpt-6-luna');
+    expect(resolveModelMock).not.toHaveBeenCalled();
+  });
+
+  it('gives an auto role the low-cost model of each provider left on the host route, in order', async () => {
+    const state: Record<string, unknown> = {
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
+      currentModelId: 'anthropic/claude-opus-4-8',
+    };
+    const requestContext = createRequestContext(state);
+    const { config } = await createMemoryConfig(state);
+    const om = config.options.observationalMemory;
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'openai/gpt-5.6-sol']);
+    expect(om.observation.model({ requestContext })).toEqual([
+      { id: 'anthropic/claude-haiku-5-5', model: { modelId: 'anthropic/claude-haiku-5-5' } },
+      { id: 'openai/gpt-6-luna', model: { modelId: 'openai/gpt-6-luna' } },
+    ]);
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'anthropic/claude-sonnet-5-5']);
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
+  });
+
+  it('keeps an explicit role pinned while the auto role follows the main model', async () => {
+    const state: Record<string, unknown> = {
+      observerModelId: 'deepseek/deepseek-v4-flash',
+      observerModelSelection: 'deepseek/deepseek-v4-flash',
+      reflectorModelSelection: 'auto',
+    };
+    const getState = () => state;
+    let modelId = 'anthropic/claude-opus-4-8';
+    const attributes = new Map<string, unknown>();
+    const requestContext = {
+      get: vi.fn((key: string) =>
+        key === 'controller'
+          ? {
+              getState,
+              session: {
+                get modelId() {
+                  return modelId;
+                },
+                state: { get: getState },
+              },
+            }
+          : attributes.get(key),
+      ),
+      set: vi.fn((key: string, value: unknown) => attributes.set(key, value)),
+    } as RequestContextStub;
+    const { config } = await createMemoryConfig(state);
+    const om = config.options.observationalMemory;
+
+    expect(om.observation.model({ requestContext })).toEqual({ modelId: 'deepseek/deepseek-v4-flash' });
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.observer.selectionMode')).toBe('model');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('deepseek/deepseek-v4-flash');
+    expect(requestContext.get('om.reflector.selectionMode')).toBe('auto');
+
+    modelId = 'custom-provider/custom-model';
+    expect(om.observation.model({ requestContext })).toEqual({ modelId: 'deepseek/deepseek-v4-flash' });
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('custom-provider/custom-model');
+  });
+
+  it('settles both the current memory and one replaced by a config change', async () => {
+    vi.resetModules();
+    getOmScopeMock.mockReturnValue('thread');
+    const { getDynamicMemory } = await import('./memory.js');
+    const factory = getDynamicMemory({ storage: true } as never);
+    const first = factory({
+      requestContext: createRequestContext({ projectPath: '/tmp/project', observationThreshold: 30_000 }) as never,
+    });
+    let releaseFirst!: () => void;
+    const firstPending = new Promise<void>(resolve => (releaseFirst = resolve));
+    memorySettledMock.mockImplementation(function (this: unknown) {
+      return this === first ? firstPending : Promise.resolve();
+    });
+    // A threshold change replaces the cached instance while the first may still be working.
+    const second = factory({
+      requestContext: createRequestContext({ projectPath: '/tmp/project', observationThreshold: 40_000 }) as never,
+    });
+    expect(second).not.toBe(first);
+
+    let settled = false;
+    const settling = factory.settled().then(() => (settled = true));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    releaseFirst();
+    await settling;
+    expect(memorySettledMock.mock.contexts).toEqual(expect.arrayContaining([first, second]));
+  });
+
+  it('drains every memory and raises no unhandled rejection when one fails to settle', async () => {
+    vi.resetModules();
+    getOmScopeMock.mockReturnValue('thread');
+    const { getDynamicMemory } = await import('./memory.js');
+    const factory = getDynamicMemory({ storage: true } as never);
+    const first = factory({
+      requestContext: createRequestContext({ projectPath: '/tmp/project', observationThreshold: 30_000 }) as never,
+    });
+    let releaseSecond!: () => void;
+    const secondPending = new Promise<void>(resolve => (releaseSecond = resolve));
+    let second: unknown;
+    memorySettledMock.mockImplementation(function (this: unknown) {
+      if (this === first) return Promise.reject(new Error('OM engine failed to start'));
+      return this === second ? secondPending : Promise.resolve();
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      // A threshold change retires the first instance, whose settled() rejects in the background.
+      second = factory({
+        requestContext: createRequestContext({ projectPath: '/tmp/project', observationThreshold: 40_000 }) as never,
+      });
+
+      let settled = false;
+      const settling = factory.settled().then(() => (settled = true));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // The rejected first instance doesn't end the drain early.
+      expect(settled).toBe(false);
+
+      releaseSecond();
+      await expect(settling).resolves.toBe(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('always gives Factory sessions thread-scoped OM, whatever the session state or config says', async () => {
+    getOmScopeMock.mockReturnValue('resource');
+    const { config } = await createMemoryConfig({
+      projectPath: '/tmp/project',
+      factoryProjectId: 'factory-1',
+      omScope: 'resource',
+    });
+
+    expect(getOmScopeMock).not.toHaveBeenCalled();
+    expect(config.options.observationalMemory.scope).toBe('thread');
   });
 
   it('uses controller state overrides and disables async buffering for resource-scoped OM', async () => {
@@ -457,13 +688,17 @@ describe('getDynamicMemory', () => {
 describe('model-route OM models', () => {
   beforeEach(() => {
     memoryConstructorMock.mockReset();
+    memorySettledMock.mockReset();
+    memorySettledMock.mockImplementation(async () => {});
     getOmScopeMock.mockReset();
     getOmScopeMock.mockReturnValue('thread');
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
-    delete process.env.MASTRACODE_EXPERIMENTAL_SUBCONSCIOUS;
+    vi.unstubAllEnvs();
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
   });
 
   it('reads role overrides from the configured settings file', async () => {
@@ -503,6 +738,8 @@ describe('model-route OM models', () => {
           },
         ],
       },
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
       observerModelId: 'google/gemini-3.5-flash',
     });
 
@@ -541,7 +778,7 @@ describe('model-route OM models', () => {
     });
   });
 
-  it('lets an explicit role override win over the route memory chain', async () => {
+  it("lets the route's memory model win over per-role settings while the route is active", async () => {
     loadSettingsMock.mockReturnValue({
       models: { observerModelOverride: 'openai/gpt-5-mini', reflectorModelOverride: null },
     });
@@ -557,11 +794,14 @@ describe('model-route OM models', () => {
           },
         ],
       },
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
+      observerModelId: 'google/gemini-3.5-flash',
       reflectorModelId: 'anthropic/claude-sonnet-4-5',
     });
 
     const om = config.options.observationalMemory;
-    expect(om.observation.model({ requestContext })).toEqual({ modelId: 'openai/gpt-5-mini' });
+    expect(om.observation.model({ requestContext })).toEqual({ modelId: 'anthropic/claude-haiku-4-5' });
     expect(om.reflection.model({ requestContext })).toEqual({ modelId: 'anthropic/claude-haiku-4-5' });
   });
 

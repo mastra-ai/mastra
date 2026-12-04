@@ -141,7 +141,15 @@ describe('MCPServer', () => {
         id: 'ask_helper',
         name: 'ask_helper',
         toolType: 'agent',
-        inputSchema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            message: { type: 'string' },
+            threadId: { type: 'string' },
+            resourceId: { type: 'string' },
+          },
+          required: ['message'],
+        },
       });
 
       const requestContext = new RequestContext();
@@ -256,7 +264,7 @@ describe('MCPServer', () => {
             uri === 'weather://binary'
               ? { blob: Buffer.from('bytes').toString('base64') }
               : [{ text: 'sunny' }, { text: 'warm' }],
-          resourceTemplates: async () => [{ uriTemplate: 'weather://{city}', name: 'By city' }],
+          resourceTemplates: async () => [{ uriTemplate: 'weather://{city}', name: 'By city', mimeType: 'text/plain' }],
         },
         prompts: {
           listPrompts: async () => [
@@ -288,17 +296,38 @@ describe('MCPServer', () => {
         const binary = await client.readResource({ uri: 'weather://binary' });
         expect(binary.contents[0]).toMatchObject({ blob: Buffer.from('bytes').toString('base64') });
         const widget = await client.readResource({ uri: 'ui://widget' });
-        expect(widget.contents[0]).toMatchObject({ uri: 'ui://widget', text: '<h1>hi</h1>' });
-        await expect(client.readResource({ uri: 'weather://missing' })).rejects.toThrow('Resource not found');
+        expect(widget.contents).toEqual([
+          {
+            uri: 'ui://widget',
+            mimeType: 'text/html;profile=mcp-app',
+            _meta: { ui: { csp: { resourceDomains: [] } } },
+            text: '<h1>hi</h1>',
+          },
+        ]);
+        // A URI expanded from an advertised template is readable with the template's mimeType (#29455).
+        const berlin = await client.readResource({ uri: 'weather://berlin' });
+        expect(berlin.contents).toEqual([
+          { uri: 'weather://berlin', mimeType: 'text/plain', text: 'sunny' },
+          { uri: 'weather://berlin', mimeType: 'text/plain', text: 'warm' },
+        ]);
+        await expect(client.readResource({ uri: 'weather://berlin/today' })).rejects.toThrow('Resource not found');
         expect((await client.listResourceTemplates()).resourceTemplates).toEqual([
-          { uriTemplate: 'weather://{city}', name: 'By city' },
+          { uriTemplate: 'weather://{city}', name: 'By city', mimeType: 'text/plain' },
         ]);
       } finally {
         await client.close();
       }
       expect(await server.listResources()).toEqual({ resources: [expect.objectContaining({ uri: 'ui://widget' })] });
+      // The direct read (used by Studio) carries the same metadata as the protocol read.
       expect(await server.readResource('ui://widget')).toEqual({
-        contents: [{ uri: 'ui://widget', text: '<h1>hi</h1>' }],
+        contents: [
+          {
+            uri: 'ui://widget',
+            mimeType: 'text/html;profile=mcp-app',
+            _meta: { ui: { csp: { resourceDomains: [] } } },
+            text: '<h1>hi</h1>',
+          },
+        ],
       });
       await expect(server.readResource('weather://current')).rejects.toThrow('only readable through an MCP request');
     });

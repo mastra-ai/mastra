@@ -1,5 +1,11 @@
 import { z } from 'zod/v4';
 import {
+  TRACE_AGGREGATE_DEFAULT_LIMIT,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_LIMIT,
+  TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+} from '../../trace-aggregate-limits';
+import {
   findPredicateComplexityIssue,
   TRACE_QUERY_MAX_PATH_BYTES,
   TRACE_QUERY_PREDICATE_COMPLEXITY_MESSAGE,
@@ -19,10 +25,12 @@ import type { TraceQueryIssue } from './trace-query';
  */
 
 export const TRACE_AGGREGATE_MAX_DIMENSIONS = 2;
-export const TRACE_AGGREGATE_DEFAULT_LIMIT = 100;
-export const TRACE_AGGREGATE_MAX_LIMIT = 1000;
-export const TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS = 365;
-export const TRACE_AGGREGATE_INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
+export {
+  TRACE_AGGREGATE_DEFAULT_LIMIT,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_LIMIT,
+  TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
+};
 export const TRACE_AGGREGATE_FIXED_MEASURES = [
   'count',
   'duration.avg',
@@ -46,12 +54,28 @@ export const TRACE_AGGREGATE_FIXED_MEASURES = [
   'tokens.cached.avg',
   'cost.sum',
   'cost.avg',
+  'timeToFirstToken.avg',
+  'timeToFirstToken.min',
+  'timeToFirstToken.max',
+  'timeToFirstToken.p50',
+  'timeToFirstToken.p90',
+  'timeToFirstToken.p95',
+  'timeToFirstToken.p99',
+  'timeToFirstToken.count',
+  'timeToFirstChunk.avg',
+  'timeToFirstChunk.min',
+  'timeToFirstChunk.max',
+  'timeToFirstChunk.p50',
+  'timeToFirstChunk.p90',
+  'timeToFirstChunk.p95',
+  'timeToFirstChunk.p99',
+  'timeToFirstChunk.count',
 ] as const;
 /** `cost.unit` value for a group whose priced rows use more than one cost unit. */
 export const TRACE_AGGREGATE_MIXED_COST_UNIT = 'mixed';
 export const TRACE_AGGREGATE_COUNT_DISTINCT_PREFIX = 'countDistinct.';
 
-const hasMaxUtf8Bytes = (value: string, maxBytes: number) => Buffer.byteLength(value, 'utf8') <= maxBytes;
+const hasMaxUtf8Bytes = (value: string, maxBytes: number) => new TextEncoder().encode(value).length <= maxBytes;
 
 export function isTraceAggregateCountDistinctMeasure(name: string): boolean {
   return getTraceAggregateCountDistinctField(name) !== undefined;
@@ -125,6 +149,12 @@ const traceAggregateRequestObjectSchema = z
     limit: z.number().int().min(1).max(TRACE_AGGREGATE_MAX_LIMIT).default(TRACE_AGGREGATE_DEFAULT_LIMIT),
   })
   .strict();
+
+/**
+ * A trace aggregate request without its time range, for callers that store a query and supply the
+ * range at run time (dashboard widgets). Apply `findPredicateComplexityIssue` before parsing.
+ */
+export const traceAggregateQueryObjectSchema = traceAggregateRequestObjectSchema.omit({ timeRange: true });
 
 export const traceAggregateRequestSchema = z.preprocess((input, context) => {
   const issuePath = findPredicateComplexityIssue(input, [['where'], ['having']]);

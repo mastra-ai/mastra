@@ -9,6 +9,7 @@ import { Agent } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
 import { MockStore } from '@mastra/core/storage';
+import { cloneStep, cloneWorkflow, mapVariable } from '@mastra/core/workflows';
 import type {
   DurableAgentTestConfig,
   DurableAgentTestContext,
@@ -225,7 +226,7 @@ export function createDurableAgentTestSuite(config: DurableAgentTestConfig) {
     };
 
     // Register domain tests conditionally
-    if (!skip.constructor) {
+    if (!skip.agentCreation) {
       createConstructorTests(context);
     }
 
@@ -460,7 +461,6 @@ export function createWorkflowTestSuite(config: WorkflowTestConfig) {
   describe(name, () => {
     // Create workflow factory - this runs at test collection time
     const factory = getWorkflowFactory();
-    const { mapVariable, cloneStep, cloneWorkflow } = require('@mastra/core/workflows');
 
     // Create all workflows upfront
     // Domains that support the new pattern will have workflow creators
@@ -590,6 +590,9 @@ export function createWorkflowTestSuite(config: WorkflowTestConfig) {
     const context: WorkflowTestContext = {
       createWorkflow: factory.createWorkflow,
       createStep: factory.createStep,
+      createTool: factory.createTool,
+      Agent: factory.Agent,
+      Mastra: factory.Mastra,
       mapVariable,
       cloneStep,
       cloneWorkflow,

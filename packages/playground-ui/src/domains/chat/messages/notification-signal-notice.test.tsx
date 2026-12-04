@@ -27,10 +27,15 @@ describe('NotificationSignalNotice', () => {
       },
     } satisfies SignalData;
 
-    it('renders the source and kind as the title', () => {
+    it.each([
+      ['renders the source and kind as the title', 'github / issue-opened'],
+      ['renders the priority metadata', 'urgent'],
+      ['renders the status metadata', 'delivered'],
+      ['keeps a zero pending count visible', '0 pending'],
+    ] as const)('%s', (_title, input) => {
       render(<NotificationSignalNotice signal={signal} />);
 
-      expect(screen.getByText('github / issue-opened')).not.toBeNull();
+      expect(screen.getByText(input)).not.toBeNull();
     });
 
     it('renders every text content part once opened', () => {
@@ -40,24 +45,6 @@ describe('NotificationSignalNotice', () => {
       expect(
         screen.getByText('Studio crashes when I open a workflow Opening any workflow shows a blank page.'),
       ).not.toBeNull();
-    });
-
-    it('renders the priority metadata', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('urgent')).not.toBeNull();
-    });
-
-    it('renders the status metadata', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('delivered')).not.toBeNull();
-    });
-
-    it('keeps a zero pending count visible', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('0 pending')).not.toBeNull();
     });
   });
 
@@ -74,28 +61,15 @@ describe('NotificationSignalNotice', () => {
       },
     } satisfies SignalData;
 
-    it('uses the attribute title fallback', () => {
+    it.each([
+      ['uses the attribute title fallback', 'slack / mention'],
+      ['uses the attribute priority fallback', 'medium'],
+      ['uses the attribute status fallback', 'seen'],
+      ['uses the attribute pending-count fallback', '3 pending'],
+    ] as const)('%s', (_title, input) => {
       render(<NotificationSignalNotice signal={signal} />);
 
-      expect(screen.getByText('slack / mention')).not.toBeNull();
-    });
-
-    it('uses the attribute priority fallback', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('medium')).not.toBeNull();
-    });
-
-    it('uses the attribute status fallback', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('seen')).not.toBeNull();
-    });
-
-    it('uses the attribute pending-count fallback', () => {
-      render(<NotificationSignalNotice signal={signal} />);
-
-      expect(screen.getByText('3 pending')).not.toBeNull();
+      expect(screen.getByText(input)).not.toBeNull();
     });
   });
 
@@ -164,6 +138,93 @@ describe('NotificationSignalNotice', () => {
       const { container } = render(<NotificationSignalNotice signal={signal} />);
 
       expect(container.textContent).toBe('Notification');
+    });
+  });
+  describe('when the signal is an MCP event occurrence', () => {
+    const signal = {
+      type: 'notification',
+      contents: 'tickets emitted ticket.created',
+      attributes: {
+        source: 'mcp-events',
+        kind: 'mcp-event',
+        server: 'tickets',
+        event: 'ticket.created',
+        priority: 'medium',
+        status: 'delivered',
+      },
+    } satisfies SignalData;
+
+    it('titles it with the server and event', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+
+      expect(screen.getByText('tickets: ticket.created')).not.toBeNull();
+      expect(screen.queryByText('mcp-events / mcp-event')).toBeNull();
+    });
+
+    it('keeps the priority and status badges', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+
+      expect(screen.getByText('medium')).not.toBeNull();
+      expect(screen.getByText('delivered')).not.toBeNull();
+    });
+
+    it('labels the opened body as untrusted', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+      expect(screen.queryByText('Untrusted event data from the MCP server')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /tickets: ticket\.created/ }));
+
+      expect(screen.getByText('Untrusted event data from the MCP server')).not.toBeNull();
+      expect(screen.getAllByText('tickets emitted ticket.created')).toHaveLength(2);
+    });
+
+    it('shows no gap badge', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+
+      expect(screen.queryByText('gap')).toBeNull();
+    });
+  });
+
+  describe('when the MCP event occurrence followed a gap', () => {
+    const signal = {
+      type: 'notification',
+      contents: 'tickets emitted ticket.created',
+      attributes: {
+        source: 'mcp-events',
+        kind: 'mcp-event',
+        server: 'tickets',
+        event: 'ticket.created',
+        truncated: true,
+      },
+    } satisfies SignalData;
+
+    it('marks it with a gap badge that explains the gap', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+
+      expect(screen.getByText('gap')).not.toBeNull();
+      expect(screen.getByText('Gap: events may have been skipped')).not.toBeNull();
+    });
+  });
+
+  describe('when the MCP event subscription ended', () => {
+    const signal = {
+      type: 'notification',
+      contents: 'Subscription to tickets ticket.created ended',
+      metadata: {
+        notification: {
+          signal: 'notification',
+          source: 'mcp-events',
+          kind: 'mcp-event-subscription-ended',
+          priority: 'high',
+        },
+      },
+      attributes: { server: 'tickets', event: 'ticket.created' },
+    } satisfies SignalData;
+
+    it('titles it as an ended subscription', () => {
+      render(<NotificationSignalNotice signal={signal} />);
+
+      expect(screen.getByText('tickets: ticket.created (subscription ended)')).not.toBeNull();
+      expect(screen.getByText('high')).not.toBeNull();
     });
   });
 });

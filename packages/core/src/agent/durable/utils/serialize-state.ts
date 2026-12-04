@@ -3,7 +3,10 @@ import type { ScoringFilter } from '../../../evals/predicate';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
 import type { ToolCallConcurrency } from '../../../loop/types';
 import type { MemoryConfig } from '../../../memory/types';
+import { getSpanErrorOrigin } from '../../../observability/error-count';
+import type { SpanErrorOrigin } from '../../../observability/error-count';
 import type { CoreTool } from '../../../tools/types';
+import { boundedStringify } from '../../../utils/safe-stringify';
 import type { MessageList } from '../../message-list';
 import type { AgentModelManagerConfig } from '../../types';
 import type {
@@ -21,9 +24,14 @@ import type {
 
 /**
  * Extract serializable metadata from a CoreTool
- * This strips out the execute function and converts the schema to JSON Schema
+ * This strips out the execute function and converts the schema to JSON Schema.
+ * It keeps the description and schema because `serializeClientTools` stores them, and a
+ * worker in another process rebuilds call-time client tools from them.
  */
-export function serializeToolMetadata(name: string, tool: CoreTool): SerializableToolMetadata {
+export function serializeToolMetadata(
+  name: string,
+  tool: CoreTool,
+): SerializableToolMetadata & { inputSchema: JSONSchema7 } {
   // Extract JSON Schema from the parameters
   let inputSchema: JSONSchema7 = { type: 'object' };
 
@@ -55,10 +63,17 @@ export function serializeToolMetadata(name: string, tool: CoreTool): Serializabl
 }
 
 /**
- * Extract serializable metadata from all tools
+ * Extract the tool metadata stored in `workflowInput.toolsMetadata`.
+ * Only the fields the durable loop reads are kept: the record is stored and reloaded
+ * on every step, and descriptions and input schemas can make it hundreds of KB.
  */
 export function serializeToolsMetadata(tools: Record<string, CoreTool>): SerializableToolMetadata[] {
-  return Object.entries(tools).map(([name, tool]) => serializeToolMetadata(name, tool));
+  return Object.entries(tools).map(([name, tool]) => ({
+    id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
+    name,
+    requireApproval: (tool as any).requireApproval,
+    hasSuspendSchema: (tool as any).hasSuspendSchema,
+  }));
 }
 
 /**
@@ -80,6 +95,7 @@ export function serializeModelConfig(model: MastraLanguageModel): SerializableMo
  */
 export function serializeModelListEntry(entry: AgentModelManagerConfig): SerializableModelListEntry {
   const model = entry.model;
+  const settings = serializeModelSettings(entry.modelSettings);
   return {
     id: entry.id,
     config: {
@@ -87,6 +103,7 @@ export function serializeModelListEntry(entry: AgentModelManagerConfig): Seriali
       modelId: model.modelId,
       specificationVersion: model.specificationVersion,
       originalConfig: `${model.provider}/${model.modelId}`,
+      ...(settings ? { settings } : {}),
       providerOptions: entry.providerOptions,
     },
     maxRetries: entry.maxRetries,
@@ -158,6 +175,7 @@ export function serializeDurableState(params: {
   threadExists?: boolean;
   savePerStep?: boolean;
   observationalMemory?: boolean;
+  fixedMemory?: boolean;
 }): SerializableDurableState {
   return {
     memoryConfig: params.memoryConfig,
@@ -166,6 +184,7 @@ export function serializeDurableState(params: {
     threadExists: params.threadExists,
     savePerStep: params.savePerStep,
     observationalMemory: params.observationalMemory,
+    fixedMemory: params.fixedMemory,
   };
 }
 
@@ -264,10 +283,26 @@ export function serializeClientTools(
 }
 
 /**
+ * Collect the tool names from call-time toolsets so a cross-process worker can
+ * detect that they are unavailable.
+ */
+export function serializeToolsetToolNames(
+  toolsets: Record<string, Record<string, unknown> | undefined> | undefined,
+): string[] | undefined {
+  if (!toolsets) return undefined;
+  const names = new Set<string>();
+  for (const toolset of Object.values(toolsets)) {
+    for (const name of Object.keys(toolset ?? {})) names.add(name);
+  }
+  return names.size > 0 ? [...names] : undefined;
+}
+
+/**
  * Extract serializable options from agent execution options
  */
 export function serializeDurableOptions(options: {
   clientTools?: SerializableDurableOptions['clientTools'];
+  toolsetToolNames?: string[];
   maxSteps?: number;
   toolChoice?: any;
   activeTools?: string[];
@@ -282,6 +317,7 @@ export function serializeDurableOptions(options: {
   returnScorerData?: boolean;
   hasErrorProcessors?: boolean;
   emptyErrorProcessorOverride?: boolean;
+  callOutputProcessors?: boolean;
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
   skipBgTaskWait?: boolean;
@@ -311,6 +347,7 @@ export function serializeDurableOptions(options: {
 
   return {
     clientTools: options.clientTools,
+    toolsetToolNames: options.toolsetToolNames,
     maxSteps: options.maxSteps,
     toolChoice: serializedToolChoice,
     activeTools: options.activeTools,
@@ -325,6 +362,7 @@ export function serializeDurableOptions(options: {
     returnScorerData: options.returnScorerData,
     hasErrorProcessors: options.hasErrorProcessors,
     emptyErrorProcessorOverride: options.emptyErrorProcessorOverride,
+    callOutputProcessors: options.callOutputProcessors,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,
     skipBgTaskWait: options.skipBgTaskWait,
@@ -346,6 +384,7 @@ export function createWorkflowInput(params: {
   runId: string;
   agentId: string;
   agentName?: string;
+  signalsStored?: boolean;
   agentVersionId?: string;
   messageList: MessageList;
   tools: Record<string, CoreTool>;
@@ -358,12 +397,25 @@ export function createWorkflowInput(params: {
   agentSpanData?: unknown;
   modelSpanData?: unknown;
   requestContextEntries?: Record<string, unknown>;
+  inputTripwire?: DurableAgenticWorkflowInput['inputTripwire'];
 }): DurableAgenticWorkflowInput {
+  // Unsupported metadata must not discard the terminal rejection itself.
+  const metadataJson = params.inputTripwire ? boundedStringify(params.inputTripwire.metadata) : undefined;
+  const inputTripwire = params.inputTripwire
+    ? {
+        reason: params.inputTripwire.reason,
+        retry: params.inputTripwire.retry,
+        processorId: params.inputTripwire.processorId,
+        ...(metadataJson === undefined ? {} : { metadata: JSON.parse(metadataJson) }),
+      }
+    : undefined;
+
   return {
     __workflowKind: 'durable-agent',
     runId: params.runId,
     agentId: params.agentId,
     agentName: params.agentName,
+    ...(params.signalsStored ? { signalsStored: true } : {}),
     agentVersionId: params.agentVersionId,
     messageListState: params.messageList.serialize(),
     toolsMetadata: serializeToolsMetadata(params.tools),
@@ -376,18 +428,25 @@ export function createWorkflowInput(params: {
     agentSpanData: params.agentSpanData,
     modelSpanData: params.modelSpanData,
     requestContextEntries: params.requestContextEntries,
+    inputTripwire,
   };
 }
 
 /**
  * Serialize an error for workflow state
  */
-export function serializeError(error: unknown): { name: string; message: string; stack?: string } {
+export function serializeError(error: unknown): {
+  name: string;
+  message: string;
+  stack?: string;
+  __mastraSpanErrorOrigin?: SpanErrorOrigin;
+} {
   if (error instanceof Error) {
     return {
       name: error.name,
       message: error.message,
       stack: error.stack,
+      __mastraSpanErrorOrigin: getSpanErrorOrigin(error),
     };
   }
   return {

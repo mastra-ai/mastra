@@ -21,6 +21,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { BufferingCoordinator } from '../buffering-coordinator';
 import { Extractor } from '../extractor';
 import { skillResultRedactor } from '../hooks';
+import { getBufferedChunks } from '../message-utils';
 import { ModelByInputTokens } from '../model-by-input-tokens';
 import { ObservationalMemory } from '../observational-memory';
 import { ObserverRunner } from '../observer-runner';
@@ -282,7 +283,9 @@ function createOM(
 // Clean up static maps between ALL tests to prevent ordering-dependent failures
 beforeEach(() => {
   BufferingCoordinator.asyncBufferingOps.clear();
+  BufferingCoordinator.pendingChunkWrites.clear();
   BufferingCoordinator.lastBufferedBoundary.clear();
+  BufferingCoordinator.observationBoundaryOwners.clear();
   BufferingCoordinator.lastBufferedAtTime.clear();
   BufferingCoordinator.reflectionBufferCycleIds.clear();
 });
@@ -859,7 +862,10 @@ name: Tyler
       });
       const omResource = createOM(storage, {
         scope: 'resource',
-        observerModel: createMockObserverModel(undefined, gatewayMetadata),
+        observerModel: createMockObserverModel(
+          `<observations>\n<thread id="${threadId}">\n* User discussed various topics in the conversation\n</thread>\n</observations>`,
+          gatewayMetadata,
+        ),
       });
       const messages = createBulkMessages(10, threadId);
       const hooks = {
@@ -897,9 +903,21 @@ name: Tyler
       await transformOm.observe({ threadId, resourceId: 'res-1', messages });
 
       expect(beforeObservation).toHaveBeenCalledOnce();
+      // The hook gets the messages, without OM's stored token counts.
       expect(beforeObservation).toHaveBeenCalledWith(
-        expect.objectContaining({ threadId, resourceId: 'res-1', trigger: 'manual', messages }),
+        expect.objectContaining({
+          threadId,
+          resourceId: 'res-1',
+          trigger: 'manual',
+          messages: messages.map(m =>
+            expect.objectContaining({ id: m.id, content: expect.objectContaining({ format: m.content.format }) }),
+          ),
+        }),
       );
+      const received = beforeObservation.mock.calls[0]![0].messages;
+      const withoutMetadata = (list: MastraDBMessage[]) =>
+        list.map(m => m.content.parts.map(({ providerMetadata: _, ...part }: any) => part));
+      expect(withoutMetadata(received)).toEqual(withoutMetadata(messages));
       expect(prompts()).toContain('Message 0');
       expect(prompts()).not.toContain('SECRET-TOKEN');
       // Filtered messages are still marked as observed.
@@ -1243,8 +1261,8 @@ describe('buffer()', () => {
   it('retries a transient database connection timeout while persisting buffered observations', async () => {
     const om = createOM(storage, { messageTokens: 500, bufferTokens: 0.2 });
     const messages = createBulkMessages(5, threadId);
-    const updateBufferedObservations = storage.updateBufferedObservations.bind(storage);
-    const updateSpy = vi.spyOn(storage, 'updateBufferedObservations').mockImplementationOnce(async input => {
+    const updateBufferedObservations = storage.appendBufferedObservations.bind(storage);
+    const updateSpy = vi.spyOn(storage, 'appendBufferedObservations').mockImplementationOnce(async input => {
       await updateBufferedObservations(input);
       throw new Error('Connection terminated due to connection timeout');
     });
@@ -1264,7 +1282,7 @@ describe('buffer()', () => {
     const onIndexObservations = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined);
     const model = createMockObserverModel();
     const observe = vi.spyOn(model, 'doStream');
-    const persist = vi.spyOn(storage, 'updateBufferedObservations');
+    const persist = vi.spyOn(storage, 'appendBufferedObservations');
     const om = new ObservationalMemory({
       storage,
       scope: 'thread',
@@ -1298,8 +1316,10 @@ describe('buffer()', () => {
     expect(status.record?.isBufferingObservation).toBe(false);
     const stored = await storage.listMessages({ threadId, perPage: false });
     const markerTypes = stored.messages.flatMap(message => message.content.parts.map(part => part.type));
-    expect(markerTypes.includes('data-om-buffering-failed')).toBe(!transient);
-    expect(markerTypes.includes('data-om-buffering-end')).toBe(transient);
+    // The end marker is emitted once the chunk is stored, before indexing runs; an indexing
+    // failure after that doesn't fail the cycle, so there is no failed marker either way.
+    expect(markerTypes.includes('data-om-buffering-failed')).toBe(false);
+    expect(markerTypes.includes('data-om-buffering-end')).toBe(true);
   });
 
   it('should not buffer when no unobserved messages exist', async () => {
@@ -1411,6 +1431,47 @@ describe('activate()', () => {
     expect(actResult.record.activeObservations).toBeTruthy();
   });
 
+  it('should activate after the chunk-write wait times out and keep the chunk the hung op lands meanwhile', async () => {
+    const om = createOM(storage, { messageTokens: 500, bufferTokens: 0.2 });
+    await storage.saveMessages({ messages: createBulkMessages(5, threadId) });
+    expect((await om.buffer({ threadId })).buffered).toBe(true);
+    const before = (await storage.getObservationalMemory(threadId, null))!;
+    const lateAt = new Date(getBufferedChunks(before).at(-1)!.lastObservedAt!.getTime() + 60_000);
+
+    // A buffer op whose chunk write hangs past activate()'s wait, then lands while the
+    // activation that gave up waiting is swapping.
+    const releaseChunkWrite = BufferingCoordinator.trackChunkWrite(`obs:thread:${threadId}`);
+    const originalSwap = storage.swapBufferedToActive.bind(storage);
+    vi.spyOn(storage, 'swapBufferedToActive').mockImplementationOnce(async input => {
+      await storage.updateBufferedObservations({
+        id: input.id,
+        chunk: {
+          observations: '- late chunk',
+          tokenCount: 5,
+          messageIds: ['late-msg'],
+          cycleId: 'late-cycle',
+          messageTokens: 100,
+          lastObservedAt: lateAt,
+        },
+      });
+      return originalSwap(input);
+    });
+    vi.useFakeTimers();
+    try {
+      const activation = om.activate({ threadId });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect((await activation).activated).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      releaseChunkWrite();
+    }
+
+    // The late chunk is neither dropped by the swap nor activated ahead of its turn.
+    const after = (await storage.getObservationalMemory(threadId, null))!;
+    expect(getBufferedChunks(after).map(chunk => chunk.cycleId)).toContain('late-cycle');
+    expect(after.activeObservations).not.toContain('- late chunk');
+  });
+
   it('should return activatedMessageIds', async () => {
     const om = createOM(storage, { messageTokens: 500, bufferTokens: 0.2 });
     await storage.saveMessages({ messages: createBulkMessages(5, threadId) });
@@ -1510,6 +1571,60 @@ describe('activate()', () => {
 
         expect(result.activated).toBe(true);
       } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not wait on an in-flight buffer op when the ttl triggers activation', async () => {
+      vi.useFakeTimers();
+      let releaseChunkWrite: (() => void) | undefined;
+      try {
+        const now = new Date('2026-04-14T12:00:00.000Z');
+        vi.setSystemTime(now);
+        const om = new ObservationalMemory({
+          storage,
+          scope: 'thread',
+          activateAfterIdle: 300_000,
+          observation: { model: createMockObserverModel(), messageTokens: 50_000, bufferTokens: 5_000 },
+          reflection: { model: createMockReflectorModel(), observationTokens: 50_000 },
+        });
+        const staleTime = now.getTime() - 301_000;
+        const messages: MastraDBMessage[] = [
+          { ...createTestMessage('Earlier question', 'user', 'ttl-wait-user-1', new Date(staleTime - 1000)), threadId },
+          {
+            ...createTestMessage('Earlier answer', 'assistant', 'ttl-wait-assistant-1', new Date(staleTime)),
+            threadId,
+            content: {
+              format: 2,
+              parts: [{ type: 'text', text: 'Earlier answer', createdAt: staleTime }],
+            } as MastraMessageContentV2,
+          },
+          { ...createTestMessage('Latest user follow-up', 'user', 'ttl-wait-user-2', now), threadId },
+        ];
+        await storage.saveMessages({ messages });
+        const record = await om.getOrCreateRecord(threadId);
+        await storage.updateBufferedObservations({
+          id: record.id,
+          chunk: {
+            observations: '- Buffered observation',
+            tokenCount: 80,
+            messageIds: ['ttl-wait-user-1', 'ttl-wait-assistant-1'],
+            cycleId: 'ttl-wait-cycle-1',
+            messageTokens: 200,
+            lastObservedAt: new Date(staleTime + 1),
+          },
+        });
+
+        // A buffer op is still running its Observer call. A TTL activation exists to refresh a
+        // cold prompt cache before the step's model call, so it must not wait on that op.
+        releaseChunkWrite = BufferingCoordinator.trackChunkWrite(`obs:thread:${threadId}`);
+        let settled = false;
+        const activation = om.activate({ threadId, checkThreshold: true, messages }).finally(() => (settled = true));
+        await vi.advanceTimersByTimeAsync(10);
+        expect(settled).toBe(true);
+        expect((await activation).activated).toBe(true);
+      } finally {
+        releaseChunkWrite?.();
         vi.useRealTimers();
       }
     });
@@ -2690,6 +2805,109 @@ describe('buildContextSystemMessage()', () => {
       // value keeps flowing until reflection disables it too.
       expect(result).toContain('<suggested-response>\nAsk about the deadline\n</suggested-response>');
       expect(result).toContain('<current-task>\nShip the report\n</current-task>');
+    });
+  });
+
+  describe('observations block boundaries', () => {
+    const resourceId = 'ctx-resource';
+    const twoChunks =
+      '- 🔴 Fact one' + ObservationalMemory.createMessageBoundary(new Date('2025-01-01T10:00:00Z')) + '- 🔴 Fact two';
+
+    const seed = async (target: ObservationalMemory, observations: string) => {
+      await storage.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'Context thread',
+          metadata: setThreadOMMetadata({}, { currentTask: 'Ship the report', suggestedResponse: 'Ask about it' }),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+      const record = await target.getOrCreateRecord(threadId, resourceId);
+      await storage.updateActiveObservations({
+        id: record.id,
+        observations,
+        tokenCount: 10,
+        lastObservedAt: new Date('2025-01-02T00:00:00Z'),
+      });
+    };
+
+    // Each chunk is its own closed block, so the log ends on its newest chunk: a prompt-cache breakpoint on that
+    // message survives the next append, which only adds messages after it.
+    const expectChunkBlocks = (messages: string[], facts: string[]) => {
+      const blocks = messages.filter(m => m.startsWith('<observations>'));
+      expect(blocks).toHaveLength(facts.length);
+      blocks.forEach((block, i) => {
+        expect(block).toMatch(/^<observations>\n[\s\S]*\n<\/observations>$/);
+        expect(block).toContain(facts[i]!);
+      });
+      expect(messages).not.toContain('<observations>');
+      expect(messages).not.toContain('</observations>');
+
+      const lastBlock = messages.lastIndexOf(blocks.at(-1)!);
+      const task = messages.findIndex(m => m.startsWith('<current-task>'));
+      const suggested = messages.findIndex(m => m.startsWith('<suggested-response>'));
+      expect(task).toBe(lastBlock + 1);
+      expect(suggested).toBeGreaterThan(lastBlock);
+    };
+
+    it('wraps a single chunk before the continuation hints (thread scope)', async () => {
+      await seed(om, '- 🔴 Fact one');
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one']);
+    });
+
+    it('wraps each chunk in its own block (thread scope)', async () => {
+      await seed(om, twoChunks);
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one', 'Fact two']);
+    });
+
+    it('wraps each chunk in its own block (resource scope)', async () => {
+      om = createOM(storage, { scope: 'resource' });
+      await seed(om, twoChunks);
+
+      const messages = await om.buildContextSystemMessages({ threadId, resourceId });
+
+      expectChunkBlocks(messages!, ['Fact one', 'Fact two']);
+    });
+
+    it('keeps every earlier message unchanged when a chunk is appended', async () => {
+      await seed(om, twoChunks);
+      const before = (await om.buildContextSystemMessages({ threadId, resourceId }))!;
+
+      const record = await om.getOrCreateRecord(threadId, resourceId);
+      await storage.updateActiveObservations({
+        id: record.id,
+        observations:
+          twoChunks + ObservationalMemory.createMessageBoundary(new Date('2025-01-01T11:00:00Z')) + '- 🔴 Fact three',
+        tokenCount: 15,
+        lastObservedAt: new Date('2025-01-02T00:00:00Z'),
+      });
+      const after = (await om.buildContextSystemMessages({ threadId, resourceId }))!;
+
+      // Everything up to the end of the log (the message before the continuation hints) must still be in place.
+      const logEnd = before.findIndex(m => m.startsWith('<current-task>')) - 1;
+      expect(after.slice(0, logEnd + 1)).toEqual(before.slice(0, logEnd + 1));
+      expect(after[logEnd + 1]).toContain('Fact three');
+    });
+
+    it('closes every block in the joined single-string form', async () => {
+      await seed(om, twoChunks);
+
+      const result = (await om.buildContextSystemMessage({ threadId, resourceId }))!;
+
+      expect(result.split('<observations>')).toHaveLength(3);
+      expect(result.split('</observations>')).toHaveLength(3);
+      const lastClose = result.lastIndexOf('</observations>');
+      expect(lastClose).toBeGreaterThan(result.indexOf('Fact two'));
+      expect(lastClose).toBeLessThan(result.indexOf('<current-task>'));
+      expect(lastClose).toBeLessThan(result.indexOf('<suggested-response>'));
     });
   });
 });

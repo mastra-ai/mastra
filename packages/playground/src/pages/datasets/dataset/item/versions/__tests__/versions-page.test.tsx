@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -58,6 +58,9 @@ const renderPage = (initialEntry: string) => {
   );
 };
 
+// The pickers show as skeletons until the versions load, so a picker is looked up again on every check.
+const combobox = (name: string) => screen.getByRole('combobox', { name });
+
 describe('DatasetItemVersionsComparePage', () => {
   it('renders a single main landmark around the compare columns', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
@@ -70,8 +73,7 @@ describe('DatasetItemVersionsComparePage', () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
 
     expect(await screen.findByRole('combobox', { name: 'Version' })).toBeDefined();
-    const compare = await screen.findByRole('combobox', { name: 'Compare version' });
-    expect(compare.textContent).toContain('Select a version to compare');
+    await waitFor(() => expect(combobox('Compare version').textContent).toContain('Select a version to compare'));
     expect(await screen.findByText('No version selected')).toBeDefined();
     expect(screen.queryByText(/older/)).toBeNull();
   });
@@ -79,24 +81,21 @@ describe('DatasetItemVersionsComparePage', () => {
   it('pre-selects the version from ?version in the history combobox', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions?version=1');
 
-    const combobox = await screen.findByRole('combobox', { name: 'Version' });
-    await waitFor(() => expect(combobox.textContent).toContain('v. 1'));
+    await waitFor(() => expect(combobox('Version').textContent).toContain('v. 1'));
     expect(await screen.findByText(/older/)).toBeDefined();
   });
 
   it('defaults the history combobox to the latest version without ?version', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions');
 
-    const combobox = await screen.findByRole('combobox', { name: 'Version' });
-    await waitFor(() => expect(combobox.textContent).toContain('v. 2'));
+    await waitFor(() => expect(combobox('Version').textContent).toContain('v. 2'));
     expect(await screen.findByText(/newer/)).toBeDefined();
   });
 
   it('shows both versions side by side when ?version and ?compare are provided', async () => {
     renderPage('/datasets/ds-1/items/item-a/versions?version=2&compare=1');
 
-    const compare = await screen.findByRole('combobox', { name: 'Compare version' });
-    await waitFor(() => expect(compare.textContent).toContain('v. 1'));
+    await waitFor(() => expect(combobox('Compare version').textContent).toContain('v. 1'));
     expect(await screen.findByText(/newer/)).toBeDefined();
     expect(await screen.findByText(/older/)).toBeDefined();
     expect(screen.queryByText('No version selected')).toBeNull();
@@ -108,12 +107,19 @@ describe('DatasetItemVersionsComparePage', () => {
 
       await waitFor(() => expect(container.querySelector('.code-diff-removed')).not.toBeNull());
       expect(container.querySelector('.code-diff-added')).not.toBeNull();
-      expect(container.querySelector('.cm-mergeView')).toBeNull();
       expect(screen.getByRole('combobox', { name: 'Version' })).toBeDefined();
       expect(screen.getByRole('combobox', { name: 'Compare version' })).toBeDefined();
-      expect(screen.getByRole('button', { name: /Default View/ })).toBeDefined();
+      expect(screen.getByRole('button', { name: /Default view/ })).toBeDefined();
       expect(screen.getAllByText('Input')).toHaveLength(2);
       expect(screen.getAllByText('Tool Mocks')).toHaveLength(2);
+      // Left = v2, which sets Tool Mocks and Request Context; right = v1, which sets neither.
+      const [newerCard, olderCard] = Array.from(
+        container.querySelector('.md\\:grid-cols-2')!.children,
+      ) as HTMLElement[];
+      expect(within(newerCard).getByText('Request Context')).toBeDefined();
+      expect(within(newerCard).queryByText('Not set in this version')).toBeNull();
+      expect(within(olderCard).getByText('Request Context')).toBeDefined();
+      expect(within(olderCard).getAllByText('Not set in this version')).toHaveLength(2);
       expect(screen.queryByText('No version selected')).toBeNull();
     });
 
@@ -131,12 +137,12 @@ describe('DatasetItemVersionsComparePage', () => {
     });
   });
 
-  describe('when the Diff View button is clicked', () => {
+  describe('when the Diff view button is clicked', () => {
     it('stores ?view=diff in the URL and highlights the changes', async () => {
       const { container } = renderPage('/datasets/ds-1/items/item-a/versions?version=2&compare=1');
       expect(container.querySelector('.code-diff-removed')).toBeNull();
 
-      fireEvent.click(await screen.findByRole('button', { name: /Diff View/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /Diff view/ }));
 
       await waitFor(() => expect(container.querySelector('.code-diff-removed')).not.toBeNull());
       expect(container.querySelector('.code-diff-added')).not.toBeNull();

@@ -1,8 +1,10 @@
 export {
   PlatformClient,
   PlatformApiError,
+  type PlatformAccessToken,
   type PlatformClientOptions,
   type PlatformProxyError,
+  type PlatformRequestOptions,
   type SandboxProvider,
 } from './client.js';
 export { PlatformFilesystem, type PlatformFilesystemOptions } from './filesystem.js';
@@ -29,14 +31,22 @@ export {
   type PlatformSandboxNetworkIsolation,
   type PlatformSandboxTemplate,
   type SandboxAddressRegistry,
+  type SandboxPortAuthCookie,
   type SandboxTemplatePending,
 } from './sandbox.js';
 export {
   createRepoTemplate,
   type PlatformRepoTemplateOptions,
+  type PlatformRepoTemplateRepository,
   type PlatformRepoTemplateResolver,
 } from './repo-template.js';
+export { PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 export { platformFilesystemProvider, platformSandboxProvider } from './provider.js';
+export {
+  PlatformFactorySandbox,
+  type PlatformFactorySandboxOptions,
+  type PlatformFactorySandboxSettings,
+} from './factory-sandbox.js';
 export {
   execViaPrivateNetwork,
   PrivateNetExecHttpError,

@@ -1,24 +1,35 @@
 /**
- * Observational Memory settings component.
- * Uses pi-tui's SettingsList for a clean settings UI with
- * threshold configuration and model selection submenus.
+ * Observational Memory settings menu (/om): threshold configuration and
+ * model selection submenus.
  *
- * Changes apply immediately — Esc closes the panel.
+ * Changes apply immediately — Esc closes the menu.
  */
 
-import { Box, Container, getKeybindings, Input, SelectList, SettingsList, Spacer, Text } from '@earendil-works/pi-tui';
-import type { Focusable, SelectItem, SettingItem, TUI } from '@earendil-works/pi-tui';
-import { theme, getSettingsListTheme, getSelectListTheme } from '../theme.js';
+import { Container, getKeybindings, Spacer, Text } from '@earendil-works/pi-tui';
+import type { Focusable, SelectItem, SettingItem, TUI, Input } from '@earendil-works/pi-tui';
+import type { OMModel } from '@mastra/core/agent-controller';
+import { theme } from '../theme.js';
+import type { Filterable, MenuChrome } from './menu-chrome.js';
+import { lowerFirst } from './menu-chrome.js';
+import { MenuList } from './menu-list.js';
 import { ModelSelectorComponent } from './model-selector.js';
 import type { ModelItem } from './model-selector.js';
+import { SettingsMenu } from './settings-menu.js';
+import { TextInput } from './text-input.js';
 
 // =============================================================================
 // Types
 // =============================================================================
 
 export interface OMSettingsConfig {
+  observerModel: OMModel;
   observerModelId: string;
+  observerAutoModelId: string;
+  reflectorModel: OMModel;
   reflectorModelId: string;
+  reflectorAutoModelId: string;
+  /** Set while the active mode pack has its own memory model, which overrides both roles. */
+  packMemoryModelId?: string;
   observationThreshold: number;
   reflectionThreshold: number;
   cavemanObservations: boolean;
@@ -27,12 +38,72 @@ export interface OMSettingsConfig {
 
 export interface OMSettingsCallbacks {
   onObserverModelChange: (model: ModelItem) => void | Promise<void>;
+  onObserverAuto: () => void | Promise<void>;
   onReflectorModelChange: (model: ModelItem) => void | Promise<void>;
+  onReflectorAuto: () => void | Promise<void>;
   onObservationThresholdChange: (value: number) => void;
   onReflectionThresholdChange: (value: number) => void;
   onCavemanObservationsChange: (enabled: boolean) => void;
   onObserveAttachmentsChange: (value: 'auto' | boolean) => void | Promise<void>;
   onClose: () => void;
+}
+
+const AUTO_MODEL_ID = '__auto__';
+
+class OMModelSubmenu extends Container implements Focusable {
+  private readonly selector: ModelSelectorComponent;
+  private _focused = false;
+
+  get focused(): boolean {
+    return this._focused;
+  }
+
+  set focused(value: boolean) {
+    this._focused = value;
+    this.selector.focused = value;
+  }
+
+  constructor(args: {
+    model: OMModel;
+    effectiveModelId: string;
+    models: ModelItem[];
+    onAuto: () => void | Promise<void>;
+    onModel: (model: ModelItem) => void | Promise<void>;
+    onDone: (value?: string) => void;
+    tui: TUI;
+    title: string;
+  }) {
+    super();
+    const autoModel: ModelItem = {
+      id: AUTO_MODEL_ID,
+      provider: 'auto',
+      modelName: 'auto',
+      displayName: `Auto (${getShortModelName(args.effectiveModelId)})`,
+      hasApiKey: true,
+      useCount: Number.MAX_SAFE_INTEGER,
+    };
+    this.selector = new ModelSelectorComponent({
+      tui: args.tui,
+      models: [autoModel, ...args.models],
+      currentModelId: args.model === 'auto' ? AUTO_MODEL_ID : args.model,
+      title: args.title,
+      onSelect: async model => {
+        if (model.id === AUTO_MODEL_ID) {
+          await args.onAuto();
+          args.onDone(autoModel.displayName);
+          return;
+        }
+        await args.onModel(model);
+        args.onDone(getShortModelName(model.id));
+      },
+      onCancel: () => args.onDone(),
+    });
+    this.addChild(this.selector);
+  }
+
+  handleInput(data: string): void {
+    this.selector.handleInput(data);
+  }
 }
 
 interface BooleanSubmenuLabels {
@@ -82,9 +153,9 @@ function parseTokenInput(input: string): number | null {
 // Threshold Input Submenu
 // =============================================================================
 
-export class ThresholdSubmenu extends Container {
+export class ThresholdSubmenu extends Container implements MenuChrome {
   private input: Input;
-  private selectList: SelectList;
+  private selectList: MenuList;
   private onDone: (value: number) => void;
   private onBack: () => void;
   private inInputMode = true;
@@ -100,24 +171,21 @@ export class ThresholdSubmenu extends Container {
     this.onDone = onDone;
     this.onBack = onBack;
 
-    this.addChild(new Text(theme.bold(theme.fg('accent', title)), 0, 0));
-    this.addChild(new Spacer(1));
-
     // Input for custom value — type a number like 30 for 30k
-    this.addChild(new Text(theme.fg('muted', '  _k tokens (type a number, e.g. 30 for 30k):'), 0, 0));
-    this.input = new Input();
+    this.addChild(new Text(theme.fg('muted', '_k tokens (type a number, e.g. 30 for 30k):'), 0, 0));
+    this.input = new TextInput();
     this.addChild(this.input);
     this.addChild(new Spacer(1));
 
     // Preset list
-    this.addChild(new Text(theme.fg('muted', '  Or pick a preset:'), 0, 0));
+    this.addChild(new Text(theme.fg('muted', 'Or pick a preset:'), 0, 0));
 
     const items: SelectItem[] = presets.map(p => ({
       value: String(p),
-      label: `  ${formatTokens(p)} tokens`,
+      label: `${formatTokens(p)} tokens`,
     }));
 
-    this.selectList = new SelectList(items, Math.min(items.length, 8), getSelectListTheme());
+    this.selectList = new MenuList(items, Math.min(items.length, 8));
 
     // Pre-select current value
     const currentIndex = presets.indexOf(currentValue);
@@ -132,7 +200,12 @@ export class ThresholdSubmenu extends Container {
 
     this.addChild(this.selectList);
     this.addChild(new Spacer(1));
-    this.addChild(new Text(theme.fg('dim', '  Enter to confirm · ↓ for presets · Esc to go back'), 0, 0));
+    this.addChild(new Text(theme.fg('dim', '↓ to pick a preset'), 0, 0));
+  }
+
+  /** Typing goes to the token input, not to the preset list. */
+  menuFilterTarget(): Filterable | undefined {
+    return undefined;
   }
 
   handleInput(data: string): void {
@@ -174,7 +247,7 @@ export class ThresholdSubmenu extends Container {
 // Boolean Submenu
 // =============================================================================
 
-class BooleanSubmenu extends SelectList {
+class BooleanSubmenu extends MenuList {
   constructor(
     currentValue: boolean,
     onSelect: (value: boolean) => void,
@@ -182,10 +255,10 @@ class BooleanSubmenu extends SelectList {
     labels?: BooleanSubmenuLabels,
   ) {
     const items: SelectItem[] = [
-      { value: 'on', label: `  ${labels?.onLabel ?? 'On'}`, description: labels?.onDescription ?? '' },
-      { value: 'off', label: `  ${labels?.offLabel ?? 'Off'}`, description: labels?.offDescription ?? '' },
+      { value: 'on', label: labels?.onLabel ?? 'On', description: labels?.onDescription ?? '' },
+      { value: 'off', label: labels?.offLabel ?? 'Off', description: labels?.offDescription ?? '' },
     ];
-    super(items, items.length, getSelectListTheme());
+    super(items, items.length);
 
     this.setSelectedIndex(currentValue ? 0 : 1);
 
@@ -200,8 +273,8 @@ class BooleanSubmenu extends SelectList {
 // OM Settings Component
 // =============================================================================
 
-export class OMSettingsComponent extends Box implements Focusable {
-  private settingsList: SettingsList;
+export class OMSettingsComponent extends Container implements Focusable, MenuChrome {
+  private settingsList: SettingsMenu;
 
   // Focusable implementation
   private _focused = false;
@@ -213,11 +286,7 @@ export class OMSettingsComponent extends Box implements Focusable {
   }
 
   constructor(config: OMSettingsConfig, callbacks: OMSettingsCallbacks, models: ModelItem[], tui: TUI) {
-    super(2, 1, (text: string) => theme.bg('overlayBg', text));
-
-    // Title
-    this.addChild(new Text(theme.bold(theme.fg('accent', 'Observational Memory Settings')), 0, 0));
-    this.addChild(new Spacer(1));
+    super();
 
     // Build settings items
     const items: SettingItem[] = [
@@ -225,45 +294,54 @@ export class OMSettingsComponent extends Box implements Focusable {
         id: 'observer-model',
         label: 'Observer model',
         description: 'Model used for observing and summarizing message history',
-        currentValue: getShortModelName(config.observerModelId),
+        currentValue: formatModel(config.observerModel, config.observerModelId, config.packMemoryModelId),
         submenu: (_currentValue, done) =>
-          new ModelSelectorComponent({
+          new OMModelSubmenu({
             tui,
             models,
-            currentModelId: config.observerModelId,
+            model: config.observerModel,
+            effectiveModelId: config.observerAutoModelId,
             title: 'Observer Model',
-            onSelect: async model => {
-              await callbacks.onObserverModelChange(model);
-              config.observerModelId = model.id;
-              done(getShortModelName(model.id));
+            onAuto: async () => {
+              await callbacks.onObserverAuto();
+              config.observerModel = 'auto';
             },
-            onCancel: () => done(),
+            onModel: async model => {
+              await callbacks.onObserverModelChange(model);
+              config.observerModel = model.id;
+              config.observerModelId = model.id;
+            },
+            onDone: done,
           }),
       },
       {
         id: 'reflector-model',
         label: 'Reflector model',
         description: 'Model used for compressing observations when they grow too large',
-        currentValue: getShortModelName(config.reflectorModelId),
+        currentValue: formatModel(config.reflectorModel, config.reflectorModelId, config.packMemoryModelId),
         submenu: (_currentValue, done) =>
-          new ModelSelectorComponent({
+          new OMModelSubmenu({
             tui,
             models,
-            currentModelId: config.reflectorModelId,
+            model: config.reflectorModel,
+            effectiveModelId: config.reflectorAutoModelId,
             title: 'Reflector Model',
-            onSelect: async model => {
-              await callbacks.onReflectorModelChange(model);
-              config.reflectorModelId = model.id;
-              done(getShortModelName(model.id));
+            onAuto: async () => {
+              await callbacks.onReflectorAuto();
+              config.reflectorModel = 'auto';
             },
-            onCancel: () => done(),
+            onModel: async model => {
+              await callbacks.onReflectorModelChange(model);
+              config.reflectorModel = model.id;
+              config.reflectorModelId = model.id;
+            },
+            onDone: done,
           }),
       },
       {
         id: 'obs-threshold',
         label: 'Messages before observation',
-        description:
-          'Message tokens before the Observer runs. ' + 'More means a larger message window per observation.',
+        description: 'Message tokens before the Observer runs. More means a larger message window per observation.',
         currentValue: formatTokens(config.observationThreshold),
         submenu: (_currentValue, done) =>
           new ThresholdSubmenu(
@@ -323,16 +401,15 @@ export class OMSettingsComponent extends Box implements Focusable {
       {
         id: 'observe-attachments',
         label: 'Observe attachments',
-        description:
-          'Forward image and file attachments to the Observer LLM. ' + 'Auto checks model capabilities to decide',
+        description: 'Forward image and file attachments to the Observer LLM. Auto checks model capabilities to decide',
         currentValue: formatAttachmentValue(config.observeAttachments),
         submenu: (_currentValue, done) => {
           const items: SelectItem[] = [
-            { value: 'auto', label: '  Auto', description: 'Use model capabilities to decide' },
-            { value: 'on', label: '  On', description: 'Always forward attachments' },
-            { value: 'off', label: '  Off', description: 'Drop attachments (placeholder text only)' },
+            { value: 'auto', label: 'Auto', description: 'Use model capabilities to decide' },
+            { value: 'on', label: 'On', description: 'Always forward attachments' },
+            { value: 'off', label: 'Off', description: 'Drop attachments (placeholder text only)' },
           ];
-          const list = new SelectList(items, items.length, getSelectListTheme());
+          const list = new MenuList(items, items.length);
           const currentIndex = config.observeAttachments === 'auto' ? 0 : config.observeAttachments ? 1 : 2;
           list.setSelectedIndex(currentIndex);
           list.onSelect = async (item: SelectItem) => {
@@ -351,10 +428,9 @@ export class OMSettingsComponent extends Box implements Focusable {
       },
     ];
 
-    this.settingsList = new SettingsList(
+    this.settingsList = new SettingsMenu(
       items,
       11,
-      getSettingsListTheme(),
       (_id, _newValue) => {
         // All changes handled via submenu callbacks
       },
@@ -362,6 +438,12 @@ export class OMSettingsComponent extends Box implements Focusable {
     );
 
     this.addChild(this.settingsList);
+  }
+
+  /** "observational memory › observer model" while a setting's submenu is open. */
+  menuTitle(): string | undefined {
+    const open = this.settingsList.openSubmenuLabel();
+    return open ? `observational memory › ${lowerFirst(open)}` : undefined;
   }
 
   handleInput(data: string): void {
@@ -377,6 +459,11 @@ function getShortModelName(modelId: string): string {
   if (!modelId) return '(none)';
   const parts = modelId.split('/');
   return parts.length > 1 ? parts.slice(1).join('/') : modelId;
+}
+
+function formatModel(model: OMModel, effectiveModelId: string, packMemoryModelId?: string): string {
+  if (packMemoryModelId) return `${getShortModelName(effectiveModelId)} (set by active pack)`;
+  return model === 'auto' ? `Auto (${getShortModelName(effectiveModelId)})` : getShortModelName(model);
 }
 
 function formatAttachmentValue(value: 'auto' | boolean): string {

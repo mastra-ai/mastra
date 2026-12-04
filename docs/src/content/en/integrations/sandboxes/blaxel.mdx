@@ -153,13 +153,19 @@ const workspace = new Workspace({
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'running' | 'stopped' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+  },
+  {
+    name: 'blaxel',
+    type: 'SandboxInstance',
+    description:
+      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'instance',
     type: 'SandboxInstance',
-    description:
-      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
+    description: 'Deprecated. Use `blaxel` instead.',
   },
   {
     name: 'processes',
@@ -185,13 +191,13 @@ const handle = await sandbox.processes.spawn('node server.js', {
 })
 
 // Interact with the process
+await handle.sendStdin('hello\n')
+await handle.closeStdin()
 console.log(handle.stdout)
 await handle.kill()
 ```
 
-:::note
-Blaxel sandboxes don't support stdin. Calling `handle.sendStdin()` throws an error.
-:::
+Spawned processes have a writable stdin by default. Pass `stdinMode: 'ignore'` to start a process with stdin closed so commands that read stdin get EOF immediately.
 
 See [`SandboxProcessManager` reference](/reference/workspace/process-manager) for the full API.
 

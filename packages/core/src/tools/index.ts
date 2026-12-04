@@ -1,10 +1,18 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 export * from './tool';
 export * from './types';
 export * from './ui-types';
 export { getTransformedToolPayload, hasTransformedToolPayload } from './payload-transform';
 export { isProviderDefinedTool, isProviderTool, isVercelTool } from './toolchecks';
 export { ToolStream } from './stream';
-export { type ValidationError, isValidationError, validateToolInput, validateToolOutput } from './validation';
+export {
+  type ValidationError,
+  getValidationIssuePaths,
+  isValidationError,
+  validateToolInput,
+  validateToolOutput,
+} from './validation';
 export * from './code-mode';
 export { askUserTool, formatQuestionAnswer } from './builtin/ask-user';
 export type { AskUserAnswer, AskUserOption, AskUserSelectionMode, AskUserSuspendPayload } from './builtin/ask-user';

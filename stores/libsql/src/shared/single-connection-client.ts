@@ -10,7 +10,28 @@ import type { Client, Transaction, TransactionMode } from '@libsql/client';
  * with `TRANSACTION_ACTIVE` instead of waiting for the transaction to settle.
  */
 export function isSingleConnectionDatabase({ url, syncUrl }: { url: string; syncUrl?: string }): boolean {
-  return url.includes(':memory:') || Boolean(syncUrl);
+  return isInMemoryDatabaseUrl(url) || Boolean(syncUrl);
+}
+
+const URL_PARTS = /^(?<scheme>[A-Za-z][A-Za-z.+-]*):(?<authority>\/\/[^/?#]*)?(?<path>[^?#]*)/su;
+
+/**
+ * Whether `@libsql/client` opens `url` as an in-memory database: the url is `:memory:`, or a
+ * `file:` url without an authority whose percent-decoded path, before any query, is `:memory:` or
+ * starts with `:memory:?`. `file::memory:?cache=shared`, `file:%3Amemory%3A` and
+ * `file::memory:%3Fcache=shared` are in memory; `file:my%3Amemory%3A.db` is a file.
+ */
+export function isInMemoryDatabaseUrl(url: string): boolean {
+  if (url === ':memory:') return true;
+  const parts = URL_PARTS.exec(url)?.groups;
+  if (!parts || parts.scheme!.toLowerCase() !== 'file' || parts.authority !== undefined) return false;
+  let path = parts.path!;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A malformed escape sequence: compare the path as written.
+  }
+  return path === ':memory:' || path.startsWith(':memory:?');
 }
 
 /**
@@ -18,7 +39,7 @@ export function isSingleConnectionDatabase({ url, syncUrl }: { url: string; sync
  * transactions rather than failing with `TRANSACTION_ACTIVE`.
  *
  * `transaction()` takes the gate and releases it when the transaction commits,
- * rolls back, or closes. `execute`, `batch`, `executeMultiple`, and `migrate`
+ * rolls back, or closes. `execute`, `batch`, `executeMultiple`, `migrate`, and `sync`
  * wait for the gate to be free before running but do not hold it — the driver
  * executes them synchronously on the connection, so they cannot interleave
  * with each other. Every other member passes through untouched.
@@ -89,6 +110,7 @@ export function gateSingleConnectionClient(client: Client): Client {
         case 'batch':
         case 'executeMultiple':
         case 'migrate':
+        case 'sync':
           return (...args: unknown[]) =>
             waitForGate(() => (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
         default: {

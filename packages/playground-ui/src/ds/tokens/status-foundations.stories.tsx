@@ -1,11 +1,13 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Badge, type BadgeVariant } from '../components/Badge';
-import { Notice, type NoticeVariant } from '../components/Notice';
+import { Badge } from '../components/Badge';
+import type { BadgeVariant } from '../components/Badge';
+import { Notice } from '../components/Notice';
+import type { NoticeVariant } from '../components/Notice';
 import { Txt } from '../components/Txt/Txt';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Status',
+  title: 'Design System/Foundations/Status',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -159,6 +161,11 @@ export const StatusFoundations: Story = {
         <SpecimenGroup label="session">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
             <StatusSwatch token="session-initializing" />
+          </div>
+        </SpecimenGroup>
+        <SpecimenGroup label="database">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+            <StatusSwatch token="database-indicator" />
           </div>
         </SpecimenGroup>
       </FoundationSection>

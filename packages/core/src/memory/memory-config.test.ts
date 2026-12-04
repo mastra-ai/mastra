@@ -7,6 +7,40 @@ import { InMemoryStore } from '../storage';
 import { MockMemory } from './mock';
 
 describe('MastraMemory FGA', () => {
+  it('includes the acting agent in thread authorization metadata', async () => {
+    const fgaProvider = {
+      require: vi.fn().mockResolvedValue(undefined),
+    };
+    const requestContext = new RequestContext();
+    const user = { id: 'user-1', organizationMembershipId: 'membership-1' };
+
+    await MockMemory.checkThreadFGA({
+      mastra: {
+        getServer: () => ({ fga: fgaProvider }),
+      } as any,
+      user,
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      agentId: 'agent-1',
+      requestContext,
+      permission: MastraFGAPermissions.MEMORY_READ,
+    });
+
+    expect(fgaProvider.require).toHaveBeenCalledWith(user, {
+      resource: { type: 'thread', id: 'thread-1' },
+      permission: MastraFGAPermissions.MEMORY_READ,
+      context: {
+        requestContext,
+        resourceId: 'resource-1',
+        metadata: {
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+          agentId: 'agent-1',
+        },
+      },
+    });
+  });
+
   it('bypasses thread membership resolution for a tenant-scoped trusted actor', async () => {
     const fgaProvider = {
       require: vi.fn().mockResolvedValue(undefined),
@@ -135,13 +169,16 @@ describe('MastraMemory config serialization', () => {
     }
   });
 
-  it('should serialize top-level activateAfterIdle for observational memory', () => {
+  it.each([
+    ['should serialize top-level activateAfterIdle for observational memory', '5m'],
+    ['should serialize auto activateAfterIdle for observational memory', 'auto'],
+  ] as const)('%s', (_title, activateAfterIdle) => {
     const memory = new MockMemory({
       storage: new InMemoryStore(),
       options: {
         observationalMemory: {
           scope: 'thread',
-          activateAfterIdle: '5m',
+          activateAfterIdle,
           model: 'test-model',
         },
       },
@@ -149,29 +186,7 @@ describe('MastraMemory config serialization', () => {
 
     expect(memory.getConfig().observationalMemory).toEqual({
       scope: 'thread',
-      activateAfterIdle: '5m',
-      model: 'test-model',
-      shareTokenBudget: undefined,
-      temporalMarkers: undefined,
-      retrieval: undefined,
-    });
-  });
-
-  it('should serialize auto activateAfterIdle for observational memory', () => {
-    const memory = new MockMemory({
-      storage: new InMemoryStore(),
-      options: {
-        observationalMemory: {
-          scope: 'thread',
-          activateAfterIdle: 'auto',
-          model: 'test-model',
-        },
-      },
-    });
-
-    expect(memory.getConfig().observationalMemory).toEqual({
-      scope: 'thread',
-      activateAfterIdle: 'auto',
+      activateAfterIdle,
       model: 'test-model',
       shareTokenBudget: undefined,
       temporalMarkers: undefined,

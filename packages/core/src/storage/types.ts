@@ -48,6 +48,11 @@ export interface WorkflowRun {
   createdAt: Date;
   updatedAt: Date;
   resourceId?: string;
+  /**
+   * Set to 2 for runs stored as a header plus entries. Absent for v1 runs.
+   * @experimental
+   */
+  storageVersion?: 2;
 }
 
 export type PaginationInfo = {
@@ -190,8 +195,13 @@ export type StorageListWorkflowRunsInput = {
   status?: WorkflowRunStatus;
   /**
    * When true, callers only need run metadata. Adapters MAY reduce each run's
-   * snapshot to `{ status, timestamp }` to avoid loading the full snapshot.
-   * Adapters that ignore this return full snapshots.
+   * snapshot to `{ status, timestamp, parentWorkflow?: { workflowId, runId } }`
+   * to avoid loading the full snapshot. A reduced snapshot has no `context` or
+   * any other snapshot field, and leaves out `status` or `timestamp` when the
+   * run has none. `parentWorkflow` is present only when the run's parent has
+   * both IDs, and is never `null`. Every other run field is unchanged.
+   * Adapters that ignore this return full snapshots; every adapter that
+   * supports run fencing reduces them.
    */
   summary?: boolean;
 };
@@ -258,6 +268,12 @@ export type StorageCloneThreadInput = {
   options?: {
     /** Maximum number of messages to copy (from most recent) */
     messageLimit?: number;
+    /**
+     * With observational memory, `Memory` copies only the messages after the observations (the ones
+     * still in the context window) instead of every message. Can't be combined with `messageLimit`
+     * or `messageFilter`.
+     */
+    contextWindowOnly?: boolean;
     /** Filter messages by date range or specific IDs */
     messageFilter?: {
       /** Only include messages created on or after this date */
@@ -337,10 +353,11 @@ export interface StorageToolConfig {
 /**
  * Per-MCP-client tool configuration stored in agent snapshots.
  * Specifies which tools from an MCP client are enabled and their overrides.
- * When `tools` is omitted, all tools from the MCP client/server are included.
+ * An empty `tools` map (`{}`) includes all tools from the MCP client/server.
+ * When `tools` is omitted, no tools are included.
  */
 export interface StorageMCPClientToolsConfig {
-  /** When omitted, all tools from the source are included. */
+  /** `{}` includes all tools from the source; when omitted, no tools are included. */
   tools?: Record<string, StorageToolConfig>;
 }
 
@@ -407,6 +424,15 @@ export interface StorageModelConfig {
   maxCompletionTokens?: number;
   /** Additional provider-specific options */
   [key: string]: unknown;
+}
+
+/** Serializable model fallback entry stored in agent snapshots. */
+export interface StorageModelListEntry {
+  id: string;
+  provider: string;
+  modelId: string;
+  enabled: boolean;
+  maxRetries: number;
 }
 
 /**
@@ -477,14 +503,11 @@ export type StorageConditionalField<T> = T | StorageConditionalVariant<T>[];
  * Serializable subset of `AgentDurableOption` that can be persisted on a stored
  * agent version snapshot. `cache` and `pubsub` are live runtime objects and are
  * intentionally excluded — they are inherited from the Mastra instance at
- * hydration time. `id`/`name` are excluded because a stored agent's durable
- * wrapper must keep the agent's own id/name to stay addressable.
+ * hydration time. This controls resumable streams, not durable execution.
  */
 export type StorageDurableConfig =
   | boolean
   | {
-      /** Maximum steps for the durable agentic loop. */
-      maxSteps?: number;
       /** Auto-cleanup timer for durable stream state (ms). `0` disables cleanup. */
       cleanupTimeoutMs?: number;
     };
@@ -502,6 +525,8 @@ export interface StorageAgentSnapshotType {
   instructions: string | AgentInstructionBlock[];
   /** Model configuration (provider, name, etc.) — static or conditional on request context */
   model: StorageConditionalField<StorageModelConfig>;
+  /** Ordered model fallback list owned by Studio for opted-in code agents. */
+  modelList?: StorageModelListEntry[];
   /** Tool keys with optional per-tool config — static or conditional on request context */
   tools?: StorageConditionalField<Record<string, StorageToolConfig>>;
   /** Default options for generate/stream calls — static or conditional on request context */
@@ -1258,6 +1283,14 @@ export interface ObservationalMemoryRecord {
   originType: ObservationalMemoryOriginType;
   /** Generation counter - incremented each time a reflection creates a new record */
   generationCount: number;
+  /**
+   * Liveness marker. `null`/absent means this record is live (it is the head for its
+   * thread or resource). When a reflection creates the next generation, this record's
+   * `supersededBy` is set to the successor's id in the same atomic step, and it is never
+   * cleared. A superseded record is frozen: lifecycle writes aimed at it are redirected
+   * to the head or rejected, never applied to it.
+   */
+  supersededBy?: string | null;
 
   // Observation content
   /**
@@ -1299,6 +1332,13 @@ export interface ObservationalMemoryRecord {
    * to separate reflected vs unreflected observations.
    */
   reflectedObservationLineCount?: number;
+  /**
+   * Set to `true` only on the generation `swapBufferedReflectionToActive` creates when it checked,
+   * in the same atomic step, that the stored `bufferedReflection` and
+   * `reflectedObservationLineCount` were still the caller's snapshot. Never persisted; absent on
+   * every other read and on records from adapters that do not make that check.
+   */
+  bufferedReflectionVerified?: boolean;
 
   /**
    * Message IDs observed in the current generation.
@@ -1387,7 +1427,16 @@ export interface UpdateActiveObservationsInput {
    * Captured from Intl.DateTimeFormat().resolvedOptions().timeZone
    */
   observedTimezone?: string;
+  /**
+   * The `activeObservations` text this commit was composed from. When provided, the
+   * write is applied only if the stored text still equals it exactly; otherwise nothing
+   * is written and the result is `{ applied: false, reason: 'conflict' }`. When omitted,
+   * the write is last-write-wins.
+   */
+  expectedActiveObservations?: string;
 }
+
+export type { UpdateActiveObservationsResult } from '@internal/core/memory';
 
 /**
  * Input for updating buffered observations.
@@ -1401,6 +1450,8 @@ export interface UpdateBufferedObservationsInput {
   /** Timestamp cursor for the last buffered message boundary. Set to max message timestamp + 1ms. */
   lastBufferedAtTime?: Date;
 }
+
+export type { UpdateBufferedObservationsResult } from '@internal/core/memory';
 
 /**
  * Input for swapping buffered observations to active.
@@ -1478,6 +1529,11 @@ export interface SwapBufferedToActiveResult {
   suggestedContinuation?: string;
   /** Current task from the most recent activated chunk (if any) */
   currentTask?: string;
+  /**
+   * True when the target record was superseded by a newer generation. Nothing was
+   * written and nothing was activated; the caller should re-read the head and retry.
+   */
+  retired?: boolean;
 }
 
 /**
@@ -1505,21 +1561,45 @@ export interface UpdateBufferedReflectionInput {
  * and appends any unreflected observations that were added after the reflection started.
  */
 export interface SwapBufferedReflectionToActiveInput {
+  /**
+   * The caller's snapshot. When it carries a `bufferedReflection`, the swap applies only if the
+   * stored `bufferedReflection` and `reflectedObservationLineCount` still equal the snapshot's;
+   * otherwise nothing is created and the stored record is returned. A generation created after
+   * that check is returned with `bufferedReflectionVerified: true`.
+   */
   currentRecord: ObservationalMemoryRecord;
   /**
    * Token count for the combined new activeObservations (bufferedReflection + unreflected).
    * Computed by the processor using its token counter before calling the adapter.
    */
   tokenCount: number;
+  /**
+   * Id for the new generation. When provided, the caller can tell whether its reflection
+   * was applied: it was iff the returned record's id equals `newRecordId`. If
+   * `currentRecord` was already superseded, nothing is created and the head is returned.
+   */
+  newRecordId?: string;
 }
 
 /**
- * Input for creating a reflection generation (creates a new record, archives the old one)
+ * Input for creating a reflection generation (creates a new record, archives the old one).
+ *
+ * The new generation is built from the **stored** state of `currentRecord.id`, not from the
+ * snapshot: buffered observation chunks are moved to it (in order), and the cursor, buffering
+ * markers, flags, and counters are carried over. If observations were appended to the stored
+ * text after the snapshot was taken (activation), they are kept after the reflection. If the
+ * stored text was rewritten in any other way, nothing is created and the stored record is
+ * returned. If `currentRecord` was superseded, nothing is created and the head is returned.
  */
 export interface CreateReflectionGenerationInput {
   currentRecord: ObservationalMemoryRecord;
   reflection: string;
   tokenCount: number;
+  /**
+   * Id for the new generation. When provided, the caller can tell whether its reflection
+   * was applied: it was iff the returned record's id equals `newRecordId`.
+   */
+  newRecordId?: string;
 }
 
 /**
@@ -2298,6 +2378,14 @@ export interface UpdateWorkflowStateOptions {
     spanId?: string;
     parentSpanId?: string;
   };
+  /** When an agent resume claimed this suspended run. See `WorkflowRunState.resumeClaimedAt`. */
+  resumeClaimedAt?: number;
+  /** The claim an agent resume started under a run-ownership lease. See `WorkflowRunState.resumeLeasedClaimAt`. */
+  resumeLeasedClaimAt?: number;
+  /** What an agent resume claims this run with. See `WorkflowRunState.resumeClaimIntent`. */
+  resumeClaimIntent?: WorkflowRunState['resumeClaimIntent'];
+  /** The `workflow.start` event that took this run from `pending`. See `WorkflowRunState.startEventId`. */
+  startEventId?: string;
   /**
    * Optional compare-and-set guard. When provided, the update is applied only if the
    * persisted snapshot's status matches one of these values. Otherwise the update is a
@@ -2520,7 +2608,7 @@ export type StorageBrowserRef = { type: 'inline'; config: StorageBrowserConfig }
 // Dataset Types
 // ============================================
 
-export type TargetType = 'agent' | 'workflow' | 'scorer' | 'processor';
+export type TargetType = 'agent' | 'agent-controller' | 'workflow' | 'scorer' | 'processor';
 
 export interface DatasetRecord {
   id: string;
@@ -2818,6 +2906,11 @@ export interface ListDatasetsFilters extends DatasetTenancyFilters {
    */
   targetIds?: string[];
   /**
+   * Only return datasets with these IDs. Unlike `targetIds`, an empty array
+   * matches no datasets.
+   */
+  datasetIds?: string[];
+  /**
    * Substring match on dataset `name`, case-insensitive.
    */
   name?: string;
@@ -2992,6 +3085,12 @@ export interface Experiment {
    * falls through to item-level then dataset-level scorer IDs.
    */
   scorerIds?: string[] | null;
+  /**
+   * Stored-scorer versions pinned at create time, keyed by scorer ID. Every item
+   * is scored by these versions even if the stored scorer is edited during the
+   * run. Code scorers have no entry. `null` resolves each scorer's current version.
+   */
+  scorerVersions?: Record<string, string> | null;
   status: ExperimentStatus;
   totalItems: number;
   succeededCount: number;
@@ -3076,6 +3175,8 @@ export interface CreateExperimentInput {
   targetId: string | null;
   /** Run-level scorer IDs pinned at create time. See {@link Experiment.scorerIds}. */
   scorerIds?: string[] | null;
+  /** Stored-scorer versions pinned at create time. See {@link Experiment.scorerVersions}. */
+  scorerVersions?: Record<string, string> | null;
   totalItems: number;
   /**
    * Multi-tenant organization/account scope. Should be hydrated from the parent

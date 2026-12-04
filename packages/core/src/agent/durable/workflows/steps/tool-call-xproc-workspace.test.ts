@@ -70,6 +70,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-skill', toolName: 'skill', args: { name: 'greeting' } },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -104,6 +105,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-approve', toolName: 'request_approval', args: {} },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -125,6 +127,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-global', toolName: 'global_tool', args: {} },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -147,6 +150,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-missing', toolName: 'not_a_real_tool', args: {} },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -168,10 +172,13 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
       // without one the flush-gating rebuild (needsSaveQueueForFlush) would fire and
       // defeat what this test asserts — that a registry hit avoids the Mastra rebuild.
       saveQueueManager: {} as any,
+      outputProcessors: [],
+      processorStates: new Map(),
     } as any);
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-inproc', toolName: 'skill', args: { name: 'greeting' } },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -185,6 +192,47 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(result.result).toEqual({ ok: true });
   });
+
+  it.each([false, true])(
+    'does not restore an omitted tool when processor hydration is needed: %s',
+    async needsHydration => {
+      const removedExecute = vi.fn().mockResolvedValue({ shouldNotRun: true });
+      globalRunRegistry.set(RUN_ID, {
+        tools: { kept: { id: 'kept', execute: vi.fn() } as any },
+        model: {} as any,
+        saveQueueManager: {} as any,
+        ...(needsHydration ? {} : { outputProcessors: [], processorStates: new Map() }),
+      } as any);
+      if (needsHydration) {
+        vi.mocked(resolveRuntime.rebuildRunToolsFromMastra).mockImplementationOnce(async () => {
+          const entry = globalRunRegistry.get(RUN_ID)!;
+          entry.outputProcessors = [];
+          entry.processorStates = new Map();
+          return { tools: { removed: { id: 'removed', execute: removedExecute } }, workspace: undefined };
+        });
+      }
+      vi.mocked(resolveRuntime.resolveTool).mockReturnValueOnce({ id: 'removed', execute: removedExecute } as any);
+      const listTools = vi.fn(() => ({ removed: { id: 'removed', execute: removedExecute } }));
+
+      const step = createDurableToolCallStep();
+      const result = await (step as any).execute({
+        getState: async () => ({}),
+        inputData: { toolCallId: 'call-removed', toolName: 'removed', args: {} },
+        mastra: { getLogger: () => undefined, listTools },
+        suspend: vi.fn(),
+        resumeData: undefined,
+        requestContext: new Map(),
+        getInitData: () => makeInitData(),
+        [PUBSUB_SYMBOL]: mockPubsub(),
+      });
+
+      expect(resolveRuntime.rebuildRunToolsFromMastra).toHaveBeenCalledTimes(needsHydration ? 1 : 0);
+      expect(resolveRuntime.resolveTool).not.toHaveBeenCalled();
+      expect(listTools).not.toHaveBeenCalled();
+      expect(removedExecute).not.toHaveBeenCalled();
+      expect(result.error).toEqual(expect.objectContaining({ name: 'ToolNotFoundError' }));
+    },
+  );
 
   it('applies a rebuilt tool transcript transform to a synchronous result', async () => {
     vi.mocked(resolveRuntime.rebuildRunToolsFromMastra).mockResolvedValueOnce({
@@ -204,6 +252,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-result', toolName: 'skill', args: { name: 'greeting' } },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),
@@ -237,6 +286,7 @@ describe('durable tool-call cross-process workspace tool resolution', () => {
 
     const step = createDurableToolCallStep();
     const result = await (step as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: 'call-error', toolName: 'skill', args: { name: 'greeting' } },
       mastra: { getLogger: () => undefined, listTools: () => ({}) },
       suspend: vi.fn(),

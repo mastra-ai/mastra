@@ -1,8 +1,7 @@
 ---
 title: "Upstash | Database"
-description: "Use Upstash Redis as serverless Mastra storage with REST credentials, namespaced keys, durable persistence, and deployment-friendly connections."
+description: "Use Upstash Redis as serverless Mastra storage with REST credentials, table-scoped keys, durable persistence, and deployment-friendly connections."
 packages:
-  - "@mastra/core"
   - "@mastra/memory"
   - "@mastra/upstash"
 ---
@@ -13,7 +12,7 @@ The Upstash storage implementation provides a serverless-friendly storage soluti
 
 :::warning[Pricing]
 
-When using Mastra with Upstash, the pay-as-you-go model can result in unexpectedly high costs due to the high volume of Redis commands generated during agent conversations. We strongly recommend using a **fixed pricing plan** for predictable costs. See [Upstash pricing](https://upstash.com/pricing/redis) for details and [GitHub issue #5850](https://github.com/mastra-ai/mastra/issues/5850) for context.
+When using Mastra with Upstash, the pay-as-you-go model can result in high costs due to the high volume of Redis commands generated during agent conversations. Use a **fixed pricing plan** for predictable costs. See [Upstash pricing](https://upstash.com/pricing/redis) for details and [GitHub issue #5850](https://github.com/mastra-ai/mastra/issues/5850) for context.
 
 :::
 
@@ -57,27 +56,19 @@ const storage = new UpstashStore({
     description: 'Upstash Redis authentication token',
     isOptional: false,
   },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Key prefix for all stored items',
-    isOptional: true,
-    defaultValue: 'mastra:',
-  },
 ]}
 />
 
 ## Additional notes
 
-### Key Structure
+### Key structure
 
-The Upstash storage implementation uses a key-value structure:
+The Upstash storage implementation uses a key-value structure. Each key starts with the table name followed by the record's key fields:
 
-- Thread keys: `{prefix}thread:{threadId}`
-- Message keys: `{prefix}message:{messageId}`
-- Metadata keys: `{prefix}metadata:{entityId}`
+- Thread keys: `mastra_threads:id:{threadId}`
+- Message keys: `mastra_messages:threadId:{threadId}:id:{messageId}`
 
-### Serverless Benefits
+### Serverless benefits
 
 Upstash storage is particularly well-suited for serverless deployments:
 
@@ -86,7 +77,7 @@ Upstash storage is particularly well-suited for serverless deployments:
 - Global replication options
 - Edge-compatible
 
-### Data Persistence
+### Data persistence
 
 Upstash provides:
 
@@ -94,11 +85,11 @@ Upstash provides:
 - Point-in-time recovery
 - Cross-region replication options
 
-### Performance Considerations
+### Performance considerations
 
 For optimal performance:
 
-- Use appropriate key prefixes to organize data
+- Use a separate Redis database for each application that must not share data. Keys have no configurable prefix, so two applications in the same database can read and write the same records
 - Monitor Redis memory usage
 - Consider data expiration policies if needed
 

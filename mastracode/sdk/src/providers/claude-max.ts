@@ -7,14 +7,19 @@
 
 import { createAnthropic } from '@ai-sdk/anthropic';
 import type { MastraModelConfig } from '@mastra/core/llm';
+import { OBSERVATION_CONTEXT_PROMPT, OBSERVATION_CONTEXT_PROMPT_THREAD } from '@mastra/memory/processors';
 import { wrapLanguageModel } from 'ai';
 import type { LanguageModelMiddleware } from 'ai';
-import { ProviderAuthRequiredError } from '../auth/provider-auth-error.js';
+import { ProviderAuthRequiredError, rejectUnauthorizedResponse } from '../auth/provider-auth-error.js';
 import { AuthStorage } from '../auth/storage.js';
 import type { CredentialStore } from '../auth/types.js';
+import { runCatalogThinkingLevel } from '../thinking-catalog.js';
 import { ANTHROPIC_PROMPT_CACHE_TTL } from './anthropic-prompt-cache.js';
 import type { AnthropicPromptCacheScope } from './anthropic-prompt-cache.js';
+import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking.js';
 import type { ThinkingLevel } from './openai-codex.js';
+
+const PROVIDER_NAME = 'Anthropic';
 
 // Required for Claude Max plan OAuth - the endpoint checks for this system message
 const claudeCodeIdentity = "You are Claude Code, Anthropic's official CLI for Claude.";
@@ -56,7 +61,7 @@ export function setAuthStorage(storage: AuthStorage | undefined): void {
  * Required for Claude Max OAuth authentication
  */
 export const claudeCodeMiddleware: LanguageModelMiddleware = {
-  specificationVersion: 'v3',
+  specificationVersion: 'v4',
   transformParams: async ({ params }) => {
     // Prepend the Claude Code identity as the first system message
     const systemMessage = {
@@ -78,16 +83,56 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
 /**
  * Prompt caching middleware for Anthropic
  *
- * Adds cache breakpoints at strategic locations:
- * 1. Last system message (end of static instructions + dynamic memory)
- * 2. Most recent user/assistant message (conversation context), `conversation` scope only
+ * Adds cache breakpoints at strategic locations, at most four (Anthropic's limit):
+ * 1. Last system message before observational memory's context, when memory adds one
+ * 2. Last system message (end of static instructions + dynamic memory)
+ * 3. Most recent user/assistant message (conversation context), `conversation` scope only
+ * 4. Last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary`),
+ *    only while the request has fewer than four marks
  *
  * This allows Anthropic to cache:
- * - System prompts and instructions (rarely change)
+ * - System prompts and instructions (rarely change), even after memory rewrites its observations
+ * - Observation chunks that a memory update left unchanged
  * - Conversation history up to the last message
  */
+const isObservationalMemoryContext = (message: { role: string; content: unknown }) =>
+  message.role === 'system' &&
+  typeof message.content === 'string' &&
+  (message.content.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD) ||
+    message.content.startsWith(OBSERVATION_CONTEXT_PROMPT));
+
+const hasCacheMark = (providerOptions: any) =>
+  Boolean(providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control);
+
+// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark
+// on its last part, and each tool's mark. The adapter drops every mark after the fourth.
+const countCacheMarks = (prompt: any[], tools: any[] | undefined) => {
+  let count = tools?.filter(tool => hasCacheMark(tool.providerOptions)).length ?? 0;
+  for (const message of prompt) {
+    if (!Array.isArray(message.content)) {
+      if (hasCacheMark(message.providerOptions)) count++;
+      continue;
+    }
+    count += message.content.filter((part: any) => hasCacheMark(part.providerOptions)).length;
+    const lastPart = message.content.at(-1);
+    if (lastPart && !hasCacheMark(lastPart.providerOptions) && hasCacheMark(message.providerOptions)) count++;
+  }
+  return count;
+};
+
+const isObservationChunk = (message: { role: string; content: unknown }) =>
+  message.role === 'system' &&
+  typeof message.content === 'string' &&
+  message.content.startsWith('<observations>\n') &&
+  message.content.endsWith('\n</observations>');
+
+const isCacheBoundary = (message: { role: string; providerOptions?: any }) =>
+  message.role === 'system' && message.providerOptions?.mastra?.cacheBoundary === true;
+
+const MAX_ANTHROPIC_CACHE_MARKS = 4;
+
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
-  specificationVersion: 'v3',
+  specificationVersion: 'v4',
   transformParams: async ({ params }) => {
     const prompt = [...params.prompt];
 
@@ -140,59 +185,51 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
       prompt[lastSystemIdx] = addCacheToMessage(prompt[lastSystemIdx]);
     }
 
+    // Observational memory's context is the last system messages, and it changes whenever
+    // memory rewrites its observations. Anthropic only reads back from marked blocks, so
+    // also mark the system message just before it to keep the instructions cached then.
+    const memoryContextIdx = prompt.findIndex(isObservationalMemoryContext);
+    const beforeMemoryIdx = memoryContextIdx - 1;
+    if (
+      beforeMemoryIdx >= 0 &&
+      beforeMemoryIdx !== lastSystemIdx &&
+      (prompt[beforeMemoryIdx] as any).role === 'system'
+    ) {
+      prompt[beforeMemoryIdx] = addCacheToMessage(prompt[beforeMemoryIdx]);
+    }
+
     // Add cache breakpoint to the most recent message (last in array)
     const lastIdx = prompt.length - 1;
     if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) {
       prompt[lastIdx] = addCacheToMessage(prompt[lastIdx]);
     }
 
+    // Memory renders each observation chunk as its own closed block and adds new chunks after
+    // the older ones, then date hints and the current task, which change more often. A mark on
+    // the last chunk lets a memory update that only adds chunks still read the older ones back.
+    // It is the one optional mark, so it is left out when it would be the fifth. Memory names that chunk
+    // with `providerOptions.mastra.cacheBoundary`; without the hint (older memory) the last chunk is found by
+    // its text. Request-level `cacheControl` (automatic caching) takes a slot too.
+    const automaticMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
+    if (memoryContextIdx >= 0 && countCacheMarks(prompt, params.tools) + automaticMarks < MAX_ANTHROPIC_CACHE_MARKS) {
+      let boundary = -1;
+      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
+        if (isCacheBoundary(prompt[i] as any)) boundary = i;
+      }
+      for (let i = lastSystemIdx; i > memoryContextIdx && boundary < 0; i--) {
+        if (isObservationChunk(prompt[i] as any)) boundary = i;
+      }
+      if (boundary >= 0 && !hasCacheMark((prompt[boundary] as any).providerOptions)) {
+        prompt[boundary] = addCacheToMessage(prompt[boundary]);
+      }
+    }
+
     return { ...params, prompt };
   },
 });
 
-type ActiveThinkingLevel = Exclude<ThinkingLevel, 'off'>;
-
-// Anthropic's effort scale matches mastracode thinking levels 1:1 (minus 'off'),
-// including 'max' — the level OpenAI's scale stops short of.
-const ANTHROPIC_EFFORT: Record<ActiveThinkingLevel, 'low' | 'medium' | 'high' | 'xhigh' | 'max'> = {
-  low: 'low',
-  medium: 'medium',
-  high: 'high',
-  xhigh: 'xhigh',
-  max: 'max',
-};
-
-const ANTHROPIC_XHIGH_EFFORT_RE = /claude-(?:opus-4-[78]|opus-5|sonnet-5|fable-5)/;
-
-function getAnthropicEffort(modelId: string, level: ActiveThinkingLevel) {
-  if (level === 'xhigh' && !ANTHROPIC_XHIGH_EFFORT_RE.test(modelId)) return 'high';
-  return ANTHROPIC_EFFORT[level];
-}
-
-// Extended-thinking budgets for models that predate adaptive thinking/effort.
-// Budgets count toward max_tokens, so they stay well below the smallest
-// output ceiling of the budget-era models (32k on Opus 4.0/4.1).
-const ANTHROPIC_THINKING_BUDGET_TOKENS: Record<ActiveThinkingLevel, number> = {
-  low: 4096,
-  medium: 8192,
-  high: 16384,
-  xhigh: 24576,
-  max: 24576,
-};
-
-/** Claude generations that support adaptive thinking + `output_config.effort`. */
-const ADAPTIVE_THINKING_RE = /claude-(?:sonnet-4-6|opus-4-[678]|opus-5|sonnet-5|fable-5)/;
-/** Older generations that support extended thinking via `budget_tokens`. */
-const BUDGET_THINKING_RE = /claude-(?:3-7|sonnet-4|opus-4|haiku-4-5)/;
-/** Generations with no extended-thinking support at all. */
-const NO_THINKING_RE = /claude-(?:instant|v?2(?:[-.:]|$)|3(?:[-.]|$)|3-5)/;
-
-function getAnthropicThinkingCapability(modelId: string): 'adaptive' | 'budget' | 'none' {
-  if (ADAPTIVE_THINKING_RE.test(modelId)) return 'adaptive';
-  if (BUDGET_THINKING_RE.test(modelId)) return 'budget';
-  if (NO_THINKING_RE.test(modelId)) return 'none';
-  // Unknown (i.e. newer) Claude models: assume the current API surface.
-  return 'adaptive';
+function runAnthropicRequestLevel(modelId: string, level: ThinkingLevel): ThinkingLevel {
+  return runCatalogThinkingLevel(`anthropic/${modelId}`, level);
 }
 
 /**
@@ -201,7 +238,7 @@ function getAnthropicThinkingCapability(modelId: string): 'adaptive' | 'budget' 
  * model doesn't support thinking, preserving the previous request shape.
  *
  * - Adaptive-era models (Sonnet 4.6+/Opus 4.6+): `thinking: adaptive` plus
- *   `output_config.effort` mapped 1:1 from the level (including `max`).
+ *   `output_config.effort`, the closest effort the model accepts.
  * - Budget-era models (Claude 3.7 – Opus 4.5): `thinking: enabled` with a
  *   `budget_tokens` value derived from the level.
  */
@@ -211,11 +248,11 @@ export function createAnthropicThinkingMiddleware(
 ): LanguageModelMiddleware | undefined {
   if (!thinkingLevel || thinkingLevel === 'off') return undefined;
   const capability = getAnthropicThinkingCapability(modelId);
-  if (capability === 'none') return undefined;
-  const level = thinkingLevel as ActiveThinkingLevel;
+  const level = runAnthropicRequestLevel(modelId, thinkingLevel);
+  if (level === 'off') return undefined;
 
   return {
-    specificationVersion: 'v3',
+    specificationVersion: 'v4',
     transformParams: async ({ params }) => {
       const anthropicOptions = (params.providerOptions?.anthropic ?? {}) as Record<string, unknown>;
       // Don't override explicit per-request thinking configuration.
@@ -233,7 +270,7 @@ export function createAnthropicThinkingMiddleware(
         anthropic: {
           ...anthropicOptions,
           ...(capability === 'adaptive'
-            ? { thinking: { type: 'adaptive', display: 'summarized' }, effort: getAnthropicEffort(modelId, level) }
+            ? { thinking: { type: 'adaptive', display: 'summarized' }, effort: level }
             : { thinking: { type: 'enabled', budgetTokens: ANTHROPIC_THINKING_BUDGET_TOKENS[level] } }),
         },
       } as typeof params.providerOptions;
@@ -260,7 +297,9 @@ export function buildAnthropicOAuthFetch(opts: { authStorage?: CredentialStore }
 
     const accessToken = await storage.getApiKey('anthropic');
     if (!accessToken) {
-      throw new ProviderAuthRequiredError('Not logged in to Anthropic.');
+      throw storage.get('anthropic')?.type === 'oauth'
+        ? ProviderAuthRequiredError.signInExpired(PROVIDER_NAME)
+        : ProviderAuthRequiredError.notSignedIn(PROVIDER_NAME);
     }
 
     // Preserve Request headers and let explicit init headers override them.
@@ -276,13 +315,15 @@ export function buildAnthropicOAuthFetch(opts: { authStorage?: CredentialStore }
     headers.set('anthropic-beta', Array.from(new Set([...OAUTH_REQUIRED_BETAS, ...requestBetas])).join(','));
     headers.set('anthropic-version', '2023-06-01');
 
+    const requestUrl = url instanceof URL ? url.toString() : typeof url === 'string' ? url : url.url;
     try {
-      return await fetch(url, { ...init, headers });
+      return await rejectUnauthorizedResponse(await fetch(url, { ...init, headers }), {
+        providerName: PROVIDER_NAME,
+        requestUrl,
+      });
     } catch (error) {
       if (error && typeof error === 'object') {
-        Object.assign(error as Record<string, unknown>, {
-          requestUrl: url instanceof URL ? url.toString() : typeof url === 'string' ? url : url.url,
-        });
+        Object.assign(error as Record<string, unknown>, { requestUrl });
       }
       throw error;
     }
@@ -294,7 +335,7 @@ export function buildAnthropicOAuthFetch(opts: { authStorage?: CredentialStore }
  * Uses OAuth tokens from AuthStorage (auto-refreshes when needed)
  */
 export function opencodeClaudeMaxProvider(
-  modelId: string = 'claude-sonnet-4-20250514',
+  modelId: string = 'claude-sonnet-5-5',
   options?: {
     headers?: Record<string, string>;
     authStorage?: CredentialStore;

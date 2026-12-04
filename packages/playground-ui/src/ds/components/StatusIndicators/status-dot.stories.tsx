@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Status } from './status';
 import { StatusDot } from './status-dot';
-import { deployStates, type DeployState, type StatusPresentation } from './status-dot-styles';
+import { deployStates } from './status-dot-styles';
+import type { DeployState, StatusPresentation } from './status-dot-styles';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
 const DESCRIPTIONS: Record<DeployState, string> = {
@@ -21,7 +22,7 @@ function presentation(state: DeployState | null): StatusPresentation {
 }
 
 const meta: Meta<typeof StatusDot<DeployState>> = {
-  title: 'Feedback/StatusIndicators/StatusDot',
+  title: 'Design System/Feedback/StatusIndicators/StatusDot',
   component: StatusDot,
   parameters: {
     layout: 'centered',

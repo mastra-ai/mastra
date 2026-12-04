@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { FormEvent } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   Dialog,
@@ -23,6 +23,23 @@ afterEach(() => {
 });
 
 describe('Dialog', () => {
+  it('dims a dialog under a nested one with its own backdrop', () => {
+    render(
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>Environment</DialogTitle>
+          <Dialog defaultOpen>
+            <DialogContent>
+              <DialogTitle>Add repository</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    expect(document.querySelectorAll('[data-slot="dialog-overlay"]')).toHaveLength(2);
+  });
+
   it('mounts every dialog part inside an open dialog without throwing', () => {
     expect(() =>
       render(
@@ -224,7 +241,9 @@ describe('Dialog confirmation', () => {
     it('disables both actions', () => {
       render(<ConfirmationFixture pending />);
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Delete workspace' }).disabled).toBe(true);
+      const action = screen.getByRole('button', { name: 'Delete workspace' });
+      expect(action.getAttribute('aria-disabled')).toBe('true');
+      expect(action.getAttribute('aria-busy')).toBe('true');
     });
   });
 });
@@ -285,6 +304,63 @@ describe('Dialog hold cancellation', () => {
       unmount();
       act(() => vi.advanceTimersByTime(1600));
       expect(onConfirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the confirmation it holds for is pending', () => {
+    it('keeps the same focused button', () => {
+      const { rerender } = render(<ConfirmationFixture hold />);
+      const button = screen.getByRole('button', { name: 'Delete workspace' });
+      button.focus();
+      rerender(<ConfirmationFixture hold pending />);
+      expect(screen.getByRole('button', { name: 'Delete workspace', busy: true })).toBe(button);
+      expect(document.activeElement).toBe(button);
+    });
+  });
+
+  describe('when another action of the dialog is the one in progress', () => {
+    it('cannot be held', () => {
+      vi.useFakeTimers();
+      const onConfirm = vi.fn();
+      render(
+        <Dialog defaultOpen pending>
+          <DialogContent>
+            <DialogTitle>Delete workspace?</DialogTitle>
+            <DialogAction confirmation="hold" loading={false} onConfirm={onConfirm}>
+              Delete workspace
+            </DialogAction>
+          </DialogContent>
+        </Dialog>,
+      );
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Delete workspace' }), { key: ' ' });
+      act(() => vi.advanceTimersByTime(1600));
+      expect(onConfirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when loading starts while the action is armed', () => {
+    it('needs two activations again once the arming has expired', () => {
+      vi.useFakeTimers();
+      const onConfirm = vi.fn();
+      const { rerender } = render(<ConfirmationFixture onConfirm={onConfirm} hold />);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete workspace' }), { detail: 0 });
+      rerender(<ConfirmationFixture onConfirm={onConfirm} hold pending />);
+      act(() => vi.advanceTimersByTime(5000));
+      rerender(<ConfirmationFixture onConfirm={onConfirm} hold />);
+      fireEvent.click(screen.getByRole('button', { name: 'Delete workspace' }), { detail: 0 });
+      expect(onConfirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when a held key is released while loading', () => {
+    it('is not holding once loading ends', () => {
+      const { rerender } = render(<ConfirmationFixture hold />);
+      const button = screen.getByRole('button', { name: 'Delete workspace' });
+      fireEvent.keyDown(button, { key: ' ' });
+      rerender(<ConfirmationFixture hold pending />);
+      fireEvent.keyUp(button, { key: ' ' });
+      rerender(<ConfirmationFixture hold />);
+      expect(button.hasAttribute('data-holding')).toBe(false);
     });
   });
 
@@ -490,7 +566,117 @@ describe('Dialog submit action', () => {
   describe('when the dialog is pending', () => {
     it('disables the submit action', () => {
       render(<SubmitFixture onSubmit={vi.fn()} pending />);
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+      expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true');
     });
+  });
+});
+
+describe('Dialog on a phone viewport', () => {
+  const PHONE_QUERY = '(max-width: 639px)';
+  let phoneMatches = false;
+  const listeners = new Set<() => void>();
+
+  const setPhoneViewport = (matches: boolean) => {
+    phoneMatches = matches;
+    Array.from(listeners).forEach(listener => act(listener));
+  };
+
+  beforeEach(() => {
+    phoneMatches = true;
+    listeners.clear();
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      query =>
+        ({
+          get matches() {
+            return query === PHONE_QUERY && phoneMatches;
+          },
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: (_event: string, listener: () => void) => listeners.add(listener),
+          removeEventListener: (_event: string, listener: () => void) => listeners.delete(listener),
+          dispatchEvent: () => false,
+        }) satisfies MediaQueryList,
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const isDrawer = () => document.querySelector('.drawer-popup[data-slot="dialog-content"]') !== null;
+
+  function EditFixture({ pending = false, size = 'md' }: { pending?: boolean; size?: 'md' | 'full' }) {
+    return (
+      <Dialog pending={pending}>
+        <DialogTrigger>Open</DialogTrigger>
+        <DialogContent size={size}>
+          <DialogHeader>
+            <DialogTitle>Edit agent</DialogTitle>
+          </DialogHeader>
+          <DialogBody>Body content</DialogBody>
+          <DialogFooter>
+            <DialogCancel>Cancel</DialogCancel>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  it('opens as a bottom drawer', () => {
+    render(<EditFixture />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
+    expect(isDrawer()).toBe(true);
+  });
+
+  it('closes from DialogCancel inside the drawer', () => {
+    render(<EditFixture />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('dialog', { open: true })).toBeNull();
+  });
+
+  it('rejects Escape while pending', () => {
+    render(<EditFixture pending />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
+  });
+
+  it.each(['md', 'full'] as const)('keeps an open %s dialog usable across both breakpoint directions', size => {
+    phoneMatches = false;
+    render(<EditFixture size={size} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+
+    setPhoneViewport(true);
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
+    expect(isDrawer()).toBe(true);
+
+    setPhoneViewport(false);
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
+    expect(isDrawer()).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps pending dismissal blocked after switching shells', () => {
+    phoneMatches = false;
+    render(<EditFixture pending />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+
+    setPhoneViewport(true);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
+
+    setPhoneViewport(false);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(screen.getByRole('dialog', { name: 'Edit agent' })).toBeDefined();
   });
 });

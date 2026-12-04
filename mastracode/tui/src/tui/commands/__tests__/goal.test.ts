@@ -145,7 +145,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMockState } from '../../__tests__/agent-controller-mock.js';
 import { getReminderView } from '../../db-message-parts.js';
 import { DEFAULT_MAX_TURNS, GoalManager } from '../../goal-manager.js';
-import { handleGoalCommand, handleJudgeCommand, startGoalWithDefaults } from '../goal.js';
+import { handleGoalCommand, handleJudgeCommand, setGoalWithDefaults, startGoalWithDefaults } from '../goal.js';
 
 describe('goal reminder metadata', () => {
   // The goal box is rendered from the echoed reminder signal, so the signal's
@@ -680,7 +680,7 @@ describe('handleGoalCommand', () => {
   });
 
   it('starts a goal from a plan-approval-style title+plan with only the goal reminder XML', async () => {
-    // Regression: plan approval "Use as /goal" must enter the same goal
+    // Regression: plan approval must enter the same goal
     // lifecycle as `/goal <text>` and send only the goal reminder. Sending an
     // extra "begin executing" reminder alongside it would render as a broken
     // combined system-reminder block on history reload (the legacy renderer
@@ -832,7 +832,7 @@ describe('handleGoalCommand', () => {
     promptMocks.cyclesSubmitHandler?.(25);
     await promise;
 
-    expect(goalManager.updateJudgeDefaults).toHaveBeenCalledWith(ctx.state, 'anthropic/claude-sonnet-4-5', 25);
+    expect(goalManager.updateJudgeDefaults).toHaveBeenCalledWith(ctx.state.local, 'anthropic/claude-sonnet-4-5', 25);
     expect(showInfo).toHaveBeenCalledWith(
       'Judge defaults set: anthropic/claude-sonnet-4-5, 25 max attempts. Current goal updated.',
     );
@@ -868,7 +868,7 @@ describe('handleGoalCommand', () => {
     promptMocks.cyclesSubmitHandler?.(25);
     await promise;
 
-    expect(goalManager.updateJudgeDefaults).toHaveBeenCalledWith(ctx.state, 'anthropic/claude-sonnet-4-5', 25);
+    expect(goalManager.updateJudgeDefaults).toHaveBeenCalledWith(ctx.state.local, 'anthropic/claude-sonnet-4-5', 25);
   });
 
   it('does not resume a completed goal', async () => {
@@ -900,7 +900,7 @@ describe('handleGoalCommand', () => {
     expect(sendSignal).not.toHaveBeenCalled();
   });
 
-  it('clears planStartedGoalId when /goal clear is called', async () => {
+  it('clears and deletes the goal when /goal clear is called while idle', async () => {
     const goalManager = {
       clear: vi.fn(),
       saveToThread: vi.fn(),
@@ -911,7 +911,6 @@ describe('handleGoalCommand', () => {
       session: { abort, run: { isRunning: vi.fn(() => false) }, suspensions: { hasPending: vi.fn(() => false) } },
       extra: {
         goalManager,
-        planStartedGoalId: 'plan-goal-123',
         pendingInlineQuestions: [],
         pendingAskUserComponents: new Map(),
       },
@@ -928,9 +927,8 @@ describe('handleGoalCommand', () => {
     expect(goalManager.clear).toHaveBeenCalled();
     // Deletion is a verb of its own: an explicit clear must ask for it, and a
     // save must never be what removes the goal.
-    expect(goalManager.deleteFromThread).toHaveBeenCalledWith(state);
+    expect(goalManager.deleteFromThread).toHaveBeenCalledWith(state.local);
     expect(goalManager.saveToThread).not.toHaveBeenCalled();
-    expect(state.planStartedGoalId).toBeUndefined();
     expect(showInfo).toHaveBeenCalledWith('Goal cleared.');
     // Not running → must not abort.
     expect(abort).not.toHaveBeenCalled();
@@ -999,7 +997,6 @@ describe('handleGoalCommand', () => {
     }) as any;
     await goalManager.setGoal(state, 'finish the task', '__GATEWAY_OPENAI_MODEL__');
     const goalId = goalManager.getGoal()?.id;
-    state.planStartedGoalId = goalId;
     storageDown = true;
     const showInfo = vi.fn();
     const showError = vi.fn();
@@ -1011,7 +1008,6 @@ describe('handleGoalCommand', () => {
     expect(showInfo).not.toHaveBeenCalledWith('Goal cleared.');
     expect(abort).not.toHaveBeenCalled();
     expect(goalId).toBeDefined();
-    expect(state.planStartedGoalId).toBe(goalId);
   });
 
   it('reports /goal clear as done when the retry on reload succeeds', async () => {
@@ -1064,7 +1060,6 @@ describe('handleGoalCommand', () => {
       session: { abort, run: { isRunning: vi.fn(() => true) }, suspensions: { hasPending: vi.fn(() => false) } },
       extra: {
         goalManager,
-        planStartedGoalId: undefined,
         activeInlineQuestion: {},
         pendingInlineQuestions: [() => {}],
         pendingAskUserComponents: new Map([['t', {}]]),
@@ -1079,7 +1074,7 @@ describe('handleGoalCommand', () => {
     await handleGoalCommand(ctx, ['clear']);
 
     expect(goalManager.clear).toHaveBeenCalled();
-    expect(goalManager.deleteFromThread).toHaveBeenCalledWith(state);
+    expect(goalManager.deleteFromThread).toHaveBeenCalledWith(state.local);
     expect(goalManager.saveToThread).not.toHaveBeenCalled();
     expect(abort).toHaveBeenCalledTimes(1);
     expect((state as any).userInitiatedAbort).toBe(true);
@@ -1087,48 +1082,102 @@ describe('handleGoalCommand', () => {
     expect(state.pendingInlineQuestions).toHaveLength(0);
     expect((state.pendingAskUserComponents as Map<string, unknown>).size).toBe(0);
   });
+});
 
-  it('clears planStartedGoalId when starting a new manual goal', async () => {
-    const goal = {
-      id: 'manual-goal-456',
-      objective: 'new manual objective',
-      status: 'active' as const,
-      turnsUsed: 0,
-      maxTurns: 50,
-      judgeModelId: '__GATEWAY_OPENAI_MODEL__',
-      startedAt: new Date().toISOString(),
-    };
+describe('setGoalWithDefaults session-model judge fallback', () => {
+  function createCtx() {
     const goalManager = {
-      getGoal: vi.fn(() => null),
-      setGoal: vi.fn(() => goal),
+      setGoal: vi.fn(async (_local: unknown, objective: string, judgeModelId: string, maxTurns: number) => ({
+        id: 'goal-1',
+        objective,
+        status: 'active' as const,
+        turnsUsed: 0,
+        maxTurns,
+        judgeModelId,
+      })),
       persistOnNextThreadCreate: vi.fn(),
       saveToThread: vi.fn().mockResolvedValue(undefined),
     };
-    const sendSignal = vi.fn().mockResolvedValue({ accepted: Promise.resolve() });
-    const state = createMockState({
-      threadId: 'thread-1',
-      session: { model: { get: vi.fn(() => '__GATEWAY_OPENAI_MODEL__') }, sendSignal },
-      controller: { listAvailableModels: vi.fn().mockResolvedValue([{ id: '__GATEWAY_OPENAI_MODEL__' }]) },
-      extra: { goalManager, planStartedGoalId: 'plan-goal-xyz' },
-    }) as any;
-    const showInfo = vi.fn();
-    const showError = vi.fn();
+    const listAvailableModels = vi.fn().mockResolvedValue([{ id: 'anthropic/claude-sonnet-4-5' }]);
     const ctx = {
-      state,
-      addUserMessage: vi.fn(),
-      showInfo,
-      showError,
+      state: createMockState({
+        threadId: 'thread-1',
+        controller: { listAvailableModels },
+        extra: { pendingNewThread: false, goalManager, ui: { hideOverlay: vi.fn(), showOverlay: vi.fn() } },
+      }),
+      authStorage: {},
+      showError: vi.fn(),
       updateStatusLine: vi.fn(),
     } as any;
+    return { ctx, goalManager, listAvailableModels };
+  }
 
-    await handleGoalCommand(ctx, ['new', 'manual', 'objective']);
+  it('judges with the session model without prompting or saving when no judge is configured', async () => {
+    settingsMock.loadSettings.mockReturnValue({
+      models: { goalJudgeModel: null as unknown as string, goalMaxTurns: null as unknown as number },
+    });
+    settingsMock.saveSettings.mockClear();
+    const { ctx, goalManager, listAvailableModels } = createCtx();
+
+    const goal = await setGoalWithDefaults(ctx, 'ship the plan', 'Goal cancelled.', { useSessionModelAsJudge: true });
+
+    expect(goal?.judgeModelId).toBe('anthropic/claude-sonnet-4-5');
+    expect(goalManager.setGoal).toHaveBeenCalledWith(
+      expect.anything(),
+      'ship the plan',
+      'anthropic/claude-sonnet-4-5',
+      DEFAULT_MAX_TURNS,
+    );
+    expect(listAvailableModels).not.toHaveBeenCalled();
+    expect(settingsMock.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps a saved max-turns setting when only the judge model is missing', async () => {
+    settingsMock.loadSettings.mockReturnValue({
+      models: { goalJudgeModel: null as unknown as string, goalMaxTurns: 7 },
+    });
+    const { ctx, goalManager } = createCtx();
+
+    await setGoalWithDefaults(ctx, 'ship the plan', 'Goal cancelled.', { useSessionModelAsJudge: true });
 
     expect(goalManager.setGoal).toHaveBeenCalledWith(
-      state,
-      'new manual objective',
-      expect.any(String),
-      expect.any(Number),
+      expect.anything(),
+      'ship the plan',
+      'anthropic/claude-sonnet-4-5',
+      7,
     );
-    expect(state.planStartedGoalId).toBeUndefined();
+  });
+
+  it('prefers a configured judge model over the session model', async () => {
+    settingsMock.loadSettings.mockReturnValue({
+      models: { goalJudgeModel: 'openai/gpt-5.4-mini', goalMaxTurns: 4 },
+    });
+    const { ctx, goalManager } = createCtx();
+
+    await setGoalWithDefaults(ctx, 'ship the plan', 'Goal cancelled.', { useSessionModelAsJudge: true });
+
+    expect(goalManager.setGoal).toHaveBeenCalledWith(expect.anything(), 'ship the plan', 'openai/gpt-5.4-mini', 4);
+  });
+
+  it('still prompts for judge defaults without the fallback option', async () => {
+    settingsMock.loadSettings.mockReturnValue({
+      models: { goalJudgeModel: null as unknown as string, goalMaxTurns: null as unknown as number },
+    });
+    const { ctx, goalManager, listAvailableModels } = createCtx();
+
+    const promise = setGoalWithDefaults(ctx, 'ship the plan');
+    await vi.waitFor(() => expect(listAvailableModels).toHaveBeenCalled());
+    await vi.waitFor(() => expect(promptMocks.modelSelectHandler).toBeDefined());
+    promptMocks.modelSelectHandler?.({ id: 'anthropic/claude-sonnet-4-5' });
+    await Promise.resolve();
+    promptMocks.cyclesSubmitHandler?.(12);
+    await promise;
+
+    expect(goalManager.setGoal).toHaveBeenCalledWith(
+      expect.anything(),
+      'ship the plan',
+      'anthropic/claude-sonnet-4-5',
+      12,
+    );
   });
 });

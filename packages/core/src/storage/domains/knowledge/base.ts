@@ -1,257 +1,121 @@
+import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
+import type { KnowledgeImportersStorage } from './importers';
+import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import type {
+  KnowledgeListedPin,
+  KnowledgeNote,
+  KnowledgePage,
+  KnowledgePageStore,
+  KnowledgePageWrite,
+  KnowledgeReadScope,
+} from './pages';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeScope = string[];
+export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeScopeLevel = 'org' | 'resource' | 'thread';
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeSemanticDocumentType = 'node' | 'record';
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeSemanticOperation = 'upsert' | 'delete';
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeActivityAction =
-  | 'node-created'
-  | 'node-updated'
-  | 'node-merged'
-  | 'record-created'
-  | 'record-deleted'
-  | 'record-restored'
-  | 'record-rescoped';
+export const KNOWLEDGE_STORAGE_SCHEMA_VERSION = 4 as const;
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeNode {
-  id: string;
-  type: 'node';
-  name: string;
-  kind: string;
-  content?: string;
+export interface KnowledgeStorageCapabilities {
+  contractVersion: typeof KNOWLEDGE_STORAGE_CONTRACT_VERSION;
+  schemaVersion: 1 | typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION;
+  supportsSchemaInspection: boolean;
+  supportsExplicitReset: boolean;
   /**
-   * Bounded synopsis for list/graph surfaces. The bound is part of the storage contract: every
-   * adapter enforces {@link MAX_KNOWLEDGE_NODE_DESCRIPTION_LENGTH} in `createNode` and `updateNode`
-   * regardless of which writer performs the write; merge adoption only propagates a description
-   * storage already accepted. Long-form detail belongs in {@link KnowledgeNode.content}.
+   * The adapter stores a pin `kind` (`page` or `list`) with a list pin's `depth`. Adapters from before
+   * pin kinds don't report it, and core refuses listing pins on them rather than store a page pin.
    */
-  description?: string;
-  scope: KnowledgeScope;
-  version: number;
-  mergedInto?: string;
-  createdAt: Date;
-  updatedAt: Date;
+  supportsPinKinds?: boolean;
+  /** The adapter implements {@link KnowledgeStorage.transaction}. */
+  supportsTransactions?: boolean;
+  /**
+   * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
+   * ignored and nothing bounds how long a transaction runs.
+   */
+  enforcesTransactionDeadline?: boolean;
+  /**
+   * `listPageActivity` accepts `since`, `until` and `before` (dated mode). Adapters without it don't
+   * report it, and core refuses dated activity reads on them rather than return unbounded history.
+   */
+  supportsActivityDateRange?: boolean;
+  /**
+   * `listPageActivity` accepts `order: 'asc'` and `after` (oldest first). Adapters without it don't
+   * report it, and core refuses oldest-first activity reads on them.
+   */
+  supportsActivityAscending?: boolean;
+  /**
+   * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
+   * it, since a path change renames the page's key; adapters without it refuse those items.
+   */
+  supportsPageRekey?: boolean;
+  /**
+   * A write transaction excludes every other write transaction from its start (one at a time in
+   * process, or the database's write lock held from BEGIN, as SQLite's write transactions do), and
+   * `lockPages` holds nothing. Importer flushes then read their rows once instead of again after
+   * locking. Where a write made outside any transaction can land at once (the in-memory store), the
+   * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
+   */
+  serializedWriteTransactions?: boolean;
+}
+
+/** @experimental */
+export interface KnowledgeTransactionOptions {
+  /**
+   * Absolute time (epoch ms) by which the transaction's work must be done, on adapters with
+   * `enforcesTransactionDeadline`: waiting for a connection, every statement and every lock wait
+   * share it, and no new work starts once it has passed. Past it the transaction rolls back and
+   * fails with {@link KnowledgeTransactionDeadlineError}. It bounds when work starts and how long
+   * statements run, not every round trip: BEGIN, ROLLBACK and a COMMIT already sent can overrun
+   * it, so leave a margin. Ignored by a view's nested `transaction`, which shares the outer
+   * deadline.
+   */
+  deadlineAt?: number;
 }
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export type KnowledgeNodeReference = KnowledgeNode | string;
+export type KnowledgeSchemaInspection =
+  | { status: 'compatible'; schemaVersion: typeof KNOWLEDGE_STORAGE_SCHEMA_VERSION }
+  | { status: 'uninitialized'; schemaVersion: null }
+  | { status: 'incompatible-reset-required'; schemaVersion: number | null; reason: string }
+  | { status: 'unavailable'; schemaVersion: null; reason: string };
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeRecord {
-  id: string;
-  node: string;
-  text: string;
-  scope: KnowledgeScope;
-  sourceThreadId: string;
-  capturedAt: Date;
-  when?: Date;
-  maxScope?: KnowledgeScopeLevel;
-  /** Free-form provenance, e.g. the capture agent's reasoning for keeping or pinning the item. */
-  metadata?: Record<string, unknown>;
-  deletedAt?: Date;
-  deletedBy?: string;
+export interface KnowledgeSchemaSnapshot {
+  available: boolean;
+  tableNames: readonly string[];
+  schemaVersion?: number;
+  reason?: string;
 }
 
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeMention {
-  sourceType: 'record' | 'node';
-  source: string;
-  node: string;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeCurationCursor {
-  sourceThreadId: string;
-  agent: string;
-  lastKnowledgeId: string;
-  updatedAt: Date;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeActivityEvent {
-  id: string;
-  action: KnowledgeActivityAction;
-  recordType: KnowledgeSemanticDocumentType;
-  recordId: string;
-  scope: KnowledgeScope;
-  sourceThreadId?: string;
-  createdAt: Date;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface KnowledgeSemanticOutboxEntry {
-  id: string;
-  idempotencyKey: string;
-  documentId: string;
-  documentType: KnowledgeSemanticDocumentType;
-  operation: KnowledgeSemanticOperation;
-  scope: KnowledgeScope;
-  status: 'pending' | 'processing' | 'completed';
-  attempts: number;
-  availableAt: Date;
-  claimedAt?: Date;
-  claimedBy?: string;
-  createdAt: Date;
-  completedAt?: Date;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface CreateKnowledgeNodeInput {
-  id?: string;
-  name: string;
-  kind: string;
-  content?: string;
-  description?: string;
-  scope: KnowledgeScope;
-  resolutionScope?: KnowledgeScope;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface UpdateKnowledgeNodeInput {
-  id: string;
-  version: number;
-  name?: string;
-  kind?: string;
-  content?: string;
-  description?: string;
-  scope?: KnowledgeScope;
-  resolutionScope?: KnowledgeScope;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface AppendKnowledgeInput {
-  id?: string;
-  node: KnowledgeNodeReference;
-  text: string;
-  scope: KnowledgeScope;
-  sourceThreadId: string;
-  when?: Date;
-  maxScope?: KnowledgeScopeLevel;
-  metadata?: Record<string, unknown>;
-  resolutionScope: KnowledgeScope;
-  defaultScope: KnowledgeScope;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface ListKnowledgeNodesInput {
-  scope: KnowledgeScope;
-  namePrefix?: string;
-  kind?: string;
-  hasContent?: boolean;
-  cursor?: string;
-  limit?: number;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-
-export interface KnowledgeNodeCursor {
-  updatedAt: Date;
-  name: string;
-  id: string;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export function createKnowledgeNodeCursor(
-  node: Pick<KnowledgeNode, 'updatedAt' | 'name' | 'id'>,
-  filters: { namePrefix?: string; kind?: string; hasContent?: boolean } = {},
-): string {
-  return encodeURIComponent(
-    JSON.stringify({
-      version: 1,
-      type: 'node',
-      updatedAt: node.updatedAt.toISOString(),
-      name: node.name,
-      id: node.id,
-      namePrefix: filters.namePrefix?.toLocaleLowerCase() ?? null,
-      kind: filters.kind ?? null,
-      hasContent: filters.hasContent ?? null,
-    }),
-  );
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export function parseKnowledgeNodeCursor(
-  cursor: string,
-  filters: { namePrefix?: string; kind?: string; hasContent?: boolean },
-): KnowledgeNodeCursor {
-  let value: unknown;
-  try {
-    value = JSON.parse(decodeURIComponent(cursor));
-  } catch {
-    throw new Error('Invalid knowledge node cursor.');
+/**
+ * Classifies an adapter-provided, read-only schema snapshot. Adapters own the physical probe; this
+ * helper owns version negotiation and never mutates the snapshot or backing store.
+ *
+ * @experimental Knowledge APIs are experimental and may change without notice.
+ */
+export function inspectKnowledgeSchema(snapshot: KnowledgeSchemaSnapshot): KnowledgeSchemaInspection {
+  if (!snapshot.available) {
+    return {
+      status: 'unavailable',
+      schemaVersion: null,
+      reason: snapshot.reason ?? 'The Knowledge storage adapter is unavailable.',
+    };
   }
-  if (!value || typeof value !== 'object') throw new Error('Invalid knowledge node cursor.');
-  const parsed = value as Record<string, unknown>;
-  const updatedAt = typeof parsed.updatedAt === 'string' ? new Date(parsed.updatedAt) : new Date(Number.NaN);
-  if (
-    parsed.version !== 1 ||
-    parsed.type !== 'node' ||
-    typeof parsed.name !== 'string' ||
-    typeof parsed.id !== 'string' ||
-    Number.isNaN(updatedAt.getTime()) ||
-    parsed.namePrefix !== (filters.namePrefix?.toLocaleLowerCase() ?? null) ||
-    parsed.kind !== (filters.kind ?? null) ||
-    parsed.hasContent !== (filters.hasContent ?? null)
-  ) {
-    throw new Error('Knowledge node cursor does not match the active browse filters.');
+  if (snapshot.tableNames.length === 0) return { status: 'uninitialized', schemaVersion: null };
+  if (snapshot.schemaVersion === KNOWLEDGE_STORAGE_SCHEMA_VERSION) {
+    return { status: 'compatible', schemaVersion: KNOWLEDGE_STORAGE_SCHEMA_VERSION };
   }
-  return { updatedAt, name: parsed.name, id: parsed.id };
+  return {
+    status: 'incompatible-reset-required',
+    schemaVersion: snapshot.schemaVersion ?? null,
+    reason:
+      snapshot.reason ??
+      `Existing experimental Knowledge tables are not compatible with schema version ${KNOWLEDGE_STORAGE_SCHEMA_VERSION}.`,
+  };
 }
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface QueryKnowledgeInput {
-  node: KnowledgeNodeReference;
-
-  scope: KnowledgeScope;
-  after?: string;
-  limit?: number;
-  includeDeleted?: boolean;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface QueryKnowledgeOutput {
-  records: KnowledgeRecord[];
-  nextCursor?: string;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export interface QueryKnowledgeBySourceInput {
-  sourceThreadId: string;
-  scope: KnowledgeScope;
-  after?: string;
-  limit?: number;
-  includeDeleted?: boolean;
-}
-
-export interface SearchKnowledgeInput {
-  query: string;
-  scope: KnowledgeScope;
-  limit?: number;
-}
-
-export interface SearchKnowledgeResult {
-  type: KnowledgeSemanticDocumentType;
-  id: string;
-  recordId: string;
-  name: string;
-  text: string;
-  scope: KnowledgeScope;
-}
-
-export interface ClaimKnowledgeSemanticOutboxInput {
-  workerId: string;
-  limit?: number;
-  now?: Date;
-  claimTimeoutMs?: number;
-  scope?: KnowledgeScope;
-}
-
 export class KnowledgeConflictError extends Error {
   constructor(id: string) {
     super(`Knowledge record version conflict: ${id}`);
@@ -266,114 +130,45 @@ export class KnowledgeNotFoundError extends Error {
   }
 }
 
-const SCOPE_ORDER: Record<KnowledgeScopeLevel, number> = { org: 0, resource: 1, thread: 2 };
+export class KnowledgeSchemaResetRequiredError extends Error {
+  readonly inspection: Extract<KnowledgeSchemaInspection, { status: 'incompatible-reset-required' }>;
+
+  constructor(inspection: Extract<KnowledgeSchemaInspection, { status: 'incompatible-reset-required' }>) {
+    super(
+      `Knowledge schema reset required: ${inspection.reason}. Existing Knowledge data is not migrated. To replace it, call \`await storage.stores?.knowledge?.dangerouslyReset()\`, which deletes every Knowledge row and nothing else.`,
+    );
+    this.name = 'KnowledgeSchemaResetRequiredError';
+    this.inspection = inspection;
+  }
+}
+
+export class KnowledgeUnsupportedCapabilityError extends Error {
+  constructor(capability: string) {
+    super(`This Knowledge storage adapter does not expose ${capability}.`);
+    this.name = 'KnowledgeUnsupportedCapabilityError';
+  }
+}
+
+/** A transaction ran past its `deadlineAt` and was rolled back; nothing in it was applied. Retrying is safe. */
+export class KnowledgeTransactionDeadlineError extends Error {
+  readonly retryable = true;
+  constructor(options?: { cause?: unknown }) {
+    super('The Knowledge transaction ran past its deadline and was rolled back.', options);
+    this.name = 'KnowledgeTransactionDeadlineError';
+  }
+}
+
+export function assertKnowledgeSchemaCompatible(inspection: KnowledgeSchemaInspection): void {
+  if (inspection.status === 'compatible' || inspection.status === 'uninitialized') return;
+  if (inspection.status === 'incompatible-reset-required') {
+    throw new KnowledgeSchemaResetRequiredError(inspection);
+  }
+  throw new Error(`Knowledge schema inspection unavailable: ${inspection.reason}`);
+}
+
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 let lastUlidTime = -1;
 let lastUlidRandom = 0n;
-
-export function canonicalizeKnowledgeScope(scope: KnowledgeScope): KnowledgeScope {
-  const entriesByLevel = new Map<KnowledgeScopeLevel, string>();
-  for (const entry of scope) {
-    const separator = entry.indexOf(':');
-    const level = entry.slice(0, separator) as KnowledgeScopeLevel;
-    const id = entry.slice(separator + 1);
-    if (separator <= 0 || !id || id.includes('\u001f') || SCOPE_ORDER[level] === undefined) {
-      throw new Error(`Invalid knowledge scope entry: ${entry}`);
-    }
-    const existing = entriesByLevel.get(level);
-    if (existing && existing !== entry) {
-      throw new Error(`Knowledge scope contains multiple ${level} entries`);
-    }
-    entriesByLevel.set(level, entry);
-  }
-  if (entriesByLevel.size === 0) {
-    throw new Error('Knowledge scope cannot be empty');
-  }
-  if (entriesByLevel.has('thread') && (!entriesByLevel.has('resource') || !entriesByLevel.has('org'))) {
-    throw new Error('Thread knowledge scope requires resource and org ancestors');
-  }
-  if (entriesByLevel.has('resource') && !entriesByLevel.has('org')) {
-    throw new Error('Resource knowledge scope requires an org ancestor');
-  }
-
-  const unique = [...new Set(scope)];
-  unique.sort((a, b) => {
-    const aLevel = a.slice(0, a.indexOf(':')) as KnowledgeScopeLevel;
-    const bLevel = b.slice(0, b.indexOf(':')) as KnowledgeScopeLevel;
-    const aOrder = SCOPE_ORDER[aLevel] ?? Number.MAX_SAFE_INTEGER;
-    const bOrder = SCOPE_ORDER[bLevel] ?? Number.MAX_SAFE_INTEGER;
-    return aOrder - bOrder || a.localeCompare(b);
-  });
-  return unique;
-}
-
-export function knowledgeScopeKey(scope: KnowledgeScope): string {
-  return canonicalizeKnowledgeScope(scope).join('\u001f');
-}
-
-export function isKnowledgeScopeVisible(recordScope: KnowledgeScope, queryScope: KnowledgeScope): boolean {
-  const available = new Set(queryScope);
-  return recordScope.every(entry => available.has(entry));
-}
-
-export function expandKnowledgeScope(context: KnowledgeScope, level: KnowledgeScopeLevel): KnowledgeScope {
-  const maxOrder = SCOPE_ORDER[level];
-  const expanded = canonicalizeKnowledgeScope(context).filter(entry => {
-    const namespace = entry.slice(0, entry.indexOf(':')) as KnowledgeScopeLevel;
-    return (SCOPE_ORDER[namespace] ?? Number.MAX_SAFE_INTEGER) <= maxOrder;
-  });
-  if (!expanded.some(entry => entry.startsWith(`${level}:`))) {
-    throw new Error(`Cannot expand knowledge scope to ${level}: context has no ${level} entry`);
-  }
-  return expanded;
-}
-
-/**
- * Maximum length of {@link KnowledgeNode.description}, counted in UTF-16 code units.
- *
- * `description` is a concise synopsis rendered into graph and list payloads, potentially across
- * hundreds of nodes at once, so the bound belongs to the storage contract rather than to any one
- * writer: every adapter enforces it in `createNode` and `updateNode` regardless of which tool
- * performs the write. Long-form detail stays in {@link KnowledgeNode.content}.
- *
- * @experimental
- */
-export const MAX_KNOWLEDGE_NODE_DESCRIPTION_LENGTH = 400;
-
-/**
- * Rejects an over-long node description before any write occurs, so an oversized update leaves the
- * existing node untouched and does not increment its version.
- *
- * @experimental
- */
-export function assertKnowledgeDescriptionWithinBound(description: string | undefined): void {
-  if (description === undefined) return;
-  if (description.length > MAX_KNOWLEDGE_NODE_DESCRIPTION_LENGTH) {
-    throw new Error(
-      `Knowledge node description exceeds the ${MAX_KNOWLEDGE_NODE_DESCRIPTION_LENGTH} UTF-16 code unit limit`,
-    );
-  }
-}
-
-export function assertKnowledgeScopeWithinCeiling(scope: KnowledgeScope, maxScope?: KnowledgeScopeLevel): void {
-  if (!maxScope) return;
-  const reservedLevels = scope
-    .map(entry => SCOPE_ORDER[entry.slice(0, entry.indexOf(':')) as KnowledgeScopeLevel])
-    .filter((value): value is number => value !== undefined);
-  const narrowestLevel = reservedLevels.length > 0 ? Math.max(...reservedLevels) : Number.MAX_SAFE_INTEGER;
-  if (narrowestLevel < SCOPE_ORDER[maxScope]) {
-    throw new Error(`Knowledge scope exceeds ${maxScope} ceiling`);
-  }
-}
-
-export function assertKnowledgeCeilingRaised(
-  currentMaxScope: KnowledgeScopeLevel | undefined,
-  maxScope: KnowledgeScopeLevel | undefined,
-): void {
-  if (currentMaxScope && maxScope && SCOPE_ORDER[maxScope] > SCOPE_ORDER[currentMaxScope]) {
-    throw new Error(`Knowledge ceiling cannot be lowered from ${currentMaxScope} to ${maxScope}`);
-  }
-}
 
 export function parseKnowledgeWikilinks(text: string): string[] {
   const names: string[] = [];
@@ -424,62 +219,396 @@ export function createKnowledgeUlid(now = Date.now()): string {
   return `${encodeCrockford(BigInt(now), 10)}${encodeCrockford(lastUlidRandom, 16)}`;
 }
 
-export function knowledgeSemanticDocumentId(type: KnowledgeSemanticDocumentType, id: string): string {
-  return `knowledge:${type}:${id}`;
-}
+export abstract class KnowledgeStorage extends StorageDomain implements KnowledgePageStore {
+  readonly #storageIsolationKey: unknown;
 
-export function knowledgeSemanticIdempotencyKey(
-  documentId: string,
-  operation: KnowledgeSemanticOperation,
-  version: number | string,
-): string {
-  return `${documentId}:${operation}:${version}`;
-}
-
-/** @experimental Knowledge APIs are experimental and may change without notice. */
-export abstract class KnowledgeStorage extends StorageDomain {
-  constructor() {
+  constructor(config: { storageIsolationKey?: unknown } = {}) {
     super({ component: 'STORAGE', name: 'KNOWLEDGE' });
+    this.#storageIsolationKey = config.storageIsolationKey ?? this;
   }
 
-  abstract createNode(input: CreateKnowledgeNodeInput): Promise<KnowledgeNode>;
-  abstract getNode(id: string): Promise<KnowledgeNode | null>;
-  abstract getNodeByName(input: { name: string; scope: KnowledgeScope }): Promise<KnowledgeNode | null>;
-  abstract resolveNode(input: { name: string; scope: KnowledgeScope }): Promise<KnowledgeNode | null>;
-  abstract listNodes(input: ListKnowledgeNodesInput): Promise<KnowledgeNode[]>;
-  abstract updateNode(input: UpdateKnowledgeNodeInput): Promise<KnowledgeNode>;
-  abstract mergeNodes(input: { sourceId: string; targetId: string; sourceVersion: number }): Promise<KnowledgeNode>;
+  /** Identifies the physical Knowledge backend and namespace used by this domain. */
+  getStorageIsolationKey(): unknown {
+    return this.#storageIsolationKey;
+  }
 
-  abstract appendKnowledge(input: AppendKnowledgeInput): Promise<KnowledgeRecord>;
-  abstract getKnowledge(input: { id: string; includeDeleted?: boolean }): Promise<KnowledgeRecord | null>;
-  abstract listKnowledgeAbout(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput>;
-  abstract listKnowledgeMentioning(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput>;
-  abstract listKnowledgeRelatedTo(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput>;
-  abstract knowledgeBySource(input: QueryKnowledgeBySourceInput): Promise<QueryKnowledgeOutput>;
-  abstract removeKnowledge(input: { id: string; deletedBy: string }): Promise<KnowledgeRecord>;
-  abstract restoreKnowledge(input: { id: string }): Promise<KnowledgeRecord>;
-  abstract rescopeKnowledge(input: { id: string; scope: KnowledgeScope }): Promise<KnowledgeRecord>;
-  abstract raiseKnowledgeCeiling(input: { id: string; maxScope?: KnowledgeScopeLevel }): Promise<KnowledgeRecord>;
+  getCapabilities(): KnowledgeStorageCapabilities {
+    return {
+      contractVersion: KNOWLEDGE_STORAGE_CONTRACT_VERSION,
+      schemaVersion: 1,
+      supportsSchemaInspection: false,
+      supportsExplicitReset: false,
+    };
+  }
 
-  abstract search(input: SearchKnowledgeInput): Promise<SearchKnowledgeResult[]>;
-  abstract getCurationCursor(input: { sourceThreadId: string; agent: string }): Promise<KnowledgeCurationCursor | null>;
-  abstract advanceCurationCursor(input: {
-    sourceThreadId: string;
-    agent: string;
-    lastKnowledgeId: string;
-  }): Promise<KnowledgeCurationCursor>;
-  abstract listActivity(input: {
-    scope: KnowledgeScope;
-    after?: string;
+  /**
+   * Runs `operation` against a view of this store whose reads and writes all belong to one
+   * transaction: it commits when `operation` resolves and rolls back when it throws, and no other
+   * connection sees its writes until it commits. A store method that fails inside the view undoes
+   * only its own writes, so the caller can catch it and go on. `transaction` on the view joins the
+   * same transaction the same way. Adapters in the same package can write their own tables through
+   * the view, so they commit with the page writes.
+   *
+   * Calls on this store (not the view) while `operation` runs are outside the transaction. Await
+   * calls on the view one at a time, as on a single connection.
+   *
+   * @experimental
+   */
+  transaction<T>(_operation: (tx: KnowledgeStorage) => Promise<T>, _options?: KnowledgeTransactionOptions): Promise<T> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('transactions'));
+  }
+
+  /**
+   * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
+   * returns the id and version of each row it locked (a page that is gone has none). A no-op that
+   * returns nothing on stores whose transactions already exclude every other writer (one write
+   * transaction at a time). A store may also return nothing (`undefined`, its contract before
+   * versions were returned): callers then have no versions to check and read the rows again.
+   *
+   * @experimental
+   */
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[] | void> {
+    return Promise.resolve([]);
+  }
+
+  /**
+   * On a {@link transaction} view: the ids of the live pages under `rootId` (not the root itself),
+   * locked so no page can be added under, moved out of or removed from that subtree until commit.
+   * A later {@link movePage} of `rootId` in the same transaction moves exactly these pages. Throws
+   * {@link KnowledgeMoveTooLargeError} past {@link MAX_KNOWLEDGE_MOVE_PAGES}. The default walks the
+   * children without locking, which holds on stores whose transactions exclude every other writer.
+   *
+   * @experimental
+   */
+  async lockSubtree(rootId: string): Promise<string[]> {
+    const ids: string[] = [];
+    const parents = [rootId];
+    while (parents.length) {
+      const parentId = parents.shift()!;
+      let cursor: string | undefined;
+      do {
+        const page = await this.listChildPages({ parentId, read: 'all', ...(cursor ? { cursor } : {}) });
+        for (const child of page.pages) {
+          ids.push(child.id);
+          parents.push(child.id);
+        }
+        // With the root, MAX_KNOWLEDGE_MOVE_PAGES descendants are already one page too many.
+        if (ids.length >= MAX_KNOWLEDGE_MOVE_PAGES) throw new KnowledgeMoveTooLargeError(rootId, ids.length + 1);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+    }
+    return ids;
+  }
+
+  /**
+   * Importer bookkeeping on the same database and namespace as the pages, or undefined when the
+   * adapter has none. On a {@link transaction} view it belongs to that transaction.
+   *
+   * @experimental
+   */
+  get importers(): KnowledgeImportersStorage | undefined {
+    return undefined;
+  }
+
+  async inspectSchema(): Promise<KnowledgeSchemaInspection> {
+    return {
+      status: 'unavailable',
+      schemaVersion: null,
+      reason: 'This Knowledge storage adapter does not support schema inspection.',
+    };
+  }
+
+  async dangerouslyReset(): Promise<void> {
+    throw new Error('This Knowledge storage adapter does not support an explicit Knowledge-only reset.');
+  }
+
+  /**
+   * Scope declarations the store supplies itself, such as the scopes a hosted store's importers write
+   * to, with their access rules. Knowledge merges them under its config's, reusing the answer for a
+   * short window, so a declaration the store adds, removes or changes (revoking access included)
+   * applies within it; a key the config declares keeps the config's declaration. None by default.
+   *
+   * @experimental
+   */
+  async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
+    return {};
+  }
+
+  // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an
+  // adapter that hasn't moved to schema 4 fails loudly instead of returning empty results.
+  materializeScope(
+    _input: Parameters<KnowledgePageStore['materializeScope']>[0],
+  ): ReturnType<KnowledgePageStore['materializeScope']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('materializeScope'));
+  }
+  getScopesByAddress(
+    _input: Parameters<KnowledgePageStore['getScopesByAddress']>[0],
+  ): ReturnType<KnowledgePageStore['getScopesByAddress']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('getScopesByAddress'));
+  }
+  listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listScopeDeclarations'));
+  }
+  renameScopeDeclaration(
+    _input: Parameters<KnowledgePageStore['renameScopeDeclaration']>[0],
+  ): ReturnType<KnowledgePageStore['renameScopeDeclaration']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('renameScopeDeclaration'));
+  }
+  listChildScopes(
+    _input: Parameters<KnowledgePageStore['listChildScopes']>[0],
+  ): ReturnType<KnowledgePageStore['listChildScopes']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listChildScopes'));
+  }
+  countChildScopes(
+    _input: Parameters<KnowledgePageStore['countChildScopes']>[0],
+  ): ReturnType<KnowledgePageStore['countChildScopes']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('countChildScopes'));
+  }
+  getPage(_input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPage'));
+  }
+  getPages(_input: Parameters<KnowledgePageStore['getPages']>[0]): ReturnType<KnowledgePageStore['getPages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPages'));
+  }
+  /**
+   * The page `parentId` and its ancestors, nearest first: for each row what {@link getPage} would
+   * return with the same `read`, deleted rows included. Stops after the first scope page, before
+   * the first row `getPage` would return null for, or after {@link MAX_KNOWLEDGE_PAGE_DEPTH} + 1
+   * rows. Lets a caller holding a page walk its parents in one call instead of one per level.
+   *
+   * The base class reads one {@link getPage} per level; adapters that can read the chain in one
+   * query override it.
+   *
+   * @experimental
+   */
+  async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
+    const parents: KnowledgePage[] = [];
+    let id: string | null = input.parentId;
+    while (id && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+      const page = await this.getPage({ id, read: input.read });
+      if (!page) break;
+      parents.push(page);
+      id = page.isScope ? null : page.parentId;
+    }
+    return parents;
+  }
+
+  getPageByPath(
+    _input: Parameters<KnowledgePageStore['getPageByPath']>[0],
+  ): ReturnType<KnowledgePageStore['getPageByPath']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPageByPath'));
+  }
+
+  // Batch reads for importer flushes. Optional: an importer flush reads in batches only when the
+  // store implements every one, and reads one row at a time otherwise. Each answer equals the
+  // single-row read it names, so a caller can switch between the two without a behaviour change.
+
+  /**
+   * For each id, what {@link getPageParents} returns with `parentId: id`: that row and its
+   * ancestors, nearest first, deleted rows included. Every requested id is a key; a missing or
+   * unreadable one maps to `[]`.
+   *
+   * @experimental
+   */
+  getPageChains?(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * For each path, what {@link getPageByPath} returns for it under `scopeId`, in input order.
+   *
+   * @experimental
+   */
+  getPagesByPaths?(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * For each lookup, what {@link getPageByPath} returns for its `scopeId` and `path`, in input order.
+   * Like {@link getPagesByPaths}, but the paths may be under different scopes.
+   *
+   * @experimental
+   */
+  getPagesAtPaths?(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * What {@link listPins} returns tier by tier, in one call: pins whose audience intersects a tier,
+   * ranked by the first tier they match, newest first within it (`createdAt` desc, then `id` desc),
+   * each pin once, at most `limit`. Takes the other {@link listPins} filters. `count` adds `total`,
+   * the number of pins matching any tier.
+   *
+   * @experimental
+   */
+  listPinsByTier?(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
     limit?: number;
-  }): Promise<KnowledgeActivityEvent[]>;
-
-  abstract listSemanticOutbox(input?: {
-    status?: KnowledgeSemanticOutboxEntry['status'];
-    scope?: KnowledgeScope;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }>;
+  /**
+   * For each parent, the position {@link createPage} places a new child after: the position of its
+   * last live child, or `null` with none. Every requested id is a key. Takes no read scope, like
+   * {@link createPage}: ask only for parents the caller may write under. A root (no parent) is not
+   * expressible; importers never create one.
+   *
+   * @experimental
+   */
+  getLastChildPositions?(input: { parentIds: string[] }): Promise<Record<string, string | null>>;
+  /**
+   * For each page, every note {@link listNotes} returns for it, unpaginated, oldest first.
+   * Every requested id is a key. Not bounded per page: ask only for pages whose notes you need.
+   *
+   * @experimental
+   */
+  listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
+   * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
+   * `limit`. Every requested id is a key; a missing root maps to `[]`. Takes no read scope, like
+   * {@link lockSubtree}.
+   *
+   * @experimental
+   */
+  getPageSubtrees?(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>>;
+  /**
+   * For each name, what {@link findPagesByName} returns for it with the same `read`, `scopeId` and
+   * `limit` (the limit applies per name). Every requested name is a key, as given.
+   *
+   * @experimental
+   */
+  findPagesByNames?(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
     limit?: number;
-  }): Promise<KnowledgeSemanticOutboxEntry[]>;
-  abstract claimSemanticOutbox(input: ClaimKnowledgeSemanticOutboxInput): Promise<KnowledgeSemanticOutboxEntry[]>;
-  abstract completeSemanticOutbox(input: { ids: string[]; workerId: string }): Promise<void>;
-  abstract releaseSemanticOutbox(input: { ids: string[]; workerId: string; retryAt?: Date }): Promise<void>;
+  }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * Source page ids (distinct, any order, unfiltered: core-internal) of body links with a `ref` in
+   * `refs` that resolved to a page in `toPageIds`. Core uses it to find the pages that link to a
+   * namesake by name, without reading the bodies of the pages that link to it by id or path.
+   *
+   * @experimental
+   */
+  listPageBodyLinkSourcesByRef?(input: { refs: string[]; toPageIds: string[] }): Promise<string[]>;
+
+  /**
+   * Applies `writes` in one transaction with the end state, activity rows and versions of making
+   * the matching single writes one by one in input order. Activity rows are written in input order
+   * (`replace-links` writes none). The store checks only versions (a write whose page is missing,
+   * deleted or at another version throws) and key clashes, and the description and note token
+   * bounds; the caller has already made every other check the single writes make (live parent, no
+   * live children, depth and move limits, stamp scopes, mentions). A store may group the
+   * statements, so a batch must also hold:
+   * - at most one `create`, one `move` and one `delete` per page, and no `create`, `update` or `move` of a deleted one;
+   * - a `create` doesn't take a key that a `move` in the batch frees.
+   * - at most one `add-note` or `remove-note` per note.
+   * A batch that breaks the first rule throws before writing; one that breaks the second may throw.
+   * Any throw applies nothing, and the caller then rolls back and writes one by one.
+   *
+   * @experimental
+   */
+  applyPageWrites?(input: { writes: KnowledgePageWrite[] }): Promise<void>;
+
+  findPagesByName(
+    _input: Parameters<KnowledgePageStore['findPagesByName']>[0],
+  ): ReturnType<KnowledgePageStore['findPagesByName']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('findPagesByName'));
+  }
+  listChildPages(
+    _input: Parameters<KnowledgePageStore['listChildPages']>[0],
+  ): ReturnType<KnowledgePageStore['listChildPages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listChildPages'));
+  }
+  listPages(_input: Parameters<KnowledgePageStore['listPages']>[0]): ReturnType<KnowledgePageStore['listPages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPages'));
+  }
+  createPage(_input: Parameters<KnowledgePageStore['createPage']>[0]): ReturnType<KnowledgePageStore['createPage']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('createPage'));
+  }
+  updatePage(_input: Parameters<KnowledgePageStore['updatePage']>[0]): ReturnType<KnowledgePageStore['updatePage']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('updatePage'));
+  }
+  movePage(_input: Parameters<KnowledgePageStore['movePage']>[0]): ReturnType<KnowledgePageStore['movePage']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('movePage'));
+  }
+  mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
+  }
+  deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
+  }
+  getNote(_input: Parameters<KnowledgePageStore['getNote']>[0]): ReturnType<KnowledgePageStore['getNote']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('getNote'));
+  }
+  countChildPages(
+    _input: Parameters<KnowledgePageStore['countChildPages']>[0],
+  ): ReturnType<KnowledgePageStore['countChildPages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('countChildPages'));
+  }
+  replacePageBodyLinks(
+    _input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0],
+  ): ReturnType<KnowledgePageStore['replacePageBodyLinks']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('replacePageBodyLinks'));
+  }
+  listPageBodyLinkSources(
+    _input: Parameters<KnowledgePageStore['listPageBodyLinkSources']>[0],
+  ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageBodyLinkSources'));
+  }
+  countPageLinks(
+    _input: Parameters<KnowledgePageStore['countPageLinks']>[0],
+  ): ReturnType<KnowledgePageStore['countPageLinks']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('countPageLinks'));
+  }
+  listPageLinks(
+    _input: Parameters<KnowledgePageStore['listPageLinks']>[0],
+  ): ReturnType<KnowledgePageStore['listPageLinks']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageLinks'));
+  }
+  countNotes(_input: Parameters<KnowledgePageStore['countNotes']>[0]): ReturnType<KnowledgePageStore['countNotes']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('countNotes'));
+  }
+  listNotes(_input: Parameters<KnowledgePageStore['listNotes']>[0]): ReturnType<KnowledgePageStore['listNotes']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listNotes'));
+  }
+  listNotesMentioning(
+    _input: Parameters<KnowledgePageStore['listNotesMentioning']>[0],
+  ): ReturnType<KnowledgePageStore['listNotesMentioning']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listNotesMentioning'));
+  }
+  addNote(_input: Parameters<KnowledgePageStore['addNote']>[0]): ReturnType<KnowledgePageStore['addNote']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('addNote'));
+  }
+  restampNote(_input: Parameters<KnowledgePageStore['restampNote']>[0]): ReturnType<KnowledgePageStore['restampNote']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('restampNote'));
+  }
+  removeNote(_input: Parameters<KnowledgePageStore['removeNote']>[0]): ReturnType<KnowledgePageStore['removeNote']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('removeNote'));
+  }
+  restoreNote(_input: Parameters<KnowledgePageStore['restoreNote']>[0]): ReturnType<KnowledgePageStore['restoreNote']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('restoreNote'));
+  }
+  searchPages(_input: Parameters<KnowledgePageStore['searchPages']>[0]): ReturnType<KnowledgePageStore['searchPages']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('searchPages'));
+  }
+  listPageActivity(
+    _input: Parameters<KnowledgePageStore['listPageActivity']>[0],
+  ): ReturnType<KnowledgePageStore['listPageActivity']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageActivity'));
+  }
+  addPinAudience(
+    _input: Parameters<KnowledgePageStore['addPinAudience']>[0],
+  ): ReturnType<KnowledgePageStore['addPinAudience']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('addPinAudience'));
+  }
+  removePinAudience(
+    _input: Parameters<KnowledgePageStore['removePinAudience']>[0],
+  ): ReturnType<KnowledgePageStore['removePinAudience']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('removePinAudience'));
+  }
+  listPins(_input: Parameters<KnowledgePageStore['listPins']>[0]): ReturnType<KnowledgePageStore['listPins']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPins'));
+  }
 }

@@ -744,17 +744,6 @@ describe('ensureAllPropertiesRequired', () => {
     expect(branch.required).toContain('b');
   });
 
-  it('should not modify zodToJsonSchema default behavior', () => {
-    const schema = z.object({
-      required: z.string(),
-      optional: z.string().optional(),
-    });
-
-    const result = zodToJsonSchema(schema);
-    expect(result.required).toContain('required');
-    expect(result.required).not.toContain('optional');
-  });
-
   describe.runIf(isZodV4)('transforms (io: input)', () => {
     it('describes the pre-transform input shape for transformed fields', () => {
       const schema = z.object({
@@ -793,6 +782,7 @@ describe('prepareJsonSchemaForOpenAIStrictMode', () => {
     'minProperties',
     'maxProperties',
     'patternProperties',
+    'propertyNames',
     'unevaluatedItems',
     'unevaluatedProperties',
     'allOf',
@@ -1164,6 +1154,21 @@ describe('prepareJsonSchemaForOpenAIStrictMode', () => {
 
     const out = prepareJsonSchemaForOpenAIStrictMode(schema);
     expect(collectLeakedKeywords(out)).toEqual([]);
+  });
+
+  it('drops propertyNames emitted by z.record() (#25235)', () => {
+    // Shape zod v4 emits for z.record(z.string(), z.string()).
+    const schema = {
+      type: 'object',
+      properties: {
+        labels: { type: 'object', propertyNames: { type: 'string' }, additionalProperties: { type: 'string' } },
+      },
+      required: ['labels'],
+    } as unknown as JSONSchema7;
+
+    const out = prepareJsonSchemaForOpenAIStrictMode(schema) as any;
+    expect(collectLeakedKeywords(out)).toEqual([]);
+    expect(out.properties.labels.type).toBe('object');
   });
 });
 

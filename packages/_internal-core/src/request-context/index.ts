@@ -31,6 +31,28 @@ export const MASTRA_RESOURCE_ID_KEY = 'mastra__resourceId';
 export const MASTRA_THREAD_ID_KEY = 'mastra__threadId';
 
 /**
+ * Reserved key for setting agent scopes from middleware.
+ *
+ * Holds a `string[]` of `<type>:<value>` addresses (for example `org:acme`,
+ * `resource:user-1`, `thread:t-9`). Scope types are arbitrary; `resource:` and
+ * `thread:` are the conventions Memory reads as the run's resource and thread.
+ * Middleware-set scopes are combined with the agent's `scopes` resolver and the
+ * per-call `scopes` option. Conflicting `resource:`/`thread:` values throw.
+ *
+ * During a run, the agent passes tools, processors and sub-agents a copy of the
+ * request context whose `mastra__scopes` holds only the non-identity scopes;
+ * the caller's own request context is never modified.
+ *
+ * @example
+ * ```typescript
+ * // In your auth middleware:
+ * const requestContext = c.get('requestContext');
+ * requestContext.set(MASTRA_SCOPES_KEY, [`org:${user.orgId}`, `resource:${user.id}`]);
+ * ```
+ */
+export const MASTRA_SCOPES_KEY = 'mastra__scopes';
+
+/**
  * Reserved key for storing version overrides on RequestContext.
  * When set, sub-agent delegation resolves versioned agents from these overrides.
  *
@@ -75,6 +97,76 @@ export const MASTRA_INHERITED_MEMORY_KEY = 'mastra__inheritedMemory';
  * ```
  */
 export const MASTRA_MESSAGE_AUTHOR_KEY = 'mastra__messageAuthor';
+
+/**
+ * Reserved key holding the authenticated end user, normalized to the
+ * `MastraUser` shape (`{ id, name?, email?, avatarUrl?, role? }`).
+ *
+ * Set by the server auth middleware after an auth provider authenticates the
+ * request (via `MastraAuthProvider.toMastraUser()`). Read at
+ * `DynamicArgument` resolution time so config callbacks receive an optional
+ * `user` argument. The raw provider-specific user object is stored separately
+ * under `mastra__user`.
+ */
+export const MASTRA_NORMALIZED_USER_KEY = 'mastra__normalizedUser';
+
+/**
+ * Keys that only describe the request that set them: the bearer token and the
+ * authenticated user with their roles, permissions and Knowledge principals.
+ * The user keys are set by the server auth middleware (`mastra__user`,
+ * `mastra__userRoles`, `mastra__userPermissions` and
+ * `mastra__knowledgePrincipals` are defined in `@mastra/server`) and are
+ * reserved, so clients cannot supply them.
+ */
+const LIVE_REQUEST_KEYS = [
+  MASTRA_AUTH_TOKEN_KEY,
+  MASTRA_NORMALIZED_USER_KEY,
+  'mastra__user',
+  'mastra__userPermissions',
+  'mastra__userRoles',
+  'mastra__knowledgePrincipals',
+];
+
+/**
+ * Unprefixed aliases the server auth middleware writes next to the namespaced
+ * keys for backward compatibility. They aren't reserved, and apps without the
+ * server may store their own values under them, so each alias is only dropped
+ * when its namespaced key shows the auth middleware wrote it.
+ */
+const LEGACY_USER_ALIASES: Record<string, string> = {
+  user: 'mastra__user',
+  userRoles: 'mastra__userRoles',
+  userPermissions: 'mastra__userPermissions',
+};
+
+/**
+ * Returns a copy of a persisted request context without the keys that belong to
+ * the request that wrote it (the bearer token and the authenticated user, roles
+ * and permissions). Workflow and durable-agent resume, restart and time travel
+ * use this so those values come from the request doing the resuming, and a
+ * resume without a signed-in user can't act as the user who started the run.
+ */
+export function withoutLiveRequestKeys(requestContext: Record<string, any> | undefined): Record<string, any> {
+  const rest = { ...requestContext };
+  for (const [alias, key] of Object.entries(LEGACY_USER_ALIASES)) {
+    if (key in rest) delete rest[alias];
+  }
+  for (const key of LIVE_REQUEST_KEYS) delete rest[key];
+  return rest;
+}
+
+/**
+ * Whether a request-context key is reserved for Mastra itself.
+ *
+ * Framework keys use the `mastra__` prefix (e.g. `mastra__threadId`,
+ * `mastra__authToken`) and internal runtime plumbing uses the `__mastra_`
+ * prefix (e.g. the channel render context, which holds live platform adapters).
+ * Reserved keys are framework state rather than caller-provided data, so they
+ * are left out of span serialization.
+ */
+export function isReservedRequestContextKey(key: string): boolean {
+  return key.startsWith('mastra__') || key.startsWith('__mastra_');
+}
 
 export type VersionSelector = { versionId: string } | { status: 'draft' | 'published' };
 
@@ -239,12 +331,17 @@ let _probeBudgetRemaining = 0;
  */
 export class RequestContext<Values extends Record<string, any> | unknown = unknown> {
   private registry = new Map<string, unknown>();
+  // Counts every write, so a cache can tell that the context changed even when a value was put
+  // back. Defined in the constructor as a non-enumerable property, so it stays out of spreads,
+  // `Object.keys` and deep equality, and, unlike a `#private` field, works through a `Proxy`.
+  declare private writeCount: number;
 
   constructor(
     iterable?: Values extends Record<string, any>
       ? RecordToTuple<Partial<Values>>
       : Iterable<readonly [string, unknown]>,
   ) {
+    Object.defineProperty(this, 'writeCount', { value: 0, writable: true, enumerable: false });
     if (iterable && typeof iterable === 'object' && typeof (iterable as any)[Symbol.iterator] !== 'function') {
       this.registry = new Map(Object.entries(iterable));
     } else {
@@ -264,6 +361,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
   ): void {
     // The type assertion `key as string` is safe because K always extends string ultimately.
     this.registry.set(key as string, value);
+    this.writeCount++;
   }
 
   /**
@@ -276,6 +374,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    */
   public setRaw(key: string, value: unknown): void {
     this.registry.set(key, value);
+    this.writeCount++;
   }
 
   /**
@@ -323,6 +422,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * Declared schema keys stay strictly typed. For runtime-only keys, use {@link deleteRaw}.
    */
   public delete<K extends (Values extends Record<string, any> ? keyof Values : string)>(key: K): boolean {
+    this.writeCount++;
     return this.registry.delete(key);
   }
 
@@ -330,6 +430,7 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * Delete a runtime-only key from the open map.
    */
   public deleteRaw(key: string): boolean {
+    this.writeCount++;
     return this.registry.delete(key);
   }
 
@@ -338,6 +439,16 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    */
   public clear(): void {
     this.registry.clear();
+    this.writeCount++;
+  }
+
+  /**
+   * How many times `set`, `delete` or `clear` (or their raw variants) ran on this context.
+   * Only ever grows.
+   * @internal
+   */
+  public __getWriteCount(): number {
+    return this.writeCount;
   }
 
   /**
@@ -536,7 +647,9 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
    * serialize its raw entries (including bearer tokens) into exported spans.
    *
    * Per stored value:
-   * - The framework-managed auth token is redacted by key.
+   * - Reserved Mastra keys (`mastra__*`, `__mastra_*`) are omitted. They hold
+   *   framework state such as the auth token, delegated memory, and live
+   *   channel adapters, not caller-provided data.
    * - Primitives are returned as-is.
    * - Plain objects and arrays are returned by reference so the downstream
    *   `deepClean` walks and bounds them — this keeps nested request-context
@@ -551,9 +664,10 @@ export class RequestContext<Values extends Record<string, any> | unknown = unkno
   serializeForSpan(): Record<string, unknown> {
     const safe: Record<string, unknown> = {};
     for (const [key, value] of this.registry.entries()) {
-      if (key === MASTRA_AUTH_TOKEN_KEY) {
-        safe[key] = '[REDACTED]';
-      } else if (
+      if (isReservedRequestContextKey(key)) {
+        continue;
+      }
+      if (
         value === null ||
         value === undefined ||
         typeof value === 'string' ||

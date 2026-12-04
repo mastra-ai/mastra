@@ -1,7 +1,7 @@
-import type { MastraDBMessage } from '@mastra/core/agent';
 import { createScorer } from '@mastra/core/evals';
 import nlp from 'compromise';
 import { getTextContentFromMastraDBMessage } from '../../utils';
+import { getInputText, getStepOutputText, isAgentRun } from '../step-text';
 
 function normalizeString(str: string): string {
   // Remove diacritics and convert to lowercase
@@ -18,18 +18,22 @@ function extractElements(doc: any): string[] {
   const topics = doc.topics().out('array') || [];
   const terms = doc.terms().out('array') || [];
 
+  // Fixed locale, so that scores don't depend on the machine's default locale
+  const wordSegmenter = new Intl.Segmenter('en', { granularity: 'word' });
+
   // Helper function to clean and split terms
   const cleanAndSplitTerm = (term: string): string[] => {
-    // First normalize the string
-    const normalized = normalizeString(term);
+    // First normalize the string, then recompose it, because Japanese only splits correctly in its composed form
+    const normalized = normalizeString(term).normalize('NFC');
 
-    // Split on word boundaries and filter out empty strings
-    return normalized
-      .replace(/([a-z])([A-Z])/g, '$1 $2') // Split camelCase
-      .replace(/[^a-z0-9]+/g, ' ') // Replace non-alphanumeric with spaces
-      .trim()
-      .split(/\s+/)
-      .filter(word => word.length > 0);
+    const runs =
+      normalized
+        .replace(/([a-z])([A-Z])/g, '$1 $2') // Split camelCase
+        // Latin words, or letters and numerals of another script with their marks, or digits of another script
+        .match(/[a-z0-9]+|(?:(?![\p{scx=Latin}\p{scx=Common}])[\p{L}\p{Nl}\p{No}]\p{M}*)+|\p{Nd}+/gu) ?? [];
+
+    // Split on word boundaries, also in scripts without spaces such as Japanese, Chinese, and Thai
+    return runs.flatMap(run => Array.from(wordSegmenter.segment(run), part => part.segment));
   };
 
   // Process all elements
@@ -83,32 +87,18 @@ export function createCompletenessScorer() {
     type: 'agent',
   })
     .preprocess(async ({ run }) => {
-      const isInputInvalid =
-        !run.input ||
-        run.input.inputMessages.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      const isOutputInvalid =
-        !run.output ||
-        run.output.some((i: MastraDBMessage) => {
-          const content = getTextContentFromMastraDBMessage(i);
-          return content === null || content === undefined;
-        });
-
-      if (isInputInvalid || isOutputInvalid) {
+      if (run.input == null || run.output == null) {
         throw new Error('Inputs cannot be null or undefined');
       }
 
-      const input = run.input?.inputMessages.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
-      const output = run.output?.map(i => getTextContentFromMastraDBMessage(i)).join(', ') || '';
+      const agentRun = isAgentRun(run);
+      const input = getInputText(run.input);
+      const output = agentRun
+        ? run.output.map(i => getTextContentFromMastraDBMessage(i)).join(', ')
+        : getStepOutputText(run.output);
 
-      const inputToProcess = input;
-      const outputToProcess = output;
-
-      const inputDoc = nlp(inputToProcess.trim());
-      const outputDoc = nlp(outputToProcess.trim());
+      const inputDoc = nlp(input.trim());
+      const outputDoc = nlp(output.trim());
 
       // Extract and log elements
       const inputElements = extractElements(inputDoc);

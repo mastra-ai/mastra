@@ -1,23 +1,97 @@
 export { tools } from './tools.js';
-export type { ToolsOptions, ToolsIntegrationOptions, ToolsResolver } from './tools.js';
-export { connect } from './connect.js';
-export type { ConnectOptions, ConnectIntegrationOptions, ConnectTools } from './connect.js';
+export type {
+  ToolsOptions,
+  ToolsOptionsInput,
+  ToolsProviderOptions,
+  ToolsResolver,
+  ToolsResolverContext,
+  ToolsWithInput,
+} from './tools.js';
+export type { CodeModeOptions, ConnectCodeMode } from './code-mode.js';
 export { channels } from './channels.js';
 export type {
   ChannelsOptions,
-  ChannelsIntegrationOptions,
+  ChannelsProviderOptions,
   ChannelsResolver,
   ChannelsResolverContext,
   ResolvedChannels,
 } from './channels.js';
 export type { ChannelProviderRegistration, ChannelInstance, ChannelRuntime } from './providers/channel-provider.js';
 export { credential } from './credential.js';
-export { environment } from './environment.js';
-export type { ConnectEnvironment, EnvironmentIntegrationOptions, EnvironmentOptions } from './environment.js';
+export { userConnectRoutes } from './user-connect-routes.js';
+export type { UserConnectRoutesOptions, UserConnectIdentityContext } from './user-connect-routes.js';
+export { CONNECT_PROMPT_TOOL_KEY } from './connect-prompt-tool.js';
+export type { ConnectPromptPayload, ConnectPromptProvider, ConnectPromptResume } from './connect-prompt-tool.js';
 export { MastraConnectError } from './errors.js';
-export type { MastraConnectErrorCode } from './errors.js';
-export type { ConnectClientOptions, ConnectionCredential, ProjectConnection } from './client.js';
-export type { ProviderToolsOptions, ProxyToolConfig, ProxyToolContext } from './toolset.js';
-export { defineProxyTool, resolveConnectionId, applyAllowTools } from './toolset.js';
-export { TOOLS, PROVIDERS, CHANNELS, findRegistration, findChannelRegistration } from './registry.js';
-export type { McpProviderRegistration, ProviderRegistration, ProxyProviderRegistration } from './registry.js';
+export type { MastraConnectErrorCode, MastraConnectErrorSource } from './errors.js';
+export { ConnectClient, DEFAULT_CONNECT_CLIENT_TIMEOUT_MS } from './connect-client.js';
+export type {
+  ConnectClientConfig,
+  ConnectRequestInit,
+  ConnectRequestMethod,
+  ListConnectionsInput,
+} from './connect-client.js';
+export { ConnectEvents } from './events.js';
+export { ConnectEventSignals } from './event-signals.js';
+export type { ConnectEventRateLimit, ConnectEventSignalsOptions } from './event-signals.js';
+export { ConnectEventWorker } from './event-worker.js';
+export type {
+  ConnectEventHandler,
+  ConnectEventHandlerContext,
+  ConnectEventHandlers,
+  ConnectEventProviderHandlers,
+  ConnectEventWorkerOptions,
+} from './event-worker.js';
+export type { ConnectEventFilter, ConnectEventFilterOptions, FilteredConnectEvent } from './event-filter.js';
+export { eventFields, eventTypes, matchesConnectEventFields, unknownConnectEventFields } from './event-fields.js';
+export type { ConnectEventFieldFilters, ConnectEventFieldValue } from './event-fields.js';
+export type {
+  ConnectEvent,
+  ConnectEventEnvelope,
+  ConnectEventProvider,
+  ConnectEventOf,
+  ConnectEventsOptions,
+  ConnectEventType,
+  EventCursor,
+  EventCursorStore,
+  EventStreamGap,
+  KnownConnectEvent,
+  TypedConnectEvent,
+  UntypedConnectEvent,
+} from './events.js';
+export type {
+  ClerkWebhookPayloads,
+  ConnectEventPayloads,
+  ElevenLabsWebhookPayloads,
+  FirefliesWebhookPayloads,
+  GithubWebhookPayloads,
+  GitlabWebhookPayloads,
+  HubspotWebhookPayloads,
+  IncidentIoWebhookPayloads,
+  JiraWebhookPayloads,
+  LinearWebhookPayloads,
+  NotionWebhookPayloads,
+  OpenAiWebhookPayloads,
+  OutlookWebhookPayloads,
+  ResendWebhookPayloads,
+  SendgridWebhookPayloads,
+  SlackEventCallback,
+  SlackWebhookPayloads,
+  SupabaseWebhookPayloads,
+  TelegramWebhookPayloads,
+  WorkosWebhookPayloads,
+  ZendeskWebhookPayloads,
+} from './event-payloads/index.js';
+export type {
+  ConnectClientOptions,
+  ConnectionContext,
+  ConnectionCredential,
+  ConnectSession,
+  ConnectUrl,
+  IntegrationCatalogEntry,
+  ProjectConnection,
+  ProxyRequestOptions,
+  ProxyResponse,
+} from './client.js';
+export { PROVIDERS, CHANNELS } from './registry.js';
+export type { ProviderRegistration } from './registry.js';

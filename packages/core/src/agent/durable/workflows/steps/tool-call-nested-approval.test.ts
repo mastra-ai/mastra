@@ -45,6 +45,7 @@ describe('durable agent-as-tool nested approval details', () => {
     globalRunRegistry.set(RUN_ID, { tools: { [OUTER_TOOL_NAME]: { execute } } } as any);
 
     await (createDurableToolCallStep() as any).execute({
+      getState: async () => ({}),
       inputData: { toolCallId: TOOL_CALL_ID, toolName: OUTER_TOOL_NAME, args: OUTER_ARGS },
       mastra: { getLogger: () => undefined },
       suspend,
@@ -64,6 +65,8 @@ describe('durable agent-as-tool nested approval details', () => {
           args: INNER_APPROVAL.args,
         }),
       }),
+      // The entry names no output processors, so this process leaves them to the reader.
+      undefined,
     );
     expect(emitSuspendedEvent).toHaveBeenCalledWith(
       expect.anything(),

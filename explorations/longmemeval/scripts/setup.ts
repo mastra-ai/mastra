@@ -18,7 +18,7 @@ async function setup() {
   if (hasAllFiles) {
     console.log(chalk.green('✓ All datasets are already downloaded'));
     console.log(chalk.gray('\nYou can run the benchmark with:'));
-    console.log(chalk.cyan('  pnpm cli run --dataset longmemeval_s --model gpt-4o\n'));
+    console.log(chalk.cyan('  pnpm run prep semantic-recall && pnpm run bench semantic-recall\n'));
     return;
   }
 
@@ -39,7 +39,7 @@ async function setup() {
     execSync('pnpm download', { stdio: 'inherit' });
   } catch (error) {
     console.log(chalk.yellow('\n⚠️  Automatic download failed.'));
-    console.log(chalk.yellow('Please check the DOWNLOAD_GUIDE.md for manual download instructions.\n'));
+    console.log(chalk.yellow('Please check the DATA_DOWNLOAD_GUIDE.md for manual download instructions.\n'));
   }
 
   // Verify setup
@@ -48,9 +48,9 @@ async function setup() {
   if (filesAfterDownload.length === EXPECTED_FILES.length) {
     console.log(chalk.green('\n✅ Setup complete!'));
     console.log(chalk.gray('\nYou can now run the benchmark:'));
-    console.log(chalk.cyan('  pnpm cli run --dataset longmemeval_s --model gpt-4o'));
+    console.log(chalk.cyan('  pnpm run prep semantic-recall && pnpm run bench semantic-recall'));
     console.log(chalk.gray('\nOr view available commands:'));
-    console.log(chalk.cyan('  pnpm cli --help\n'));
+    console.log(chalk.cyan('  pnpm run bench --help\n'));
   } else {
     console.log(chalk.yellow('\n⚠️  Setup incomplete. Please download the datasets manually.'));
   }

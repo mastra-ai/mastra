@@ -1,12 +1,16 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { resolveExperimentalAgent } from '../../experimental-agent.js';
 import { applyOMDefaultIfUnconfigured, hasExplicitOMConfiguration } from '../om-settings.js';
 import {
   createBrowserFromSettings,
+  checkProfileProviderMismatch,
+  expandHome,
+  getProfileProvider,
+  setProfileProvider,
   getCustomProviderId,
   loadSettings,
   migrateAccountPreferences,
@@ -34,7 +38,6 @@ function createSettings(overrides?: Partial<GlobalSettings>): GlobalSettings {
       version: 0,
       modePackId: null,
       omPackId: null,
-      quietModePreferenceSelected: true,
     },
     models: {
       activeModelPackId: 'anthropic',
@@ -60,8 +63,7 @@ function createSettings(overrides?: Partial<GlobalSettings>): GlobalSettings {
       theme: 'auto',
       thinkingLevel: 'off',
       subagentsEnabled: false,
-      quietMode: false,
-      quietModeMaxToolPreviewLines: 2,
+      previewLines: 2,
     },
     storage,
     customProviders: [],
@@ -217,9 +219,14 @@ describe('explicit OM configuration', () => {
 function withTempSettingsFile(run: (filePath: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'mastracode-settings-'));
   const filePath = join(dir, 'settings.json');
+  // Keep settings migrations away from the real app-data auth.json.
+  const previousAppDataDir = process.env.MASTRA_APP_DATA_DIR;
+  process.env.MASTRA_APP_DATA_DIR = dir;
   try {
     run(filePath);
   } finally {
+    if (previousAppDataDir === undefined) delete process.env.MASTRA_APP_DATA_DIR;
+    else process.env.MASTRA_APP_DATA_DIR = previousAppDataDir;
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -322,7 +329,7 @@ describe('packAccountPreferences parsing', () => {
     withTempSettingsFile(filePath => {
       const settings = createSettings();
       settings.models.packAccountPreferences = {
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       };
       saveSettings(settings, filePath);
@@ -339,7 +346,7 @@ describe('packAccountPreferences parsing', () => {
           models: {
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-fable-5': 'anthropic:account-a',
+                'anthropic/claude-fable-5-2': 'anthropic:account-a',
                 'anthropic/not-in-pack': 'anthropic:stale',
                 'anthropic/claude-haiku-4-5': 42,
               },
@@ -360,7 +367,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-fable-5': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-fable-5-2': 'anthropic:account-a' },
         'custom:My Pack': { 'openai/gpt-5.4': 'openai-codex:account-b' },
       });
     });
@@ -410,11 +417,11 @@ describe('packAccountPreferences parsing', () => {
         filePath,
         JSON.stringify({
           models: {
-            modePackOverrides: { anthropic: { fast: 'anthropic/claude-opus-4-6' } },
+            modePackOverrides: { anthropic: { fast: 'anthropic/claude-haiku-4-5' } },
             packAccountPreferences: {
               anthropic: {
-                'anthropic/claude-opus-4-6': 'anthropic:account-a',
-                'anthropic/claude-haiku-4-5': 'anthropic:account-b',
+                'anthropic/claude-haiku-4-5': 'anthropic:account-a',
+                'anthropic/claude-haiku-5-5': 'anthropic:account-b',
               },
             },
           },
@@ -423,7 +430,7 @@ describe('packAccountPreferences parsing', () => {
       );
 
       expect(loadSettings(filePath).models.packAccountPreferences).toEqual({
-        anthropic: { 'anthropic/claude-opus-4-6': 'anthropic:account-a' },
+        anthropic: { 'anthropic/claude-haiku-4-5': 'anthropic:account-a' },
       });
     });
   });
@@ -520,7 +527,7 @@ describe('customProviders parsing/persistence', () => {
       expect(settings.customProviders).toEqual([]);
       expect(settings.preferences.thinkingLevel).toBe('off');
       expect(settings.preferences.subagentsEnabled).toBe(false);
-      expect(settings.preferences.quietModeMaxToolPreviewLines).toBe(2);
+      expect(settings.preferences.previewLines).toBe(2);
       expect(settings.shellPassthrough).toEqual({ mode: 'default' });
     });
   });
@@ -591,46 +598,37 @@ describe('customProviders parsing/persistence', () => {
     });
   });
 
-  it('normalizes quiet mode preview line limits', () => {
+  it('normalizes preview line limits', () => {
     withTempSettingsFile(filePath => {
-      writeFileSync(
-        filePath,
-        JSON.stringify({ onboarding: {}, models: {}, preferences: { quietModeMaxToolPreviewLines: 2.9 }, storage: {} }),
-        'utf-8',
-      );
-      expect(loadSettings(filePath).preferences.quietModeMaxToolPreviewLines).toBe(2);
+      const load = (preferences: Record<string, unknown>) => {
+        writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences, storage: {} }), 'utf-8');
+        return loadSettings(filePath).preferences.previewLines;
+      };
 
-      writeFileSync(
-        filePath,
-        JSON.stringify({ onboarding: {}, models: {}, preferences: { quietModeMaxToolPreviewLines: -4 }, storage: {} }),
-        'utf-8',
-      );
-      expect(loadSettings(filePath).preferences.quietModeMaxToolPreviewLines).toBe(0);
-
-      writeFileSync(
-        filePath,
-        JSON.stringify({ onboarding: {}, models: {}, preferences: { quietModeMaxToolPreviewLines: 999 }, storage: {} }),
-        'utf-8',
-      );
-      expect(loadSettings(filePath).preferences.quietModeMaxToolPreviewLines).toBe(8);
+      expect(load({ previewLines: 2.9 })).toBe(2);
+      expect(load({ previewLines: -4 })).toBe(0);
+      expect(load({ previewLines: -1 })).toBe(0);
+      expect(load({ previewLines: 999 })).toBe(8);
+      expect(load({ previewLines: 99 })).toBe(8);
+      expect(load({ previewLines: 0 })).toBe(0);
 
       writeFileSync(filePath, '{}', 'utf-8');
       vi.spyOn(JSON, 'parse').mockReturnValueOnce({
-        onboarding: { quietModePreferenceSelected: true },
+        onboarding: {},
         models: {},
-        preferences: { quietModeMaxToolPreviewLines: Number.NaN },
+        preferences: { previewLines: Number.NaN },
         storage: {},
       });
-      expect(loadSettings(filePath).preferences.quietModeMaxToolPreviewLines).toBe(2);
+      expect(loadSettings(filePath).preferences.previewLines).toBe(2);
       vi.mocked(JSON.parse).mockRestore();
 
       vi.spyOn(JSON, 'parse').mockReturnValueOnce({
-        onboarding: { quietModePreferenceSelected: true },
+        onboarding: {},
         models: {},
-        preferences: { quietModeMaxToolPreviewLines: Number.POSITIVE_INFINITY },
+        preferences: { previewLines: Number.POSITIVE_INFINITY },
         storage: {},
       });
-      expect(loadSettings(filePath).preferences.quietModeMaxToolPreviewLines).toBe(2);
+      expect(loadSettings(filePath).preferences.previewLines).toBe(2);
       vi.mocked(JSON.parse).mockRestore();
     });
   });
@@ -657,6 +655,21 @@ describe('customProviders parsing/persistence', () => {
         'utf-8',
       );
       expect(loadSettings(filePath).backgroundTools.enabled).toBe(false);
+    });
+  });
+
+  it('keeps experimental Code Mode off unless the setting is exactly true, and persists it', () => {
+    withTempSettingsFile(filePath => {
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences: {}, storage: {} }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
+
+      const settings = loadSettings(filePath);
+      settings.experimentalCodeMode = true;
+      saveSettings(settings, filePath);
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(true);
+
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, experimentalCodeMode: 'yes' }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
     });
   });
 
@@ -813,62 +826,189 @@ describe('customProviders parsing/persistence', () => {
     });
   });
 
-  it('defaults new installs to quiet mode with the preference selected', () => {
-    withTempSettingsFile(filePath => {
-      const settings = loadSettings(filePath);
+  describe('preview lines migration from legacy quiet-mode keys', () => {
+    const LEGACY_PREFERENCES = { quietMode: false, quietModeMaxToolPreviewLines: 4 };
+    const LEGACY_ONBOARDING = { skippedAt: '2026-01-01T00:00:00.000Z', version: 1, quietModePreferenceSelected: true };
 
-      expect(settings.preferences.quietMode).toBe(true);
-      expect(settings.onboarding.quietModePreferenceSelected).toBe(true);
+    function readFile(filePath: string) {
+      return JSON.parse(readFileSync(filePath, 'utf-8'));
+    }
+
+    it('migrates the legacy preview limit and persists it without touching legacy keys', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({ onboarding: LEGACY_ONBOARDING, models: {}, preferences: LEGACY_PREFERENCES, storage: {} }),
+          'utf-8',
+        );
+
+        expect(loadSettings(filePath).preferences.previewLines).toBe(4);
+
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(4);
+        expect(persisted.preferences.quietMode).toBe(false);
+        expect(persisted.preferences.quietModeMaxToolPreviewLines).toBe(4);
+        expect(persisted.onboarding.quietModePreferenceSelected).toBe(true);
+      });
     });
-  });
 
-  it('marks existing classic users as needing the quiet mode preference prompt', () => {
-    withTempSettingsFile(filePath => {
-      writeFileSync(
-        filePath,
-        JSON.stringify({ onboarding: {}, models: {}, preferences: { quietMode: false }, storage: {} }),
-        'utf-8',
-      );
+    it('migrates a legacy quiet mode user the same way and keeps quietMode true', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({
+            onboarding: LEGACY_ONBOARDING,
+            models: {},
+            preferences: { quietMode: true, quietModeMaxToolPreviewLines: 8 },
+            storage: {},
+          }),
+          'utf-8',
+        );
 
-      const settings = loadSettings(filePath);
+        expect(loadSettings(filePath).preferences.previewLines).toBe(8);
 
-      expect(settings.preferences.quietMode).toBe(false);
-      expect(settings.onboarding.quietModePreferenceSelected).toBe(false);
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(8);
+        expect(persisted.preferences.quietMode).toBe(true);
+        expect(persisted.preferences.quietModeMaxToolPreviewLines).toBe(8);
+      });
     });
-  });
 
-  it('does not prompt existing users who already enabled quiet mode', () => {
-    withTempSettingsFile(filePath => {
-      writeFileSync(
-        filePath,
-        JSON.stringify({ onboarding: {}, models: {}, preferences: { quietMode: true }, storage: {} }),
-        'utf-8',
-      );
+    it('prefers previewLines over the legacy key and leaves the legacy key alone', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({
+            onboarding: LEGACY_ONBOARDING,
+            models: {},
+            preferences: { ...LEGACY_PREFERENCES, previewLines: 1 },
+            storage: {},
+          }),
+          'utf-8',
+        );
 
-      const settings = loadSettings(filePath);
-
-      expect(settings.preferences.quietMode).toBe(true);
-      expect(settings.onboarding.quietModePreferenceSelected).toBe(true);
+        expect(loadSettings(filePath).preferences.previewLines).toBe(1);
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(1);
+        expect(persisted.preferences.quietModeMaxToolPreviewLines).toBe(4);
+      });
     });
-  });
 
-  it('preserves existing quiet mode preference selections', () => {
-    withTempSettingsFile(filePath => {
-      writeFileSync(
-        filePath,
-        JSON.stringify({
-          onboarding: { quietModePreferenceSelected: true },
-          models: {},
-          preferences: { quietMode: false },
-          storage: {},
-        }),
-        'utf-8',
-      );
+    it('falls back to the legacy key when previewLines is invalid and persists the resolved value', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({
+            onboarding: {},
+            models: {},
+            preferences: { previewLines: 'x', quietModeMaxToolPreviewLines: 4 },
+            storage: {},
+          }),
+          'utf-8',
+        );
+        expect(loadSettings(filePath).preferences.previewLines).toBe(4);
+        expect(readFile(filePath).preferences.previewLines).toBe(4);
+        expect(readFile(filePath).preferences.quietModeMaxToolPreviewLines).toBe(4);
 
-      const settings = loadSettings(filePath);
+        writeFileSync(
+          filePath,
+          JSON.stringify({
+            onboarding: {},
+            models: {},
+            preferences: { previewLines: 'x', quietModeMaxToolPreviewLines: 'y' },
+            storage: {},
+          }),
+          'utf-8',
+        );
+        expect(loadSettings(filePath).preferences.previewLines).toBe(2);
+        expect(readFile(filePath).preferences.previewLines).toBe(2);
+        expect(readFile(filePath).preferences.quietModeMaxToolPreviewLines).toBe('y');
+      });
+    });
 
-      expect(settings.preferences.quietMode).toBe(false);
-      expect(settings.onboarding.quietModePreferenceSelected).toBe(true);
+    it('clamps legacy preview limits when migrating', () => {
+      withTempSettingsFile(filePath => {
+        const migrate = (legacy: unknown) => {
+          writeFileSync(
+            filePath,
+            JSON.stringify({
+              onboarding: {},
+              models: {},
+              preferences: { quietModeMaxToolPreviewLines: legacy },
+              storage: {},
+            }),
+            'utf-8',
+          );
+          const value = loadSettings(filePath).preferences.previewLines;
+          expect(readFile(filePath).preferences.quietModeMaxToolPreviewLines).toEqual(legacy);
+          return value;
+        };
+
+        expect(migrate(99)).toBe(8);
+        expect(migrate(-1)).toBe(0);
+        expect(migrate(3.7)).toBe(3);
+        expect(migrate('x')).toBe(2);
+      });
+    });
+
+    it('preserves all legacy keys across a load/save round-trip', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({
+            onboarding: LEGACY_ONBOARDING,
+            models: {},
+            preferences: { ...LEGACY_PREFERENCES, previewLines: 4 },
+            storage: {},
+          }),
+          'utf-8',
+        );
+
+        const settings = loadSettings(filePath);
+        settings.preferences.previewLines = 6;
+        saveSettings(settings, filePath);
+
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(6);
+        expect(persisted.preferences.quietMode).toBe(false);
+        expect(persisted.preferences.quietModeMaxToolPreviewLines).toBe(4);
+        expect(persisted.onboarding.quietModePreferenceSelected).toBe(true);
+      });
+    });
+
+    it('does not add the legacy onboarding key for classic users who never answered the prompt', () => {
+      withTempSettingsFile(filePath => {
+        writeFileSync(
+          filePath,
+          JSON.stringify({ onboarding: {}, models: {}, preferences: { quietMode: false }, storage: {} }),
+          'utf-8',
+        );
+
+        expect(loadSettings(filePath).preferences.previewLines).toBe(2);
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(2);
+        expect(persisted.preferences.quietMode).toBe(false);
+        expect(persisted.onboarding).not.toHaveProperty('quietModePreferenceSelected');
+      });
+    });
+
+    it('returns default preview lines for new installs without writing, and first save has no legacy keys', () => {
+      withTempSettingsFile(filePath => {
+        const settings = loadSettings(filePath);
+
+        expect(settings.preferences.previewLines).toBe(2);
+        expect(settings.preferences).not.toHaveProperty('quietMode');
+        expect(settings.preferences).not.toHaveProperty('quietModeMaxToolPreviewLines');
+        expect(settings.onboarding).not.toHaveProperty('quietModePreferenceSelected');
+        expect(existsSync(filePath)).toBe(false);
+
+        saveSettings(settings, filePath);
+        const persisted = readFile(filePath);
+        expect(persisted.preferences.previewLines).toBe(2);
+        expect(persisted.preferences).not.toHaveProperty('quietMode');
+        expect(persisted.preferences).not.toHaveProperty('quietModeMaxToolPreviewLines');
+        expect(persisted.onboarding).not.toHaveProperty('quietModePreferenceSelected');
+      });
     });
   });
 
@@ -1034,6 +1174,45 @@ describe('customProviders parsing/persistence', () => {
         },
       ]);
     });
+  });
+
+  it('keeps the auth scheme and valid headers, and drops an unknown scheme and each bad header', () => {
+    const saved: CustomProviderSetting = {
+      name: 'Gateway',
+      url: 'https://gateway.example.com/v1',
+      authScheme: 'x-api-key',
+      headers: [
+        { name: 'X-Org-Id', value: 'org-1', secret: false },
+        { name: 'X-Tenant-Token', value: 'tenant-secret', secret: true },
+      ],
+      models: ['model-1'],
+    };
+
+    const providers = parseCustomProviders([
+      JSON.parse(JSON.stringify(saved)),
+      {
+        name: 'Hand Edited',
+        url: 'https://edited.example.com/v1',
+        authScheme: 'basic',
+        headers: [
+          { name: 'Authorization', value: 'Basic abc' },
+          { name: 'X-Split', value: 'a\nInjected: 1' },
+          { name: 'X-No-Value' },
+          { name: 'X-Kept', value: 'kept' },
+        ],
+        models: ['model-1'],
+      },
+    ]);
+
+    expect(providers).toEqual([
+      saved,
+      {
+        name: 'Hand Edited',
+        url: 'https://edited.example.com/v1',
+        headers: [{ name: 'X-Kept', value: 'kept' }],
+        models: ['model-1'],
+      },
+    ]);
   });
 });
 
@@ -1332,6 +1511,79 @@ describe('createBrowserFromSettings — stagehand model', () => {
     const settings = stagehandSettings({ env: 'LOCAL', model: 'anthropic/claude-sonnet-4-5' });
     const browser = await createBrowserFromSettings({ ...settings, cdpUrl: 'ws://localhost:9222/devtools/browser/x' });
     expect(configuredModel(browser)).toBe('anthropic/claude-sonnet-4-5');
+  });
+});
+
+describe('expandHome', () => {
+  it.each([
+    ['~', homedir()],
+    ['~/profile', `${homedir()}/profile`],
+    ['~\\profile', `${homedir()}\\profile`],
+    ['~another-user/profile', '~another-user/profile'],
+    ['/tmp/~profile', '/tmp/~profile'],
+  ])('expands only the current user home in %s', (path, expected) => {
+    expect(expandHome(path)).toBe(expected);
+  });
+});
+
+describe('profile provider markers with saved home paths', () => {
+  it('reads and writes the marker under the home directory for a saved ~/ profile', () => {
+    const dir = mkdtempSync(join(homedir(), 'mc-profile-marker-'));
+    const profile = `~/${basename(dir)}/browser-profile`;
+    try {
+      setProfileProvider(profile, 'stagehand');
+      expect(readFileSync(join(dir, 'browser-profile', '.mastra-provider'), 'utf-8')).toBe('stagehand');
+      expect(getProfileProvider(profile)).toBe('stagehand');
+      expect(checkProfileProviderMismatch(profile, 'agent-browser')).toBe('stagehand');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('createBrowserFromSettings — saved browser paths', () => {
+  it('expands persisted Stagehand profile and executable paths before browser creation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-browser-paths-'));
+    const file = join(dir, 'settings.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        browser: { enabled: true, provider: 'stagehand', profile: '~/profile', executablePath: '~/chrome' },
+      }),
+    );
+    try {
+      const browser = await createBrowserFromSettings(loadSettings(file).browser);
+      const config = (browser as unknown as { stagehandConfig: { profile: string; executablePath: string } })
+        .stagehandConfig;
+      expect(config.profile).toBe(`${homedir()}/profile`);
+      expect(config.executablePath).toBe(`${homedir()}/chrome`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('expands persisted AgentBrowser storage state and profile paths before browser creation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-browser-paths-'));
+    const file = join(dir, 'settings.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        browser: {
+          enabled: true,
+          provider: 'agent-browser',
+          profile: '~/profile',
+          agentBrowser: { storageState: '~/state.json' },
+        },
+      }),
+    );
+    try {
+      const browser = await createBrowserFromSettings(loadSettings(file).browser);
+      const config = (browser as unknown as { browserConfig: { profile: string; storageState: string } }).browserConfig;
+      expect(config.profile).toBe(`${homedir()}/profile`);
+      expect(config.storageState).toBe(`${homedir()}/state.json`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

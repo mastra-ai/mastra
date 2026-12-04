@@ -1,15 +1,20 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ChevronDownIcon, CopyIcon, ScissorsIcon, ClipboardIcon, SearchIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../Button';
 import { Combobox } from '../Combobox';
 import { DropdownMenu } from '../DropdownMenu';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '../InputGroup';
+import { Popover, PopoverContent, PopoverTrigger } from '../Popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../Select';
 import { ButtonsGroup, ButtonsGroupText } from './buttons-group';
+import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconClipboard2 } from '@/ds/icons/central/IconClipboard2';
+import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
+import { IconScissors1 } from '@/ds/icons/central/IconScissors1';
+import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 
 const meta: Meta<typeof ButtonsGroup> = {
-  title: 'Composite/ButtonsGroup',
+  title: 'Design System/Composite/ButtonsGroup',
   component: ButtonsGroup,
   parameters: {
     layout: 'centered',
@@ -45,11 +50,11 @@ export const Sizes: Story = {
         <ButtonsGroup key={size} size={size} aria-label={`${size} group`}>
           <InputGroup className="w-50">
             <InputGroupAddon align="inline-start">
-              <SearchIcon />
+              <IconMagnifyingGlass />
             </InputGroupAddon>
-            <InputGroupInput aria-label={`Search (${size})`} placeholder="Search..." />
+            <InputGroupInput aria-label={`Search (${size})`} placeholder="Search" />
           </InputGroup>
-          <Button icon={<CopyIcon />}>Copy</Button>
+          <Button icon={<IconSquareBehindSquare1 />}>Copy</Button>
           <ButtonsGroupText>{size}</ButtonsGroupText>
           <Select defaultValue="recent">
             <SelectTrigger size="lg" aria-label="Sort by">
@@ -61,7 +66,7 @@ export const Sizes: Story = {
             </SelectContent>
           </Select>
           <Button size="icon-lg" aria-label="More options">
-            <ChevronDownIcon />
+            <IconChevronDownMedium />
           </Button>
         </ButtonsGroup>
       ))}
@@ -82,8 +87,8 @@ export const AsSplitButton: Story = {
       <Button>Save</Button>
       <DropdownMenu>
         <DropdownMenu.Trigger asChild>
-          <Button aria-label="More save options">
-            <ChevronDownIcon />
+          <Button size="icon-md" aria-label="More save options">
+            <IconChevronDownMedium />
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end">
@@ -92,6 +97,23 @@ export const AsSplitButton: Story = {
           <DropdownMenu.Item>Save a copy</DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu>
+    </ButtonsGroup>
+  ),
+};
+
+export const PopoverFirstSegmentOpen: Story = {
+  render: () => (
+    <ButtonsGroup size="sm">
+      <Popover defaultOpen>
+        <PopoverTrigger variant="ghost" size="sm">
+          Claude Opus 5.5
+          <IconChevronDownMedium />
+        </PopoverTrigger>
+        <PopoverContent align="start">Model menu</PopoverContent>
+      </Popover>
+      <Button variant="ghost" size="sm">
+        Thinking
+      </Button>
     </ButtonsGroup>
   ),
 };
@@ -109,18 +131,9 @@ export const Vertical: Story = {
 export const VerticalWithIcons: Story = {
   render: () => (
     <ButtonsGroup orientation="vertical">
-      <Button>
-        <CopyIcon />
-        Copy
-      </Button>
-      <Button>
-        <ScissorsIcon />
-        Cut
-      </Button>
-      <Button>
-        <ClipboardIcon />
-        Paste
-      </Button>
+      <Button icon={<IconSquareBehindSquare1 />}>Copy</Button>
+      <Button icon={<IconScissors1 />}>Cut</Button>
+      <Button icon={<IconClipboard2 />}>Paste</Button>
     </ButtonsGroup>
   ),
 };
@@ -175,12 +188,12 @@ export const SearchWithDropdown: Story = {
       <ButtonsGroup className="w-105">
         <InputGroup>
           <InputGroupAddon align="inline-start">
-            <SearchIcon />
+            <IconMagnifyingGlass />
           </InputGroupAddon>
           <InputGroupInput
             type="search"
             aria-label="Search projects"
-            placeholder="Search projects..."
+            placeholder="Search projects"
             value={search}
             onChange={e => setSearch(e.target.value)}
           />

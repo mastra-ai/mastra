@@ -1,12 +1,13 @@
 import { v4 as uuid } from '@lukeed/uuid';
 import { MastraClient } from '@mastra/client-js';
+import type { SendAgentSignalParams } from '@mastra/client-js';
 import type { AIV5Type, MastraDBMessage, MastraToolInvocationPart } from '@mastra/core/agent/message-list';
 import { AIV5Adapter } from '@mastra/core/agent/message-list';
 import type { CoreUserMessage } from '@mastra/core/llm';
 import type { TracingOptions } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { TaskItem } from '@mastra/core/signals';
-import type { ChunkType, DataChunkType, NetworkChunkType } from '@mastra/core/stream';
+import type { ChunkType, DataChunkType, NetworkChunkType, ThreadRunStatusChunk } from '@mastra/core/stream';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   accumulateChunk,
@@ -23,7 +24,7 @@ import {
   extractTasksFromToolResultChunk,
 } from './extract-tasks';
 import { extractRunIdFromMessages } from './extractRunIdFromMessages';
-import { mergeHistoryIntoConversation } from './merge-history';
+import { mergeHistoryIntoConversation, mergeReconnectHistory } from './merge-history';
 import { convertSignalDataToBase64String } from './signal-data';
 import type { ClientToolsInput, ClientToolsResolver, ModelSettings } from './types';
 import { createUserMessage } from './user-message';
@@ -56,6 +57,23 @@ const extractPendingToolApprovalIdsFromMessages = (messages: MastraDBMessage[], 
 
   return pendingToolApprovalIds;
 };
+
+const LATE_MODEL_OUTPUT = new Set<string>([
+  'step-start',
+  'step-finish',
+  'text-start',
+  'text-delta',
+  'text-end',
+  'reasoning-start',
+  'reasoning-delta',
+  'reasoning-end',
+  'redacted-reasoning',
+  'tool-call-input-streaming-start',
+  'tool-call-delta',
+  'tool-call-input-streaming-end',
+  'source',
+  'file',
+]);
 
 const toolCallHasOutput = (parts: MastraDBMessage['content']['parts'], toolCallId: string): boolean =>
   parts.some(part => {
@@ -221,7 +239,29 @@ interface SharedArgs {
   tracingOptions?: TracingOptions;
 }
 
-export type SendMessageArgs = { message: string; coreUserMessages?: CoreUserMessage[] } & (
+/** JSON-serializable metadata attached to a user message sent through `useChat`. */
+export type UserMessageMetadata = NonNullable<SendAgentSignalParams['signal']['metadata']>;
+
+/** Attributes rendered on the user message tag the model sees, e.g. `{ timeZone: 'Asia/Tokyo' }`. */
+export type UserMessageAttributes = NonNullable<SendAgentSignalParams['signal']['attributes']>;
+
+export type SendMessageArgs = {
+  message: string;
+  coreUserMessages?: CoreUserMessage[];
+  /**
+   * Custom metadata for the user message. It is merged into the optimistic
+   * message's `content.metadata` and, on the thread-signals path, sent with the
+   * outgoing message. Internal keys (`mode`, `status`, `clientMessageId`) take
+   * precedence over user-supplied values.
+   */
+  metadata?: UserMessageMetadata;
+  /**
+   * Attributes for the user message tag the model sees. Sent only on the
+   * thread-signals path; the legacy `stream`, `generate` and `network` routes
+   * have no attributes field and drop them.
+   */
+  attributes?: UserMessageAttributes;
+} & (
   | ({ mode: 'generate' } & Omit<GenerateArgs, 'coreUserMessages'>)
   | ({ mode: 'stream' } & Omit<StreamArgs, 'coreUserMessages'>)
   | ({ mode: 'network' } & Omit<NetworkArgs, 'coreUserMessages'>)
@@ -244,6 +284,10 @@ export type StreamArgs = SharedArgs & {
    * and the outgoing message metadata so the server echo can reconcile them.
    */
   clientMessageId?: string;
+  /** Custom user-message metadata sent alongside the thread signal. */
+  metadata?: UserMessageMetadata;
+  /** User-message attributes sent alongside the thread signal. */
+  attributes?: UserMessageAttributes;
 };
 
 export type NetworkArgs = SharedArgs & {
@@ -255,6 +299,30 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const getErrorName = (error: unknown) => (isObject(error) && typeof error.name === 'string' ? error.name : undefined);
 
 const isAbortError = (error: unknown) => getErrorName(error) === 'AbortError';
+
+// A Mastra server writes a heartbeat every 25 seconds on a quiet thread stream: one that sends nothing for a minute is
+// a connection left on a dead network (a phone that switched networks), and is reopened.
+const THREAD_STREAM_IDLE_TIMEOUT_MS = 60_000;
+
+// The text a failure shows, as the accumulator writes it.
+const failureText = (error: unknown) => (typeof error === 'string' ? error : JSON.stringify(error));
+
+// Whether the conversation already shows this failure of the run: a stream that reopens after a run failed replays it.
+const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unknown) =>
+  conversation.some(
+    message =>
+      message.role === 'assistant' &&
+      message.content.metadata?.status === 'error' &&
+      message.content.metadata?.runId === runId &&
+      message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
+  );
+
+// The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
+// last message. A conversation holding none of the run's messages can't place it, and stays as it is.
+const withFailureOf = (conversation: MastraDBMessage[], runId: string, failure: MastraDBMessage[]) => {
+  const end = conversation.findLastIndex(message => message.content.metadata?.runId === runId) + 1;
+  return end === 0 ? conversation : [...conversation.slice(0, end), ...failure, ...conversation.slice(end)];
+};
 
 const isThreadSignalUnsupportedError = (error: unknown) => {
   if (!isObject(error)) return false;
@@ -327,6 +395,14 @@ export const useChat = ({
   // continuation turns on the server.
   const _streamAbortRef = useRef<AbortController | null>(null);
   const _threadSubscriptionAbortRef = useRef<AbortController | null>(null);
+  const _threadReconnectAttemptsRef = useRef(0);
+  // Backoff belongs to one subscription target; another thread starts fresh.
+  const _threadReconnectKeyRef = useRef<string | undefined>(undefined);
+  const _threadReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Reopens the thread stream at once, while a reopen waits out its backoff.
+  const _threadReconnectNowRef = useRef<(() => void) | undefined>(undefined);
+  // Key of the last subscription that opened; a repeat means this is a reconnect.
+  const _threadOpenedKeyRef = useRef<string | undefined>(undefined);
   const _threadSubscriptionRef = useRef<{ abort?: () => Promise<boolean> | boolean; unsubscribe?: () => void } | null>(
     null,
   );
@@ -345,7 +421,9 @@ export const useChat = ({
   const pendingToolApprovalIdsRef = useRef(new Set<string>());
   const liveApprovalIds = useRef(new Set<string>());
   const liveRunId = useRef<string | undefined>(undefined);
+  const abortedRunIds = useRef(new Set<string>());
   const liveRunFinished = useRef(false);
+  const pendingRunStatuses = useRef<Map<string, ThreadRunStatusChunk> | undefined>(undefined);
   const [isAwaitingToolApproval, setIsAwaitingToolApproval] = useState(false);
 
   const baseClient = useMastraClient();
@@ -353,7 +431,31 @@ export const useChat = ({
   const [subscriptionHistory, setSubscriptionHistory] = useState<
     { key: string; messages: MastraDBMessage[] } | undefined
   >(undefined);
+  // `hasMore` from the initial `thread-history` chunk, keyed by the subscription
+  // that delivered it so a stale page never describes a different thread or config.
+  const [subscriptionPagination, setSubscriptionPagination] = useState<
+    { key: string; pagination: { hasMore: boolean } } | undefined
+  >(undefined);
+  // The open thread's subscription request failure, keyed the same way so it never describes another thread.
+  const [subscriptionFailure, setSubscriptionFailure] = useState<{ key: string; error: unknown } | undefined>(
+    undefined,
+  );
   const historyKey = `${agentId}:${resourceId ?? ''}:${threadId ?? ''}`;
+  const historyConfigKey = !withInitialHistory
+    ? ''
+    : withInitialHistory === true
+      ? 'history'
+      : `history:${withInitialHistory.perPage ?? ''}`;
+  const openSubscriptionKey =
+    !threadSignalsDisabled && threadId
+      ? `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+      : undefined;
+  const initialHistoryPagination: { hasMore: boolean } | undefined =
+    withInitialHistory && openSubscriptionKey && subscriptionPagination?.key === openSubscriptionKey
+      ? subscriptionPagination.pagination
+      : undefined;
+  const threadSubscriptionError =
+    openSubscriptionKey && subscriptionFailure?.key === openSubscriptionKey ? subscriptionFailure.error : undefined;
   const hydratedMessages =
     withInitialHistory && subscriptionHistory?.key === historyKey ? subscriptionHistory.messages : initialMessages;
 
@@ -377,11 +479,13 @@ export const useChat = ({
     lastHydration.current = { agentId, resourceId, threadId, initialMessages: hydratedMessages, formattedMessages };
 
     if (sameThread) {
+      const latestRunId = liveRunId.current;
       setMessages(current =>
         mergeHistoryIntoConversation({
           conversation: current,
           history: formattedMessages,
           previousHistory: previous.formattedMessages,
+          latestRunId,
         }),
       );
       setTasks(liveTasks.current ?? extractLatestTasksFromMessages(formattedMessages));
@@ -484,6 +588,9 @@ export const useChat = ({
   };
 
   const closeThreadSubscription = useCallback(() => {
+    clearTimeout(_threadReconnectTimerRef.current);
+    _threadReconnectTimerRef.current = undefined;
+    _threadReconnectNowRef.current = undefined;
     const subscription = _threadSubscriptionRef.current;
     if (subscription?.unsubscribe) {
       subscription.unsubscribe();
@@ -494,16 +601,38 @@ export const useChat = ({
     _threadSubscriptionAbortRef.current = null;
     _threadSubscriptionKeyRef.current = undefined;
     _threadSubscriptionPromiseRef.current = null;
+    setSubscriptionPagination(undefined);
   }, []);
 
   const processStreamChunk = useCallback(
     async (chunk: ChunkType, onChunk?: (chunk: ChunkType) => Promise<void>) => {
       const isTerminal = chunk.type === 'finish' || chunk.type === 'abort' || chunk.type === 'error';
+      const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
+      // Why an older run failed, replayed when the stream reopened after a newer run took over: shown, once, without
+      // finishing the newer run.
+      if (chunk.type === 'error' && runId && liveRunId.current && runId !== liveRunId.current) {
+        setMessages(prev =>
+          showsFailure(prev, runId, chunk.payload.error)
+            ? prev
+            : withFailureOf(
+                prev,
+                runId,
+                accumulateChunk({ chunk, conversation: [], metadata: { mode: 'stream' as const, runId } }),
+              ),
+        );
+        return;
+      }
       // A delayed terminal event must not finish another run's message, clear
       // its approvals, or trigger its completion callback.
       if (isTerminal && liveRunId.current && chunk.runId !== liveRunId.current) return;
-      const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
+      // Model output that arrives after its run aborted would reopen the closed
+      // reply. Only abort counts: a run that finishes suspended resumes under the
+      // same run id. Tool updates addressed by tool-call id still apply.
+      if (runId && abortedRunIds.current.has(runId) && LATE_MODEL_OUTPUT.has(chunk.type)) return;
+      if (runId && chunk.type === 'abort') abortedRunIds.current.add(runId);
       setMessages(prev => {
+        // A failure already shown is replayed when the stream reopens: once is enough.
+        if (chunk.type === 'error' && runId && showsFailure(prev, runId, chunk.payload.error)) return prev;
         const metadata = { mode: 'stream' as const, runId };
         const next = accumulateChunk({ chunk, conversation: prev, metadata });
         // A resumed response can already exist in history; explicit framing
@@ -589,12 +718,19 @@ export const useChat = ({
 
   const ensureThreadSubscription = useCallback(
     async ({ threadId, resourceId }: { threadId: string; resourceId?: string }) => {
-      const subscriptionKey = `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}`;
+      const subscriptionKey = `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`;
       if (_threadSubscriptionKeyRef.current === subscriptionKey && _threadSubscriptionPromiseRef.current) {
         await _threadSubscriptionPromiseRef.current;
         return;
       }
 
+      // A reopened subscription re-sends the running run's unsaved steps, which
+      // the screen may already show, so it always asks for history first.
+      const isReconnect = _threadOpenedKeyRef.current === subscriptionKey;
+      if (_threadReconnectKeyRef.current !== subscriptionKey) {
+        _threadReconnectKeyRef.current = subscriptionKey;
+        _threadReconnectAttemptsRef.current = 0;
+      }
       closeThreadSubscription();
       const subscriptionAbort = new AbortController();
       _threadSubscriptionAbortRef.current = subscriptionAbort;
@@ -608,6 +744,24 @@ export const useChat = ({
         _threadSubscriptionAbortRef.current = null;
         _threadSubscriptionKeyRef.current = undefined;
         _threadSubscriptionPromiseRef.current = null;
+        setSubscriptionPagination(undefined);
+      };
+
+      // Reopen after the stream ends or fails without us closing it (proxy
+      // timeout, deploy, network drop), or signals that arrive while idle
+      // never show until reload. Only the attempt that owned the refs retries.
+      const scheduleReconnect = (owned: boolean) => {
+        if (!owned || subscriptionAbort.signal.aborted) return;
+        const attempt = _threadReconnectAttemptsRef.current++;
+        const reopen = () => {
+          clearTimeout(_threadReconnectTimerRef.current);
+          _threadReconnectTimerRef.current = undefined;
+          _threadReconnectNowRef.current = undefined;
+          if (_threadSubscriptionAbortRef.current !== null) return;
+          void ensureThreadSubscription({ threadId, resourceId }).catch(() => {});
+        };
+        _threadReconnectTimerRef.current = setTimeout(reopen, Math.min(500 * 2 ** attempt, 10_000));
+        _threadReconnectNowRef.current = reopen;
       };
 
       const clientWithAbort = new MastraClient({
@@ -617,25 +771,93 @@ export const useChat = ({
       const subscriptionAgent = clientWithAbort.getAgent(agentId, undefined, { stream: streamPath });
 
       _threadSubscriptionPromiseRef.current = subscriptionAgent
-        .subscribeToThread({ resourceId, threadId, ...(withInitialHistory ? { withInitialHistory } : {}) })
+        .subscribeToThread({
+          resourceId,
+          threadId,
+          withRunStatus: true,
+          ...(withInitialHistory ? { withInitialHistory } : isReconnect ? { withInitialHistory: true } : {}),
+        })
         .then(response => {
           const subscription = response;
           if (_threadSubscriptionAbortRef.current !== subscriptionAbort) {
             subscription.unsubscribe();
             return;
           }
+          _threadOpenedKeyRef.current = subscriptionKey;
 
           _threadSubscriptionRef.current = subscription;
+          setSubscriptionFailure(undefined);
           void subscription
             .processDataStream({
+              idleTimeoutMs: THREAD_STREAM_IDLE_TIMEOUT_MS,
               onChunk: chunk => {
+                // History arrives on every reopen, so only live chunks prove the
+                // stream is healthy; otherwise accept-then-close never backs off.
+                if (chunk.type !== 'thread-history') _threadReconnectAttemptsRef.current = 0;
                 if (chunk.type === 'thread-history') {
+                  // The run that was streaming when the connection dropped.
+                  const interruptedRunId =
+                    chunk.payload.activeRunId ?? (liveRunFinished.current ? undefined : liveRunId.current);
+                  if (_threadSubscriptionAbortRef.current === subscriptionAbort) {
+                    const { hasMore, activeRunId } = chunk.payload;
+                    // The run kept showing as running while the stream was down: the reopened stream's history
+                    // says whether it is still going. One that isn't ended meanwhile; its messages are stored.
+                    if (
+                      isReconnect &&
+                      liveRunId.current &&
+                      !liveRunFinished.current &&
+                      activeRunId !== liveRunId.current
+                    ) {
+                      if (activeRunId) {
+                        // Another run took the thread over, so the interrupted one and the approvals it waited on are
+                        // over.
+                        for (const toolCallId of pendingToolApprovalIdsRef.current)
+                          liveApprovalIds.current.add(toolCallId);
+                        pendingToolApprovalIdsRef.current.clear();
+                        setIsAwaitingToolApproval(false);
+                      }
+                      // With no run, one waiting on an approval may still wait: its outcome will say.
+                      if (activeRunId || pendingToolApprovalIdsRef.current.size === 0) {
+                        liveRunFinished.current = true;
+                        setIsRunning(false);
+                      }
+                    }
+                    if (
+                      activeRunId &&
+                      activeRunId !== liveRunId.current &&
+                      (!liveRunId.current || liveRunFinished.current)
+                    ) {
+                      liveRunId.current = activeRunId;
+                      liveRunFinished.current = false;
+                      _currentRunId.current = activeRunId;
+                      setIsRunning(pendingToolApprovalIdsRef.current.size === 0);
+                    }
+                    if (withInitialHistory) {
+                      setSubscriptionPagination(
+                        typeof hasMore === 'boolean' ? { key: subscriptionKey, pagination: { hasMore } } : undefined,
+                      );
+                    }
+                  }
                   // Merge history into `messages` now, as a queued update, so the
                   // live chunks right behind it accumulate onto the stored parts.
                   const history = resolveInitialMessages(chunk.payload.messages);
+                  if (!withInitialHistory) {
+                    setMessages(current =>
+                      mergeReconnectHistory({ conversation: current, history, runId: interruptedRunId }),
+                    );
+                    return;
+                  }
                   const previousHistory = lastHydration.current?.formattedMessages ?? [];
+                  // The run the page follows now: history's active run, adopted above, or the one it followed last.
+                  const latestRunId = liveRunId.current;
                   setMessages(current =>
-                    mergeHistoryIntoConversation({ conversation: current, history, previousHistory }),
+                    mergeHistoryIntoConversation({
+                      conversation: current,
+                      history,
+                      previousHistory,
+                      activeRunId: isReconnect ? interruptedRunId : undefined,
+                      latestRunId,
+                    }),
                   );
                   setSubscriptionHistory({
                     key: `${agentId}:${resourceId ?? ''}:${threadId}`,
@@ -643,20 +865,35 @@ export const useChat = ({
                   });
                   return;
                 }
+                if (chunk.type === 'thread-run-status') {
+                  if (chunk.runId !== liveRunId.current) {
+                    pendingRunStatuses.current?.set(chunk.runId, chunk);
+                    return;
+                  }
+                  setIsRunning(false);
+                  if (chunk.payload.status !== 'suspended') {
+                    liveRunFinished.current = true;
+                    for (const toolCallId of pendingToolApprovalIdsRef.current) liveApprovalIds.current.add(toolCallId);
+                    pendingToolApprovalIdsRef.current.clear();
+                    setIsAwaitingToolApproval(false);
+                  }
+                  return;
+                }
                 return processStreamChunk(chunk);
               },
             })
             .catch(error => {
-              if (!isAbortError(error)) {
-                console.error('[useChat] Thread subscription failed', error);
-                setIsRunning(false);
-              }
+              // The stream dropped (network, proxy, deploy): it reopens, and its history settles the run. Marking
+              // the run idle now would show a reply the server is still writing as stopped.
+              if (!isAbortError(error)) console.error('[useChat] Thread subscription failed', error);
             })
             .finally(() => {
               if (_threadSubscriptionRef.current === subscription) {
                 _threadSubscriptionRef.current = null;
               }
+              const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
               releaseSubscriptionRefs();
+              scheduleReconnect(ownsSubscription);
             });
         })
         .catch(error => {
@@ -664,6 +901,7 @@ export const useChat = ({
           // fetch instead of re-awaiting this rejected promise. Without this,
           // an aborted mount-time subscribe strands the channel and the reply
           // never arrives until reload (issue #18768).
+          const ownsSubscription = _threadSubscriptionAbortRef.current === subscriptionAbort;
           releaseSubscriptionRefs();
 
           if (isThreadSignalUnsupportedError(error)) {
@@ -672,7 +910,15 @@ export const useChat = ({
           }
           if (!isAbortError(error)) {
             console.error('[useChat] Thread subscription failed', error);
-            setIsRunning(false);
+            // Reopening failed (still offline): the run stays as it was until a stream opens and says.
+            // Keep the first failure for this key: a new object would re-render, and a caller passing new
+            // callbacks every render would re-run the subscribe effect and retry without end.
+            if (ownsSubscription) {
+              setSubscriptionFailure(current =>
+                current?.key === subscriptionKey ? current : { key: subscriptionKey, error },
+              );
+            }
+            scheduleReconnect(ownsSubscription);
           }
           throw error;
         });
@@ -683,6 +929,7 @@ export const useChat = ({
       agentId,
       baseClient,
       closeThreadSubscription,
+      historyConfigKey,
       markThreadSignalsUnsupported,
       processStreamChunk,
       streamPath,
@@ -694,6 +941,21 @@ export const useChat = ({
     _threadSignalsUnsupportedRef.current = false;
     return closeThreadSubscription;
   }, [agentId, resourceId, threadId, closeThreadSubscription]);
+
+  // The network came back, or the page came back to the foreground (a phone pauses pages in the background): a reopen
+  // waiting out its backoff goes now.
+  useEffect(() => {
+    const reopenNow = () => _threadReconnectNowRef.current?.();
+    const reopenIfVisible = () => {
+      if (document.visibilityState === 'visible') reopenNow();
+    };
+    window.addEventListener('online', reopenNow);
+    document.addEventListener('visibilitychange', reopenIfVisible);
+    return () => {
+      window.removeEventListener('online', reopenNow);
+      document.removeEventListener('visibilitychange', reopenIfVisible);
+    };
+  }, []);
 
   useEffect(() => {
     if (!threadId || threadSignalsDisabled) {
@@ -820,6 +1082,8 @@ export const useChat = ({
     clientToolsResolver,
     signalId,
     clientMessageId,
+    metadata,
+    attributes,
   }: StreamArgs) => {
     const {
       frequencyPenalty,
@@ -878,8 +1142,33 @@ export const useChat = ({
 
     const agent = clientWithAbort.getAgent(agentId, undefined, { stream: streamPath });
 
+    // Stop (or a newer send) aborts this controller on purpose; that ends the send, it doesn't fail it.
+    // A caller-supplied signal keeps normal fetch semantics and still rejects.
+    const stoppedHere = (error: unknown) => isAbortError(error) && internalAbort.signal.aborted && !signal?.aborted;
+    const releaseRunning = () => {
+      // A newer send owns the running state once it has replaced this controller.
+      if (!_streamAbortRef.current || _streamAbortRef.current === internalAbort) setIsRunning(false);
+    };
+    const settleStopped = () => {
+      releaseRunning();
+      // The server never confirmed this turn, so its optimistic bubble must not stay pending.
+      if (signalId) {
+        setMessages(s => s.filter(m => !(m.id === signalId && m.content.metadata?.status === 'pending')));
+      }
+    };
+
     const streamWithLegacyRoute = async () => {
+      try {
+        await runLegacyRoute();
+      } catch (error) {
+        if (!stoppedHere(error)) throw error;
+        settleStopped();
+      }
+    };
+
+    const runLegacyRoute = async () => {
       const runId = uuid();
+      _currentRunId.current = runId;
       const response = await agent.stream(coreUserMessages, {
         model,
         runId,
@@ -915,7 +1204,7 @@ export const useChat = ({
       if (_streamAbortRef.current === internalAbort) {
         _streamAbortRef.current = null;
       }
-      setIsRunning(false);
+      releaseRunning();
     };
 
     if (!threadId || _threadSignalsUnsupportedRef.current || threadSignalsDisabled) {
@@ -959,11 +1248,20 @@ export const useChat = ({
       clientToolsResolver,
     };
 
+    const liveRunIdBeforeSend = liveRunId.current;
+    // An outcome can reach SSE before the acceptance response supplies its run ID.
+    const earlyRunStatuses = new Map<string, ThreadRunStatusChunk>();
+    pendingRunStatuses.current = earlyRunStatuses;
     try {
       const result = await agent.sendMessage({
-        message: clientMessageId
-          ? { contents: messageContents, metadata: { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } }
-          : messageContents,
+        message:
+          clientMessageId || metadata || attributes
+            ? {
+                contents: messageContents,
+                ...(attributes ? { attributes } : {}),
+                metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
+              }
+            : messageContents,
         resourceId: resourceId || agentId,
         threadId,
         ifIdle: {
@@ -975,6 +1273,28 @@ export const useChat = ({
           },
         },
       });
+      // SSE may already have finished this run or moved on while the request was pending.
+      if (
+        _streamAbortRef.current === internalAbort &&
+        liveRunId.current === liveRunIdBeforeSend &&
+        liveRunId.current !== result.runId
+      ) {
+        liveApprovalIds.current.clear();
+        liveRunId.current = result.runId;
+        liveRunFinished.current = false;
+        _currentRunId.current = result.runId;
+        setIsRunning(true);
+        const earlyStatus = earlyRunStatuses.get(result.runId);
+        if (earlyStatus) {
+          setIsRunning(false);
+          if (earlyStatus.payload.status !== 'suspended') {
+            liveRunFinished.current = true;
+            for (const toolCallId of pendingToolApprovalIdsRef.current) liveApprovalIds.current.add(toolCallId);
+            pendingToolApprovalIdsRef.current.clear();
+            setIsAwaitingToolApproval(false);
+          }
+        }
+      }
       const echoedSignalId =
         result.signal &&
         typeof result.signal === 'object' &&
@@ -987,6 +1307,10 @@ export const useChat = ({
         setIsRunning(false);
       }
     } catch (error) {
+      if (stoppedHere(error)) {
+        settleStopped();
+        return;
+      }
       if (isThreadSignalUnsupportedError(error)) {
         try {
           await agent.sendSignal({
@@ -994,6 +1318,8 @@ export const useChat = ({
               id: resolvedSignalId,
               type: 'user-message',
               contents: messageContents,
+              ...(attributes ? { attributes } : {}),
+              ...(metadata ? { metadata } : {}),
             },
             resourceId: resourceId || agentId,
             threadId,
@@ -1003,6 +1329,10 @@ export const useChat = ({
           return;
         } catch (signalError) {
           onSignalEcho?.(resolvedSignalId);
+          if (stoppedHere(signalError)) {
+            settleStopped();
+            return;
+          }
           if (isThreadSignalUnsupportedError(signalError)) {
             markThreadSignalsUnsupported();
             setMessages(prev => [...prev, fromCoreUserMessagesToMastraDBMessage(coreUserMessages)]);
@@ -1013,6 +1343,8 @@ export const useChat = ({
         }
       }
       throw error;
+    } finally {
+      if (pendingRunStatuses.current === earlyRunStatuses) pendingRunStatuses.current = undefined;
     }
 
     if (_streamAbortRef.current === internalAbort) {
@@ -1088,12 +1420,44 @@ export const useChat = ({
   };
 
   const handleCancelRun = () => {
-    _streamAbortRef.current?.abort();
-    _streamAbortRef.current = null;
+    const runId = _currentRunId.current;
+    const agent = baseClient?.getAgent(agentId);
     const threadSubscription = _threadSubscriptionRef.current;
-    void Promise.resolve(threadSubscription?.abort?.()).catch(error => {
-      console.error('[useChat] Failed to abort thread subscription', error);
-    });
+    const streamAbort = _streamAbortRef.current;
+    const cancellationAbort = new AbortController();
+    const timeout = setTimeout(
+      () => cancellationAbort.abort(new Error('Agent run cancellation was not acknowledged')),
+      10_000,
+    );
+    // Stop execution explicitly: aborting the HTTP request only detaches a durable observer.
+    const cancellation = (async () => {
+      if (agent && runId) {
+        while (true) {
+          cancellationAbort.signal.throwIfAborted();
+          const options = { signal: cancellationAbort.signal };
+          const result = threadId
+            ? await agent.abortThread({ threadId, resourceId: resourceId || agentId, expectedRunId: runId }, options)
+            : await agent.abortRun(runId, options);
+          // A run that already finished cannot be stopped, so the server reports it as terminal. Retrying
+          // would never change the answer, and the run is over, so treat it like an acknowledged abort.
+          if (result.aborted || result.reason === 'finished') return;
+          // Stop can overtake stream registration. Keep the request alive until cancellation is applied.
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
+      await threadSubscription?.abort?.();
+    })()
+      .catch(error => {
+        // Older servers and non-durable agents still stop when their HTTP request is aborted.
+        if (isObject(error) && (error.status === 404 || error.status === 501)) return;
+        throw error;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        streamAbort?.abort();
+        if (_streamAbortRef.current === streamAbort) _streamAbortRef.current = null;
+      });
+    void cancellation.catch(error => console.error('[useChat] Failed to abort agent run', error));
     closeThreadSubscription();
     setMessages(prev => finishStreamingAssistantMessage(prev));
     liveRunFinished.current = true;
@@ -1105,6 +1469,7 @@ export const useChat = ({
     _networkRunId.current = undefined;
     _onNetworkChunk.current = undefined;
     _activeContinuation.current = {};
+    return cancellation;
   };
 
   const approveToolCall = async (toolCallId: string, resumeData?: unknown) => {
@@ -1216,18 +1581,28 @@ export const useChat = ({
       return;
     }
 
-    const response = await agent.declineToolCall({
-      runId: currentRunId,
-      toolCallId,
-      ...continuation,
-    });
+    try {
+      const response = await agent.declineToolCall({
+        runId: currentRunId,
+        toolCallId,
+        ...continuation,
+      });
 
-    await response.processDataStream({
-      onChunk: async (chunk: ChunkType) => {
-        await processStreamChunk(chunk, onChunk);
-      },
-    });
-    setIsRunning(false);
+      await response.processDataStream({
+        onChunk: async (chunk: ChunkType) => {
+          await processStreamChunk(chunk, onChunk);
+        },
+      });
+      setIsRunning(false);
+    } catch (error) {
+      setToolCallApprovals(prev => {
+        const next = { ...prev };
+        delete next[toolCallId];
+        return next;
+      });
+      setIsRunning(false);
+      throw error;
+    }
   };
 
   const approveToolCallGenerate = async (toolCallId: string) => {
@@ -1356,13 +1731,22 @@ export const useChat = ({
     setIsRunning(false);
   };
 
-  const sendMessage = async ({ mode = 'stream', ...args }: SendMessageArgs) => {
+  const sendMessage = async ({ mode = 'stream', metadata: userMetadata, attributes, ...args }: SendMessageArgs) => {
     if (!isRunning && !isAwaitingToolApproval) _currentRunId.current = undefined;
     const coreUserMessages = [createUserMessage(args.message, args.coreUserMessages)];
 
     // Use the same multipart message for the request and optimistic display.
     // Sending separate attachment messages would persist separate rows on reload.
-    const dbUserMessage = fromCoreUserMessagesToMastraDBMessage(coreUserMessages);
+    const coreDbUserMessage = fromCoreUserMessagesToMastraDBMessage(coreUserMessages);
+    const dbUserMessage: MastraDBMessage = userMetadata
+      ? {
+          ...coreDbUserMessage,
+          content: {
+            ...coreDbUserMessage.content,
+            metadata: { ...coreDbUserMessage.content.metadata, ...userMetadata },
+          },
+        }
+      : coreDbUserMessage;
     const clientSetId =
       mode === 'stream' && args.threadId && !_threadSignalsUnsupportedRef.current && !threadSignalsDisabled
         ? `client-set-${uuid()}`
@@ -1390,14 +1774,31 @@ export const useChat = ({
       if (mode === 'generate') {
         await generate({ ...args, coreUserMessages });
       } else if (mode === 'stream') {
-        await stream({ ...args, coreUserMessages, signalId, clientMessageId });
+        await stream({ ...args, coreUserMessages, signalId, clientMessageId, metadata: userMetadata, attributes });
       } else if (mode === 'network') {
         await network({ ...args, coreUserMessages });
       }
     } catch (error) {
       // A failed send (subscription setup, request, or stream) must not leave
       // the chat stranded in a "running" state until reload (issue #18768).
-      setIsRunning(false);
+      // A reply the thread stream follows stays running: a follow-up that failed
+      // to send (the phone was offline) doesn't stop the reply the server is
+      // writing, and the stream says when it ends. One waiting on an approval
+      // stays paused.
+      const replyGoesOn =
+        !!signalId &&
+        !_threadSignalsUnsupportedRef.current &&
+        !!liveRunId.current &&
+        !liveRunFinished.current &&
+        pendingToolApprovalIdsRef.current.size === 0;
+      if (!replyGoesOn) setIsRunning(false);
+      // Drop the optimistic bubble instead of leaving it pending until reload
+      // (issue #26831). If the server did accept the turn before the response
+      // was lost, the message can still reappear through the live subscription
+      // echo or when the caller reloads thread history.
+      if (signalId) {
+        setMessages(s => s.filter(m => !(m.id === signalId && m.content.metadata?.status === 'pending')));
+      }
       throw error;
     }
   };
@@ -1409,6 +1810,20 @@ export const useChat = ({
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
     messages,
+    /**
+     * Pagination of the initial `thread-history` page from `withInitialHistory`:
+     * `hasMore: true` when older messages exist, `false` when the page reached the
+     * start of the thread, and `undefined` while history is disabled, pending, or
+     * the subscription for the current agent/resource/thread/config has ended.
+     */
+    initialHistoryPagination,
+    /**
+     * Why the subscription request for the current agent/resource/thread/config failed, so a caller can stop
+     * waiting on `initialHistoryPagination` and show the failure. Kept while a retry, such as the one a send
+     * makes, is in flight, and cleared once an attempt opens the subscription. `undefined` while the
+     * subscription is pending, open, or disabled.
+     */
+    threadSubscriptionError,
     tasks,
     approveToolCall,
     declineToolCall,

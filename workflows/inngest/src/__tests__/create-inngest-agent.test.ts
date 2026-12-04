@@ -7,11 +7,14 @@
  */
 
 import { Agent, isDurableAgentLike } from '@mastra/core/agent';
+import type { AgentConfig } from '@mastra/core/agent';
 import {
   AGENT_CONTROL_TOPIC,
   AGENT_STREAM_TOPIC,
   AgentControlEventTypes,
   AgentStreamEventTypes,
+  DURABLE_CONTEXT_SEGMENT_KEY,
+  DURABLE_STOP_WHEN_ERROR_ID,
   agentThreadStreamRuntime,
   createDurableAgentStream,
   globalRunRegistry,
@@ -20,9 +23,10 @@ import { InMemoryServerCache } from '@mastra/core/cache';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
 import { CachingPubSub, EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
-import { RequestContext } from '@mastra/core/request-context';
+import { MASTRA_NORMALIZED_USER_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { DefaultStorage } from '@mastra/libsql';
+import { Memory } from '@mastra/memory';
 import { Inngest } from 'inngest';
 import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod';
@@ -67,6 +71,20 @@ describe('createInngestAgent factory function', () => {
     baseUrl: `http://localhost:${INNGEST_PORT}`,
   });
 
+  it('advertises detached streams when the wrapped Agent has streams disabled', () => {
+    const agent = new Agent({
+      id: 'detached-streams',
+      name: 'Detached streams',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      durable: false,
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+
+    expect(agent.hasResumableStreams()).toBe(false);
+    expect(durableAgent.hasResumableStreams()).toBe(true);
+  });
+
   it('should create an InngestAgent from a regular Agent', () => {
     const agent = new Agent({
       id: 'factory-test',
@@ -86,6 +104,60 @@ describe('createInngestAgent factory function', () => {
     expect(typeof durableAgent.prepare).toBe('function');
     expect(typeof durableAgent.getDurableWorkflows).toBe('function');
   });
+
+  it.each(
+    (['default', 'evented'] as const).flatMap(executionEngine =>
+      [false, true].map(registerFirst => ({ executionEngine, registerFirst })),
+    ),
+  )(
+    'isolates inner policy at structural registration: $executionEngine / registered=$registerFirst',
+    async ({ executionEngine, registerFirst }) => {
+      const threadBus = new EventEmitterPubSub();
+      const workflowBus = new EventEmitterPubSub();
+      const agent = new Agent({
+        id: 'policy-inner',
+        name: 'Policy inner',
+        instructions: 'Help.',
+        model: 'openai/gpt-4o',
+      });
+      const host = new Mastra({ logger: false, durable: { executionEngine, cleanupTimeoutMs: 0 } });
+      if (registerFirst) host.addAgent(agent);
+      const wrapped = createInngestAgent({ agent, inngest, pubsub: workflowBus });
+      const registered = new Mastra({
+        logger: false,
+        storage: new InMemoryStore(),
+        pubsub: threadBus,
+        agents: { wrapped },
+        durable: { executionEngine },
+      });
+      expect(registered.getAgent('wrapped')).toBe(wrapped);
+      expect(wrapped.agent).toBe(agent);
+      expect(agent.__getExecutionEnginePolicy()).toBe(registerFirst ? executionEngine : false);
+      expect(agent.getPubSub()).toBe(registered.pubsub);
+      expect(wrapped.pubsub).toBeInstanceOf(CachingPubSub);
+      expect(wrapped.pubsub).not.toBe(registered.pubsub);
+      // Inngest's Proxy must remain on the legacy compatibility path.
+      expect(isDurableAgentLike(wrapped)).toBe(true);
+      host.addAgent(agent);
+      expect(agent.__getExecutionEnginePolicy()).toBe(executionEngine);
+      await expect(registered.recoverAllDurableAgents()).resolves.toEqual({
+        agents: 1,
+        recovered: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped: 0,
+      });
+      const fork = wrapped.__fork();
+      expect(isInngestAgent(fork)).toBe(true);
+      const forkHost = new Mastra({ logger: false, agents: { fork }, durable: { executionEngine } });
+      expect(forkHost.getAgent('fork')).toBe(fork);
+      expect(fork.agent.__getExecutionEnginePolicy()).toBe(executionEngine);
+      expect(fork.agent.durable).toEqual(agent.durable);
+      forkHost.addAgent(fork.agent);
+      expect(fork.agent.__getExecutionEnginePolicy()).toBe(executionEngine);
+      expect(fork.durableLoopWorkflowName).toBe('inngest:durable-agentic-loop');
+    },
+  );
 
   it('should be detected by isInngestAgent type guard', () => {
     const agent = new Agent({
@@ -217,7 +289,7 @@ describe('createInngestAgent factory function', () => {
 
       const result = await mastra.recoverAllDurableAgents();
 
-      expect(result).toEqual({ agents: 1, recovered: 0, succeeded: 0, failed: 0 });
+      expect(result).toEqual({ agents: 1, recovered: 0, succeeded: 0, failed: 0, skipped: 0 });
       expect(errorSpy).not.toHaveBeenCalled();
     });
   });
@@ -258,6 +330,67 @@ describe('createInngestAgent observe-replay wiring', () => {
 
     expect(durableAgent.cache).toBe(customCache);
     expect(durableAgent.pubsub).toBeInstanceOf(CachingPubSub);
+  });
+
+  it('reuses an inner CachingPubSub instead of double-wrapping it, reporting the configured cache', () => {
+    const wrapperCache = new InMemoryServerCache();
+    const configuredCache = new InMemoryServerCache();
+    const inner = new CachingPubSub(new EventEmitterPubSub(), wrapperCache);
+    const durableAgent = createInngestAgent({
+      agent: makeAgent('observe-replay-reuse-caching'),
+      inngest,
+      pubsub: inner,
+      cache: configuredCache,
+    });
+
+    expect(durableAgent.pubsub).toBe(inner);
+    expect(durableAgent.cache).toBe(configuredCache);
+  });
+
+  it("reuses an inner CachingPubSub and reports Mastra's serverCache when no cache is configured", () => {
+    const serverCache = new InMemoryServerCache();
+    const inner = new CachingPubSub(new EventEmitterPubSub(), new InMemoryServerCache());
+    const durableAgent = createInngestAgent({
+      agent: makeAgent('observe-replay-reuse-mastra'),
+      inngest,
+      pubsub: inner,
+    });
+    durableAgent.__setMastra({ serverCache } as unknown as Mastra);
+
+    expect(durableAgent.pubsub).toBe(inner);
+    expect(durableAgent.cache).toBe(serverCache);
+  });
+
+  it("wraps with Mastra's serverCache when registered first, and keeps the resolved bus afterwards", () => {
+    const serverCache = new InMemoryServerCache();
+    const inner = new EventEmitterPubSub();
+    const durableAgent = createInngestAgent({
+      agent: makeAgent('observe-replay-mastra-cache'),
+      inngest,
+      pubsub: inner,
+    });
+    durableAgent.__setMastra({ serverCache, pubsub: new EventEmitterPubSub() } as unknown as Mastra);
+
+    const pubsub = durableAgent.pubsub as CachingPubSub;
+    expect(pubsub.getInner()).toBe(inner);
+    expect(pubsub.getCache()).toBe(serverCache);
+    expect(durableAgent.cache).toBe(serverCache);
+
+    durableAgent.__setMastra({ serverCache: new InMemoryServerCache(), pubsub: new EventEmitterPubSub() } as any);
+    expect(durableAgent.pubsub).toBe(pubsub);
+    expect(durableAgent.cache).toBe(serverCache);
+  });
+
+  it('forks onto the same inner pubsub and resolved cache', () => {
+    const inner = new EventEmitterPubSub();
+    const durableAgent = createInngestAgent({ agent: makeAgent('observe-replay-fork'), inngest, pubsub: inner });
+    const cache = durableAgent.cache;
+
+    const fork = durableAgent.__fork();
+    const forkPubsub = fork.pubsub as CachingPubSub;
+    expect(forkPubsub.getInner()).toBe(inner);
+    expect(forkPubsub.getCache()).toBe(cache);
+    expect(fork.cache).toBe(cache);
   });
 
   // The next two tests mirror packages/core/src/agent/durable/__tests__/resumable-streams.test.ts
@@ -314,6 +447,82 @@ describe('createInngestAgent observe-replay wiring', () => {
     expect(receivedEvents[1].type).toBe(AgentStreamEventTypes.CHUNK);
     expect(receivedEvents[1].data).toEqual({ chunk: 'World!' });
     expect(receivedEvents[2].type).toBe(AgentStreamEventTypes.FINISH);
+  });
+
+  it.each(['stream', 'generate'] as const)(
+    '%s terminates when the opening event and error event cannot be published',
+    async method => {
+      const error = new Error('Pubsub transport unavailable');
+      class UnavailablePubSub extends EventEmitterPubSub {
+        override async publish(): Promise<void> {
+          throw error;
+        }
+      }
+      const durableAgent = createInngestAgent({
+        agent: makeAgent(`opening-publish-failure-${method}`),
+        inngest,
+        pubsub: new UnavailablePubSub(),
+      });
+      const errors: unknown[] = [];
+      let cleanup: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const run = async () => {
+          if (method === 'generate') {
+            await expect(
+              durableAgent.generate('Hello', {
+                onError: ({ error }) => {
+                  errors.push(error);
+                },
+              }),
+            ).rejects.toThrow('Pubsub transport unavailable');
+          } else {
+            const result = await durableAgent.stream('Hello', {
+              onError: ({ error }) => {
+                errors.push(error);
+              },
+            });
+            cleanup = result.cleanup;
+            const chunks = [];
+            for await (const chunk of result.fullStream) {
+              chunks.push(chunk);
+            }
+            expect(chunks).toEqual([{ type: 'error', payload: { error } }]);
+          }
+          expect(errors).toEqual([error]);
+        };
+        await Promise.race([
+          run(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Stream did not terminate after publish failure')), 1000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        cleanup?.();
+      }
+    },
+  );
+
+  // Steps send whole response lists when an observer that attaches mid-run can't read the run's
+  // earlier events, so the router must answer for the bus that carries the agent's stream.
+  it.each([
+    ['keeps', {}, true],
+    ['keeps no', { cache: false as const }, false],
+  ])('tells steps the agent stream %s history', (_, options, replays) => {
+    const durableAgent = createInngestAgent({
+      agent: makeAgent(`replay-routing-${replays}`),
+      inngest,
+      pubsub: new EventEmitterPubSub(),
+      ...options,
+    });
+    const workflow = durableAgent
+      .getDurableWorkflows()
+      .find((candidate: any) => candidate.id === InngestDurableStepIds.AGENTIC_LOOP) as any;
+    const routed = workflow.__getPubsubFactory()(new EventEmitterPubSub());
+    expect(routed.__replaysTopic(AGENT_STREAM_TOPIC('run'))).toBe(replays);
+    // Other topics follow the workflow's own bus.
+    expect(routed.__replaysTopic('workflow.events.v2.run')).toBe(false);
   });
 
   it('routes workflow agent topics through the configured pubsub exactly once', async () => {
@@ -510,6 +719,68 @@ describe('createInngestAgent observe-replay wiring', () => {
         type: AgentStreamEventTypes.ERROR,
         runId,
         data: { error: expect.objectContaining({ message: 'step output size is greater than the limit' }) },
+      }),
+      undefined,
+    );
+  });
+
+  it('publishes marked stopWhen failures with reject delivery', async () => {
+    const customPubsub = new EventEmitterPubSub();
+    const customPublish = vi.spyOn(customPubsub, 'publish');
+    const durableAgent = createInngestAgent({
+      agent: makeAgent('runtime-stop-when-error'),
+      inngest,
+      pubsub: customPubsub,
+    });
+    const workflow = durableAgent
+      .getDurableWorkflows()
+      .find((candidate: any) => candidate.id === InngestDurableStepIds.AGENTIC_LOOP) as any;
+    const execute = vi.spyOn(InngestExecutionEngine.prototype, 'execute').mockResolvedValue({
+      status: 'failed',
+      steps: {},
+      state: {},
+      error: {
+        code: DURABLE_STOP_WHEN_ERROR_ID,
+        message: 'stopWhen failed',
+        details: { name: 'TypeError', message: 'stopWhen failed' },
+      },
+    } as any);
+    const lifecycle = vi
+      .spyOn(InngestExecutionEngine.prototype as any, 'invokeLifecycleCallbacksInternal')
+      .mockResolvedValue(undefined);
+    const runId = 'inngest-runtime-stop-when-error-run';
+    const step = {
+      run: vi.fn(async (_id: string, fn: () => unknown) => fn()),
+    };
+
+    try {
+      await expect(
+        workflow.getFunction().fn({
+          event: {
+            data: {
+              inputData: { __workflowKind: 'durable-agent', runId },
+              runId,
+            },
+          },
+          step,
+          attempt: 0,
+        }),
+      ).rejects.toThrow('Workflow failed');
+    } finally {
+      execute.mockRestore();
+      lifecycle.mockRestore();
+    }
+
+    expect(customPublish).toHaveBeenCalledOnce();
+    expect(customPublish).toHaveBeenCalledWith(
+      AGENT_STREAM_TOPIC(runId),
+      expect.objectContaining({
+        type: AgentStreamEventTypes.ERROR,
+        runId,
+        data: {
+          error: { name: 'TypeError', message: 'stopWhen failed' },
+          delivery: 'reject',
+        },
       }),
       undefined,
     );
@@ -723,12 +994,20 @@ describe('InngestAgent parity surface', () => {
     await durableAgent.pubsub.publish(AGENT_STREAM_TOPIC(runId), { runId, ...event } as any);
   }
 
+  // Durable delivery stamps each chunk with its pubsub log index so late
+  // subscribers can order frames. The parity checks below assert the chunk
+  // sequence itself, so drop the index before comparing.
+  function withoutLogIndex<T extends { index?: number }>(chunk: T) {
+    const { index: _index, ...rest } = chunk;
+    return rest;
+  }
+
   it.each([
-    { closeOnSuspend: false, registrationOptions: { continuation: 'across-suspension' } },
-    { closeOnSuspend: true, registrationOptions: undefined },
+    { closeOnSuspend: false, continuation: 'across-suspension' },
+    { closeOnSuspend: true, continuation: undefined },
   ])(
     'registers stream() with continuation options when closeOnSuspend=$closeOnSuspend',
-    async ({ closeOnSuspend, registrationOptions }) => {
+    async ({ closeOnSuspend, continuation }) => {
       const durableAgent = makeIsolatedAgent(`thread-registration-${closeOnSuspend}`);
       const sendSpy = stubInngestSend();
       const registerSpy = vi.spyOn(agentThreadStreamRuntime, 'registerRun').mockResolvedValue(undefined);
@@ -740,7 +1019,7 @@ describe('InngestAgent parity surface', () => {
           result.output,
           expect.objectContaining({ closeOnSuspend }),
           durableAgent.agent.getPubSub(),
-          registrationOptions,
+          expect.objectContaining({ continuation, stepOwner: expect.any(Function) }),
         );
       } finally {
         result.cleanup();
@@ -749,6 +1028,261 @@ describe('InngestAgent parity surface', () => {
       }
     },
   );
+
+  describe('defaultOptions callbacks (#26527)', () => {
+    function makeAgentWithDefaultCallbacks(id: string, fired: string[]) {
+      const durableAgent = createInngestAgent({
+        agent: new Agent({
+          id,
+          name: id,
+          instructions: 'Test',
+          model: createMockModel() as any,
+          defaultOptions: {
+            onStepFinish: () => {
+              fired.push('default:onStepFinish');
+            },
+            onFinish: () => {
+              fired.push('default:onFinish');
+            },
+          },
+        }),
+        inngest,
+      });
+      (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+      return durableAgent;
+    }
+
+    async function publishStepAndFinish(durableAgent: ReturnType<typeof makeIsolatedAgent>, runId: string) {
+      await publishStreamEvent(durableAgent, runId, {
+        type: AgentStreamEventTypes.STEP_FINISH,
+        data: { stepResult: { reason: 'stop' } },
+      });
+      await publishStreamEvent(durableAgent, runId, {
+        type: AgentStreamEventTypes.FINISH,
+        data: { output: { text: 'Done.', steps: [] }, stepResult: { reason: 'stop' } },
+      });
+    }
+
+    it('fires defaultOptions callbacks from stream() when none are passed at call time', async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDefaultCallbacks('default-callbacks-stream', fired);
+      const sendSpy = stubInngestSend();
+
+      const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
+      try {
+        await publishStepAndFinish(durableAgent, result.runId);
+        await vi.waitFor(() => expect(fired).toEqual(['default:onStepFinish', 'default:onFinish']));
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('lets call-time callbacks override defaultOptions callbacks in stream()', async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDefaultCallbacks('default-callbacks-override', fired);
+      const sendSpy = stubInngestSend();
+
+      const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], {
+        onStepFinish: () => {
+          fired.push('call:onStepFinish');
+        },
+        onFinish: () => {
+          fired.push('call:onFinish');
+        },
+      });
+      try {
+        await publishStepAndFinish(durableAgent, result.runId);
+        await vi.waitFor(() => expect(fired).toEqual(['call:onStepFinish', 'call:onFinish']));
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('fires defaultOptions callbacks from resume() when none are passed at call time', async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDefaultCallbacks('default-callbacks-resume', fired);
+      setSuspendedSnapshot(durableAgent);
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-run';
+
+      const result = await durableAgent.resume(runId, { approved: true });
+      try {
+        await publishStepAndFinish(durableAgent, runId);
+        await vi.waitFor(() => expect(fired).toEqual(['default:onStepFinish', 'default:onFinish']));
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    function makeAgentWithDynamicDefaults(id: string, defaultOptions: AgentConfig['defaultOptions']) {
+      const durableAgent = createInngestAgent({
+        agent: new Agent({ id, name: id, instructions: 'Test', model: createMockModel() as any, defaultOptions }),
+        inngest,
+      });
+      (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+      return durableAgent;
+    }
+
+    it('takes stream() callbacks and execution options from the same defaultOptions resolution', async () => {
+      const fired: number[] = [];
+      let resolutions = 0;
+      const durableAgent = makeAgentWithDynamicDefaults('default-callbacks-single-resolution', () => {
+        const resolution = ++resolutions;
+        return {
+          maxSteps: resolution,
+          onFinish: () => {
+            fired.push(resolution);
+          },
+        };
+      });
+      const sendSpy = stubInngestSend();
+
+      const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
+      try {
+        await publishStepAndFinish(durableAgent, result.runId);
+        await vi.waitFor(() => expect(fired).toHaveLength(1));
+        const dispatchedMaxSteps = (sendSpy.mock.calls[0]![0] as any).data.inputData.options.maxSteps;
+        expect(dispatchedMaxSteps).toBe(fired[0]);
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('resolves resume() defaultOptions against the run snapshot request context', async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDynamicDefaults('default-callbacks-resume-context', ({ requestContext }) => ({
+        onFinish: () => {
+          fired.push(`onFinish:${requestContext.get('tenant')}:${requestContext.get('locale')}`);
+        },
+      }));
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({
+          getStore: async () => ({
+            loadWorkflowSnapshot: vi.fn().mockResolvedValue({
+              value: {},
+              context: {},
+              status: 'suspended',
+              suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+              requestContext: { tenant: 'acme', locale: 'en' },
+            }),
+          }),
+        }),
+      });
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-context-run';
+
+      const result = await durableAgent.resume(
+        runId,
+        { approved: true },
+        { requestContext: new RequestContext([['locale', 'fr']]) },
+      );
+      try {
+        await publishStepAndFinish(durableAgent, runId);
+        await vi.waitFor(() => expect(fired).toEqual(['onFinish:acme:fr']));
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it("does not resolve resume() defaultOptions or dispatch with the starting run's user", async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDynamicDefaults(
+        'default-callbacks-resume-user',
+        ({ user, requestContext }) => ({
+          onFinish: () => {
+            fired.push(`onFinish:${user?.id ?? 'anon'}:${requestContext.get('tenant')}`);
+          },
+        }),
+      );
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({
+          getStore: async () => ({
+            loadWorkflowSnapshot: vi.fn().mockResolvedValue({
+              value: {},
+              context: {},
+              status: 'suspended',
+              suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+              requestContext: {
+                tenant: 'acme',
+                [MASTRA_NORMALIZED_USER_KEY]: { id: 'alice', role: 'admin' },
+                mastra__user: { sub: 'alice' },
+                mastra__userRoles: ['admin'],
+                mastra__userPermissions: ['admin:*'],
+              },
+            }),
+          }),
+        }),
+      });
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-user-run';
+
+      const result = await durableAgent.resume(runId, { approved: true });
+      try {
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        await publishStepAndFinish(durableAgent, runId);
+        await vi.waitFor(() => expect(fired).toEqual(['onFinish:anon:acme']));
+        const resumeEvent = sendSpy.mock.calls.map(([event]) => event as any).find(event => event.data?.resume);
+        // No user, roles or permissions from the starting run. The other keys are the framework's
+        // segment-span carrier (#30812), null because this resume opened no spans, and the
+        // segment identity that keeps steps from reusing another caller's live context.
+        expect(resumeEvent.data.requestContext).toEqual({
+          tenant: 'acme',
+          mastra__durableSegments: { [runId]: null },
+          [DURABLE_CONTEXT_SEGMENT_KEY]: expect.any(String),
+        });
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('resolves resume() defaultOptions against the snapshot once it is persisted', async () => {
+      const fired: string[] = [];
+      const durableAgent = makeAgentWithDynamicDefaults(
+        'default-callbacks-resume-late-snapshot',
+        ({ requestContext }) => ({
+          onFinish: () => {
+            fired.push(`onFinish:${requestContext.get('tenant')}`);
+          },
+        }),
+      );
+      // The suspension reaches the caller before the suspended snapshot is persisted.
+      const loadWorkflowSnapshot = vi
+        .fn()
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({
+          value: {},
+          context: {},
+          status: 'suspended',
+          suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+          requestContext: { tenant: 'acme' },
+        });
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({ getStore: async () => ({ loadWorkflowSnapshot }) }),
+      });
+      const sendSpy = stubInngestSend();
+      const runId = 'default-callbacks-resume-late-snapshot-run';
+
+      const result = await durableAgent.resume(runId, { approved: true });
+      try {
+        await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+        await publishStepAndFinish(durableAgent, runId);
+        await vi.waitFor(() => expect(fired).toEqual(['onFinish:acme']));
+        const loopReads = loadWorkflowSnapshot.mock.calls.filter(
+          ([args]) => args.workflowName === InngestDurableStepIds.AGENTIC_LOOP,
+        );
+        expect(loopReads).toHaveLength(2);
+      } finally {
+        result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+  });
 
   it('continues the existing thread run when resume() finds a live continuation', async () => {
     const durableAgent = makeIsolatedAgent('resume-thread-continuation');
@@ -806,12 +1340,38 @@ describe('InngestAgent parity surface', () => {
     }
   });
 
+  it('an external abortSignal asks the worker to abort a resumed run', async () => {
+    const durableAgent = makeIsolatedAgent('resume-external-abort');
+    setSuspendedSnapshot(durableAgent);
+    const sendSpy = stubInngestSend();
+    const publish = vi.spyOn(durableAgent.pubsub, 'publish').mockResolvedValue(undefined as any);
+    const runId = 'resume-external-abort-run';
+    const abortRequests = () =>
+      publish.mock.calls.filter(
+        ([topic, event]: any[]) =>
+          topic === AGENT_CONTROL_TOPIC(runId) && event?.type === AgentControlEventTypes.ABORT_REQUEST,
+      );
+    const external = new AbortController();
+
+    const result = await durableAgent.resume(runId, { approved: true }, { abortSignal: external.signal });
+    try {
+      expect(abortRequests()).toHaveLength(0);
+      external.abort(new Error('external-cancel'));
+      expect(globalRunRegistry.get(runId)?.abortSignal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(abortRequests()).toHaveLength(1));
+    } finally {
+      result.cleanup();
+      publish.mockRestore();
+      sendSpy.mockRestore();
+    }
+  });
+
   it.each([
-    { closeOnSuspend: false, registrationOptions: { continuation: 'across-suspension' } },
-    { closeOnSuspend: true, registrationOptions: undefined },
+    { closeOnSuspend: false, continuation: 'across-suspension' },
+    { closeOnSuspend: true, continuation: undefined },
   ])(
     'registers a replacement thread run when resume() cannot continue and closeOnSuspend=$closeOnSuspend',
-    async ({ closeOnSuspend, registrationOptions }) => {
+    async ({ closeOnSuspend, continuation }) => {
       const durableAgent = makeIsolatedAgent(`resume-thread-replacement-${closeOnSuspend}`);
       setSuspendedSnapshot(durableAgent);
       const sendSpy = stubInngestSend();
@@ -838,7 +1398,7 @@ describe('InngestAgent parity surface', () => {
             memory: { thread: 'thread-1', resource: 'user-1' },
           }),
           durableAgent.agent.getPubSub(),
-          registrationOptions,
+          expect.objectContaining({ continuation, stepOwner: expect.any(Function) }),
         );
       } finally {
         result.cleanup();
@@ -1080,10 +1640,10 @@ describe('InngestAgent parity surface', () => {
       expect(sendSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            requestContext: {
+            requestContext: expect.objectContaining({
               userId: 'user-1',
               organizationId: 'org-1',
-            },
+            }),
           }),
         }),
       );
@@ -1143,6 +1703,9 @@ describe('InngestAgent parity surface', () => {
               userId: 'user-1',
               organizationId: 'org-2',
               requestId: 'request-1',
+              // The segment-span carrier every resume adds (#30812); no spans opened here.
+              mastra__durableSegments: { [runId]: null },
+              [DURABLE_CONTEXT_SEGMENT_KEY]: expect.any(String),
             },
             tracingOptions: {
               traceId: 'trace-1',
@@ -1188,6 +1751,93 @@ describe('InngestAgent parity surface', () => {
       result?.cleanup();
       globalRunRegistry.delete(runId);
       historySpy.mockRestore();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it('does not dispatch when suspended tool history is missing, and can resume after it appears', async () => {
+    const durableAgent = makeIsolatedAgent('resume-tool-history-retry');
+    const runId = 'resume-tool-history-retry-run';
+    const outerSnapshot = {
+      status: 'suspended',
+      suspendedPaths: { [InngestDurableStepIds.AGENTIC_EXECUTION]: ['durable-tool-call'] },
+      resumeLabels: { 'purchase-1': { stepId: InngestDurableStepIds.AGENTIC_EXECUTION } },
+      context: {
+        [InngestDurableStepIds.AGENTIC_EXECUTION]: {
+          suspendPayload: { __workflow_meta: { runId: 'nested-tool-history-run' } },
+        },
+      },
+    };
+    let nestedSnapshot: any = null;
+    const loadWorkflowSnapshot = vi.fn(async ({ workflowName, runId: snapshotRunId }) => {
+      if (workflowName === InngestDurableStepIds.AGENTIC_LOOP) return outerSnapshot;
+      expect(workflowName).toBe(InngestDurableStepIds.AGENTIC_EXECUTION);
+      expect(snapshotRunId).toBe('nested-tool-history-run');
+      return nestedSnapshot;
+    });
+    (durableAgent as any).__setMastra({
+      getStorage: () => ({ getStore: async () => ({ loadWorkflowSnapshot }) }),
+    });
+    const sendSpy = stubInngestSend();
+    try {
+      vi.useFakeTimers();
+      const pending = durableAgent.resume(runId, { approved: true }, { toolCallId: 'purchase-1' });
+      const failure = expect(pending).rejects.toThrow(
+        'Cannot resume run resume-tool-history-retry-run: the nested iteration snapshot does not contain suspended tool calls purchase-1.',
+      );
+      await vi.advanceTimersByTimeAsync(10_100);
+      await failure;
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(globalRunRegistry.has(runId)).toBe(false);
+
+      const pendingUntilIdle = durableAgent.resume(
+        runId,
+        { approved: true },
+        { toolCallId: 'purchase-1', untilIdle: true },
+      );
+      const untilIdleFailure = expect(pendingUntilIdle).rejects.toThrow(
+        'the nested iteration snapshot does not contain suspended tool calls purchase-1.',
+      );
+      await vi.advanceTimersByTimeAsync(10_100);
+      await untilIdleFailure;
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(globalRunRegistry.has(runId)).toBe(false);
+      vi.useRealTimers();
+
+      nestedSnapshot = {
+        status: 'suspended',
+        resumeLabels: { 'purchase-1': { stepId: 'durable-tool-call' } },
+        context: {
+          input: { accumulatedSteps: [{ toolCalls: [{ toolCallId: 'lookup-1', toolName: 'lookup', args: {} }] }] },
+        },
+      };
+      await expect(durableAgent.resume(runId, { approved: true }, { toolCallId: 'purchase-1' })).rejects.toThrow(
+        'Cannot resume run resume-tool-history-retry-run: the nested iteration snapshot does not contain completed LLM tool calls.',
+      );
+      expect(sendSpy).not.toHaveBeenCalled();
+      expect(globalRunRegistry.has(runId)).toBe(false);
+
+      nestedSnapshot.context['durable-llm-execution'] = {
+        status: 'success',
+        output: { toolCalls: [{ toolCallId: 'purchase-1', toolName: 'purchase', args: {} }] },
+      };
+      const resumed = await durableAgent.resume(runId, { approved: true }, { toolCallId: 'purchase-1' });
+      try {
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        await publishStreamEvent(durableAgent, runId, {
+          type: AgentStreamEventTypes.FINISH,
+          data: { output: { text: 'Purchased item A.', steps: [] }, stepResult: { reason: 'stop' } },
+        });
+        expect((await resumed.output.toolCalls).map(call => call.payload.toolCallId)).toEqual([
+          'lookup-1',
+          'purchase-1',
+        ]);
+      } finally {
+        resumed.cleanup();
+      }
+    } finally {
+      vi.useRealTimers();
+      globalRunRegistry.delete(runId);
       sendSpy.mockRestore();
     }
   });
@@ -1238,9 +1888,10 @@ describe('InngestAgent parity surface', () => {
       const received = [];
       for await (const chunk of result.fullStream) received.push(chunk);
 
-      expect(received).toEqual([...resumedChunks, expect.objectContaining({ type: 'finish' })]);
-      expect(received).not.toContainEqual(originalToolCall);
-      expect(received).not.toContainEqual(originalSuspension);
+      expect(received.map(withoutLogIndex)).toEqual([...resumedChunks, expect.objectContaining({ type: 'finish' })]);
+      const receivedWithoutIndex = received.map(withoutLogIndex);
+      expect(receivedWithoutIndex).not.toContainEqual(originalToolCall);
+      expect(receivedWithoutIndex).not.toContainEqual(originalSuspension);
     } finally {
       result.cleanup();
       globalRunRegistry.delete(runId);
@@ -1319,16 +1970,98 @@ describe('InngestAgent parity surface', () => {
     });
 
     try {
-      const result = await durableAgent.resumeGenerate(runId, { approved: true });
+      // Agent signature: resumeGenerate(resumeData, { runId }).
+      const result = await durableAgent.resumeGenerate({ approved: true }, { runId });
 
       expect(result.finishReason).toBe('stop');
       expect(result.text).toBe('Done.');
-      expect(result.toolResults).toEqual([{ type: 'tool-result', payload: resumedToolResult }]);
+      expect(result.toolResults.map(withoutLogIndex)).toEqual([{ type: 'tool-result', payload: resumedToolResult }]);
       expect(result.toolCalls).toEqual([]);
     } finally {
       globalRunRegistry.delete(runId);
       sendSpy.mockRestore();
     }
+  });
+
+  describe('pre-approval text restore (#27504)', () => {
+    // These tests only control storage write ordering, which a model fixture can't
+    // reach, so no model is involved: the resumed stream is driven over pubsub.
+    const outerSnapshot = {
+      value: {},
+      context: {},
+      status: 'suspended',
+      suspendedPaths: { 'agentic-loop': ['agentic-loop'] },
+      resumeLabels: { 'approval-call': { stepId: 'agentic-loop' } },
+    };
+    // The previous iteration's snapshot: written before the approval tool call suspended.
+    const staleIteration = {
+      context: { 'durable-llm-execution': { status: 'running' } },
+      resumeLabels: {},
+    };
+    const suspendedIteration = {
+      context: {
+        input: { accumulatedSteps: [] },
+        'durable-llm-execution': { status: 'success', output: { text: 'Checking. ' } },
+      },
+      resumeLabels: { 'approval-call': { stepId: 'tool-call' } },
+    };
+
+    function setLaggingStore(durableAgent: ReturnType<typeof makeIsolatedAgent>, staleReads: number) {
+      let iterationReads = 0;
+      const load = vi.fn(async ({ workflowName }: { workflowName: string }) => {
+        if (workflowName === InngestDurableStepIds.AGENTIC_LOOP) return outerSnapshot;
+        return iterationReads++ < staleReads ? staleIteration : suspendedIteration;
+      });
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({ getStore: async () => ({ loadWorkflowSnapshot: load }) }),
+      });
+      return load;
+    }
+
+    it('restores pre-approval text from the suspended iteration snapshot, not an earlier one', async () => {
+      const durableAgent = makeIsolatedAgent('resume-lagging-iteration');
+      const load = setLaggingStore(durableAgent, 3);
+      const runId = 'resume-lagging-iteration-run';
+      const sendSpy = vi.spyOn(inngest as any, 'send').mockImplementation(async () => {
+        for (const data of [
+          { type: 'text-start', payload: { id: 'resumed-text' } },
+          { type: 'text-delta', payload: { id: 'resumed-text', text: 'Done.' } },
+          { type: 'text-end', payload: { id: 'resumed-text' } },
+          {
+            type: 'step-finish',
+            payload: {
+              output: { steps: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+              stepResult: { reason: 'stop', warnings: [] },
+              metadata: {},
+            },
+          },
+        ]) {
+          await publishStreamEvent(durableAgent, runId, { type: AgentStreamEventTypes.CHUNK, data });
+        }
+        await publishStreamEvent(durableAgent, runId, {
+          type: AgentStreamEventTypes.FINISH,
+          data: {
+            output: { text: 'Done.', steps: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+            stepResult: { reason: 'stop' },
+          },
+        });
+      });
+
+      try {
+        const result = await durableAgent.resumeGenerate({ approved: true }, {
+          runId,
+          toolCallId: 'approval-call',
+        } as any);
+        expect(result.text).toBe('Checking. Done.');
+        const iterationReads = load.mock.calls.filter(
+          ([args]) => args.workflowName === InngestDurableStepIds.AGENTIC_EXECUTION,
+        );
+        expect(iterationReads).toHaveLength(4);
+      } finally {
+        globalRunRegistry.delete(runId);
+        sendSpy.mockRestore();
+      }
+    });
   });
 
   it('forwards the per-call actor signal into the workflow trigger event', async () => {
@@ -1404,7 +2137,17 @@ describe('InngestAgent parity surface', () => {
   describe('resume targeting by toolCallId', () => {
     function makeAgentWithSnapshot(id: string, snapshot: any) {
       const durableAgent = makeIsolatedAgent(id);
-      const loadWorkflowSnapshot = vi.fn().mockResolvedValue(snapshot);
+      const loadWorkflowSnapshot = vi.fn(async ({ workflowName }) =>
+        workflowName === InngestDurableStepIds.AGENTIC_EXECUTION
+          ? {
+              resumeLabels: snapshot.resumeLabels,
+              context: {
+                input: { accumulatedSteps: [] },
+                'durable-llm-execution': { status: 'success', output: { toolCalls: [] } },
+              },
+            }
+          : snapshot,
+      );
       (durableAgent as any).__setMastra({
         getStorage: () => ({ getStore: async () => ({ loadWorkflowSnapshot }) }),
       });
@@ -1473,6 +2216,51 @@ describe('InngestAgent parity surface', () => {
       }
     });
 
+    it("leaves the parked run's tools untouched when the resume rejects on missing suspended history", async () => {
+      // The warm-resume tool rebuild binds tools to this caller's request context.
+      // A resume that rejects must not leave them on the parked run (#25960).
+      vi.useFakeTimers();
+      const durableAgent = makeIsolatedAgent('resume-rejects-before-rebuild');
+      (durableAgent as any).__setMastra({
+        getStorage: () => ({
+          getStore: async () => ({
+            loadWorkflowSnapshot: vi.fn(async ({ workflowName }) =>
+              workflowName === InngestDurableStepIds.AGENTIC_EXECUTION
+                ? null
+                : {
+                    value: {},
+                    context: { 'agentic-loop': nestedSuspension },
+                    status: 'suspended',
+                    suspendedPaths: { 'agentic-loop': [0] },
+                    resumeLabels: { 'tool-call-a': { stepId: 'agentic-loop' } },
+                  },
+            ),
+          }),
+        }),
+      });
+      const runId = 'resume-rejects-before-rebuild-run';
+      const tools = { lookup: { id: 'lookup' } };
+      const requestTools = { lookup: tools.lookup };
+      globalRunRegistry.set(runId, { tools, requestTools, model: undefined } as any);
+      const sendSpy = stubInngestSend();
+
+      try {
+        const assertion = expect(
+          durableAgent.resume(runId, { answer: 'yes' }, { requestContext: new RequestContext([['caller', 'second']]) }),
+        ).rejects.toThrow(/does not contain suspended tool calls tool-call-a/);
+        await vi.advanceTimersByTimeAsync(11_000);
+        await assertion;
+        expect(sendSpy).not.toHaveBeenCalled();
+        const entry = globalRunRegistry.get(runId) as any;
+        expect(entry.tools).toBe(tools);
+        expect(entry.requestTools).toBe(requestTools);
+      } finally {
+        vi.useRealTimers();
+        globalRunRegistry.delete(runId);
+        sendSpy.mockRestore();
+      }
+    });
+
     it('waits for a named tool call label that lands after the previous suspended snapshot (#25158)', async () => {
       const staleSnapshot = {
         value: {},
@@ -1483,7 +2271,19 @@ describe('InngestAgent parity surface', () => {
       };
       const freshSnapshot = { ...staleSnapshot, resumeLabels: { 'tool-call-b': { stepId: 'agentic-loop' } } };
       const durableAgent = makeIsolatedAgent('resume-label-lands-late');
-      const loadSpy = vi.fn().mockResolvedValueOnce(staleSnapshot).mockResolvedValue(freshSnapshot);
+      const loadSpy = vi.fn(async ({ workflowName }) =>
+        workflowName === InngestDurableStepIds.AGENTIC_EXECUTION
+          ? {
+              resumeLabels: freshSnapshot.resumeLabels,
+              context: {
+                input: { accumulatedSteps: [] },
+                'durable-llm-execution': { status: 'success', output: { toolCalls: [] } },
+              },
+            }
+          : loadSpy.mock.calls.filter(([args]) => args.workflowName === InngestDurableStepIds.AGENTIC_LOOP).length === 1
+            ? staleSnapshot
+            : freshSnapshot,
+      );
       (durableAgent as any).__setMastra({
         getStorage: () => ({ getStore: async () => ({ loadWorkflowSnapshot: loadSpy }) }),
       });
@@ -1530,6 +2330,37 @@ describe('InngestAgent parity surface', () => {
         expect(sentEvent?.data.resume.steps).toEqual(['agentic-loop']);
       } finally {
         result.cleanup();
+        sendSpy.mockRestore();
+      }
+    });
+
+    it('rejects a resume that adds scopes without closing the parked run stream', async () => {
+      const durableAgent = makeAgentWithSnapshot('resume-scope-conflict', {
+        value: {},
+        context: { 'agentic-loop': nestedSuspension },
+        status: 'suspended',
+        suspendedPaths: { 'agentic-loop': [0] },
+        resumeLabels: {},
+        requestContext: { mastra__scopes: ['org:a'] },
+      });
+      const sendSpy = stubInngestSend();
+      const publishSpy = vi.spyOn(durableAgent.pubsub, 'publish');
+      const runId = 'resume-scope-conflict-run';
+
+      try {
+        await expect(
+          durableAgent.resume(
+            runId,
+            { approved: true },
+            { requestContext: new RequestContext([['mastra__scopes', ['org:b']]]) },
+          ),
+        ).rejects.toMatchObject({ id: 'AGENT_SCOPES_CONFLICT' });
+        expect(sendSpy).not.toHaveBeenCalled();
+        const errorEvents = publishSpy.mock.calls.filter(([, event]: any[]) => event?.type === 'error');
+        expect(errorEvents).toEqual([]);
+        expect(globalRunRegistry.get(runId)).toBeUndefined();
+      } finally {
+        publishSpy.mockRestore();
         sendSpy.mockRestore();
       }
     });
@@ -1928,6 +2759,34 @@ describe('InngestAgent observability tracing', () => {
     }
   });
 
+  it('ends the spans opened at prepare with the dispatch failure when the start event cannot be sent', async () => {
+    // Nothing else ends them: the run never reaches a worker, and cleanup only drops the registry entry.
+    const durableAgent = makeTracedAgent('tracing-dispatch-failure');
+    const recording = createRecordingObservability();
+    (durableAgent as any).__setMastra(recording.mastra);
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }]);
+    try {
+      const [agentRun] = recording.spansOfType('agent_run');
+      const [generation] = recording.spansOfType('model_generation');
+      await vi.waitFor(() => expect(agentRun.error).toHaveBeenCalled());
+      for (const span of [agentRun, generation]) {
+        expect(span.error).toHaveBeenCalledWith(
+          expect.objectContaining({
+            error: expect.objectContaining({ message: 'inngest unavailable' }),
+            outcome: 'error',
+            stopReason: 'runtime_error',
+            endSpan: true,
+          }),
+        );
+      }
+    } finally {
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
   it('parents preparation-phase input processor spans to the AGENT_RUN root', async () => {
     const durableAgent = makeTracedAgent('tracing-input-proc', [
       { id: 'test-input-processor', processInput: async ({ messageList }: any) => messageList },
@@ -2100,6 +2959,17 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     expect(opts).toMatchObject({ maxSteps: 3, untilIdle: true });
     expect(opts).not.toHaveProperty('runId');
     expect(closeOnSuspendSet(opts as object)).toBe(true);
+  });
+
+  it('resumeStream forwards an external abortSignal to resume()', async () => {
+    const durableAgent = makeDurable('resume-stream-abort-signal');
+    const { output, resumeSpy } = spyResume(durableAgent);
+    const abortSignal = new AbortController().signal;
+
+    const result = await durableAgent.resumeStream({ approved: true }, { runId: 'r1', abortSignal });
+
+    expect(result).toBe(output);
+    expect(resumeSpy.mock.calls[0]![2]).toMatchObject({ abortSignal });
   });
 
   it('resumeStream throws without a runId', async () => {
@@ -2506,8 +3376,8 @@ describe('InngestAgent fork and resume overrides (#24736)', () => {
     await durableAgent.approveToolCallGenerate({ runId: 'r1', toolCallId: 't1' });
     await durableAgent.declineToolCallGenerate({ runId: 'r2', reason: 'no' });
 
-    expect(resumeGenerateSpy).toHaveBeenNthCalledWith(1, 'r1', { approved: true }, { toolCallId: 't1' });
-    expect(resumeGenerateSpy).toHaveBeenNthCalledWith(2, 'r2', { approved: false, reason: 'no' }, {});
+    expect(resumeGenerateSpy).toHaveBeenNthCalledWith(1, { approved: true }, { toolCallId: 't1', runId: 'r1' });
+    expect(resumeGenerateSpy).toHaveBeenNthCalledWith(2, { approved: false, reason: 'no' }, { runId: 'r2' });
   });
 
   it('__fork returns an independent InngestAgent', () => {
@@ -2609,6 +3479,65 @@ describe('thread and run abort (#25156)', () => {
     }
   });
 
+  // The server's thread-abort route calls this entry point (#28310).
+  it('the thread-abort route entry point stops the active Inngest run and asks the worker to abort it', async () => {
+    const durableAgent = makeDurable('abort-thread-route');
+    const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+    const threadId = 'abort-thread-route-t';
+    const resourceId = 'abort-thread-route-r';
+    const { result, sendSpy } = await startThreadRun(durableAgent, threadId, resourceId);
+
+    try {
+      const controller = globalRunRegistry.get(result.runId)?.abortController;
+      expect(controller?.signal.aborted).toBe(false);
+
+      await expect(durableAgent.__abortThreadStreamAcrossProcesses({ threadId, resourceId })).resolves.toBe(true);
+
+      expect(controller?.signal.aborted).toBe(true);
+      await vi.waitFor(() => expect(abortRequestsFor(publish, result.runId)).toHaveLength(1));
+    } finally {
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
+  // A server that never saw the run finds it through the thread lease (#28310).
+  it('the thread-abort route asks the Inngest worker to stop the thread lease owner on a server that never saw the run', async () => {
+    const durableAgent = makeDurable('abort-thread-cold');
+    const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+    const leaseOwner = vi
+      .spyOn(agentThreadStreamRuntime, 'getThreadLeaseOwnerRunId')
+      .mockResolvedValue('run-on-another-server');
+    try {
+      await expect(
+        durableAgent.__abortThreadStreamAcrossProcesses({ threadId: 'cold-t', resourceId: 'cold-r' }),
+      ).resolves.toBe(true);
+      expect(abortRequestsFor(publish, 'run-on-another-server')).toHaveLength(1);
+    } finally {
+      leaseOwner.mockRestore();
+    }
+  });
+
+  it('the thread-abort route leaves the lease owner alone when expectedRunId names another run', async () => {
+    const durableAgent = makeDurable('abort-thread-cold-stale');
+    const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+    const leaseOwner = vi
+      .spyOn(agentThreadStreamRuntime, 'getThreadLeaseOwnerRunId')
+      .mockResolvedValue('run-on-another-server');
+    try {
+      await expect(
+        durableAgent.__abortThreadStreamAcrossProcesses({
+          threadId: 'cold-t',
+          resourceId: 'cold-r',
+          expectedRunId: 'an-earlier-run',
+        }),
+      ).resolves.toBe(false);
+      expect(abortRequestsFor(publish, 'run-on-another-server')).toHaveLength(0);
+    } finally {
+      leaseOwner.mockRestore();
+    }
+  });
+
   it('abortThreadStream publishes nothing when expectedRunId does not match the active run', async () => {
     const durableAgent = makeDurable('abort-thread-stale');
     const publish = vi.spyOn(durableAgent.pubsub, 'publish');
@@ -2636,6 +3565,26 @@ describe('thread and run abort (#25156)', () => {
     expect(publish.mock.calls.filter(([topic]: any[]) => String(topic).startsWith('agent.control.'))).toHaveLength(0);
   });
 
+  // #26538: the step worker may be another process, so an external abortSignal
+  // must publish the abort request just like result.abort().
+  it('an external abortSignal asks the worker to abort the run', async () => {
+    const durableAgent = makeDurable('abort-external-signal');
+    const publish = vi.spyOn(durableAgent.pubsub, 'publish');
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockResolvedValue(undefined as any);
+    const external = new AbortController();
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], { abortSignal: external.signal });
+
+    try {
+      expect(abortRequestsFor(publish, result.runId)).toHaveLength(0);
+      external.abort(new Error('external-cancel'));
+      expect(globalRunRegistry.get(result.runId)?.abortSignal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(abortRequestsFor(publish, result.runId)).toHaveLength(1));
+    } finally {
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
   it('abortRunStream asks the worker to abort a run this process does not know', async () => {
     const durableAgent = makeDurable('abort-run-remote');
     const publish = vi.spyOn(durableAgent.pubsub, 'publish');
@@ -2661,11 +3610,110 @@ describe('thread and run abort (#25156)', () => {
     }
   });
 
+  it("abortRunStream never aborts another Mastra instance's run with the same runId", async () => {
+    const durableAgent = makeDurable('abort-run-other-app');
+    new Mastra({ agents: { mine: durableAgent as any }, storage: new InMemoryStore(), logger: false });
+    const runId = 'abort-run-other-app-run';
+    const otherController = new AbortController();
+    globalRunRegistry.set(runId, { mastra: new Mastra({ logger: false }), abortController: otherController } as any);
+
+    try {
+      expect(durableAgent.abortRunStream(runId)).toBe(false);
+      expect(otherController.signal.aborted).toBe(false);
+    } finally {
+      globalRunRegistry.delete(runId);
+    }
+  });
+
   it('does not throw when publishing the abort request fails', async () => {
     const durableAgent = makeDurable('abort-run-publish-fails');
     vi.spyOn(durableAgent.pubsub, 'publish').mockRejectedValue(new Error('transport down'));
 
     expect(() => durableAgent.abortRunStream('abort-run-publish-fails-run')).not.toThrow();
     await new Promise(resolve => setTimeout(resolve, 10));
+  });
+});
+
+describe('background task finished while untilIdle is open (#29785)', () => {
+  const inngest = new Inngest({
+    id: 'create-inngest-agent-bg-notify',
+    baseUrl: `http://localhost:${INNGEST_PORT}`,
+  });
+
+  function makeRegistered(id: string) {
+    const storage = new InMemoryStore();
+    const durableAgent = createInngestAgent({
+      agent: new Agent({
+        id,
+        name: id,
+        instructions: 'Test',
+        model: createMockModel() as any,
+        memory: new Memory({ storage }),
+      }),
+      inngest,
+    });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    const mastra = new Mastra({
+      agents: { [id]: durableAgent as any },
+      storage,
+      backgroundTasks: { enabled: true },
+      logger: false,
+    });
+    // The durable tool-call step resolves the owner like this before notifying it.
+    const owner = Object.values(mastra.listAgents()).find(a => a.id === id) as any;
+    return { durableAgent, owner };
+  }
+
+  function finishedTask(threadId: string, resourceId: string) {
+    return {
+      threadId,
+      resourceId,
+      taskId: 'task-1',
+      toolCallId: 'call-1',
+      toolName: 'brew',
+      status: 'completed' as const,
+    };
+  }
+
+  it('does not wake the thread when an untilIdle stream is open for it', async () => {
+    const { durableAgent, owner } = makeRegistered('bg-notify-open');
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockResolvedValue(undefined as any);
+    const signalSpy = vi.spyOn(durableAgent.agent, 'sendSignal');
+    const threadId = 'bg-notify-open-t';
+    const resourceId = 'bg-notify-open-r';
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], {
+      untilIdle: true,
+      memory: { thread: threadId, resource: resourceId },
+    } as any);
+    try {
+      await vi.waitFor(() => expect(owner.__untilIdleHandlesBackgroundTask(threadId, resourceId, 'probe')).toBe(true));
+
+      await owner.__notifyBackgroundTaskFinished(finishedTask(threadId, resourceId));
+
+      expect(signalSpy).not.toHaveBeenCalled();
+    } finally {
+      (result as any).cleanup?.();
+      durableAgent.abortThreadStream({ threadId, resourceId, localOnly: true } as any);
+      sendSpy.mockRestore();
+    }
+  });
+
+  it('still wakes the thread when no untilIdle stream is open', async () => {
+    const { durableAgent, owner } = makeRegistered('bg-notify-idle');
+    const signalSpy = vi.spyOn(durableAgent.agent, 'sendSignal').mockReturnValue({
+      signal: { id: 'sig-1' },
+      accepted: Promise.resolve({ action: 'woke' }),
+    } as any);
+
+    expect(owner.__untilIdleHandlesBackgroundTask('bg-notify-idle-t', 'bg-notify-idle-r', 'task-1')).toBe(false);
+    await owner.__notifyBackgroundTaskFinished(finishedTask('bg-notify-idle-t', 'bg-notify-idle-r'));
+
+    expect(signalSpy).toHaveBeenCalledTimes(1);
+    expect(signalSpy.mock.calls[0]?.[0]).toMatchObject({ type: 'notification', tagName: 'background-task' });
+    expect(signalSpy.mock.calls[0]?.[1]).toMatchObject({
+      threadId: 'bg-notify-idle-t',
+      resourceId: 'bg-notify-idle-r',
+    });
   });
 });

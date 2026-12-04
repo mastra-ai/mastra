@@ -21,9 +21,18 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
 import type { Focusable, SelectItem, TUI } from '@earendil-works/pi-tui';
-import { BOX_INDENT_STR, theme, getSelectListTheme, getEditorTheme, getThemeGeneration } from '../theme.js';
+import {
+  BOX_INDENT_STR,
+  theme,
+  getSelectListTheme,
+  getEditorTheme,
+  getThemeGeneration,
+  menuCursor,
+  menuSelected,
+} from '../theme.js';
 import type { ChatSpacingKind } from './chat-spacing.js';
 import { MultilineInput } from './multiline-input.js';
+import { card } from './surface.js';
 import { WrappingSelectList } from './wrapping-select-list.js';
 
 /**
@@ -35,7 +44,7 @@ export type AskQuestionSelectionMode = 'single_select' | 'multi_select';
 
 export interface AskQuestionInlineOptions {
   question: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; recommended?: boolean }>;
   /** Controls whether options are single- or multi-select. Defaults to single_select. */
   selectionMode?: AskQuestionSelectionMode;
   /** Format the text shown after an answer is selected. Defaults to `question → answer`. */
@@ -52,6 +61,8 @@ export interface AskQuestionInlineOptions {
    * Enable for prompts that legitimately want paragraph-length replies (e.g. ask_user).
    */
   multiline?: boolean;
+  /** What Esc does, shown in the hint as `Esc to <escapeLabel>`. Defaults to `skip`. */
+  escapeLabel?: string;
   onSubmit: (answer: string) => void;
   /**
    * Called instead of `onSubmit` when the prompt is multi-select, with every selected
@@ -73,7 +84,7 @@ export class AskQuestionBorderedBox {
   private selectList?: WrappingSelectList;
   private input?: Input | MultilineInput;
   private hintText: string;
-  items: Array<{ label: string; description?: string }>;
+  items: Array<{ label: string; description?: string; recommended?: boolean }>;
   private answered = false;
   private cancelled = false;
   private selectedValue?: string;
@@ -82,11 +93,13 @@ export class AskQuestionBorderedBox {
   private answerIsNegative = false;
   /** True when created during streaming, before activate() is called */
   private streaming = false;
+  /** Rows the card last took while waiting for an answer; the settled card keeps this height. */
+  private liveHeight = 0;
 
   constructor(
     questionLines: string[],
     hintText: string,
-    items: Array<{ label: string; description?: string }>,
+    items: Array<{ label: string; description?: string; recommended?: boolean }>,
     selectList?: WrappingSelectList,
     input?: Input | MultilineInput,
     streaming?: boolean,
@@ -151,158 +164,108 @@ export class AskQuestionBorderedBox {
         return this.cachedLines;
       }
       const result = this.renderSafe(width);
+      // Hold the height the card had while it was waiting so answering doesn't pull the prompt up.
+      while (result.length < this.liveHeight) result.push('');
       this.cachedLines = result;
       this.cachedWidth = width;
       this.cachedThemeGeneration = getThemeGeneration();
       return result;
     }
-    return this.renderSafe(width);
+    const result = this.renderSafe(width);
+    this.liveHeight = result.length;
+    return result;
   }
 
   private renderSafe(width: number): string[] {
     try {
       return this._render(width);
     } catch {
-      // Fallback: render a minimal box so the TUI doesn't crash
-      return [
-        BOX_INDENT_STR + theme.fg('dim', '╭──── Question ────╮'),
-        BOX_INDENT_STR + theme.fg('dim', '│ (render error)   │'),
-        BOX_INDENT_STR + theme.fg('dim', '╰──────────────────╯'),
-      ];
+      // Fallback: a minimal card so the TUI doesn't crash
+      return card(theme.getTheme().dim, [theme.fg('dim', '(render error)')]);
     }
   }
 
+  /**
+   * Borderless card with a colored left bar (▎):
+   * - waiting for an answer: accent bar, bold question, → options, hint
+   * - answered: muted question with the options frozen (✓ on the chosen ones), or "✓ answer" for
+   *   free text; a card answered live keeps the height it had while waiting (see render)
+   */
   private _render(width: number): string[] {
-    const border = (s: string) => theme.fg('dim', s);
-
-    // Inner width: total width minus indent, minus 4 for "│ " + " │"
-    const innerWidth = Math.max(1, width - BOX_INDENT_STR.length - 4);
-    const boxWidth = innerWidth + 4; // "│ " + content + " │"
-
-    const lines: string[] = [];
-
-    // Top border: ╭──...──╮
-    lines.push(BOX_INDENT_STR + border(`╭${'─'.repeat(boxWidth - 2)}╮`));
-
-    // Helper to add a bordered line (truncates content that exceeds innerWidth)
-    const addLine = (content: string, contentVisWidth: number) => {
-      let finalContent = content;
-      let finalWidth = contentVisWidth;
-      if (finalWidth > innerWidth) {
-        finalContent = truncateToWidth(content, innerWidth);
-        finalWidth = visibleWidth(finalContent);
-      }
-      const pad = Math.max(0, innerWidth - finalWidth);
-      lines.push(BOX_INDENT_STR + border('│') + ' ' + finalContent + ' '.repeat(pad) + ' ' + border('│'));
-    };
-
-    // Question header
-    const header = theme.bold(theme.fg('accent', 'Question'));
-    addLine(header, visibleWidth(header));
-
-    // Question text (word-wrap to fit inside bordered box)
-    for (const qLine of this.questionLines) {
-      const wrapped = wrapTextWithAnsi(qLine, innerWidth);
-      for (const wLine of wrapped) {
-        const text = theme.fg('text', wLine);
-        addLine(text, visibleWidth(wLine));
-      }
-    }
-
-    // Empty separator
-    addLine('', 0);
-
-    // Wrap a labelled option line so long labels don't overflow the bordered box.
-    // Mirrors the free-text answered branch below: first wrapped line keeps the
-    // styled prefix (icon/spaces), continuation lines indent 3 spaces.
-    const continuationPrefix = '   ';
-    const addWrappedOptionLine = (prefix: string, label: string, style: (s: string) => string) => {
-      const prefixVis = visibleWidth(prefix);
-      const wrapped = wrapTextWithAnsi(label, Math.max(1, innerWidth - prefixVis));
-      wrapped.forEach((line, index) => {
-        const linePrefix = index === 0 ? prefix : continuationPrefix;
-        const content = `${linePrefix}${style(line)}`;
-        addLine(content, visibleWidth(linePrefix) + visibleWidth(line));
-      });
-    };
+    const t = theme.getTheme();
+    // "▎ " = 2 columns
+    const innerWidth = Math.max(1, width - BOX_INDENT_STR.length - 2);
+    const wrap = (text: string, style: (s: string) => string) =>
+      wrapTextWithAnsi(text, innerWidth).map(line => style(line));
+    const question = (style: (s: string) => string) =>
+      this.questionLines.flatMap(line => (line ? wrap(line, style) : ['']));
+    const out = (color: string, lines: string[]) =>
+      card(
+        color,
+        lines.map(line => truncateToWidth(line, innerWidth)),
+      ).map(line => BOX_INDENT_STR + line);
+    const icon = this.answerIsNegative ? theme.fg('error', '✗') : theme.fg('success', '✓');
 
     if (this.streaming) {
-      // Streaming: show option labels as they arrive (dimmed, no interactivity)
-      const dim = (s: string) => theme.fg('dim', s);
-      for (const item of this.items) {
-        addWrappedOptionLine(continuationPrefix, item.label, dim);
-      }
-      // Waiting indicator
-      const waiting = theme.fg('dim', '…');
-      addLine(waiting, visibleWidth(waiting));
-    } else if (this.answered && this.items.length > 0) {
-      // Render frozen item list
-      const dim = (s: string) => theme.fg('dim', s);
-      if (this.cancelled) {
-        // All items dimmed, cancelled notice
-        for (const item of this.items) {
-          addWrappedOptionLine(continuationPrefix, item.label, dim);
-        }
-        const cancelLine = `${theme.fg('error', '✗')}  ${theme.fg('dim', '(cancelled)')}`;
-        addLine(cancelLine, visibleWidth(cancelLine));
-      } else {
-        // ✓/✗ on selected, dimmed unselected
-        const text = (s: string) => theme.fg('text', s);
-        for (const item of this.items) {
-          const isSelected = this.selectedValues
-            ? this.selectedValues.includes(item.label)
-            : item.label === this.selectedValue;
-          if (isSelected) {
-            const icon = this.answerIsNegative ? theme.fg('error', '✗') : theme.fg('success', '✓');
-            addWrappedOptionLine(`${icon}  `, item.label, text);
-          } else {
-            addWrappedOptionLine(continuationPrefix, item.label, dim);
-          }
-        }
-      }
-      addLine('', 0);
-    } else if (this.answered && this.selectedValue != null) {
-      // Free-text input answered
-      const icon = this.answerIsNegative ? theme.fg('error', '✗') : theme.fg('success', '✓');
-      const iconPrefix = `${icon}  `;
-      const continuationPrefix = '   ';
-      const wrappedAnswer = wrapTextWithAnsi(this.selectedValue!, Math.max(1, innerWidth - visibleWidth(iconPrefix)));
-
-      wrappedAnswer.forEach((line, index) => {
-        const prefix = index === 0 ? iconPrefix : continuationPrefix;
-        const content = `${prefix}${theme.fg('text', line)}`;
-        addLine(content, visibleWidth(prefix) + visibleWidth(line));
-      });
-    } else if (this.answered && this.cancelled) {
-      // Free-text cancelled
-      const cancelLine = `${theme.fg('error', '✗')}  ${theme.fg('dim', '(cancelled)')}`;
-      addLine(cancelLine, visibleWidth(cancelLine));
-    } else {
-      // Interactive content (SelectList or Input)
-      if (this.selectList) {
-        // SelectList renders its own lines — wrap each one with borders
-        const selectLines = this.selectList.render(innerWidth);
-        for (const sLine of selectLines) {
-          addLine(sLine, visibleWidth(sLine));
-        }
-      } else if (this.input) {
-        const inputLines = this.input.render(innerWidth);
-        for (const iLine of inputLines) {
-          addLine(iLine, visibleWidth(iLine));
-        }
-      }
-
-      // Hint text
-      const hint = theme.fg('dim', this.hintText);
-      addLine(hint, visibleWidth(hint));
+      // Options appear dimmed as they stream in; no interactivity yet.
+      return out(t.dim, [
+        ...question(s => theme.bold(theme.fg('text', s))),
+        '',
+        ...this.items.flatMap(item => wrap(item.label, s => theme.fg('dim', `  ${s}`))),
+        theme.fg('dim', '…'),
+      ]);
     }
 
-    // Bottom border: ╰──...──╯
-    lines.push(BOX_INDENT_STR + border(`╰${'─'.repeat(boxWidth - 2)}╯`));
+    if (this.answered) {
+      const asked = question(s => theme.fg('muted', s));
+      const cancelledLine = `${theme.fg('error', '✗')} ${theme.fg('dim', '(cancelled)')}`;
+      if (this.items.length > 0) {
+        // Option prompts keep their list in place: ✓ on the chosen options, the rest dimmed.
+        const chosen = new Set(this.selectedValues ?? (this.selectedValue != null ? [this.selectedValue] : []));
+        const optionLines = this.items.flatMap(item => {
+          const picked = !this.cancelled && chosen.has(item.label);
+          return wrapTextWithAnsi(item.label, Math.max(1, innerWidth - 2)).map(
+            (line, j) => `${picked && j === 0 ? icon : ' '} ${theme.fg(picked ? 'secondary' : 'dim', line)}`,
+          );
+        });
+        return out(t.border, [...asked, '', ...optionLines, ...(this.cancelled ? [cancelledLine] : [])]);
+      }
+      if (this.cancelled) return out(t.border, [...asked, '', cancelledLine]);
+      const answers = this.selectedValues ?? (this.selectedValue != null ? [this.selectedValue] : []);
+      if (answers.length === 0) return out(t.border, asked);
+      const answerLines = answers.flatMap((answer, i) =>
+        wrapTextWithAnsi(answer, Math.max(1, innerWidth - 2)).map(
+          (line, j) => `${j === 0 ? icon : ' '} ${theme.fg('secondary', line)}`,
+        ),
+      );
+      return out(t.border, [...asked, '', ...answerLines]);
+    }
 
-    return lines;
+    // Waiting for an answer
+    const body = this.selectList ? this.selectList.render(innerWidth) : this.input ? this.input.render(innerWidth) : [];
+    return out(t.accent, [
+      ...question(s => theme.bold(theme.fg('text', s))),
+      '',
+      ...body,
+      '',
+      theme.fg('dim', this.hintText),
+    ]);
   }
 }
+
+/** Option list styling shared by inline prompts: the menus' accent → cursor and bold label, ●/○ toggles. */
+export const INLINE_CARD_LIST_STYLE = {
+  get cursor() {
+    return menuCursor();
+  },
+  get checked() {
+    return theme.fg('accent', '●') + '   ';
+  },
+  get unchecked() {
+    return theme.fg('dim', '○') + '   ';
+  },
+  selectedLabel: (label: string) => menuSelected(label),
+};
 
 export class AskQuestionInlineComponent extends Container implements Focusable {
   private borderedBox: AskQuestionBorderedBox;
@@ -318,6 +281,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   private allowCustomResponse = true;
   private multiSelect = false;
   private answered = false;
+  private escapeLabel = 'skip';
 
   /**
    * Create a pre-answered instance for rendering from chat history.
@@ -325,7 +289,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
    */
   static fromHistory(
     question: string,
-    options: Array<{ label: string; description?: string }> | undefined,
+    options: Array<{ label: string; description?: string; recommended?: boolean }> | undefined,
     answer: string,
     cancelled: boolean,
   ): AskQuestionInlineComponent {
@@ -392,6 +356,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       this.multiline = Boolean(options.multiline);
       this.allowCustomResponse = options.allowCustomResponse ?? true;
       this.multiSelect = options.selectionMode === 'multi_select';
+      this.escapeLabel = options.escapeLabel ?? 'skip';
 
       const questionLines = options.question.split('\n');
 
@@ -400,9 +365,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
         hintText = this.selectHintText();
         this.buildSelectMode(options.options);
       } else {
-        hintText = this.useMultiline()
-          ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-          : 'Enter to submit · Esc to skip';
+        hintText = this.inputHintText();
         this.buildInputMode();
       }
 
@@ -434,7 +397,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
     }
     if (Array.isArray(a.options)) {
       this.borderedBox.items = a.options.filter(
-        (o: unknown): o is { label: string; description?: string } =>
+        (o: unknown): o is { label: string; description?: string; recommended?: boolean } =>
           typeof o === 'object' && o !== null && typeof (o as any).label === 'string',
       );
     }
@@ -446,7 +409,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
    */
   activate(options: {
     question: string;
-    options?: Array<{ label: string; description?: string }>;
+    options?: Array<{ label: string; description?: string; recommended?: boolean }>;
     selectionMode?: AskQuestionSelectionMode;
     isNegativeAnswer?: (answer: string) => boolean;
     allowEmptyInput?: boolean;
@@ -478,9 +441,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       hintText = this.selectHintText();
       this.buildSelectMode(options.options);
     } else {
-      hintText = this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip';
+      hintText = this.inputHintText();
       this.buildInputMode();
     }
 
@@ -493,15 +454,25 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   /** Hint line shown under an option list, tailored to single- vs multi-select. */
   private selectHintText(): string {
     return this.multiSelect
-      ? 'Space to toggle · Enter to confirm · Esc to skip'
-      : '↑↓ to navigate · Enter to select · Esc to skip';
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `↑↓ to navigate · Enter to select · Esc to ${this.escapeLabel}`;
   }
 
-  private buildSelectMode(opts: Array<{ label: string; description?: string }>): void {
-    const items: SelectItem[] = opts.map(opt => ({
-      value: opt.label,
-      label: opt.description ? `${opt.label}  ${theme.fg('dim', opt.description)}` : opt.label,
-    }));
+  /** Hint line shown under a free-text input. */
+  private inputHintText(): string {
+    return this.useMultiline()
+      ? `Enter to submit · Shift+Enter/\\+Enter for new line · Esc to ${this.escapeLabel}`
+      : `Enter to submit · Esc to ${this.escapeLabel}`;
+  }
+
+  private buildSelectMode(opts: Array<{ label: string; description?: string; recommended?: boolean }>): void {
+    const items: SelectItem[] = opts.map(opt => {
+      const label = opt.recommended ? `${opt.label}  ${theme.fg('accent', '(recommended)')}` : opt.label;
+      return {
+        value: opt.label,
+        label: opt.description ? `${label}  ${theme.fg('dim', opt.description)}` : label,
+      };
+    });
 
     // "Custom response..." only applies to single-select: it switches to free-text.
     // Multi-select toggles a fixed option set, so the escape hatch doesn't apply.
@@ -512,7 +483,13 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       });
     }
 
-    this.selectList = new WrappingSelectList(items, Math.min(items.length, 8), getSelectListTheme(), this.multiSelect);
+    this.selectList = new WrappingSelectList(
+      items,
+      Math.min(items.length, 8),
+      getSelectListTheme(),
+      this.multiSelect,
+      INLINE_CARD_LIST_STYLE,
+    );
 
     if (this.multiSelect) {
       this.selectList.onConfirmMulti = (selected: SelectItem[]) => {
@@ -539,13 +516,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
     // Clear items so the answered state renders as free-text, not select
     this.borderedBox.items = [];
-    this.borderedBox.setInteractive(
-      undefined,
-      this.input,
-      this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip',
-    );
+    this.borderedBox.setInteractive(undefined, this.input, this.inputHintText());
   }
 
   /** Whether this prompt should render a multiline editor (vs a single-line input). */

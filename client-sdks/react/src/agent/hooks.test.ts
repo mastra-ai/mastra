@@ -363,6 +363,104 @@ describe('useChat forwards clientTools', () => {
     expect(result.current.isAwaitingToolApproval).toBe(true);
   });
 
+  it('reopens the thread subscription when the server ends the stream', async () => {
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    // Only the reopened subscription asks for history, to reconcile the replayed run.
+    expect(subscribeToThreadMock.mock.calls[0]![0]).not.toHaveProperty('withInitialHistory');
+    expect(subscribeToThreadMock.mock.calls[1]![0]).toMatchObject({ withInitialHistory: true });
+    keepSubscriptionOpen = true;
+    unmount();
+  });
+
+  it('keeps retrying when a reconnect request fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    keepSubscriptionOpen = false;
+    nextSubscribeChunks = [];
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+    subscribeToThreadMock
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'))
+      .mockRejectedValueOnce(new Error('503 Service Unavailable'));
+    keepSubscriptionOpen = true;
+
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 6000 });
+    unmount();
+    consoleError.mockRestore();
+  });
+
+  const defaultSubscribe = subscribeToThreadMock.getMockImplementation()!;
+  const scriptedSubscription = (chunks: Array<any>, end: 'open' | 'close' | Error) => ({
+    abort: threadSubscriptionAbortMock,
+    unsubscribe: threadSubscriptionUnsubscribeMock,
+    processDataStream: async ({ onChunk }: { onChunk: (chunk: any) => Promise<void> | void }) => {
+      for (const chunk of chunks) await onChunk(chunk);
+      if (end === 'open') await new Promise(() => {});
+      if (end instanceof Error) throw end;
+    },
+  });
+  const historyFor = (activeRunId?: string) => ({
+    type: 'thread-history',
+    runId: '',
+    from: 'AGENT',
+    payload: { hasMore: false, messages: [], ...(activeRunId ? { activeRunId } : {}) },
+  });
+
+  it('backs off when every reopened stream sends history and then closes', async () => {
+    subscribeToThreadMock.mockImplementation(async () => scriptedSubscription([historyFor()], 'close'));
+
+    const { unmount } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+
+    // Backoff opens at ~0, 0.5s, 1.5s, 3.5s; resetting on history would retry every 0.5s.
+    await new Promise(resolve => setTimeout(resolve, 3200));
+    const calls = subscribeToThreadMock.mock.calls.length;
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    expect(calls).toBeLessThanOrEqual(4);
+  }, 6000);
+
+  it('starts the backoff over when the chat moves to another thread', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    subscribeToThreadMock.mockImplementation(async () => {
+      throw new Error('503 Service Unavailable');
+    });
+
+    const { rerender, unmount } = renderHook(
+      ({ threadId }) =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId, enableThreadSignals: true }),
+      { wrapper, initialProps: { threadId: 'thread-1' } },
+    );
+
+    // Four failures on thread-1 push its next wait to 8s.
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4), { timeout: 5000 });
+    const callsForThread2 = () =>
+      subscribeToThreadMock.mock.calls.filter(([params]) => params?.threadId === 'thread-2').length;
+    rerender({ threadId: 'thread-2' });
+    await waitFor(() => expect(callsForThread2()).toBe(1));
+    await waitFor(() => expect(callsForThread2()).toBe(2), { timeout: 1500 });
+    unmount();
+    subscribeToThreadMock.mockImplementation(defaultSubscribe);
+    consoleError.mockRestore();
+  }, 10000);
+
   it('hydrates messages from the thread-history chunk when withInitialHistory is set', async () => {
     keepSubscriptionOpen = true;
     nextSubscribeChunks = [
@@ -404,6 +502,225 @@ describe('useChat forwards clientTools', () => {
     );
     expect(subscribeToThreadMock).toHaveBeenCalledTimes(1);
     unmount();
+  });
+
+  describe('initialHistoryPagination (#26522)', () => {
+    const historyChunk = (hasMore: boolean, messages: MastraDBMessage[] = []) => ({
+      type: 'thread-history',
+      runId: '',
+      from: 'AGENT',
+      payload: { hasMore, messages },
+    });
+    const storedMessage = (id: string, threadId = 'thread-1'): MastraDBMessage => ({
+      id,
+      role: 'user',
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      threadId,
+      resourceId: 'resource-1',
+      content: { format: 2, parts: [{ type: 'text', text: id }] },
+    });
+    type Props = {
+      agentId?: string;
+      resourceId?: string;
+      threadId?: string;
+      enableThreadSignals?: boolean;
+      withInitialHistory?: boolean | { perPage?: number };
+    };
+    const renderChat = (initialProps: Props) =>
+      renderHook(
+        (props: Props) =>
+          useChat({
+            agentId: props.agentId ?? 'test-agent',
+            resourceId: 'resourceId' in props ? props.resourceId : 'resource-1',
+            threadId: 'threadId' in props ? props.threadId : 'thread-1',
+            enableThreadSignals: props.enableThreadSignals ?? true,
+            withInitialHistory: props.withInitialHistory,
+          }),
+        { wrapper, initialProps },
+      );
+
+    beforeEach(() => {
+      keepSubscriptionOpen = true;
+    });
+
+    it('reports hasMore: true from an empty history page', async () => {
+      nextSubscribeChunks = [historyChunk(true)];
+      const { result, unmount } = renderChat({ withInitialHistory: { perPage: 20 } });
+
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: true }));
+      expect(result.current.messages).toEqual([]);
+      unmount();
+    });
+
+    it('reports hasMore: false from an empty history page', async () => {
+      nextSubscribeChunks = [historyChunk(false)];
+      const { result, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: false }));
+      unmount();
+    });
+
+    it('stays undefined while the history page is pending', async () => {
+      nextSubscribeChunks = [];
+      const { result, unmount } = renderChat({ withInitialHistory: { perPage: 20 } });
+
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+      unmount();
+    });
+
+    it('stays undefined when initial history or thread signals are disabled', async () => {
+      nextSubscribeChunks = [historyChunk(true)];
+      const withoutHistory = renderChat({});
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(withoutHistory.result.current.initialHistoryPagination).toBeUndefined();
+      withoutHistory.unmount();
+
+      const withoutSignals = renderChat({ enableThreadSignals: false, withInitialHistory: true });
+      await act(async () => {});
+      expect(subscribeToThreadMock).toHaveBeenCalledTimes(1);
+      expect(withoutSignals.result.current.initialHistoryPagination).toBeUndefined();
+      withoutSignals.unmount();
+    });
+
+    it('reports a failed subscription for the open thread until the next attempt succeeds', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      subscribeToThreadMock.mockRejectedValueOnce(failure);
+      const { result, rerender, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.threadSubscriptionError).toBe(failure));
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+
+      nextSubscribeChunks = [historyChunk(false)];
+      rerender({ withInitialHistory: true, threadId: 'thread-2' });
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: false }));
+      expect(result.current.threadSubscriptionError).toBeUndefined();
+      unmount();
+    });
+
+    it('stops retrying a failed subscription when the caller passes a new callback every render', async () => {
+      const failure = Object.assign(new Error('HTTP error! status: 500'), { status: 500 });
+      let attempts = 0;
+      subscribeToThreadMock.mockImplementation(() => {
+        attempts += 1;
+        // A runaway retry loop parks here instead of exhausting the heap.
+        return attempts <= 20 ? Promise.reject(failure) : new Promise(() => {});
+      });
+      const { result, unmount } = renderHook(
+        () =>
+          useChat({
+            agentId: 'test-agent',
+            resourceId: 'resource-1',
+            threadId: 'thread-1',
+            enableThreadSignals: true,
+            withInitialHistory: true,
+            // Studio's chat provider passes this inline, so its identity changes on every render.
+            onThreadSignalsUnsupported: () => {},
+          }),
+        { wrapper },
+      );
+
+      try {
+        await waitFor(() => expect(attempts).toBeGreaterThan(0));
+        for (let round = 0; round < 5; round += 1) await act(async () => {});
+        expect(attempts).toBeLessThanOrEqual(2);
+        expect(result.current.threadSubscriptionError).toBe(failure);
+      } finally {
+        unmount();
+        // Back to the shared implementation, so the rejection does not leak into later tests.
+        subscribeToThreadMock.mockReset();
+      }
+    });
+
+    it('uses the agent id as the default resource id', async () => {
+      nextSubscribeChunks = [historyChunk(true)];
+      const { result, unmount } = renderChat({ resourceId: undefined, withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: true }));
+      expect(subscribeToThreadMock).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'test-agent' }));
+      unmount();
+    });
+
+    it.each<[string, Props]>([
+      ['thread', { threadId: 'thread-2' }],
+      ['resource', { resourceId: 'resource-2' }],
+      ['agent', { agentId: 'other-agent' }],
+      ['history config', { withInitialHistory: { perPage: 50 } }],
+    ])('clears on a %s change and repopulates from the fresh history page', async (_label, change) => {
+      const initialProps: Props = { withInitialHistory: { perPage: 20 } };
+      nextSubscribeChunks = [historyChunk(true, [storedMessage('stored-1')])];
+      const { result, rerender, unmount } = renderChat(initialProps);
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: true }));
+
+      // The next subscription stays pending, so nothing may describe the new scope yet.
+      nextSubscribeChunks = [];
+      rerender({ ...initialProps, ...change });
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(2));
+      await act(async () => {});
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+
+      // Returning to the original scope must not resurrect its old page either.
+      rerender(initialProps);
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(3));
+      await act(async () => {});
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+
+      nextSubscribeChunks = [historyChunk(false)];
+      rerender({ ...initialProps, ...change });
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(4));
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: false }));
+      unmount();
+    });
+
+    it('clears when the subscription ends', async () => {
+      keepSubscriptionOpen = false;
+      nextSubscribeChunks = [historyChunk(true, [storedMessage('stored-1')])];
+      const { result, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.messages.map(message => message.id)).toEqual(['stored-1']));
+      await waitFor(() => expect(result.current.initialHistoryPagination).toBeUndefined());
+      unmount();
+    });
+
+    it('is not affected by live chunks or manual setMessages calls', async () => {
+      nextSubscribeChunks = [
+        historyChunk(true, [storedMessage('stored-1')]),
+        { type: 'start', runId: 'run-live', from: 'AGENT', payload: { messageId: 'live-1' } },
+        { type: 'text-delta', runId: 'run-live', from: 'AGENT', payload: { id: 't1', text: 'live' } },
+      ];
+      const { result, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(result.current.messages.map(message => message.id)).toContain('live-1'));
+      const pagination = result.current.initialHistoryPagination;
+      expect(pagination).toEqual({ hasMore: true });
+
+      act(() => result.current.setMessages([]));
+      expect(result.current.initialHistoryPagination).toBe(pagination);
+      unmount();
+    });
+
+    it('stays undefined when the history page omits hasMore', async () => {
+      nextSubscribeChunks = [{ type: 'thread-history', runId: '', from: 'AGENT', payload: { messages: [] } }];
+      const { result, unmount } = renderChat({ withInitialHistory: true });
+
+      await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+      unmount();
+    });
+
+    it('clears when thread signals are turned off', async () => {
+      nextSubscribeChunks = [historyChunk(true)];
+      const { result, rerender, unmount } = renderChat({ withInitialHistory: true });
+      await waitFor(() => expect(result.current.initialHistoryPagination).toEqual({ hasMore: true }));
+
+      rerender({ withInitialHistory: true, enableThreadSignals: false });
+      expect(result.current.initialHistoryPagination).toBeUndefined();
+      unmount();
+    });
   });
 
   it('applies a tool result that arrives right behind thread-history to the stored tool call', async () => {
@@ -1214,6 +1531,7 @@ describe('useChat forwards clientTools', () => {
     expect(subscribeToThreadMock).toHaveBeenCalledTimes(2);
     expect((sendError as Error | undefined)?.name).toBe('AbortError');
     expect(result.current.isRunning).toBe(false);
+    expect(result.current.messages.filter(m => m.role === 'user')).toEqual([]);
   });
 
   it('resets isRunning when the signal send request itself fails', async () => {
@@ -1243,6 +1561,36 @@ describe('useChat forwards clientTools', () => {
 
     expect((sendError as Error | undefined)?.message).toBe('network down');
     expect(result.current.isRunning).toBe(false);
+    // The optimistic pending bubble is dropped since the server never accepted it (#26831).
+    expect(result.current.messages.filter(m => m.role === 'user')).toEqual([]);
+  });
+
+  it('keeps earlier messages and allows a clean retry after a failed signal send', async () => {
+    const { result } = renderHook(
+      () =>
+        useChat({ agentId: 'test-agent', resourceId: 'resource-1', threadId: 'thread-1', enableThreadSignals: true }),
+      { wrapper },
+    );
+    await waitFor(() => expect(subscribeToThreadMock).toHaveBeenCalledTimes(1));
+
+    // An earlier send succeeds and its pending bubble stays in place.
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'stream', message: 'first message', threadId: 'thread-1' });
+    });
+
+    sendMessageMock.mockRejectedValueOnce(new Error('network down'));
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'stream', message: 'retry me', threadId: 'thread-1' }).catch(() => {});
+    });
+    await act(async () => {
+      await result.current.sendMessage({ mode: 'stream', message: 'retry me', threadId: 'thread-1' });
+    });
+
+    const users = result.current.messages.filter(m => m.role === 'user');
+    expect(users).toHaveLength(2);
+    expect(JSON.stringify(users[0]!.content)).toContain('first message');
+    expect(JSON.stringify(users[1]!.content)).toContain('retry me');
+    expect(users.every(m => m.content.metadata?.status === 'pending')).toBe(true);
   });
 
   it('uses the legacy stream path when thread signals are explicitly disabled', async () => {
@@ -1294,7 +1642,7 @@ describe('useChat forwards clientTools', () => {
     expect(subscribeToThreadMock).toHaveBeenCalled();
     const subscribeCalls = subscribeToThreadMock.mock.calls as unknown as Array<[any]>;
     const params = subscribeCalls[0]?.[0];
-    expect(params).toEqual({ resourceId: 'resource-1', threadId: 'thread-1' });
+    expect(params).toEqual({ resourceId: 'resource-1', threadId: 'thread-1', withRunStatus: true });
     const messageCalls = sendMessageMock.mock.calls as unknown as Array<[any]>;
     expect(messageCalls[0]?.[0].ifIdle.streamOptions.clientTools).toBe(clientTools);
   });
@@ -1362,7 +1710,7 @@ describe('useChat forwards clientTools', () => {
 
     const subscribeCalls = subscribeToThreadMock.mock.calls as unknown as Array<[any]>;
     const subscribeParams = subscribeCalls[0]?.[0];
-    expect(subscribeParams).toEqual({ resourceId: 'resource-1', threadId: 'thread-1' });
+    expect(subscribeParams).toEqual({ resourceId: 'resource-1', threadId: 'thread-1', withRunStatus: true });
 
     await act(async () => {
       await result.current.sendMessage({
@@ -1381,7 +1729,7 @@ describe('useChat forwards clientTools', () => {
     });
 
     expect(subscribeToThreadMock).toHaveBeenCalledTimes(1);
-    expect(subscribeParams).toEqual({ resourceId: 'resource-1', threadId: 'thread-1' });
+    expect(subscribeParams).toEqual({ resourceId: 'resource-1', threadId: 'thread-1', withRunStatus: true });
 
     expect(sendMessageMock).toHaveBeenCalledTimes(2);
     const messageCalls = sendMessageMock.mock.calls as unknown as Array<[any]>;

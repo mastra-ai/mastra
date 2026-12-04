@@ -4,7 +4,7 @@ import { loadSettings, resolveDefaultThinkingLevel } from '../onboarding/setting
 import { createAcpSession } from './runtime.js';
 
 vi.mock('../onboarding/settings.js', () => ({
-  loadSettings: vi.fn(() => ({})),
+  loadSettings: vi.fn(() => ({ preferences: { subagentsEnabled: false } })),
   resolveDefaultThinkingLevel: vi.fn(() => ({ level: 'medium' })),
 }));
 
@@ -33,6 +33,7 @@ function bootResult() {
     },
     githubSignals: { stopAllPolling: vi.fn() },
     stopPluginSignalProviders: vi.fn(),
+    releaseThreadClaims: vi.fn(),
     threadScheduler: { stop: vi.fn() },
     stopNotificationDispatch: vi.fn().mockResolvedValue(undefined),
     signalsPubSub: pubsub,
@@ -75,11 +76,25 @@ describe('ACP runtime factory', () => {
     boot.session.mode.get.mockReturnValue('plan');
     expect(runtime.getThinkingLevel?.()).toBe('medium');
     expect(loadSettings).toHaveBeenCalledOnce();
-    expect(resolveDefaultThinkingLevel).toHaveBeenLastCalledWith({}, 'plan');
+    expect(resolveDefaultThinkingLevel).toHaveBeenLastCalledWith({ preferences: { subagentsEnabled: false } }, 'plan');
     boot.session.state.get.mockReturnValue({ thinkingLevel: 'high' });
     expect(runtime.getThinkingLevel?.()).toBe('high');
     expect(resolveDefaultThinkingLevel).toHaveBeenCalledTimes(2);
     await runtime.cleanup?.();
+  });
+
+  it('registers the built-in subagents when the subagentsEnabled setting is on', async () => {
+    vi.mocked(loadSettings).mockReturnValueOnce({ preferences: { subagentsEnabled: true } } as never);
+    vi.mocked(createMastraCode).mockResolvedValueOnce(bootResult() as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    const { subagents } = vi.mocked(createMastraCode).mock.lastCall![0]!;
+    expect(subagents?.map(agent => agent.id)).toEqual(['explore', 'plan', 'execute']);
+  });
+
+  it('tells the agent that plan approval does not start a goal', async () => {
+    vi.mocked(createMastraCode).mockResolvedValueOnce(bootResult() as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ planApprovalStartsGoal: false }));
   });
 
   it('preserves co-author configuration when booting a session', async () => {
@@ -88,6 +103,12 @@ describe('ACP runtime factory', () => {
     const coAuthor = { name: 'ACP Test', email: 'acp@example.com' };
     await createAcpSession({ cwd: '/project', mcpServers: [] }, { coAuthor });
     expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ coAuthor }));
+  });
+  it('leaves process signals to the ACP server instead of the MCP client', async () => {
+    const boot = bootResult();
+    vi.mocked(createMastraCode).mockResolvedValueOnce(boot as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ mcpProcessHooks: false }));
   });
   it('boots in the requested cwd with client MCP servers and uses the wired session', async () => {
     const boot = bootResult();
@@ -114,6 +135,7 @@ describe('ACP runtime factory', () => {
           permissionRules: { categories: {}, tools: { ask_user: 'deny' } },
         },
         disabledTools: ['ask_user'],
+        subagents: [],
         mcpServers: {
           local: { command: '/mcp', args: ['serve'], env: { TEST_VALUE: 'example' }, cwd: '/project/subdirectory' },
           remote: { url: 'https://example.com/mcp', headers: { 'X-Test': 'example' } },
@@ -143,6 +165,7 @@ describe('ACP runtime factory', () => {
     const boot = bootResult();
     const dispatch = deferred();
     boot.stopNotificationDispatch.mockImplementationOnce(() => {
+      expect(boot.releaseThreadClaims).toHaveBeenCalledOnce();
       expect(boot.stopPluginSignalProviders).toHaveBeenCalledOnce();
       expect(boot.githubSignals.stopAllPolling).toHaveBeenCalledOnce();
       expect(boot.threadScheduler.stop).toHaveBeenCalledOnce();
@@ -166,6 +189,11 @@ describe('ACP runtime factory', () => {
     expect(boot.signalsPubSub.close).toHaveBeenCalledOnce();
     expect(boot.storage.close).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+    // Claims go first, before any slow teardown, so a restarted process can claim right away.
+    const [releasedAt] = boot.releaseThreadClaims.mock.invocationCallOrder;
+    for (const step of [boot.session.abort, boot.stopPluginSignalProviders, boot.threadScheduler.stop]) {
+      expect(releasedAt).toBeLessThan(step.mock.invocationCallOrder[0]!);
+    }
   });
 
   it.each(['workers', 'MCP', 'intervals', 'thread lock'] as const)(

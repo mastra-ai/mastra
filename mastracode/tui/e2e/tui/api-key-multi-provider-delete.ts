@@ -32,7 +32,6 @@ export const apiKeyMultiProviderDeleteScenario = {
       completedAt: new Date(0).toISOString(),
       skippedAt: null,
       version: 1,
-      quietModePreferenceSelected: true,
     };
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 
@@ -91,7 +90,7 @@ export const apiKeyMultiProviderDeleteScenario = {
     }
     await runtime.waitForScreenText(firstProviderStatus, terminal, 8_000);
 
-    terminal.write('\x7f');
+    terminal.write('\x1b[3~');
     await runtime.waitForScreenText(/→\s+302ai\s+✗ \(not set\)/i, terminal, 8_000);
 
     for (let index = 0; index < navigationSteps; index += 1) {

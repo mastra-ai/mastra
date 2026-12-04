@@ -1,3 +1,4 @@
+import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 // createMastraCode() pulls in a large module graph, so these tests routinely
@@ -13,6 +14,7 @@ const createSessionCalls = vi.hoisted<
 // Captures the AgentController constructor initialState so tests can assert on
 // which settings.json values were seeded into session state.
 const controllerInitialStates = vi.hoisted<Array<Record<string, unknown>>>(() => []);
+const agentConfigs = vi.hoisted<Array<Record<string, unknown>>>(() => []);
 const authCredentials = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 
 vi.mock('@mastra/core/llm', () => ({
@@ -24,11 +26,24 @@ vi.mock('@mastra/core/llm', () => ({
     })),
   },
   PROVIDER_REGISTRY: {},
+  // The real router throws like this when the provider's key isn't in the environment.
+  ModelRouterEmbeddingModel: class {
+    constructor(id: string) {
+      throw new Error(`API key not found for provider ${id.split('/')[0]}`);
+    }
+  },
 }));
 
 vi.mock('@mastra/core/agent', () => ({
   Agent: class {},
   SignalProvider: class {},
+}));
+
+vi.mock('@mastra/core/coding-agent', () => ({
+  createCodingAgent: (config: Record<string, unknown>) => {
+    agentConfigs.push(config);
+    return {};
+  },
 }));
 
 vi.mock('@mastra/core/agent-controller', () => ({
@@ -133,11 +148,6 @@ vi.mock('./mcp/index.js', () => ({ createMcpManager: vi.fn() }));
 vi.mock('./onboarding/packs.js', () => ({
   getAvailableModePacks: vi.fn(() => []),
   getAvailableOmPacks: vi.fn(() => []),
-  selectPreferredOMPack: vi.fn(() => undefined),
-}));
-
-vi.mock('./onboarding/om-settings.js', () => ({
-  hasExplicitOMConfiguration: vi.fn(() => false),
 }));
 
 vi.mock('./onboarding/settings.js', () => ({
@@ -156,7 +166,7 @@ vi.mock('./onboarding/settings.js', () => ({
       omReflectionThreshold: null,
       subagentModels: {},
     },
-    preferences: { yolo: null, theme: 'auto', thinkingLevel: 'off', quietMode: false },
+    preferences: { yolo: null, theme: 'auto', thinkingLevel: 'off', previewLines: 2 },
     storage: { backend: 'libsql', libsql: {}, pg: {} },
     customModelPacks: [],
     customProviders: [],
@@ -199,7 +209,12 @@ vi.mock('./providers/xai.js', () => ({
   setAuthStorage: vi.fn(),
 }));
 
-vi.mock('./tools/index.js', () => ({ defaultTools: {} }));
+vi.mock('./tools/index.js', () => ({
+  defaultTools: {},
+  // `createMastraCode` registers the host submit_plan tool through the controller config, so the
+  // barrel mock has to provide it; the stub only needs the shape the registration reads.
+  createSubmitPlanTool: (options?: { plansDir?: string }) => ({ id: 'submit_plan', createSubmitPlanOptions: options }),
+}));
 vi.mock('./schema.js', () => ({ stateSchema: {} }));
 vi.mock('./tui/theme.js', () => ({ mastra: {} }));
 vi.mock('./utils/gateway-sync.js', () => ({ syncGateways: vi.fn() }));
@@ -218,7 +233,7 @@ vi.mock('./utils/project.js', () => ({
 }));
 
 vi.mock('./utils/storage-factory.js', () => ({
-  createStorage: vi.fn(() => ({ storage: {}, backend: 'memory' })),
+  createStorage: vi.fn(() => ({ storage: new InMemoryStore({ id: 'startup-test' }), backend: 'memory' })),
   createVectorStore: vi.fn(() => ({})),
 }));
 
@@ -232,6 +247,27 @@ vi.mock('./utils/maintenance-lock.js', () => ({
   unregisterSession: vi.fn(),
   UNKNOWN_OWNER: -1,
 }));
+
+describe('code agent scorers', () => {
+  beforeEach(() => {
+    agentConfigs.length = 0;
+  });
+
+  it('registers no scorers by default', async () => {
+    const { createMastraCode } = await import('./index.js');
+    await createMastraCode();
+
+    expect(agentConfigs.at(-1)).not.toHaveProperty('scorers');
+  });
+
+  it('passes caller-provided scorers to the coding agent', async () => {
+    const { createMastraCode } = await import('./index.js');
+    const scorers = () => ({});
+    await createMastraCode({ scorers });
+
+    expect(agentConfigs.at(-1)?.scorers).toBe(scorers);
+  });
+});
 
 describe('createMastraCode startup performance', () => {
   it('does not wait for background gateway sync before returning storage warnings', async () => {
@@ -247,7 +283,7 @@ describe('createMastraCode startup performance', () => {
         }),
     );
     vi.mocked(createStorage).mockReturnValue({
-      storage: {},
+      storage: new InMemoryStore({ id: 'startup-test' }),
       backend: 'memory',
       warning: 'Storage fallback warning',
     } as never);
@@ -270,6 +306,24 @@ describe('createMastraCode startup performance', () => {
   }, 60_000);
 });
 
+describe('recall embedder', () => {
+  it('fails on a missing provider key before registering the session or opening storage', async () => {
+    const [{ registerSessionAndWaitForMaintenance }, { createStorage }] = await Promise.all([
+      import('./utils/maintenance-lock.js'),
+      import('./utils/storage-factory.js'),
+    ]);
+    vi.mocked(registerSessionAndWaitForMaintenance).mockClear();
+    vi.mocked(createStorage).mockClear();
+    const { createMastraCode } = await import('./index.js');
+
+    await expect(createMastraCode({ embedder: 'openai/text-embedding-3-small' })).rejects.toThrow(
+      'API key not found for provider openai',
+    );
+    expect(registerSessionAndWaitForMaintenance).not.toHaveBeenCalled();
+    expect(createStorage).not.toHaveBeenCalled();
+  });
+});
+
 describe('storage maintenance exclusion', () => {
   it('registers the session and waits for maintenance before opening storage', async () => {
     const [{ registerSessionAndWaitForMaintenance }, { createStorage }] = await Promise.all([
@@ -288,10 +342,10 @@ describe('storage maintenance exclusion', () => {
           };
         }),
     );
-    vi.mocked(createStorage).mockImplementationOnce((async () => {
+    vi.mocked(createStorage).mockImplementationOnce(async () => {
       order.push('storage');
-      return { storage: {}, backend: 'memory' };
-    }) as never);
+      return { storage: new InMemoryStore({ id: 'maintenance-test' }), backend: 'memory' };
+    });
     const { createMastraCode } = await import('./index.js');
 
     const started = createMastraCode();
@@ -321,21 +375,15 @@ describe('storage maintenance exclusion', () => {
 });
 
 describe('scores storage domain', () => {
-  it('keeps scorer results out of the default libsql store', async () => {
+  it('discards score writes by default without retaining them', async () => {
     const { DiscardingScoresStorage } = await import('./utils/discarding-scores-storage.js');
     const { createMastraCode } = await import('./index.js');
-
     const result = await createMastraCode();
-
-    // mastracode's scorers persist every result through the `scores` domain, and
-    // nothing reads them back. The domain must accept writes (a missing domain
-    // makes validateAndSaveScore() throw MASTRA_SCORES_STORAGE_NOT_AVAILABLE)
-    // without writing to libsql (#22056) or retaining payloads in memory.
     const scores = await result.storage.getStore('scores');
-    expect(scores).toBeInstanceOf(DiscardingScoresStorage);
 
+    expect(scores).toBeInstanceOf(DiscardingScoresStorage);
     const saved = await scores!.saveScore({
-      scorerId: 'outcome',
+      scorerId: 'custom',
       entityId: 'thread-1',
       runId: 'run-1',
       output: { ok: true },
@@ -346,8 +394,30 @@ describe('scores storage domain', () => {
     });
     expect(saved.score.id).toEqual(expect.any(String));
     expect(await scores!.getScoreById({ id: saved.score.id })).toBeNull();
-    const listed = await scores!.listScoresByRunId({ runId: 'run-1', pagination: { page: 0, perPage: 10 } });
-    expect(listed.scores).toEqual([]);
+  });
+
+  it('persists score writes when explicitly enabled', async () => {
+    const { DiscardingScoresStorage } = await import('./utils/discarding-scores-storage.js');
+    const { createMastraCode } = await import('./index.js');
+    const result = await createMastraCode({
+      storage: new InMemoryStore({ id: 'persistent-scores' }),
+      storageBackend: 'libsql',
+      disableScoreStorage: false,
+    });
+    const scores = await result.storage.getStore('scores');
+
+    expect(scores).not.toBeInstanceOf(DiscardingScoresStorage);
+    const saved = await scores!.saveScore({
+      scorerId: 'custom',
+      entityId: 'thread-1',
+      runId: 'run-1',
+      output: { ok: true },
+      score: 1,
+      scorer: {},
+      source: 'LIVE',
+      entity: {},
+    });
+    expect(await scores!.getScoreById({ id: saved.score.id })).toMatchObject({ scorerId: 'custom' });
   });
 });
 
@@ -423,16 +493,9 @@ describe('settings.json OM seeding', () => {
     }
   });
 
-  it('seeds provider-matched OM models when settings are untouched', async () => {
-    const { selectPreferredOMPack } = await import('./onboarding/packs.js');
+  it('preserves auto OM selection when settings are untouched', async () => {
     const { resolveOmRoleModel, loadSettings } = await import('./onboarding/settings.js');
     vi.mocked(resolveOmRoleModel).mockReturnValue(null);
-    vi.mocked(selectPreferredOMPack).mockReturnValue({
-      id: 'openai',
-      name: 'OpenAI Mini',
-      description: 'Via Codex subscription',
-      modelId: 'openai/gpt-5.4-mini',
-    });
     const baseSettings = vi.mocked(loadSettings)();
     const { createMastraCode } = await import('./index.js');
 
@@ -440,39 +503,13 @@ describe('settings.json OM seeding', () => {
       await createMastraCode({ cwd: '/tmp/project-provider-om-seed' });
 
       expect(controllerInitialStates).toHaveLength(1);
-      expect(controllerInitialStates[0]!.observerModelId).toBe('openai/gpt-5.4-mini');
-      expect(controllerInitialStates[0]!.reflectorModelId).toBe('openai/gpt-5.4-mini');
-    } finally {
-      vi.mocked(resolveOmRoleModel).mockReturnValue('');
-      vi.mocked(selectPreferredOMPack).mockReturnValue(undefined);
-      vi.mocked(loadSettings).mockReturnValue(baseSettings);
-    }
-  });
-
-  it('leaves OM models unset when the user already configured OM', async () => {
-    const { selectPreferredOMPack } = await import('./onboarding/packs.js');
-    const { hasExplicitOMConfiguration } = await import('./onboarding/om-settings.js');
-    const { resolveOmRoleModel } = await import('./onboarding/settings.js');
-    vi.mocked(resolveOmRoleModel).mockReturnValue(null);
-    vi.mocked(hasExplicitOMConfiguration).mockReturnValue(true);
-    vi.mocked(selectPreferredOMPack).mockReturnValue({
-      id: 'openai',
-      name: 'OpenAI Mini',
-      description: 'Via Codex subscription',
-      modelId: 'openai/gpt-5.4-mini',
-    });
-    const { createMastraCode } = await import('./index.js');
-
-    try {
-      await createMastraCode({ cwd: '/tmp/project-explicit-om' });
-
-      expect(controllerInitialStates).toHaveLength(1);
       expect(controllerInitialStates[0]!.observerModelId).toBeUndefined();
       expect(controllerInitialStates[0]!.reflectorModelId).toBeUndefined();
+      expect(controllerInitialStates[0]!.observerModelSelection).toBe('auto');
+      expect(controllerInitialStates[0]!.reflectorModelSelection).toBe('auto');
     } finally {
       vi.mocked(resolveOmRoleModel).mockReturnValue('');
-      vi.mocked(hasExplicitOMConfiguration).mockReturnValue(false);
-      vi.mocked(selectPreferredOMPack).mockReturnValue(undefined);
+      vi.mocked(loadSettings).mockReturnValue(baseSettings);
     }
   });
 

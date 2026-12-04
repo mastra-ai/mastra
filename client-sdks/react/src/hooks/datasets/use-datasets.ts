@@ -30,6 +30,37 @@ export const useDatasets = <TData = ListDatasetsResponse>({
 
 const DATASETS_PER_PAGE = 20;
 
+// Large pages, so a picker reaches every dataset in few requests.
+const ALL_DATASETS_PER_PAGE = 100;
+
+/**
+ * Every dataset, flattened, e.g. for a dataset picker that must reach them all. Pages load one after another
+ * and `data` holds the datasets loaded so far, from the first page on: the list is complete once
+ * `hasNextPage` is false. A page that fails stops the paging until `refetch` loads the datasets again.
+ */
+export const useAllDatasets = ({ enabled = true }: { enabled?: boolean } = {}): UseInfiniteQueryResult<
+  DatasetRecord[],
+  Error
+> => {
+  const client = useMastraClient();
+  const query = useInfiniteQuery({
+    queryKey: ['datasets', 'all'],
+    enabled,
+    queryFn: ({ pageParam }) => client.listDatasets({ page: pageParam, perPage: ALL_DATASETS_PER_PAGE }),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, _, lastPageParam) => (lastPage.pagination.hasMore ? lastPageParam + 1 : undefined),
+    select: (data: InfiniteData<ListDatasetsResponse, number>) => data.pages.flatMap(page => page.datasets),
+  });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, error } = query;
+
+  // A disabled observer only reads the cache: it never pages, even over a cached first page.
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetchingNextPage && !error) void fetchNextPage();
+  }, [enabled, error, fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  return query;
+};
+
 export interface DatasetTargetFilter {
   targetType?: ExperimentTargetType | '';
   targetId?: string;
@@ -84,6 +115,37 @@ export const useInfiniteDatasets = <TData = DatasetRecord[]>({
   }, [isEndOfListInView, query]);
 
   return { ...query, setEndOfListElement };
+};
+
+// The datasetIds filter accepts at most 100 ids per request.
+const DATASET_IDS_PER_REQUEST = 100;
+
+/**
+ * Datasets matching the given ids, in one request per 100 ids, e.g. to name the datasets of listed
+ * experiments without paging through every dataset. Ids without a dataset are absent from the result.
+ */
+export const useDatasetsByIds = ({
+  datasetIds,
+}: {
+  datasetIds: readonly string[];
+}): UseQueryResult<DatasetRecord[], Error> => {
+  const client = useMastraClient();
+  const uniqueIds = [...new Set(datasetIds)].toSorted();
+
+  return useQuery({
+    queryKey: ['datasets', 'by-ids', uniqueIds],
+    enabled: uniqueIds.length > 0,
+    queryFn: async () => {
+      const batches: string[][] = [];
+      for (let index = 0; index < uniqueIds.length; index += DATASET_IDS_PER_REQUEST) {
+        batches.push(uniqueIds.slice(index, index + DATASET_IDS_PER_REQUEST));
+      }
+      const responses = await Promise.all(batches.map(batch => client.listDatasets({ datasetIds: batch })));
+      return responses.flatMap(response => response.datasets);
+    },
+    // Loading more experiments adds ids; keep the names already resolved meanwhile.
+    placeholderData: previousData => previousData,
+  });
 };
 
 /**

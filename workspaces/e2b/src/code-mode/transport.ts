@@ -111,9 +111,11 @@ export class E2BCodeModeTransport implements CodeModeTransport {
       // never dispatched twice; `spawn()` below has its own retry.
       await sandbox.retryOnDead(async () => {
         e2b = sandbox.e2b;
-        await e2b.files.makeDir(dir);
-        await e2b.files.write(programPath, programSource);
-        await e2b.files.write(runnerPath, runnerSource);
+        // The batch upload also creates the missing parent directory.
+        await e2b.files.write([
+          { path: programPath, data: programSource },
+          { path: runnerPath, data: runnerSource },
+        ]);
       });
 
       let handle: ProcessHandle;
@@ -169,7 +171,7 @@ export class E2BCodeModeTransport implements CodeModeTransport {
             // can reject if the process already exited/was killed. Swallow that
             // so it never surfaces as an unhandled rejection.
             void serveRpc(frame.id, frame.tool, frame.args).catch(() => {});
-            return;
+            break;
         }
       };
 

@@ -5,6 +5,12 @@ import { parseSqlIdentifier } from '@mastra/core/utils';
  */
 export type SqlParam = string | number | boolean | null | undefined;
 
+/** A SQL boolean expression and the parameters it binds. */
+export interface SqlCondition {
+  sql: string;
+  params: SqlParam[];
+}
+
 /**
  * Interface for SQL query options with generic type support
  */
@@ -15,6 +21,22 @@ export interface SqlQueryOptions {
   params?: SqlParam[];
   /** Whether to return only the first result */
   first?: boolean;
+}
+
+/**
+ * SQLite has no 63-byte identifier limit like PostgreSQL, so table names are validated by their
+ * character allowlist alone. The allowlist still matters: names are interpolated into SQL
+ * unquoted, so anything outside letters, numbers and underscores must fail closed.
+ */
+const SQLITE_TABLE_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+function parseSqliteTableName(name: string): string {
+  if (!SQLITE_TABLE_IDENTIFIER_PATTERN.test(name)) {
+    throw new Error(
+      `Invalid table name: ${name}. Must start with a letter or underscore, contain only letters, numbers, or underscores.`,
+    );
+  }
+  return name;
 }
 
 /**
@@ -39,7 +61,7 @@ export class SqlBuilder {
   }
 
   from(table: string): SqlBuilder {
-    const parsedTableName = parseSqlIdentifier(table, 'table name');
+    const parsedTableName = parseSqliteTableName(table);
     this.sql += ` FROM ${parsedTableName}`;
     return this;
   }
@@ -64,9 +86,8 @@ export class SqlBuilder {
   whereAnd(condition: string, ...params: SqlParam[]): SqlBuilder {
     if (this.whereAdded) {
       return this.andWhere(condition, ...params);
-    } else {
-      return this.where(condition, ...params);
     }
+    return this.where(condition, ...params);
   }
 
   andWhere(condition: string, ...params: SqlParam[]): SqlBuilder {
@@ -114,6 +135,7 @@ export class SqlBuilder {
    * @param values Values to insert
    * @param conflictColumns Columns to check for conflict (usually PK or UNIQUE)
    * @param updateMap Object mapping columns to update to their new value (e.g. { name: 'excluded.name' })
+   * @param guard Condition the statement writes under: when it is false, neither the insert nor the conflict update happens
    */
   insert(
     table: string,
@@ -121,10 +143,17 @@ export class SqlBuilder {
     values: SqlParam[],
     conflictColumns?: string[],
     updateMap?: Record<string, string>,
+    guard?: SqlCondition,
   ): SqlBuilder {
-    const parsedTableName = parseSqlIdentifier(table, 'table name');
+    const parsedTableName = parseSqliteTableName(table);
     const parsedColumns = columns.map(col => parseSqlIdentifier(col, 'column name'));
     const placeholders = parsedColumns.map(() => '?').join(', ');
+    // A guarded row is proposed through SELECT ... WHERE, so a false guard proposes nothing. The WHERE
+    // clause also keeps SQLite from parsing ON CONFLICT as a join constraint.
+    const source = guard ? `SELECT ${placeholders} WHERE ${guard.sql}` : `VALUES (${placeholders})`;
+
+    this.sql = `INSERT INTO ${parsedTableName} (${parsedColumns.join(', ')}) ${source}`;
+    this.params.push(...values, ...(guard?.params ?? []));
 
     if (conflictColumns && updateMap) {
       const parsedConflictColumns = conflictColumns.map(col => parseSqlIdentifier(col, 'column name'));
@@ -144,20 +173,15 @@ export class SqlBuilder {
           return `${parsedCol} = ${expr}`;
         })
         .join(', ');
-      this.sql = `INSERT INTO ${parsedTableName} (${parsedColumns.join(', ')}) VALUES (${placeholders}) ON CONFLICT(${parsedConflictColumns.join(', ')}) DO UPDATE SET ${updateClause}`;
-      this.params.push(...values);
-      return this;
+      this.sql += ` ON CONFLICT(${parsedConflictColumns.join(', ')}) DO UPDATE SET ${updateClause}`;
     }
-
-    this.sql = `INSERT INTO ${parsedTableName} (${parsedColumns.join(', ')}) VALUES (${placeholders})`;
-    this.params.push(...values);
 
     return this;
   }
 
   // Update operations
   update(table: string, columns: string[], values: SqlParam[]): SqlBuilder {
-    const parsedTableName = parseSqlIdentifier(table, 'table name');
+    const parsedTableName = parseSqliteTableName(table);
     const parsedColumns = columns.map(col => parseSqlIdentifier(col, 'column name'));
     const setClause = parsedColumns.map(col => `${col} = ?`).join(', ');
     this.sql = `UPDATE ${parsedTableName} SET ${setClause}`;
@@ -167,7 +191,7 @@ export class SqlBuilder {
 
   // Delete operations
   delete(table: string): SqlBuilder {
-    const parsedTableName = parseSqlIdentifier(table, 'table name');
+    const parsedTableName = parseSqliteTableName(table);
     this.sql = `DELETE FROM ${parsedTableName}`;
     return this;
   }
@@ -180,7 +204,7 @@ export class SqlBuilder {
    * @returns The builder instance
    */
   createTable(table: string, columnDefinitions: string[], tableConstraints?: string[]): SqlBuilder {
-    const parsedTableName = parseSqlIdentifier(table, 'table name');
+    const parsedTableName = parseSqliteTableName(table);
     // Naive validation: check the first word of each column definition
     const parsedColumnDefinitions = columnDefinitions.map(def => {
       const colName = def.split(/\s+/)[0];
@@ -229,7 +253,7 @@ export class SqlBuilder {
    */
   createIndex(indexName: string, tableName: string, columnName: string, indexType: string = ''): SqlBuilder {
     const parsedIndexName = parseSqlIdentifier(indexName, 'index name');
-    const parsedTableName = parseSqlIdentifier(tableName, 'table name');
+    const parsedTableName = parseSqliteTableName(tableName);
     const parsedColumnName = parseSqlIdentifier(columnName, 'column name');
 
     // Validate indexType against allowed values

@@ -1,4 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
+import { AggregateLimiterProvider, useMetricsQueryFilters } from '@mastra/react/hooks/metrics';
+import type { MetricsQueryFilters } from '@mastra/react/hooks/metrics';
 import { createContext, useContext, useMemo } from 'react';
 import type { ReactNode } from 'react';
 
@@ -27,6 +29,15 @@ export function isValidPreset(value: string | null | undefined): value is DatePr
 
 export type DateRange = { from?: Date; to?: Date };
 
+/**
+ * What the page knows about projects. Pages that span several projects (an organization) pass
+ * `projectLabel`; cards then add a Project dimension. Studio has no projects and passes nothing.
+ */
+export type MetricsScope = {
+  /** Display name for a project id. Setting it turns on the Project dimension. */
+  projectLabel?: (projectId: string) => string;
+};
+
 /** Internal — all state is derived from the URL-backed props the owner passes.
  *  There is intentionally no local mirror; keeping a mirror caused URL ↔ state
  *  feedback loops that re-rendered the entire metrics tree on every keystroke.
@@ -43,10 +54,9 @@ type MetricsContextValue = {
   dimensionalFilter: MetricsDimensionalFilter;
   /** Stable JSON representation of `dimensionalFilter`, safe for query keys. */
   dimensionalFilterKey: string;
-  /** Base path drilldown links should target for the Traces page. */
-  tracesBasePath: string | undefined;
-  /** Base path drilldown links should target for the Logs page. */
-  logsBasePath: string | undefined;
+  /** The page's window and filters, frozen once per window change so every card sends the same keys. */
+  queryFilters: MetricsQueryFilters | undefined;
+  scope: MetricsScope;
 };
 
 export const MetricsContext = createContext<MetricsContextValue>({
@@ -60,8 +70,8 @@ export const MetricsContext = createContext<MetricsContextValue>({
   setFilterTokens: () => {},
   dimensionalFilter: {},
   dimensionalFilterKey: '{}',
-  tracesBasePath: undefined,
-  logsBasePath: undefined,
+  queryFilters: undefined,
+  scope: {},
 });
 
 export function useMetrics() {
@@ -110,8 +120,7 @@ export function MetricsProvider({
   onFilterTokensChange,
   customRange,
   onCustomRangeChange,
-  tracesBasePath,
-  logsBasePath,
+  scope,
 }: {
   children: ReactNode;
   preset: DatePreset;
@@ -120,10 +129,8 @@ export function MetricsProvider({
   onFilterTokensChange: (tokens: PropertyFilterToken[]) => void;
   customRange?: DateRange;
   onCustomRangeChange?: (range: DateRange | undefined) => void;
-  /** Base path for drilldown links to the Traces page. Defaults to `/traces` when omitted. */
-  tracesBasePath?: string;
-  /** Base path for drilldown links to the Logs page. Defaults to `/logs` when omitted. */
-  logsBasePath?: string;
+  /** Keep it referentially stable; a new object re-renders every card. */
+  scope?: MetricsScope;
 }) {
   // Stable key for memo dependencies — the parent may re-create the tokens
   // array on every render (e.g. from `useMemo(... , [searchParams])`), but the
@@ -138,6 +145,15 @@ export function MetricsProvider({
   const dimensionalFilter = useMemo(() => buildMetricsDimensionalFilter(stableFilterTokens), [stableFilterTokens]);
 
   const dimensionalFilterKey = useMemo(() => JSON.stringify(dimensionalFilter), [dimensionalFilter]);
+
+  // One anchor for the whole page: cards computing their own "now" would send near-duplicate keys.
+  const queryFilters = useMetricsQueryFilters({
+    datePreset: preset,
+    customRange,
+    dimensionalFilter,
+    dimensionalFilterKey,
+  });
+  const resolvedScope = useMemo(() => scope ?? {}, [scope]);
 
   const dateRangeLabel = getDateRangeLabel(preset, customRange);
   const comparisonLabel = getComparisonLabel(preset, customRange);
@@ -154,8 +170,8 @@ export function MetricsProvider({
       setFilterTokens: onFilterTokensChange,
       dimensionalFilter,
       dimensionalFilterKey,
-      tracesBasePath,
-      logsBasePath,
+      queryFilters,
+      scope: resolvedScope,
     }),
     [
       preset,
@@ -168,10 +184,14 @@ export function MetricsProvider({
       onFilterTokensChange,
       dimensionalFilter,
       dimensionalFilterKey,
-      tracesBasePath,
-      logsBasePath,
+      queryFilters,
+      resolvedScope,
     ],
   );
 
-  return <MetricsContext.Provider value={value}>{children}</MetricsContext.Provider>;
+  return (
+    <MetricsContext.Provider value={value}>
+      <AggregateLimiterProvider>{children}</AggregateLimiterProvider>
+    </MetricsContext.Provider>
+  );
 }

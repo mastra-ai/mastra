@@ -1,16 +1,65 @@
 import type { IOType } from 'node:child_process';
 import type { RequestContext } from '@mastra/core/di';
+import type { Tool } from '@mastra/core/tools';
 import type {
+  CallToolResult,
   StreamableHTTPClientTransportOptions,
   ClientCapabilities,
   ElicitRequestParams,
   ElicitResult,
+  JSONObject,
   LoggingLevel,
   ProgressNotification,
   ToolAnnotations,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
+import type { MCPTaskInputRequests } from '../shared/tasks';
 import type { MCPTraceContext } from '../shared/trace-context';
+import type { EventsWebhookSetup } from './events/types';
+
+/** Published tool input and structured-output snapshot for each configured server. */
+export type MCPServerMap = Record<string, { tools: Record<string, { input: unknown; output: unknown }> }>;
+
+/**
+ * Constraint for a supplied server snapshot. Mapping over the given keys lets concrete
+ * generated interfaces satisfy it without declaring an index signature.
+ */
+export type MCPClientServers<TServers> = { [Server in keyof TServers]: MCPServerMap[string] };
+
+type MCPClientTool<Input, Output> = Omit<Tool<Input, Output | CallToolResult, any, any>, 'execute'> & {
+  execute?: (
+    input: Input,
+    context?: Parameters<NonNullable<Tool<Input, Output | CallToolResult, any, any>['execute']>>[1],
+  ) => ReturnType<NonNullable<Tool<Input, Output | CallToolResult, any, any>['execute']>>;
+};
+
+/** Flat discovery remains partial because servers and tools may be unavailable. */
+export type MCPClientTools<TServers extends MCPClientServers<TServers>> = string extends keyof TServers
+  ? Record<string, Tool<any, any, any, any>>
+  : Partial<{
+      [
+        Entry in {
+          [Server in keyof TServers & string]: {
+            [Name in keyof TServers[Server]['tools'] & string]: {
+              key: `${Server}_${Name}`;
+              tool: MCPClientTool<TServers[Server]['tools'][Name]['input'], TServers[Server]['tools'][Name]['output']>;
+            };
+          }[keyof TServers[Server]['tools'] & string];
+        }[keyof TServers & string] as Entry['key']
+      ]: Entry['tool'];
+    }>;
+
+/** Grouped discovery preserves raw tool names and potentially absent servers. */
+export type MCPClientToolsets<TServers extends MCPClientServers<TServers>> = string extends keyof TServers
+  ? Record<string, Record<string, Tool<any, any, any, any>>>
+  : Partial<{
+      [Server in keyof TServers]: Partial<{
+        [Name in keyof TServers[Server]['tools'] & string]: MCPClientTool<
+          TServers[Server]['tools'][Name]['input'],
+          TServers[Server]['tools'][Name]['output']
+        >;
+      }>;
+    }>;
 
 // FetchLike is used internally when wrapping MastraFetchLike for transport compatibility
 export type { FetchLike } from '@modelcontextprotocol/client';
@@ -44,8 +93,11 @@ export type MCPClientProtocolVersion = typeof MCP_CLIENT_PROTOCOL_VERSION | 'leg
  * This allows custom fetch implementations to access request-scoped data (e.g., authentication
  * cookies, bearer tokens) from the incoming request and forward them to the MCP server.
  *
- * The `requestContext` parameter is `null` when no context is available (e.g., during
- * initial connection or when a tool is called without a request context).
+ * The `requestContext` parameter is `null` when no context is available (e.g., during a
+ * connection handshake that no tool call started, such as the one `listTools()` opens, or when a
+ * tool is called without a request context). When a tool call opens the connection (a tool rebuilt
+ * from a cached definition on its first execution, or a reconnect during a call), the handshake
+ * receives that call's `requestContext`, and streams the connection keeps open afterwards keep it.
  *
  * @example
  * ```typescript
@@ -134,7 +186,20 @@ export type MCPInputRequestHandler = (request: MCPInputRequest) => Promise<Elici
  * form support when a handler is configured. The deprecated roots and sampling
  * capabilities are not supported.
  */
-export type MCPClientCapabilities = Pick<ClientCapabilities, 'elicitation' | 'extensions'>;
+export type MCPClientCapabilities = Omit<Pick<ClientCapabilities, 'elicitation' | 'extensions'>, 'extensions'> & {
+  /**
+   * Client extensions to advertise, keyed by extension id.
+   *
+   * Set an entry to `false` or `null` to opt out of an extension Mastra advertises by default,
+   * such as `io.modelcontextprotocol/ui` (MCP Apps). Any other value is sent as-is, so you can
+   * customise an extension's settings.
+   *
+   * One exception: enabling the dedicated `tasks` option for the server always advertises the
+   * Tasks extension as `{}`, overriding any `io.modelcontextprotocol/tasks` entry set here
+   * (including `false`, `null` or a custom object).
+   */
+  extensions?: Record<string, JSONObject | false | null>;
+};
 
 /**
  * Context passed to `requireToolApproval` when it's a function.
@@ -184,10 +249,19 @@ export type RequireToolApprovalFn = (ctx: RequireToolApprovalContext) => boolean
  */
 export type RequireToolApproval = boolean | RequireToolApprovalFn;
 
+export type MCPClientInfo = {
+  /** Client name servers receive on connect and with each request. Defaults to the server key. */
+  name?: string;
+  /** Client version servers receive on connect and with each request. Defaults to `'1.0.0'`. */
+  version?: string;
+};
+
 /**
  * Base options common to all MCP server definitions.
  */
 export type BaseServerOptions = {
+  /** Overrides the `clientInfo` sent to this server, merged field-wise over `MCPClientOptions.clientInfo`. */
+  clientInfo?: MCPClientInfo;
   /** Optional handler for server log messages */
   logger?: LogHandler;
   /**
@@ -284,9 +358,11 @@ export type BaseServerOptions = {
    * - `'throw'` (default): surface the failure on Mastra's failed-tool-call path
    *   by throwing a `MastraError` that carries the server's `content` text. Tool
    *   spans, stream chunks, scorers, and persisted message parts then reflect the
-   *   failure, and the model sees the error text so it can self-correct.
-   * - `'return'`: resolve successfully with the raw result (or `structuredContent`),
-   *   ignoring `isError`.
+   *   failure, and the model sees the error text so it can self-correct. Any
+   *   `structuredContent` is kept on `error.details.structuredContent` as a JSON string.
+   * - `'return'`: resolve successfully with the full `CallToolResult` envelope
+   *   (`isError`, `content`, and `structuredContent`), so callers can still tell the
+   *   call failed.
    *
    * @default 'throw'
    */
@@ -295,11 +371,10 @@ export type BaseServerOptions = {
    * Optional custom JSON Schema validator forwarded to the underlying MCP
    * client. Use this to opt into a non-default validator implementation.
    *
-   * Pass `CfWorkerJsonSchemaValidator` (from
-   * `@modelcontextprotocol/client/validators/cf-worker`) when running in
-   * Cloudflare Workers / V8 isolates: the default `AjvJsonSchemaValidator`
-   * compiles validators with `new Function(...)`, which workerd refuses to
-   * evaluate when a tool advertises an `outputSchema`.
+   * By default tool output is validated with `AjvJsonSchemaValidator`. On
+   * Cloudflare Workers, which forbid the code generation Ajv compiles with,
+   * the default is `CfWorkerJsonSchemaValidator`. A validator passed here is
+   * always used instead.
    */
   jsonSchemaValidator?: jsonSchemaValidator;
   /**
@@ -322,7 +397,87 @@ export type BaseServerOptions = {
    * ```
    */
   inputRequests?: MCPInputRequestHandler;
+  /**
+   * Lets this server answer tool calls with an MCP task (SEP-2663) instead of a result.
+   *
+   * When enabled, the client declares the `io.modelcontextprotocol/tasks` extension. A server may
+   * then turn any tool call into a task; Mastra polls it until it finishes and returns the final
+   * result, so tool calls keep their shape but may take much longer. A task asking for input is
+   * answered through `inputRequests`. Aborting the call cancels the remote task.
+   *
+   * On an agent with background tasks enabled, this server's tools run as background tasks, so
+   * the agent keeps working while a remote task runs.
+   *
+   * @experimental SEP-2663 extension; this API may change.
+   *
+   * @example
+   * ```typescript
+   * { url: new URL('https://example/mcp'), tasks: { maxWaitMs: 30 * 60_000 } }
+   * ```
+   */
+  tasks?: boolean | MCPClientTasksOptions;
 };
+
+/**
+ * Written to a task-backed tool's output stream when its MCP task is created and whenever its
+ * status changes, so UIs (like Studio's tool-call card) can show the remote task while it runs.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPTaskProgress {
+  type: 'mcp-task';
+  /** The MCP task id issued by the server (not the Mastra background-task id). */
+  taskId: string;
+  status: 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
+  createdAt: string;
+  serverName: string;
+}
+
+/**
+ * What a tool call suspends with when its MCP task needs input and no `inputRequests` handler is
+ * configured. Resume the call with {@link MCPInputRequestResumeData} to answer `requests`.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPInputRequestSuspendPayload {
+  type: 'mcp-input-request';
+  serverName: string;
+  toolName: string;
+  /** The MCP task id issued by the server, which the answers are sent to. */
+  taskId: string;
+  createdAt: string;
+  /**
+   * When the call suspended on these requests. Unlike `createdAt`, it differs for each time the same task
+   * asks again, so a UI can tell a new request from one it already answered.
+   */
+  requestedAt: string;
+  /** The requests still waiting for an answer, keyed as the server sent them. */
+  requests: MCPTaskInputRequests;
+}
+
+/**
+ * Resume data answering an {@link MCPInputRequestSuspendPayload}: one answer per request key.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPInputRequestResumeData {
+  inputResponses: Record<string, ElicitResult>;
+}
+
+/**
+ * Options for consuming MCP tasks from one server.
+ *
+ * @experimental SEP-2663 extension; this API may change.
+ */
+export interface MCPClientTasksOptions {
+  /** Poll interval when the server suggests none. @default 5000 */
+  pollIntervalMs?: number;
+  /**
+   * Stops waiting for a task, and cancels it, after this long. Defaults to no limit; the server's
+   * TTL still applies.
+   */
+  maxWaitMs?: number;
+}
 
 /**
  * Configuration for MCP servers using stdio (subprocess) transport.
@@ -506,8 +661,14 @@ export type InternalMastraMCPClientOptions = {
   server: MastraMCPServerDefinition;
   /** Optional client version */
   version?: string;
+  /** Optional `clientInfo` servers receive on connect and with each request */
+  clientInfo?: MCPClientInfo;
   /** Optional timeout in milliseconds */
   timeout?: number;
+  /** Install process exit and signal hooks (default: true). */
+  registerProcessHooks?: boolean;
+  /** Webhook settings and receiver shared by the owning `MCPClient`'s servers. */
+  webhook?: EventsWebhookSetup;
 };
 
 /**

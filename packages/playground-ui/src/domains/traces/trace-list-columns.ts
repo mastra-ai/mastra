@@ -1,9 +1,15 @@
 export const TRACE_OPTIONAL_COLUMNS = [
   'type',
   'input',
+  'output',
   'duration',
+  'traceCount',
+  'timeToFirstChunk',
+  'timeToFirstToken',
   'endTime',
   'environment',
+  'model',
+  'provider',
   'inputTokens',
   'outputTokens',
   'totalTokens',
@@ -41,15 +47,84 @@ import type { TraceUsageSummary } from '@mastra/react/hooks/traces';
 export type { TraceUsageSummary };
 
 export const DEFAULT_TRACE_COLUMN_PREFERENCES: TraceColumnPreferences = {
-  visibleColumns: ['type', 'input', 'duration', 'estimatedCost'],
+  visibleColumns: ['type', 'input', 'output', 'duration', 'estimatedCost'],
   customColumns: [],
   metadataKeys: [],
 };
 
+/** A list a column selection belongs to. Each list only offers the columns its rows carry. */
+export type TraceColumnScope = 'traces' | 'spans' | 'threads';
+
+export type TraceColumnCatalog = {
+  /** Plain columns offered in the picker, in menu order. */
+  readonly standardColumns: readonly TraceOptionalColumn[];
+  /** Whether rows carry token and cost usage. */
+  readonly usage: boolean;
+  /** Whether rows carry metadata that can be shown as columns. */
+  readonly metadata: boolean;
+  readonly defaults: TraceColumnPreferences;
+};
+
+export const TRACE_COLUMN_CATALOGS: Record<TraceColumnScope, TraceColumnCatalog> = {
+  traces: {
+    standardColumns: [
+      'type',
+      'input',
+      'output',
+      'duration',
+      'timeToFirstChunk',
+      'timeToFirstToken',
+      'endTime',
+      'environment',
+    ],
+    usage: true,
+    metadata: true,
+    defaults: DEFAULT_TRACE_COLUMN_PREFERENCES,
+  },
+  spans: {
+    standardColumns: [
+      'type',
+      'input',
+      'output',
+      'duration',
+      'timeToFirstChunk',
+      'timeToFirstToken',
+      'endTime',
+      'environment',
+      'model',
+      'provider',
+    ],
+    usage: false,
+    metadata: false,
+    defaults: { visibleColumns: ['type', 'input', 'output', 'duration'], customColumns: [], metadataKeys: [] },
+  },
+  threads: {
+    standardColumns: [
+      'type',
+      'input',
+      'output',
+      'duration',
+      'traceCount',
+      'timeToFirstChunk',
+      'timeToFirstToken',
+      'endTime',
+      'environment',
+    ],
+    usage: false,
+    metadata: false,
+    defaults: {
+      visibleColumns: ['type', 'input', 'output', 'duration', 'traceCount'],
+      customColumns: [],
+      metadataKeys: [],
+    },
+  },
+};
+
 // v2: 'entity' became 'type' and moved before Name; duration + cost joined the defaults.
 // v3: added `customColumns`; a v2 payload is migrated rather than reset.
-const TRACE_COLUMN_PREFERENCES_VERSION = 3;
-const TRACE_COLUMN_PREFERENCES_MIGRATABLE_VERSIONS = new Set<unknown>([2, TRACE_COLUMN_PREFERENCES_VERSION]);
+// v4: added 'output', shown after 'input' for anyone who had Input visible.
+const TRACE_COLUMN_PREFERENCES_VERSION = 4;
+const TRACE_COLUMN_PREFERENCES_MIGRATABLE_VERSIONS = new Set<unknown>([2, 3, TRACE_COLUMN_PREFERENCES_VERSION]);
 const TRACE_COLUMN_SET = new Set<string>(TRACE_OPTIONAL_COLUMNS);
 const TRACE_USAGE_COLUMN_SET = new Set<TraceOptionalColumn>(TRACE_USAGE_COLUMNS);
 const TRACE_CUSTOM_COLUMN_SET = new Set<string>(TRACE_CUSTOM_COLUMN_FIELDS);
@@ -77,18 +152,25 @@ function uniqueMetadataKeys(value: unknown): string[] {
   return [...new Set(keys)];
 }
 
-export function parseTraceColumnPreferences(serialized: string | undefined): TraceColumnPreferences {
-  if (!serialized) return DEFAULT_TRACE_COLUMN_PREFERENCES;
+export function parseTraceColumnPreferences(
+  serialized: string | undefined,
+  defaults: TraceColumnPreferences = DEFAULT_TRACE_COLUMN_PREFERENCES,
+): TraceColumnPreferences {
+  if (!serialized) return defaults;
 
   try {
     const parsed: unknown = JSON.parse(serialized);
     if (!isRecord(parsed) || !TRACE_COLUMN_PREFERENCES_MIGRATABLE_VERSIONS.has(parsed.version)) {
-      return DEFAULT_TRACE_COLUMN_PREFERENCES;
+      return defaults;
     }
 
     const visibleColumns = Array.isArray(parsed.visibleColumns)
       ? [...new Set(parsed.visibleColumns.filter(isTraceOptionalColumn))]
-      : [...DEFAULT_TRACE_COLUMN_PREFERENCES.visibleColumns];
+      : [...defaults.visibleColumns];
+    if (parsed.version !== TRACE_COLUMN_PREFERENCES_VERSION && !visibleColumns.includes('output')) {
+      const input = visibleColumns.indexOf('input');
+      if (input !== -1) visibleColumns.splice(input + 1, 0, 'output');
+    }
     const customColumns = Array.isArray(parsed.customColumns)
       ? [...new Set(parsed.customColumns.filter(isTraceCustomColumn))]
       : [];
@@ -99,7 +181,7 @@ export function parseTraceColumnPreferences(serialized: string | undefined): Tra
       metadataKeys: uniqueMetadataKeys(parsed.metadataKeys),
     };
   } catch {
-    return DEFAULT_TRACE_COLUMN_PREFERENCES;
+    return defaults;
   }
 }
 
@@ -110,37 +192,6 @@ export function serializeTraceColumnPreferences(preferences: TraceColumnPreferen
     customColumns: preferences.customColumns,
     metadataKeys: preferences.metadataKeys,
   });
-}
-
-export function buildTraceListColumns(preferences: TraceColumnPreferences): string {
-  const visible = new Set(preferences.visibleColumns);
-  // Name is bounded when Input is visible so Input (1fr) absorbs the free space;
-  // without Input, Name is the flexible track that fills the grid.
-  const columns = ['11rem'];
-
-  if (visible.has('type')) columns.push('7rem');
-  columns.push(visible.has('input') ? '14rem' : 'minmax(8rem,1fr)');
-  if (visible.has('input')) columns.push('minmax(8rem,1fr)');
-
-  columns.push('6rem');
-
-  if (visible.has('duration')) columns.push('7rem');
-  if (visible.has('endTime')) columns.push('11rem');
-  if (visible.has('environment')) columns.push('8rem');
-  if (visible.has('inputTokens')) columns.push('8rem');
-  if (visible.has('outputTokens')) columns.push('8rem');
-  if (visible.has('totalTokens')) columns.push('8rem');
-  if (visible.has('estimatedCost')) columns.push('8rem');
-
-  for (const _field of preferences.customColumns) {
-    columns.push('minmax(8rem,14rem)');
-  }
-
-  for (const _key of preferences.metadataKeys) {
-    columns.push('minmax(8rem,14rem)');
-  }
-
-  return columns.join(' ');
 }
 
 const RUN_PREFIX_PATTERN = /^(?:agent|workflow|scorer) run: '(.+?)'(.*)$/;
@@ -172,6 +223,62 @@ export function formatTraceMetadataValue(
 
 export function hasTraceColumn(preferences: TraceColumnPreferences, column: TraceOptionalColumn): boolean {
   return preferences.visibleColumns.includes(column);
+}
+
+/**
+ * The preferences to draw when the store does not record every streaming timing: the
+ * unrecorded timing columns are hidden but stay saved, so they come back on a store that records them.
+ */
+export function withoutUnrecordedStreamingColumns(
+  preferences: TraceColumnPreferences,
+  { withTimeToFirstChunk, withTimeToFirstToken }: { withTimeToFirstChunk: boolean; withTimeToFirstToken: boolean },
+): TraceColumnPreferences {
+  if (withTimeToFirstChunk && withTimeToFirstToken) return preferences;
+  return {
+    ...preferences,
+    visibleColumns: preferences.visibleColumns.filter(
+      column =>
+        (withTimeToFirstChunk || column !== 'timeToFirstChunk') &&
+        (withTimeToFirstToken || column !== 'timeToFirstToken'),
+    ),
+  };
+}
+
+export function toggleTraceColumn(
+  preferences: TraceColumnPreferences,
+  column: TraceOptionalColumn,
+): TraceColumnPreferences {
+  return {
+    ...preferences,
+    visibleColumns: preferences.visibleColumns.includes(column)
+      ? preferences.visibleColumns.filter(visibleColumn => visibleColumn !== column)
+      : [...preferences.visibleColumns, column],
+  };
+}
+
+export function addTraceCustomColumn(
+  preferences: TraceColumnPreferences,
+  field: TraceCustomColumn,
+): TraceColumnPreferences {
+  if (preferences.customColumns.includes(field)) return preferences;
+  return { ...preferences, customColumns: [...preferences.customColumns, field] };
+}
+
+export function removeTraceCustomColumn(
+  preferences: TraceColumnPreferences,
+  field: TraceCustomColumn,
+): TraceColumnPreferences {
+  return { ...preferences, customColumns: preferences.customColumns.filter(customColumn => customColumn !== field) };
+}
+
+export function addTraceMetadataColumn(preferences: TraceColumnPreferences, key: string): TraceColumnPreferences {
+  const normalizedKey = key.trim();
+  if (!normalizedKey || preferences.metadataKeys.includes(normalizedKey)) return preferences;
+  return { ...preferences, metadataKeys: [...preferences.metadataKeys, normalizedKey] };
+}
+
+export function removeTraceMetadataColumn(preferences: TraceColumnPreferences, key: string): TraceColumnPreferences {
+  return { ...preferences, metadataKeys: preferences.metadataKeys.filter(metadataKey => metadataKey !== key) };
 }
 
 export function hasTraceUsageColumn(preferences: TraceColumnPreferences): boolean {

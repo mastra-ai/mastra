@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { connect } from '@lancedb/lancedb';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { LanceVectorStore } from './index';
 
 describe('Lance vector store tests', () => {
@@ -249,6 +251,85 @@ describe('Lance vector store tests', () => {
     });
   });
 
+  describe('createIndex idempotency', () => {
+    const tableName = 'idempotent-index-' + Date.now();
+    let createIndexSpy: MockInstance;
+
+    beforeAll(async () => {
+      await vectorDB.createTable(
+        tableName,
+        Array.from({ length: 300 }, (_, i) => ({
+          id: String(i + 1),
+          vector: Array.from({ length: 16 }, () => Math.random()),
+        })),
+      );
+      const db = await connect(connectionString);
+      const table = await db.openTable(tableName);
+      createIndexSpy = vi.spyOn(Object.getPrototypeOf(table), 'createIndex');
+      table.close();
+    });
+
+    afterEach(() => {
+      createIndexSpy.mockClear();
+    });
+
+    afterAll(() => {
+      createIndexSpy.mockRestore();
+    });
+
+    const create = (metric: 'cosine' | 'euclidean', numPartitions?: number, numSubVectors?: number) =>
+      vectorDB.createIndex({
+        tableName,
+        indexName: 'vector',
+        dimension: 16,
+        metric,
+        indexConfig: { type: 'ivfflat', numPartitions, numSubVectors },
+      });
+
+    it('does not rebuild an unchanged index', async () => {
+      await create('cosine', 2, 4);
+      await create('cosine', 2, 4);
+      expect(createIndexSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rebuilds once when a build parameter changes', async () => {
+      await create('cosine', 2, 4);
+      createIndexSpy.mockClear();
+      await create('cosine', 4, 4);
+      await create('cosine', 4, 4);
+      expect(createIndexSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rebuilds once when the metric changes', async () => {
+      await create('cosine', 4, 4);
+      createIndexSpy.mockClear();
+      await create('euclidean', 4, 4);
+      await create('euclidean', 4, 4);
+      expect(createIndexSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats omitted params and explicit defaults as the same config', async () => {
+      await create('cosine');
+      await create('cosine', 128, 16);
+      expect(createIndexSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rebuilds an index that was replaced outside of createIndex, then reuses it', async () => {
+      const db = await connect(connectionString);
+      const table = await db.openTable(tableName);
+      await table.createIndex('vector');
+      table.close();
+      createIndexSpy.mockClear();
+
+      await create('cosine');
+      await create('cosine');
+      expect(createIndexSpy).toHaveBeenCalledTimes(1);
+
+      const stats = await vectorDB.describeIndex({ indexName: 'vector_idx' });
+      expect(stats.count).toBe(300);
+    });
+  });
+
   describe('Create table operations', () => {
     const testTableName = 'test-table' + Date.now();
 
@@ -467,6 +548,253 @@ describe('Lance vector store tests', () => {
 
         // Cleanup
         await vectorDB.deleteTable(nonExistentTable);
+      });
+
+      describe('metadata column preparation (issue #31592)', () => {
+        const indexColumn = 'vector';
+
+        it('should accept a literal dotted metadata key after createIndex pre-creates an empty table', async () => {
+          const tableName = 'lance-dotted-key-preindex-' + Date.now();
+          const rowId = 'dotted-preindex-1';
+
+          await vectorDB.createIndex({
+            indexConfig: {
+              type: 'ivfflat',
+              numPartitions: 1,
+              numSubVectors: 1,
+            },
+            indexName: indexColumn,
+            dimension: 3,
+            tableName,
+          });
+
+          const ids = await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [[0.1, 0.2, 0.3]],
+            metadata: [{ 'group.sub': 'A', stage: 'ready' }],
+            ids: [rowId],
+          });
+          expect(ids).toEqual([rowId]);
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          expect(results).toHaveLength(1);
+          expect(results[0].id).toBe(rowId);
+          expect(results[0].metadata).toEqual({ 'group.sub': 'A', stage: 'ready' });
+
+          const filtered = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+            filter: { 'group.sub': 'A' },
+          });
+          expect(filtered.map(r => r.id)).toEqual([rowId]);
+
+          await vectorDB.deleteTable(tableName);
+        });
+
+        it('should accept a literal dotted metadata key on the first direct upsert', async () => {
+          const tableName = 'lance-dotted-key-direct-' + Date.now();
+          const rowId = 'dotted-direct-1';
+
+          const ids = await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [[0.1, 0.2, 0.3]],
+            metadata: [{ 'group.sub': 'A', stage: 'ready' }],
+            ids: [rowId],
+          });
+          expect(ids).toEqual([rowId]);
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          expect(results).toHaveLength(1);
+          expect(results[0].id).toBe(rowId);
+          expect(results[0].metadata).toEqual({ 'group.sub': 'A', stage: 'ready' });
+
+          const filtered = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+            filter: { 'group.sub': 'A' },
+          });
+          expect(filtered.map(r => r.id)).toEqual([rowId]);
+
+          await vectorDB.deleteTable(tableName);
+        });
+
+        it('should accept an explicit null metadata value after createIndex pre-creates an empty table', async () => {
+          const tableName = 'lance-null-preindex-' + Date.now();
+          const rowId = 'null-preindex-1';
+
+          await vectorDB.createIndex({
+            indexConfig: {
+              type: 'ivfflat',
+              numPartitions: 1,
+              numSubVectors: 1,
+            },
+            indexName: indexColumn,
+            dimension: 3,
+            tableName,
+          });
+
+          const ids = await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [[0.1, 0.2, 0.3]],
+            metadata: [{ stage: null, group: 'alpha' }],
+            ids: [rowId],
+          });
+          expect(ids).toEqual([rowId]);
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          expect(results).toHaveLength(1);
+          expect(results[0].id).toBe(rowId);
+          expect(results[0].metadata).toEqual({ stage: null, group: 'alpha' });
+
+          const filtered = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+            filter: { group: 'alpha' },
+          });
+          expect(filtered.map(r => r.id)).toEqual([rowId]);
+
+          await vectorDB.deleteTable(tableName);
+        });
+
+        it('should accept all-null metadata on the first direct upsert', async () => {
+          const tableName = 'lance-null-direct-' + Date.now();
+          const rowId = 'null-direct-1';
+
+          const ids = await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [[0.1, 0.2, 0.3]],
+            metadata: [{ stage: null }],
+            ids: [rowId],
+          });
+          expect(ids).toEqual([rowId]);
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          expect(results).toHaveLength(1);
+          expect(results[0].id).toBe(rowId);
+          expect(results[0].metadata).toEqual({ stage: null });
+
+          await vectorDB.deleteTable(tableName);
+        });
+
+        it('should preserve null nested leaves, typed later rows, and empty metadata across a mixed first batch', async () => {
+          const tableName = 'lance-mixed-batch-' + Date.now();
+
+          await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [
+              [0.1, 0.2, 0.3],
+              [0.4, 0.5, 0.6],
+              [0.7, 0.8, 0.9],
+            ],
+            metadata: [{ stage: null, profile: { note: null } }, { stage: 'ready', profile: { note: 'present' } }, {}],
+            ids: ['mixed-1', 'mixed-2', 'mixed-3'],
+          });
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          const byId = new Map(results.map(r => [r.id, r.metadata]));
+          expect(byId.get('mixed-1')).toEqual({ stage: null, profile: { note: null } });
+          expect(byId.get('mixed-2')).toEqual({ stage: 'ready', profile: { note: 'present' } });
+          expect(byId.get('mixed-3')).toEqual({});
+
+          const filtered = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+            filter: { stage: 'ready' },
+          });
+          expect(filtered.map(r => r.id)).toEqual(['mixed-2']);
+
+          await vectorDB.deleteTable(tableName);
+        });
+
+        it('should preserve mixed metadata after createIndex pre-creates an empty table', async () => {
+          const tableName = 'lance-mixed-preindex-' + Date.now();
+
+          // createIndex leaves an empty table with only id, vector, and _metadata_json.
+          // A following batch whose first row has only null metadata and whose later row
+          // has typed values must still upsert without a "field not in schema" error.
+          await vectorDB.createIndex({
+            indexConfig: {
+              type: 'ivfflat',
+              numPartitions: 1,
+              numSubVectors: 1,
+            },
+            indexName: indexColumn,
+            dimension: 3,
+            tableName,
+          });
+
+          await vectorDB.upsert({
+            indexName: indexColumn,
+            tableName,
+            vectors: [
+              [0.1, 0.2, 0.3],
+              [0.4, 0.5, 0.6],
+              [0.7, 0.8, 0.9],
+            ],
+            metadata: [{ stage: null, profile: { note: null } }, { stage: 'ready', profile: { note: 'present' } }, {}],
+            ids: ['mixed-preindex-1', 'mixed-preindex-2', 'mixed-preindex-3'],
+          });
+
+          const results = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+          });
+          const byId = new Map(results.map(r => [r.id, r.metadata]));
+          expect(byId.get('mixed-preindex-1')).toEqual({ stage: null, profile: { note: null } });
+          expect(byId.get('mixed-preindex-2')).toEqual({ stage: 'ready', profile: { note: 'present' } });
+          expect(byId.get('mixed-preindex-3')).toEqual({});
+
+          const filtered = await vectorDB.query({
+            indexName: indexColumn,
+            tableName,
+            queryVector: [0.1, 0.2, 0.3],
+            topK: 10,
+            filter: { stage: 'ready' },
+          });
+          expect(filtered.map(r => r.id)).toEqual(['mixed-preindex-2']);
+
+          await vectorDB.deleteTable(tableName);
+        });
       });
     });
 
@@ -1837,6 +2165,39 @@ describe('Lance vector store tests', () => {
 
         // Cleanup
         await vectorDB.deleteTable(tableName);
+      });
+    });
+
+    describe('native index types', () => {
+      const createAndListIndexType = async (type: 'ivfflat' | 'ivfpq') => {
+        const tableName = `native_index_${type}_${Date.now()}`;
+        await vectorDB.createTable(
+          tableName,
+          Array.from({ length: 300 }, (_, i) => ({
+            id: String(i + 1),
+            vector: Array.from({ length: 16 }, () => Math.random()),
+          })),
+        );
+        await vectorDB.createIndex({
+          tableName,
+          indexName: 'vector',
+          dimension: 16,
+          metric: 'cosine',
+          indexConfig: { type, numPartitions: 1, numSubVectors: 2 },
+        });
+        const db = await connect(connectionString);
+        const indices = await (await db.openTable(tableName)).listIndices();
+        db.close();
+        await vectorDB.deleteTable(tableName);
+        return indices.find(index => index.columns.includes('vector'))?.indexType;
+      };
+
+      it("creates an IVF Flat index for type 'ivfflat'", async () => {
+        expect(await createAndListIndexType('ivfflat')).toBe('IvfFlat');
+      });
+
+      it("creates an IVF PQ index for type 'ivfpq'", async () => {
+        expect(await createAndListIndexType('ivfpq')).toBe('IvfPq');
       });
     });
 

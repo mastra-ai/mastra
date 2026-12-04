@@ -6,18 +6,19 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
-import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/auth/account-rotation-processor';
-import type { PendingModelFallback } from '@mastra/code-sdk/auth/account-rotation-processor';
+import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
+import { pluginSkillRootsOf } from '@mastra/code-sdk/agents/plugin-skill-roots';
 import { getOAuthProviders } from '@mastra/code-sdk/auth/storage';
+import { MODEL_FALLBACK_STATE_KEY } from '@mastra/code-sdk/model-fallback';
+import type { PendingModelFallback } from '@mastra/code-sdk/model-fallback';
 import {
   getAvailableModePacks,
-  getAvailableOmPacks,
-  selectPreferredOMPack,
   ONBOARDING_VERSION,
   loadSettings,
   saveSettings,
 } from '@mastra/code-sdk/onboarding/index';
 import type { ProviderAccess, ProviderAccessLevel } from '@mastra/code-sdk/onboarding/index';
+import { activateModePackInSettings, resolvePackSelection } from '@mastra/code-sdk/onboarding/pack-activation';
 import {
   resolveThreadActiveModelPackId,
   THREAD_ACTIVE_MODEL_PACK_ID_KEY,
@@ -30,8 +31,9 @@ import {
   fetchChangelog,
   fetchLatestVersion,
   isNewerVersion,
-  performUpdate,
+  planUpdate,
 } from '@mastra/code-sdk/utils/update-check';
+import type { UpdatePlan } from '@mastra/code-sdk/utils/update-check';
 import type { AgentControllerEvent, MastraDBMessage } from '@mastra/core/agent-controller';
 import type { Workspace } from '@mastra/core/workspace';
 import { disposeAssistantRenderState } from './assistant-render-registry.js';
@@ -43,7 +45,8 @@ import {
 } from './background-activity.js';
 import type { BackgroundActivity } from './background-activity.js';
 import { insertChatComponentWithBoundarySpacing } from './chat-boundary-reconciliation.js';
-import { dispatchSlashCommand } from './command-dispatch.js';
+import { withFastEntries } from './codex-fast-entries.js';
+import { dispatchSlashCommand, menuCommandName } from './command-dispatch.js';
 import { sendGoalReminder, setGoalWithDefaults } from './commands/goal.js';
 import { showThreadLockPrompt } from './commands/threads.js';
 import type { SlashCommandContext } from './commands/types.js';
@@ -54,20 +57,18 @@ import { promptAuthMode } from './components/login-mode-selector.js';
 import { ModelSelectorComponent } from './components/model-selector.js';
 import type { ModelItem } from './components/model-selector.js';
 import { GradientAnimator } from './components/obi-loader.js';
-import { showError, showInfo, showFormattedError, notify } from './display.js';
+import { showError, showInfo, showFormattedError, showLines, notify } from './display.js';
 import { dispatchEvent, getThreadLifecycleGeneration } from './event-dispatch.js';
 import { renderStatusAnimationFrame } from './footer-animation-renderer.js';
 import { isGoalJudgeInputLocked, showGoalJudgeInputLockInfo } from './goal-input-lock.js';
+import { drainQueuedActionIfIdle } from './handlers/agent-lifecycle.js';
 import type { EventHandlerContext } from './handlers/types.js';
-import { askModalQuestion } from './modal-question.js';
 import { applyCurrentThreadPack, listResolvableModePacks } from './model-packs/apply.js';
-import { applyOMModelToSession, seedOMDefaultAfterLogin } from './om-defaults.js';
 import type { OnboardingResult } from './onboarding-inline.js';
 import { OnboardingInlineComponent } from './onboarding-inline.js';
 import { showModalOverlay } from './overlay.js';
 import { promptForApiKeyIfNeeded } from './prompt-api-key.js';
 
-import { applyQuietModeToRenderedComponents } from './quiet-mode.js';
 import {
   addPendingUserMessage,
   addUserMessage,
@@ -93,8 +94,10 @@ import { handleShellPassthrough } from './shell.js';
 import type { MastraTUIOptions, TUIState } from './state.js';
 import { createTUIState, getGithubPrSubscriptionsFromMetadata } from './state.js';
 import { updateStatusLine } from './status-line.js';
-import { resumeThreadOnStartup } from './thread-startup.js';
+import { theme } from './theme.js';
+import { resumeThreadOnStartup, startNewThreadOnStartup } from './thread-startup.js';
 import { setCurrentThreadTitle } from './thread-title.js';
+import { offerUpdate } from './update-flow.js';
 
 // =============================================================================
 // Types
@@ -134,16 +137,17 @@ function fallbackStatusFromMetadata(
   return undefined;
 }
 
-export async function syncInitialThreadState(state: TUIState): Promise<void> {
+export async function syncInitialThreadState(state: TUIState, isCurrent: () => boolean = () => true): Promise<void> {
   const initThreadId = state.session.thread.getId();
   if (!initThreadId) {
     setCurrentThreadTitle(state, undefined);
     state.fallbackStatus = undefined;
     return;
   }
+  const ownsUpdate = () => isCurrent() && state.session.thread.getId() === initThreadId;
 
   const initThreads = await state.session.thread.list();
-  if (state.session.thread.getId() !== initThreadId) return;
+  if (!ownsUpdate()) return;
 
   const initThread = initThreads.find(t => t.id === initThreadId);
   const metadata = initThread?.metadata as Record<string, unknown> | undefined;
@@ -166,11 +170,11 @@ export async function syncInitialThreadState(state: TUIState): Promise<void> {
       [MODEL_FALLBACK_STATE_KEY]: validPendingFallback,
     };
     const applied = state.session.state.setIf
-      ? await state.session.state.setIf(updates, () => state.session.thread.getId() === initThreadId)
-      : state.session.thread.getId() === initThreadId
+      ? await state.session.state.setIf(updates, ownsUpdate)
+      : ownsUpdate()
         ? await state.session.state.set(updates).then(() => true)
         : false;
-    if (!applied || state.session.thread.getId() !== initThreadId) return;
+    if (!applied || !ownsUpdate()) return;
   }
 
   setCurrentThreadTitle(state, initThread?.title);
@@ -178,8 +182,8 @@ export async function syncInitialThreadState(state: TUIState): Promise<void> {
   state.activeGithubPrSubscriptions = getGithubPrSubscriptionsFromMetadata(metadata);
   // Prefer the durable ThreadState objective; fall back to the legacy
   // thread-metadata goal for threads created before the migration.
-  await state.goalManager.loadFromThread(state);
-  if (state.session.thread.getId() !== initThreadId) return;
+  if (state.local) await state.goalManager.loadFromThread(state.local);
+  if (!ownsUpdate()) return;
   if (!state.goalManager.getGoal()) {
     state.goalManager.loadFromThreadMetadata(metadata);
   }
@@ -211,6 +215,8 @@ export class MastraTUI {
   private cleanupKeyHandlers?: () => void;
   private cleanupPluginReloadListener?: () => void;
   private cleanupPluginUpdateListener?: () => void;
+  private cleanupPluginErrorListener?: () => void;
+  private cleanupEmbedderNoticeListener?: () => void;
   private cleanupBackgroundCompletionListener?: () => void;
   private backgroundNoticeQueue = Promise.resolve();
   private lastStreamError: string | null = null;
@@ -263,18 +269,39 @@ export class MastraTUI {
 
     // Load user preferences
     const savedSettings = loadSettings();
-    this.state.quietMode = savedSettings.preferences.quietMode;
-    this.state.quietModeMaxToolPreviewLines = savedSettings.preferences.quietModeMaxToolPreviewLines;
+    this.state.previewLines = savedSettings.preferences.previewLines;
 
     // Override editor input handling to check for active inline components
     const originalHandleInput = this.state.editor.handleInput.bind(this.state.editor);
     this.state.editor.handleInput = (data: string) => {
+      // Setup (onboarding) covers the terminal, so it takes keys before any inline prompt: a key meant for
+      // setup must never approve a pending tool call or answer a hidden question.
+      if (this.state.activeOnboarding) {
+        // Ctrl+C during onboarding — cancel it
+        if (data === '\x03') {
+          this.state.activeOnboarding.cancel();
+          this.state.activeOnboarding = undefined;
+          // Fall through to let the editor's 'clear' action fire
+          originalHandleInput(data);
+        } else {
+          this.state.activeOnboarding.handleInput(data);
+        }
+        return;
+      }
       // If there's an active plan approval, route input to it. Ctrl+C still
       // aborts: in raw mode the terminal delivers it as \x03 to the editor (the
       // process SIGINT never fires), so the inline component would otherwise
       // swallow it and leave the suspended submit_plan run parked. Fall through
       // to the editor's Ctrl+C handler (which clears inline state and aborts).
-      if (this.state.activeInlinePlanApproval) {
+      if (this.state.activeInlineApproval) {
+        // Inline tool approval: y / a / Y / n / Esc. Ctrl+C falls through (declines via the editor), and so
+        // does Ctrl+E unless the card lists the arguments itself, so the tool row above can be expanded.
+        const expandsRow = data === '\x05' && !this.state.activeInlineApproval.handlesExpand?.();
+        if (data !== '\x03' && !expandsRow) {
+          this.state.activeInlineApproval.handleInput(data);
+          return;
+        }
+      } else if (this.state.activeInlinePlanApproval) {
         if (data !== '\x03') {
           this.state.activeInlinePlanApproval.handleInput(data);
           return;
@@ -288,18 +315,6 @@ export class MastraTUI {
           return;
         }
       }
-      // If onboarding is active, route input there
-      if (this.state.activeOnboarding) {
-        // Ctrl+C during onboarding — cancel it
-        if (data === '\x03') {
-          this.state.activeOnboarding.cancel();
-          this.state.activeOnboarding = undefined;
-          // Fall through to let the editor's 'clear' action fire
-        } else {
-          this.state.activeOnboarding.handleInput(data);
-          return;
-        }
-      }
       // Otherwise, handle normally
       originalHandleInput(data);
     };
@@ -310,7 +325,6 @@ export class MastraTUI {
       this.state.editor.insertTextAtCursor?.('[image] ');
       flushRender(this.state);
     };
-    this.state.editor.getPromptAnimator = () => this.state.gradientAnimator;
 
     setupKeyboardShortcuts(this.state, {
       stop: () => this.stop(),
@@ -367,7 +381,7 @@ export class MastraTUI {
 
   private async abortBackgroundActivity(activity: BackgroundActivity): Promise<void> {
     try {
-      const manager = this.state.controller.getMastra()?.backgroundTaskManager;
+      const manager = this.state.local?.controller.getMastra()?.backgroundTaskManager;
       if (!manager) return;
       await manager.cancel(activity.taskId);
     } catch (error) {
@@ -402,6 +416,7 @@ export class MastraTUI {
    */
   async run(): Promise<void> {
     await this.init();
+    if (this.stopped) return;
 
     // Run SessionStart hooks (fire and forget)
     const hookMgr = this.state.hookManager;
@@ -413,7 +428,9 @@ export class MastraTUI {
     // submitted exactly like typed input, so slash commands and skills work too.
     if (this.state.options.initialMessage) {
       const { resumeSkipNotice } = this.state.options;
-      if (resumeSkipNotice && (await this.resumedConversation())) {
+      const resumed = resumeSkipNotice ? await this.resumedConversation() : false;
+      if (this.stopped) return;
+      if (resumeSkipNotice && resumed) {
         showInfo(this.state, resumeSkipNotice);
       } else {
         await this.submitUserInput(this.state.options.initialMessage);
@@ -422,8 +439,9 @@ export class MastraTUI {
 
     // Main interactive loop — never blocks on streaming,
     // so the editor stays responsive for queued follow-ups.
-    while (true) {
+    while (!this.stopped) {
       const userInput = await this.getUserInput();
+      if (this.stopped) return;
       // allow space as transparent continue (for recovering from api errors manually)
       if (!userInput.trim() && userInput !== ' ') continue;
       await this.submitUserInput(userInput);
@@ -470,6 +488,7 @@ export class MastraTUI {
 
       const optimisticMessageId = this.renderOptimisticUserMessage(content, images);
       const allowed = await this.runUserPromptHook(userInput);
+      if (this.stopped) return;
       if (!allowed) {
         this.removeOptimisticUserMessage(optimisticMessageId);
         return;
@@ -548,9 +567,23 @@ export class MastraTUI {
   }
 
   private createPendingNewThread(): Promise<void> | undefined {
+    if (this.state.pendingNewThreadCreation) return this.state.pendingNewThreadCreation;
     if (!this.state.pendingNewThread) return undefined;
     this.state.pendingNewThread = false;
-    return this.state.session.thread.create().then(() => undefined);
+    const creation = this.state.session.thread.create().then(
+      () => undefined,
+      (error: unknown) => {
+        this.state.pendingNewThread = true;
+        throw error;
+      },
+    );
+    // Later submissions wait for this same creation instead of creating another thread.
+    this.state.pendingNewThreadCreation = creation;
+    const clear = () => {
+      if (this.state.pendingNewThreadCreation === creation) this.state.pendingNewThreadCreation = undefined;
+    };
+    creation.then(clear, clear);
+    return creation;
   }
 
   private sendOptimisticSignal(
@@ -586,10 +619,14 @@ export class MastraTUI {
       return;
     }
 
-    pendingThread.then(send).catch((error: unknown) => {
-      this.removeOptimisticUserMessage(optimisticMessageId);
-      showSessionError(this.state, error);
-    });
+    pendingThread
+      .then(() => {
+        if (!this.stopped) send();
+      })
+      .catch((error: unknown) => {
+        this.removeOptimisticUserMessage(optimisticMessageId);
+        showSessionError(this.state, error);
+      });
   }
 
   private signalMessage(content: string, images?: Array<{ data: string; mimeType: string }>): void {
@@ -637,7 +674,6 @@ export class MastraTUI {
       const messageId = `queued-slash-${Date.now()}-${this.state.pendingSlashCommands.length}`;
       this.state.pendingSlashCommands.push(text);
       this.state.pendingSlashCommandMessageIds.push(messageId);
-      this.state.pendingQueuedActions.push('slash');
       addPendingUserMessage(this.state, messageId, text);
       updateStatusLine(this.state);
       return;
@@ -646,8 +682,21 @@ export class MastraTUI {
     const { content, images } = consumePendingImages(text, this.state.pendingImages);
     this.state.pendingImages = [];
 
-    this.state.pendingFollowUpMessages.push({ content, images });
-    this.state.pendingQueuedActions.push('message');
+    const files = images?.map(img => ({ data: img.data, mediaType: img.mimeType }));
+    // The Agent runtime owns queued-message ordering, including across aborts.
+    const queue = () => this.state.session.queueMessage({ content, files });
+    const pendingThread = this.createPendingNewThread();
+    // Queued slash commands wait until in-flight submissions reach the core queue.
+    this.state.pendingQueueSubmissions++;
+    (pendingThread ? pendingThread.then(queue) : queue())
+      .catch((error: unknown) => {
+        showSessionError(this.state, error);
+      })
+      .finally(() => {
+        this.state.pendingQueueSubmissions--;
+        // If no run picked the queue back up (e.g. the submission failed), run held slash commands now.
+        if (this.state.pendingQueueSubmissions === 0) drainQueuedActionIfIdle(this.getEventContext());
+      });
     updateStatusLine(this.state);
     flushRender(this.state);
   }
@@ -686,6 +735,11 @@ export class MastraTUI {
       this.cleanupKeyHandlers = undefined;
     }
 
+    // Typed input must not reach the agent once stopped.
+    this.state.editor.onSubmit = undefined;
+    this.pendingUserInputResolve = undefined;
+    this.queuedUserInput = [];
+
     if (this.cleanupPluginReloadListener) {
       this.cleanupPluginReloadListener();
       this.cleanupPluginReloadListener = undefined;
@@ -694,6 +748,16 @@ export class MastraTUI {
     if (this.cleanupPluginUpdateListener) {
       this.cleanupPluginUpdateListener();
       this.cleanupPluginUpdateListener = undefined;
+    }
+
+    if (this.cleanupPluginErrorListener) {
+      this.cleanupPluginErrorListener();
+      this.cleanupPluginErrorListener = undefined;
+    }
+
+    if (this.cleanupEmbedderNoticeListener) {
+      this.cleanupEmbedderNoticeListener();
+      this.cleanupEmbedderNoticeListener = undefined;
     }
 
     if (this.cleanupBackgroundCompletionListener) {
@@ -705,6 +769,7 @@ export class MastraTUI {
       this.state.unsubscribe();
     }
     this.state.renderScheduler?.dispose();
+    this.state.mouseController?.dispose();
     disposeAssistantRenderState(this.state);
     this.state.ui.stop();
   }
@@ -713,6 +778,7 @@ export class MastraTUI {
     const activePlugins = plugins.filter(plugin => plugin.status === 'active');
     this.state.session.state.set({
       pluginSkillPaths: activePlugins.flatMap(plugin => plugin.skillPaths ?? []),
+      pluginSkillRoots: pluginSkillRootsOf(activePlugins),
       pluginCommandPaths: activePlugins.flatMap(plugin => plugin.commandPaths ?? []),
       pluginInstructions: activePlugins.flatMap(plugin => (plugin.instructions ? [plugin.instructions] : [])),
     });
@@ -724,12 +790,21 @@ export class MastraTUI {
   // Initialization
   // ===========================================================================
 
+  // Every await below can end with the TUI stopped (Ctrl+C sends SIGINT before the
+  // TUI owns the keyboard; a double Ctrl+C works at startup prompts after it). The
+  // `stopped` checks keep a stopped TUI from subscribing, taking the terminal back,
+  // or starting anything after shutdown has begun.
   private async init(): Promise<void> {
     if (this.state.isInitialized) return;
 
     // Initialize controller (but don't select thread yet)
-    await this.state.controller.init();
-    await this.state.controller.getMastra()?.startWorkers();
+    const local = this.state.local;
+    if (local) {
+      await local.controller.init();
+      if (this.stopped) return;
+      await local.controller.getMastra()?.startWorkers();
+    }
+    if (this.stopped) return;
 
     if (this.state.pluginManager && !this.cleanupPluginReloadListener) {
       this.cleanupPluginReloadListener = this.state.pluginManager.onReload(plugins =>
@@ -750,6 +825,7 @@ export class MastraTUI {
 
     // Load custom slash commands
     await loadCustomSlashCommands(this.state);
+    if (this.stopped) return;
 
     // Install autocomplete immediately; refresh once the workspace resolves.
     setupAutocomplete(this.state);
@@ -772,8 +848,33 @@ export class MastraTUI {
     this.state.ui.start();
 
     // Resume the latest unlocked thread for this directory.
-    const startupResumeIssue = await resumeThreadOnStartup(this.state, this.state.options.resumeThreadId);
-    await this.syncThreadActivePackMetadata();
+    const startupResumeIssue = this.state.options.startNewThread
+      ? await startNewThreadOnStartup(this.state)
+      : await resumeThreadOnStartup(this.state, this.state.options.resumeThreadId, () => !this.stopped);
+    if (this.stopped) return;
+    // A --pack startup applies to whatever thread startup selected, including a
+    // resumed one — it overrides the thread's sticky pack for this session.
+    // Validation happens here, after the resume, because a resumed thread
+    // restores its persisted mode: the pack must have a model for that mode.
+    // Only a valid pack is persisted as the global default — a rejected pack
+    // fails fast instead of silently falling back or changing settings.
+    if (this.state.options.initialPackId) {
+      const packId = this.state.options.initialPackId;
+      const settings = loadSettings();
+      const modeId = this.state.session.mode.get();
+      if (!resolvePackSelection(settings, packId, modeId)) {
+        this.stop();
+        process.stderr.write(`Error: Model pack "${packId}" has no model for ${modeId} mode\n`);
+        this.exit(1);
+        return;
+      }
+      activateModePackInSettings(settings, packId);
+      saveSettings(settings);
+      await applyCurrentThreadPack({ state: this.state }, { packId });
+      if (this.stopped) return;
+    }
+    await this.syncThreadActivePackMetadata(undefined, () => !this.stopped);
+    if (this.stopped) return;
 
     // Subscribe to controller events
     subscribeToAgentController(this.state, event => this.handleEvent(event));
@@ -791,11 +892,13 @@ export class MastraTUI {
     // Load OM progress now that we're subscribed (the event during
     // thread selection fired before we were listening).
     // This emits om_status → display_state_changed → updateStatusLine.
-    await this.state.controller.loadOMProgress(this.state.session);
+    await this.state.local?.controller.loadOMProgress(this.state.local.session);
+    if (this.stopped) return;
 
     // Sync current thread metadata — the thread_changed event from
     // Initial thread setup ran before we subscribed above.
-    await syncInitialThreadState(this.state);
+    await syncInitialThreadState(this.state, () => !this.stopped);
+    if (this.stopped) return;
 
     this.state.isInitialized = true;
 
@@ -821,15 +924,36 @@ export class MastraTUI {
     }
 
     // Render existing messages
-    await this.renderExistingMessagesAndSeedIdleCounter();
+    await this.renderExistingMessagesAndSeedIdleCounter(() => !this.stopped);
+    if (this.stopped) return;
     // Render existing tasks if any
     await renderExistingTasks(this.state);
+    if (this.stopped) return;
+
+    // The TUI can be stopped (e.g. Ctrl+C) while the thread renders; a stopped TUI
+    // must not take plugin errors from the manager or start update checks.
+    if (this.stopped) return;
+
+    // Subscribed only once the thread is on screen, which would otherwise clear the
+    // notices: errors reported earlier, such as a plugin signal provider failing to
+    // start while Mastra Code boots, are held by the manager and handed over here.
+    if (this.state.pluginManager && !this.cleanupPluginErrorListener) {
+      this.cleanupPluginErrorListener = this.state.pluginManager.onPluginError(event => {
+        showError(this.state, event.message);
+      });
+    }
+    // Memory contains embedder failures (and console.warn is silenced), so a missing
+    // embedder package is only visible through this notice. Reported once per process.
+    if (!this.cleanupEmbedderNoticeListener) {
+      this.cleanupEmbedderNoticeListener = onEmbedderPackageMissing(error => {
+        showLines(this.state, [theme.fg('warning', `Warning: ${error.message}`)]);
+      });
+    }
 
     if (this.shouldShowOnboarding()) {
       await this.showOnboarding();
+      if (this.stopped) return;
     }
-
-    await this.showQuietModePreferencePromptIfNeeded();
 
     if (startupResumeIssue?.kind === 'missing') {
       showError(
@@ -1037,14 +1161,15 @@ export class MastraTUI {
   }
 
   private emitErrorFeedback(errorMessage: string): void {
-    const controller = this.state.controller;
+    const local = this.state.local;
+    if (!local) return;
     const traceId = this.state.session.run.getTraceId() ?? undefined;
     const runId = this.state.session.getCurrentRunId() ?? undefined;
     const threadId = this.state.session.thread.getId() ?? undefined;
 
     if (!traceId && !runId && !threadId) return;
 
-    const mastra = controller.getMastra();
+    const mastra = local.controller.getMastra();
     const observability = mastra?.observability;
     if (!observability?.addFeedback) return;
 
@@ -1173,8 +1298,9 @@ export class MastraTUI {
     const metadata = resolvedThread?.metadata as Record<string, unknown> | undefined;
     if (!ownsUpdate()) return;
     const hasThreadPack = typeof metadata?.[THREAD_ACTIVE_MODEL_PACK_ID_KEY] === 'string';
+    const hasPersistedModel = typeof metadata?.currentModelId === 'string' && metadata.currentModelId.length > 0;
     const resolvedPackId =
-      this.state.options.initialModelOverride && !hasThreadPack
+      (this.state.options.initialModelOverride || hasPersistedModel) && !hasThreadPack
         ? null
         : resolveThreadActiveModelPackId(settings, packs, metadata);
     const fallbackStatus = fallbackStatusFromMetadata(metadata);
@@ -1315,6 +1441,7 @@ export class MastraTUI {
         this.state.editor.addToHistory(text);
       }
       this.state.editor.setText('');
+      this.state.mouseController?.setInputMouseMode(false);
 
       if (this.state.session.run.isRunning()) {
         if (text.startsWith('/')) {
@@ -1373,7 +1500,7 @@ export class MastraTUI {
    * Get the workspace, preferring controller-owned workspace over the direct option.
    */
   private getResolvedWorkspace(): Workspace | undefined {
-    return this.state.controller.getWorkspace() ?? this.state.workspace;
+    return this.state.local?.controller.getWorkspace() ?? this.state.workspace;
   }
 
   // ===========================================================================
@@ -1400,6 +1527,7 @@ export class MastraTUI {
       authStorage: this.state.authStorage,
       processMemoryDiagnostics: this.state.options.processMemoryDiagnostics,
       knowledgeInspector: this.state.options.knowledgeInspector,
+      knowledgeInspectorUnavailableReason: this.state.options.knowledgeInspectorUnavailableReason,
       threadScheduler: this.state.options.threadScheduler,
       customSlashCommands: this.state.customSlashCommands,
       showInfo: msg => showInfo(this.state, msg),
@@ -1427,7 +1555,8 @@ export class MastraTUI {
       addUserMessage: msg => addUserMessage(this.state, msg),
       addChildBeforeFollowUps: child => this.addChildBeforeFollowUps(child),
       fireMessage: (content, images) => this.fireMessage(content, images),
-      setGoal: (objective, cancelMessage) => setGoalWithDefaults(this.buildCommandContext(), objective, cancelMessage),
+      setGoal: (objective, cancelMessage) =>
+        setGoalWithDefaults(this.buildCommandContext(), objective, cancelMessage, { useSessionModelAsJudge: true }),
       sendGoalReminder: (goal, options) => sendGoalReminder(this.buildCommandContext(), goal, options),
       queueFollowUpMessage: content => this.queueFollowUpMessage(content),
       renderExistingMessages: isCurrent => this.renderExistingMessagesAndSeedIdleCounter(isCurrent),
@@ -1442,7 +1571,9 @@ export class MastraTUI {
   }
 
   private async handleSlashCommand(input: string): Promise<boolean> {
-    return dispatchSlashCommand(input, this.state, () => this.buildCommandContext());
+    const dispatch = () => dispatchSlashCommand(input, this.state, () => this.buildCommandContext());
+    const menu = menuCommandName(input);
+    return menu ? this.state.promptSlot.runMenuCommand(menu, dispatch) : dispatch();
   }
 
   // ===========================================================================
@@ -1463,6 +1594,7 @@ export class MastraTUI {
       // User cancelled at the mode-selection step.
       return;
     }
+    if (this.stopped) return;
 
     return new Promise(resolve => {
       const dialog = new LoginDialogComponent(this.state.ui, providerId, (success, message) => {
@@ -1496,6 +1628,10 @@ export class MastraTUI {
           this.state.ui.hideOverlay();
 
           const { PROVIDER_DEFAULT_MODELS } = await import('@mastra/code-sdk/auth/storage');
+          if (this.stopped) {
+            resolve();
+            return;
+          }
           const defaultModel = PROVIDER_DEFAULT_MODELS[providerId as keyof typeof PROVIDER_DEFAULT_MODELS];
           if (defaultModel) {
             await this.state.session.model.switch(defaultModel);
@@ -1503,7 +1639,6 @@ export class MastraTUI {
           } else {
             showInfo(this.state, `Successfully logged in to ${providerName}`);
           }
-          await seedOMDefaultAfterLogin(this.state, providerId, message => showInfo(this.state, message));
 
           resolve();
         })
@@ -1530,12 +1665,11 @@ export class MastraTUI {
     }));
 
     const access = await this.buildProviderAccess();
+    if (this.stopped) return;
     const hasProviderAccess = Object.values(access).some(Boolean);
 
     const savedSettings = loadSettings();
     const modePacks = getAvailableModePacks(access, savedSettings.customModelPacks);
-    const omPacks = getAvailableOmPacks(access);
-    const preferredOmPack = selectPreferredOMPack(access, savedSettings.models.activeModelPackId ?? undefined);
 
     let prevModePackId = savedSettings.onboarding.modePackId;
     if (prevModePackId === 'custom' && savedSettings.models.activeModelPackId?.startsWith('custom:')) {
@@ -1544,7 +1678,6 @@ export class MastraTUI {
     const previous = savedSettings.onboarding.completedAt
       ? {
           modePackId: prevModePackId,
-          omPackId: savedSettings.onboarding.omPackId,
           yolo: savedSettings.preferences.yolo,
         }
       : undefined;
@@ -1554,8 +1687,6 @@ export class MastraTUI {
         tui: this.state.ui,
         authProviders,
         modePacks,
-        omPacks,
-        preferredOmPackId: preferredOmPack?.id,
         hasProviderAccess,
         previous,
         onComplete: async (result: OnboardingResult) => {
@@ -1578,12 +1709,10 @@ export class MastraTUI {
         onLogin: (providerId: string, done: () => void) => {
           this.performLogin(providerId).then(async () => {
             try {
+              if (this.stopped) return;
               const updatedAccess = await this.buildProviderAccess();
               const updatedHasAccess = Object.values(updatedAccess).some(Boolean);
               component.updateModePacks(getAvailableModePacks(updatedAccess, savedSettings.customModelPacks));
-              const updatedOmPacks = getAvailableOmPacks(updatedAccess);
-              const preferred = selectPreferredOMPack(updatedAccess, providerId);
-              component.updateOmPacks(updatedOmPacks, preferred?.id);
               component.updateHasProviderAccess(updatedHasAccess);
             } catch (err) {
               console.error('Failed to refresh provider access after login:', err);
@@ -1593,8 +1722,11 @@ export class MastraTUI {
           });
         },
         onSelectModel: async (title: string, modeColor?: string): Promise<string | undefined> => {
-          const availableModels = await this.state.controller.listAvailableModels();
-          if (availableModels.length === 0) return undefined;
+          const availableModels = withFastEntries(await this.state.controller.listAvailableModels(), {
+            authStorage: this.state.authStorage,
+            factory: this.state.factory,
+          });
+          if (this.stopped || availableModels.length === 0) return undefined;
 
           return new Promise<string | undefined>(resolveModel => {
             const selector = new ModelSelectorComponent({
@@ -1602,7 +1734,6 @@ export class MastraTUI {
               models: availableModels,
               currentModelId: undefined,
               title,
-              titleColor: modeColor,
               onSelect: async (model: ModelItem) => {
                 this.state.ui.hideOverlay();
                 await promptForApiKeyIfNeeded(this.state.ui, model, this.state.authStorage);
@@ -1621,7 +1752,14 @@ export class MastraTUI {
       });
 
       this.state.activeOnboarding = component;
-      showModalOverlay(this.state.ui, component, { maxHeight: '80%' });
+      // Setup takes over the whole terminal (the component centers itself and fills every row).
+      showModalOverlay(this.state.ui, component, {
+        fullscreen: true,
+        widthPercent: 1,
+        maxWidth: 10_000,
+        maxHeight: '100%',
+        minHeightPercent: 1,
+      });
       component.focused = true;
     });
   }
@@ -1630,17 +1768,13 @@ export class MastraTUI {
     const modePack = result.modePack;
     const modes = this.state.controller.listModes();
 
-    // With no reachable provider the OM step only offers an empty custom pack;
-    // recording that non-choice would block every later provider-aware seed.
-    const omPack = result.omPack.modelId ? result.omPack : undefined;
-    if (omPack) await applyOMModelToSession(this.state, omPack.modelId);
     await this.state.session.state.set({ yolo: result.yolo });
+    if (this.stopped) return;
 
     const settings = loadSettings();
     settings.onboarding.completedAt = new Date().toISOString();
     settings.onboarding.skippedAt = null;
     settings.onboarding.version = ONBOARDING_VERSION;
-    settings.onboarding.omPackId = omPack?.id ?? null;
 
     const modeDefaults: Record<string, string> = {};
     for (const mode of modes) {
@@ -1674,12 +1808,6 @@ export class MastraTUI {
       settings.models.activeModelPackId = activeModePackId;
     }
 
-    settings.models.activeOmPackId = omPack?.id ?? null;
-    settings.models.omModelOverride = omPack?.id === 'custom' ? omPack.modelId : null;
-    // Clear any per-role overrides from prior /om use so the newly-selected
-    // pack (or custom modelId above) applies to both observer and reflector.
-    settings.models.observerModelOverride = null;
-    settings.models.reflectorModelOverride = null;
     settings.preferences.yolo = result.yolo;
 
     // Clear any manual subagent overrides so they derive from the active pack
@@ -1687,7 +1815,9 @@ export class MastraTUI {
 
     saveSettings(settings);
     await applyCurrentThreadPack({ state: this.state }, { packId: activeModePackId });
+    if (this.stopped) return;
     await this.state.session.thread.setSetting({ key: THREAD_FALLBACK_STATUS_KEY, value: undefined });
+    if (this.stopped) return;
     this.state.fallbackStatus = undefined;
 
     updateStatusLine(this.state);
@@ -1701,67 +1831,6 @@ export class MastraTUI {
       return ob.version < ONBOARDING_VERSION;
     }
     return true;
-  }
-
-  private applyQuietModePreference(enabled: boolean, previewLineLimit = this.state.quietModeMaxToolPreviewLines): void {
-    const settings = loadSettings();
-    settings.preferences.quietMode = enabled;
-    settings.preferences.quietModeMaxToolPreviewLines = previewLineLimit;
-    settings.onboarding.quietModePreferenceSelected = true;
-    saveSettings(settings);
-
-    this.state.quietMode = enabled;
-    this.state.quietModeMaxToolPreviewLines = previewLineLimit;
-    this.state.taskProgress?.setQuietMode(enabled);
-
-    const color = this.state.session?.mode.resolve().metadata?.color;
-    const modeColor = typeof color === 'string' ? color : undefined;
-    applyQuietModeToRenderedComponents(this.state, enabled, previewLineLimit, modeColor);
-    flushRender(this.state);
-  }
-
-  private parseQuietPreviewLineAnswer(answer: string | null): number {
-    if (answer === 'None') return 0;
-    const match = answer?.match(/^(\d+)/);
-    return match ? Number(match[1]) : this.state.quietModeMaxToolPreviewLines;
-  }
-
-  async showQuietModePreferencePromptIfNeeded(): Promise<void> {
-    const settings = loadSettings();
-    if (settings.onboarding.quietModePreferenceSelected) return;
-
-    const answer = await askModalQuestion(this.state.ui, {
-      question:
-        'Try compact quiet mode?\n\nQuiet mode keeps tool calls and task progress compact so long sessions are easier to scan.',
-      options: [
-        { label: 'Enable quiet mode', description: 'Use compact rendering by default' },
-        { label: 'Keep classic mode', description: 'Keep the current full rendering' },
-      ],
-      allowCustomResponse: false,
-      selectedOptionLabel: 'Enable quiet mode',
-      overlay: { maxHeight: '50%' },
-    });
-
-    if (answer !== 'Enable quiet mode') {
-      this.applyQuietModePreference(false);
-      return;
-    }
-
-    const previewLineAnswer = await askModalQuestion(this.state.ui, {
-      question: 'How many quiet-mode tool preview lines should be shown?\n\nYou can change this later in /settings.',
-      options: [
-        { label: 'None', description: 'Hide tool previews and shell output' },
-        { label: '1 line', description: 'Show the latest preview line' },
-        { label: '2 lines', description: 'Default' },
-        { label: '4 lines', description: 'Show more streaming detail' },
-        { label: '8 lines', description: 'Show the most detail' },
-      ],
-      allowCustomResponse: false,
-      selectedOptionLabel: '2 lines',
-      overlay: { maxHeight: '50%' },
-    });
-
-    this.applyQuietModePreference(true, this.parseQuietPreviewLineAnswer(previewLineAnswer));
   }
 
   // ===========================================================================
@@ -1809,74 +1878,29 @@ export class MastraTUI {
       return;
     }
 
-    const [pm, changelog] = await Promise.all([detectPackageManager(), fetchChangelog(latestVersion)]);
+    const pm = await detectPackageManager();
+    const [plan, changelog] = await Promise.all([planUpdate(pm, latestVersion), fetchChangelog(latestVersion)]);
 
     // Prompt the user (and mark banner as shown so periodic checks don't repeat it)
     this.hasShownUpdateBanner = true;
-    await this.showUpdatePrompt(currentVersion, latestVersion, pm, changelog);
+    await this.showUpdatePrompt(currentVersion, latestVersion, pm, changelog, plan);
   }
 
   /**
-   * Show a Y/N prompt offering to auto-update (inline in the chat flow).
+   * Offer the update inline in the chat, or show the command to run when it
+   * can't be installed for the user.
    */
   private async showUpdatePrompt(
     currentVersion: string,
     latestVersion: string,
     pm: Awaited<ReturnType<typeof detectPackageManager>>,
     changelog: string | null,
+    plan: UpdatePlan,
   ): Promise<void> {
-    let question = `A new version of Mastra Code is available: v${latestVersion} (current: v${currentVersion}).`;
-    if (changelog) {
-      question += `\n\nWhat's new:\n${changelog}`;
-    }
-    question += `\n\nWould you like to update now?`;
-
-    const answer = await new Promise<string | null>(resolve => {
-      const component = new AskQuestionInlineComponent(
-        {
-          question,
-          options: [
-            { label: 'Yes', description: 'Update and restart' },
-            { label: 'No', description: 'Skip this version' },
-          ],
-          allowCustomResponse: false,
-          onSubmit: answer => {
-            this.state.activeInlineQuestion = undefined;
-            resolve(answer);
-          },
-          onCancel: () => {
-            this.state.activeInlineQuestion = undefined;
-            resolve(null);
-          },
-        },
-        this.state.ui,
-      );
-
-      insertChatComponentWithBoundarySpacing(this.state.chatContainer, component);
-      this.state.activeInlineQuestion = component;
-      component.focused = true;
-      flushRender(this.state);
-    });
-
-    if (answer === 'Yes') {
-      showInfo(this.state, `Updating to v${latestVersion}…`);
-      const outcome = await performUpdate(pm, latestVersion);
-      if (outcome.status === 'updated') {
-        // Printed after TUI teardown — a message rendered inside it is lost in the exit race.
-        this.stop();
-        console.info(outcome.message);
-        this.exit(0);
-      } else {
-        showError(this.state, outcome.message);
-      }
-    } else {
-      // User declined — save the dismissed version
-      const settings = loadSettings();
-      settings.updateDismissedVersion = latestVersion;
-      saveSettings(settings);
-      if (answer === 'No') {
-        showInfo(this.state, `Update skipped. Run /update to update later.`);
-      }
-    }
+    await offerUpdate(
+      { state: this.state, stop: () => this.stop(), exit: code => this.exit(code) },
+      { currentVersion, latestVersion, pm, changelog, plan },
+      { startup: true },
+    );
   }
 }

@@ -1,21 +1,35 @@
-import { Button } from '@mastra/playground-ui/components/Button';
+import type { CardChangeRequest, PullRequestStatus, SessionRowStatus } from '@internal/factory-contract';
+import { isPullRequestSource } from '@internal/factory-contract';
+import { ContextMenu } from '@mastra/playground-ui/components/ContextMenu';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
-import { HoverCard, HoverCardTrigger } from '@mastra/playground-ui/components/HoverCard';
-import { MainSidebar, useMaybeSidebar } from '@mastra/playground-ui/components/MainSidebar';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
+import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
+import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
+import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
+import { IconUserDuo } from '@mastra/playground-ui/icons/central/IconUserDuo';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { MoreHorizontal, Pin, PinOff, RefreshCw, Trash2 } from 'lucide-react';
-import { useRef } from 'react';
-import type { RefObject } from 'react';
-
-import { PullRequestStatusIcon } from '../../factory/components/PullRequestStatusIcon';
-import type { SessionRowStatus } from '../services/sessionStatus';
-import { ActivityBelt } from '@mastra/playground-ui/components/Activity';
+import { useId, useMemo } from 'react';
+import type { AnchorHTMLAttributes, ReactNode } from 'react';
+import { Link } from 'react-router';
+import type { Location } from 'react-router';
+import {
+  SessionNavRow as SharedSessionNavRow,
+  SourceIcon,
+  PullRequestStatusIcon,
+  changeRequestStatusLabel,
+  changeRequestNumberLabel,
+  changeRequestReference,
+} from '@mastra/playground-ui/domains/factory';
+import type { SessionMenuKind } from '@mastra/playground-ui/domains/factory';
+import type { SessionSource } from '../services/sessionPresentation';
+import type { SessionExternalLink } from '../services/sessionRows';
 import { SessionPreviewCard } from './SessionPreviewCard';
 import type { SessionPreviewDetails } from './SessionPreviewCard';
+import { SessionSharingPopover } from './SessionSharingPopover';
+import type { ChangeRequestProvider } from '../../factory/services/githubSubscriptions';
 
 /**
- * Shared sidebar row for workspace/user sessions. Built on `MainSidebar.NavLink`
+ * Shared sidebar row for workspace/user sessions. Factory's extras on the shared playground-ui row.
+ * Built on `Sidebar.NavLink`
  * so every session list (work, review, user) renders with identical density,
  * hover, and active states. Lifecycle lives on the left as an activity belt;
  * the trailing slot beside the label is left to the spinner, the merge badge
@@ -26,200 +40,281 @@ import type { SessionPreviewDetails } from './SessionPreviewCard';
  */
 export function SessionNavRow({
   name,
+  label,
+  runByFactory,
+  level,
   title,
   url,
+  externalLinks,
+  source,
   active,
   disabled,
   loading,
   status,
-  merged,
-  changeRequestProvider = 'github',
-  preview: previewDetails,
+  preview,
   pinned = false,
-  onSelect,
+  from,
   onPinChange,
   onDelete,
+  onRename,
   onRegenerateTitle,
+  onAnswerApproval,
+  answeringApproval,
   regeneratingTitle,
+  visibility,
+  onVisibilityChange,
+  changingVisibility,
+  pullRequest,
+  pullRequestStatus,
+  repository,
+  updatedAt,
+  compact,
+  subItems,
 }: {
   name: string;
+  /** Shown instead of the name, which stays in the accessible name: a child session's phase. */
+  label?: string;
+  /** The Factory owns this session, though it is listed under a person's. */
+  runByFactory?: boolean;
+  /** Indent level: 1 for a card's child sessions. */
+  level?: number;
   /** Hover tooltip, typically the branch name. */
   title?: string;
   url: string;
+  externalLinks: readonly SessionExternalLink[];
+  /** Leading icon: a user session, or the source of the session's work item. */
+  source?: SessionSource;
   active: boolean;
   disabled: boolean;
   /** True while this row's async open is in flight — shows a spinner and blocks clicks. */
   loading?: boolean;
-  /** Merged change request for this session's branch — shown only when the row is otherwise idle. */
-  merged?: boolean;
-  /** Names the merged badge: GitHub pull requests or GitLab merge requests. */
-  changeRequestProvider?: 'github' | 'gitlab';
   status?: SessionRowStatus;
   preview?: SessionPreviewDetails;
   pinned?: boolean;
-  onSelect: () => void;
+  /** Retain the board location when opening a factory workspace in this tab. */
+  from?: Location;
   onPinChange: (pinned: boolean) => void;
   /** Omit on sessions the viewer does not own: the server only lets owners delete. */
   onDelete?: () => void;
   /** Omitted for sessions the viewer does not own: the server only lets owners rename. */
+  onRename?: () => void;
   onRegenerateTitle?: () => void;
+  /** Set while a followed card's phase session waits on an approval this viewer may give. */
+  onAnswerApproval?: (decision: 'approve' | 'decline') => void;
+  answeringApproval?: boolean;
   regeneratingTitle?: boolean;
+  /** Private rows show a sharing popover; shared rows have no visibility badge. */
+  visibility?: 'org' | 'private';
+  /** Omitted for sessions the viewer does not own: the server only lets owners change visibility. */
+  onVisibilityChange?: (visibility: 'org' | 'private') => void;
+  /** Disables the visibility item while a change is in flight, so overlapping requests cannot land out of order. */
+  changingVisibility?: boolean;
+  /** The change request the session's card is, or links to. */
+  pullRequest?: CardChangeRequest;
+  pullRequestStatus?: PullRequestStatus;
+  repository?: string;
+  updatedAt: string;
+  /** Single-line row; otherwise a second line shows its time and its change request. */
+  compact: boolean;
+  /** Rows nested under this one: a card's child sessions. */
+  subItems?: ReactNode;
 }) {
-  const anchor = useRef<HTMLLIElement>(null);
-  // Selecting a session navigates away, so the mobile nav drawer must close.
-  const sidebar = useMaybeSidebar();
-  // Touch has no hover: the card would only open behind the tap that already navigated away.
-  const preview = sidebar?.isMobile ? undefined : previewDetails;
-  const button = (
-    <button
-      type="button"
-      aria-current={active ? 'page' : undefined}
-      aria-label={name}
-      disabled={disabled || loading}
-      onClick={() => {
-        sidebar?.setOpenMobile(false);
-        onSelect();
-      }}
-      title={preview ? undefined : title}
-    >
-      <MainSidebar.NavLabel>{name}</MainSidebar.NavLabel>
-      {pinned && !loading ? (
-        <Pin aria-label={`${name} pinned`} className="text-muted-foreground/70 size-2 shrink-0 rotate-45" />
-      ) : null}
-    </button>
-  );
-  const belt = loading ? undefined : status;
-  const trailing = trailingKind({ loading, status, merged });
-  const mergedLabel = changeRequestProvider === 'gitlab' ? 'Merge request merged' : 'Pull request merged';
-  const action = (
-    <>
-      {belt ? <ActivityBelt status={belt} label={beltLabel(belt, name)} /> : null}
-      <span className={cn(trailingSlot, trailing ? 'grid' : revealedSlot)}>
-        {trailing === 'loading' ? (
-          <Spinner size="sm" aria-label={`Opening ${name}`} className="text-muted-foreground" />
-        ) : null}
-        {trailing === 'merged' ? (
-          <span
-            role="img"
-            aria-label={`${mergedLabel} for ${name}`}
-            title={mergedLabel}
-            className={cn('flex', yieldsToActions)}
-          >
+  const statusId = useId();
+  const merged = pullRequestStatus === 'merged';
+  const statusAt = pullRequestPlacement({ source, pullRequest, pullRequestStatus, compact, merged, loading, status });
+  const statusLabel =
+    (statusAt === 'icon' || statusAt === 'line') && pullRequest && pullRequestStatus
+      ? [changeRequestStatusLabel(pullRequest.provider, pullRequestStatus), changeRequestNumberLabel(pullRequest)]
+          .filter(Boolean)
+          .join(' ')
+      : undefined;
+  const mergedLabel = changeRequestStatusLabel(pullRequest?.provider ?? 'github', 'merged');
+  // Factory workspaces open from a board keep that board as the place to return to.
+  const RowLink = useMemo(() => routerLink(from), [from]);
+  const Menu = (kind: SessionMenuKind) => (kind === 'context' ? ContextMenu : DropdownMenu);
+
+  return (
+    <SharedSessionNavRow
+      name={name}
+      label={
+        <>
+          {label ?? name}
+          {runByFactory ? <span className="text-muted-foreground ml-1.5">run by Factory</span> : null}
+        </>
+      }
+      accessibleName={[runByFactory ? 'Run by Factory' : undefined, label, name].filter(Boolean).join(': ')}
+      url={url}
+      title={title}
+      level={level}
+      active={active}
+      disabled={disabled}
+      loading={loading}
+      status={status}
+      pinned={pinned}
+      onPinChange={onPinChange}
+      updatedAt={updatedAt}
+      compact={compact}
+      LinkComponent={RowLink}
+      describedBy={statusLabel ? statusId : undefined}
+      leading={
+        source ? (
+          <SessionSourceIcon
+            source={source}
+            provider={pullRequest?.provider}
+            pullRequestStatus={statusAt === 'icon' ? pullRequestStatus : undefined}
+          />
+        ) : null
+      }
+      metaLine={
+        <PullRequestReference
+          pullRequest={pullRequest}
+          repository={repository}
+          status={statusAt === 'line' ? pullRequestStatus : undefined}
+        />
+      }
+      linkExtras={
+        statusLabel ? (
+          <span id={statusId} hidden>
+            {statusLabel}
+          </span>
+        ) : null
+      }
+      actions={
+        visibility === 'private' ? (
+          <SessionSharingPopover
+            name={name}
+            disabled={disabled || loading}
+            onShare={onVisibilityChange ? () => onVisibilityChange('org') : undefined}
+            sharing={changingVisibility}
+          />
+        ) : null
+      }
+      badge={
+        statusAt === 'badge' ? (
+          <span role="img" aria-label={`${mergedLabel} for ${name}`} title={mergedLabel} className="flex">
             <PullRequestStatusIcon status="merged" className="size-3!" decorative />
           </span>
-        ) : null}
-        {trailing === 'loading' ? null : (
-          <SessionActionsMenu
-            name={name}
-            anchor={anchor}
-            disabled={disabled}
-            pinned={pinned}
-            onPinChange={onPinChange}
-            onDelete={onDelete}
-            onRegenerateTitle={onRegenerateTitle}
-            regeneratingTitle={regeneratingTitle}
-          />
-        )}
-      </span>
-    </>
-  );
-  const row = (
-    <MainSidebar.NavLink
-      ref={anchor}
-      link={{ name, url }}
-      isActive={active}
-      className="group/session"
-      // 0ms both ways — each row owns its card, so a close delay leaves the previous one up while the next opens
-      render={preview ? <HoverCardTrigger delay={0} closeDelay={0} render={button} /> : button}
-      action={action}
+        ) : undefined
+      }
+      menu={{
+        onRename,
+        onDelete,
+        onAnswerApproval,
+        answeringApproval,
+        linkItems: kind => {
+          const Items = Menu(kind);
+          return externalLinks.map(link => (
+            <Items.Item key={link.url} render={<a href={link.url} target="_blank" rel="noopener noreferrer" />}>
+              <SourceIcon source={link.source} />
+              {link.label}
+            </Items.Item>
+          ));
+        },
+        extraItems: kind => {
+          const Items = Menu(kind);
+          return (
+            <>
+              {onRegenerateTitle ? (
+                <Items.Item disabled={regeneratingTitle} onClick={onRegenerateTitle}>
+                  <IconArrowRotateClockwise className={cn(regeneratingTitle && 'animate-spin')} />
+                  Regenerate title
+                </Items.Item>
+              ) : null}
+              {onVisibilityChange && visibility ? (
+                <Items.Item
+                  disabled={changingVisibility}
+                  onClick={() => onVisibilityChange(visibility === 'private' ? 'org' : 'private')}
+                >
+                  {visibility === 'private' ? <IconUserDuo /> : <IconLock />}
+                  {visibility === 'private' ? 'Share with organization' : 'Make private'}
+                </Items.Item>
+              ) : null}
+            </>
+          );
+        },
+      }}
+      preview={
+        preview
+          ? anchor => (
+              <SessionPreviewCard name={name} anchor={anchor} status={status} merged={merged} details={preview} />
+            )
+          : undefined
+      }
+      subItems={subItems}
     />
   );
-
-  if (!preview) return row;
-
-  return (
-    <HoverCard>
-      {row}
-      <SessionPreviewCard name={name} anchor={anchor} status={status} merged={merged} details={preview} />
-    </HoverCard>
-  );
 }
 
-const trailingSlot = 'size-control-sm shrink-0 place-items-center *:col-start-1 *:row-start-1';
-
-// An empty slot claims no width, so the label runs the full row until there is something to show.
-const revealedSlot =
-  'hidden group-focus-within/session:grid group-hover/session:grid group-has-[[data-popup-open]]/session:grid';
-
-function beltLabel(status: SessionRowStatus, name: string) {
-  if (status === 'initializing') return `Initializing ${name}`;
-  if (status === 'working') return `Agent working in ${name}`;
-  return `${name} waiting on you`;
+function routerLink(from: Location | undefined) {
+  return function RouterSessionLink({ href, ...props }: AnchorHTMLAttributes<HTMLAnchorElement>) {
+    return <Link to={href ?? ''} state={from ? { from } : undefined} {...props} />;
+  };
 }
 
-/** A merge badge is worth the slot only on a session with no lifecycle left to report. */
-function trailingKind({ loading, status, merged }: { loading?: boolean; status?: SessionRowStatus; merged?: boolean }) {
-  if (loading) return 'loading';
-  return merged && !status ? 'merged' : undefined;
-}
+type PullRequestPlacement = 'icon' | 'line' | 'badge' | undefined;
 
-function SessionActionsMenu({
-  name,
-  anchor,
-  disabled,
-  pinned,
-  onPinChange,
-  onDelete,
-  onRegenerateTitle,
-  regeneratingTitle,
+/**
+ * Where a row draws its change request's state, once: the leading icon of a card that is
+ * the change request, the second line of an expanded row, or a merged badge on a compact
+ * row with no lifecycle left to report.
+ */
+function pullRequestPlacement({
+  source,
+  pullRequest,
+  pullRequestStatus,
+  compact,
+  merged,
+  loading,
+  status,
 }: {
-  name: string;
-  anchor: RefObject<HTMLElement | null>;
-  disabled: boolean;
-  pinned: boolean;
-  onPinChange: (pinned: boolean) => void;
-  onDelete?: () => void;
-  onRegenerateTitle?: () => void;
-  regeneratingTitle?: boolean;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenu.Trigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Session actions for ${name}`}
-            disabled={disabled}
-            className="hidden group-focus-within/session:flex group-hover/session:flex data-[popup-open]:flex"
-          >
-            <MoreHorizontal />
-          </Button>
-        }
-      />
-      <DropdownMenu.Content anchor={anchor} align="end">
-        <DropdownMenu.Item onClick={() => onPinChange(!pinned)}>
-          {pinned ? <PinOff /> : <Pin />}
-          {pinned ? 'Unpin' : 'Pin session'}
-        </DropdownMenu.Item>
-        {onRegenerateTitle ? (
-          <DropdownMenu.Item disabled={regeneratingTitle} onClick={onRegenerateTitle}>
-            <RefreshCw className={cn(regeneratingTitle && 'animate-spin')} />
-            Regenerate title
-          </DropdownMenu.Item>
-        ) : null}
-        {onDelete ? (
-          <DropdownMenu.Item variant="destructive" onClick={onDelete}>
-            <Trash2 />
-            Delete
-          </DropdownMenu.Item>
-        ) : null}
-      </DropdownMenu.Content>
-    </DropdownMenu>
-  );
+  source?: SessionSource;
+  pullRequest?: CardChangeRequest;
+  pullRequestStatus?: PullRequestStatus;
+  compact: boolean;
+  merged?: boolean;
+  loading?: boolean;
+  status?: SessionRowStatus;
+}): PullRequestPlacement {
+  if (pullRequestStatus && source && isPullRequestSource(source)) return 'icon';
+  if (pullRequestStatus && pullRequest && !compact) return 'line';
+  if (merged && !loading && !status) return 'badge';
+  return undefined;
 }
 
-// The actions menu owns the slot as soon as the row is hovered, focused, or its menu is open.
-const yieldsToActions =
-  'group-hover/session:hidden group-focus-within/session:hidden group-has-[[data-popup-open]]/session:hidden';
+/** The link describes the change request itself, so the line only draws it. */
+function PullRequestReference({
+  pullRequest,
+  repository,
+  status,
+}: {
+  pullRequest: CardChangeRequest | undefined;
+  repository: string | undefined;
+  /** Omitted when the leading icon already shows the change request's state. */
+  status: PullRequestStatus | undefined;
+}) {
+  const reference = pullRequest?.number === undefined ? undefined : changeRequestReference(pullRequest, repository);
+  return status || reference ? (
+    <span aria-hidden className="flex items-center gap-0.5 tabular-nums">
+      {status ? <PullRequestStatusIcon status={status} provider={pullRequest?.provider} decorative /> : null}
+      {reference}
+    </span>
+  ) : null;
+}
+
+function SessionSourceIcon({
+  source,
+  provider,
+  pullRequestStatus,
+}: {
+  source: SessionSource;
+  provider: ChangeRequestProvider | undefined;
+  pullRequestStatus?: PullRequestStatus;
+}) {
+  if (source === 'user') {
+    return <IconUser data-source="user" aria-hidden className="text-muted-foreground size-icon-sm shrink-0" />;
+  }
+  if (pullRequestStatus) {
+    return <PullRequestStatusIcon status={pullRequestStatus} provider={provider} decorative className="size-3.5" />;
+  }
+  return <SourceIcon source={source} className="size-3.5" />;
+}

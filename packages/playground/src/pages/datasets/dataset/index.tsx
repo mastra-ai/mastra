@@ -1,247 +1,162 @@
+import type { DatasetRecord } from '@mastra/client-js';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { formatDate } from '@mastra/playground-ui/utils/date-format';
-import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
-import { useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
-import { ArrowLeft, Copy, FlaskConical, MoreVertical, Pencil, Play, Trash2 } from 'lucide-react';
-import type { ReactNode } from 'react';
-import { useState } from 'react';
-import { Link, useParams, useNavigate, useSearchParams } from 'react-router';
-import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
-  DatasetItemsView,
-  DatasetTagsEditor,
-  DatasetVersions,
-  DuplicateDatasetDialog,
-  ExperimentTriggerDialog,
-  AddItemDialog,
+  DatasetHeaderActions,
+  DatasetItemPanelProvider,
+  DatasetItems,
+  DatasetItemsLayout,
+  DatasetPageError,
+  DatasetPageLayout,
+  DatasetSchemaDialog,
   DeleteDatasetDialog,
-} from '@/domains/datasets';
-import { DatasetItemDrawer } from '@/domains/datasets/components/items/dataset-item-drawer';
-import { DatasetItemPanelProvider } from '@/domains/datasets/context/dataset-item-panel-context';
-import { useDatasetItemsUrlState } from '@/domains/datasets/hooks/use-dataset-items-url-state';
-import { datasetCrumb, navCrumb, truncateItemIdCrumb, type CrumbDef } from '@/domains/navigation/crumbs';
+  DuplicateDatasetDialog,
+  useDatasetItemsUrlState,
+} from '@mastra/playground-ui/domains/datasets';
+import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
+import { ExperimentsIcon } from '@mastra/playground-ui/icons/ExperimentsIcon';
+import { useDataset, useDatasetItems, useDatasetMutations } from '@mastra/react/hooks/datasets';
+import { useState } from 'react';
+import { Link, useMatch, useNavigate, useParams, useSearchParams } from 'react-router';
+import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { ExperimentTriggerDialog } from '@/domains/datasets';
+import { StudioAddDatasetItemDialog } from '@/domains/datasets/components/add-dataset-item/studio-add-dataset-item-dialog';
+import { DatasetItemsSection } from '@/domains/datasets/components/dataset-page/dataset-items-section';
+import { DatasetTagsField } from '@/domains/datasets/components/dataset-page/dataset-tags-field';
+import { DatasetItemSidePanel } from '@/domains/datasets/components/items/dataset-item-side-panel';
+import { useDatasetItemsCopy } from '@/domains/datasets/hooks/use-dataset-items-copy';
+import { datasetCrumb, datasetVersionCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
-function DatasetPageShell({ crumbs, children }: { crumbs: CrumbDef[]; children?: ReactNode }) {
+const crumbs = [navCrumb('/datasets'), datasetCrumb, datasetVersionCrumb];
+
+type OpenDialog = 'add-item' | 'duplicate' | 'schema' | 'delete' | 'experiment';
+
+/** The page once the dataset has loaded: its items, its actions and their dialogs. */
+function LoadedDatasetPage({ dataset }: { dataset: DatasetRecord }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const currentItemId = useMatch('/datasets/:datasetId/items/:itemId')?.params.itemId;
+  const { activeVersion } = useDatasetItemsUrlState(searchParams, setSearchParams);
+  // The version's items in their stored order: the item panel steps through them, and they gate the actions.
+  const items = useDatasetItems({ datasetId: dataset.id, version: activeVersion });
+  const { updateDataset, deleteDataset } = useDatasetMutations();
+  const { duplicate } = useDatasetItemsCopy();
+  const [openDialog, setOpenDialog] = useState<OpenDialog>();
+  const dialogProps = (dialog: OpenDialog) => ({
+    open: openDialog === dialog,
+    onOpenChange: (open: boolean) => setOpenDialog(open ? dialog : undefined),
+  });
+
+  const hasItems = (items.data?.length ?? 0) > 0;
+  // A dataset that has been edited keeps versions (and possibly experiments) even once emptied.
+  const showDataActions = hasItems || dataset.version > 0;
+  const showTags = hasItems || (dataset.tags?.length ?? 0) > 0;
+
+  const headerActions = (
+    <DatasetHeaderActions
+      onOpenSchema={() => setOpenDialog('schema')}
+      onEdit={() => void navigate(`/datasets/${dataset.id}/edit`)}
+      onDuplicate={() => setOpenDialog('duplicate')}
+      onDelete={() => setOpenDialog('delete')}
+    >
+      {hasItems && (
+        <Button variant="ghost" size="sm" onClick={() => setOpenDialog('experiment')} icon={<IconPlusMedium />}>
+          New experiment
+        </Button>
+      )}
+      {showDataActions && (
+        <Button
+          variant="ghost"
+          size="sm"
+          render={<Link to={`/experiments?dataset=${dataset.id}`} />}
+          icon={<ExperimentsIcon />}
+        >
+          Experiments
+        </Button>
+      )}
+    </DatasetHeaderActions>
+  );
+
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-      <h1 className="sr-only">Dataset</h1>
-      <div />
-      <div className="flex h-full items-center justify-center">{children}</div>
-    </PageLayout>
+    <DatasetItemPanelProvider datasetId={dataset.id} currentItemId={currentItemId} items={items.data ?? []}>
+      <DatasetPageLayout
+        title={dataset.name}
+        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
+        headerActions={headerActions}
+        itemPanel={<DatasetItemSidePanel />}
+      >
+        <DatasetItemsSection
+          dataset={dataset}
+          onAddItem={() => setOpenDialog('add-item')}
+          toolbarActions={showTags && <DatasetTagsField dataset={dataset} />}
+        />
+      </DatasetPageLayout>
+
+      <StudioAddDatasetItemDialog datasetId={dataset.id} {...dialogProps('add-item')} />
+      <DuplicateDatasetDialog
+        {...dialogProps('duplicate')}
+        source={dataset}
+        onDuplicate={(fields, onProgress) => duplicate(dataset, fields, onProgress)}
+        onSuccess={id => void navigate(`/datasets/${id}`)}
+      />
+      <DatasetSchemaDialog
+        {...dialogProps('schema')}
+        dataset={dataset}
+        onSave={async schemas => {
+          await updateDataset.mutateAsync({ datasetId: dataset.id, ...schemas });
+        }}
+      />
+      <DeleteDatasetDialog
+        {...dialogProps('delete')}
+        datasetName={dataset.name}
+        onDelete={async () => {
+          await deleteDataset.mutateAsync(dataset.id);
+        }}
+        onSuccess={() => void navigate('/datasets')}
+      />
+      <ExperimentTriggerDialog
+        key={`${dataset.id}:${activeVersion ?? 'latest'}`}
+        initialDatasetId={dataset.id}
+        initialDatasetVersion={activeVersion ?? undefined}
+        {...dialogProps('experiment')}
+        onSuccess={experimentId => void navigate(`/experiments/${experimentId}`)}
+      />
+    </DatasetItemPanelProvider>
   );
 }
 
+/** Loads the dataset and picks what the page shows for each state. */
+function DatasetRoute({ datasetId }: { datasetId: string }) {
+  const { data: dataset, isPending, error } = useDataset({ datasetId });
+  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
+
+  if (isPending) {
+    return (
+      <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
+        <DatasetItemsLayout list={<DatasetItems.ListSkeleton />} />
+      </DatasetPageLayout>
+    );
+  }
+  if (error && !dataset) {
+    return (
+      <DatasetPageLayout title="Dataset" breadcrumbs={breadcrumbs}>
+        <DatasetPageError
+          error={error}
+          datasetId={datasetId}
+          datasetsHref="/datasets"
+          sessionExpired={<SessionExpired />}
+        />
+      </DatasetPageLayout>
+    );
+  }
+  if (!dataset) return null;
+  return <LoadedDatasetPage dataset={dataset} />;
+}
+
 function DatasetPage() {
-  const { datasetId, itemId } = useParams()! as { datasetId: string; itemId?: string };
-  // The `to` link only renders on the nested items/:itemId route.
-  const crumbs: CrumbDef[] = [
-    navCrumb('/datasets'),
-    { ...datasetCrumb, to: `/datasets/${encodeURIComponent(datasetId)}` },
-    ...(itemId
-      ? [
-          { id: 'dataset-items', label: 'Items' },
-          { id: 'dataset-item', label: truncateItemIdCrumb(itemId) },
-        ]
-      : []),
-  ];
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { activeVersion, handleVersionChange } = useDatasetItemsUrlState(searchParams, setSearchParams);
-
-  // Dialog states
-  const [experimentDialogOpen, setExperimentDialogOpen] = useState(false);
-  const [addItemDialogOpen, setAddItemDialogOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [duplicateDialogOpen, setDuplicateDialogOpen] = useState(false);
-
-  // Fetch dataset for edit dialog
-  const {
-    data: dataset,
-    error,
-    isLoading: isDatasetLoading,
-  } = useDataset({ datasetId: datasetId, queryOptions: { enabled: Boolean(datasetId) } });
-
-  // Unfiltered items query — used to disable the experiment trigger when the
-  // dataset has no items. React Query dedupes this with the same call inside
-  // DatasetItemsView.
-  const { data: unfilteredItems = [], isLoading: isUnfilteredLoading } = useDatasetItems({
-    datasetId: datasetId,
-    search: undefined,
-    version: activeVersion,
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-  const disableExperimentTrigger = !isUnfilteredLoading && unfilteredItems.length === 0;
-
-  if (isDatasetLoading) return null; // Let the DatasetItemsView handle the loading state to avoid layout shift when loading the dataset for the edit dialog
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <DatasetPageShell crumbs={crumbs}>
-        <SessionExpired />
-      </DatasetPageShell>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <DatasetPageShell crumbs={crumbs}>
-        <PermissionDenied resource="datasets" />
-      </DatasetPageShell>
-    );
-  }
-
-  if ((error && is404NotFoundError(error)) || (!isDatasetLoading && !error && !dataset)) {
-    return (
-      <DatasetPageShell crumbs={crumbs}>
-        <EmptyState
-          titleSlot="Dataset not found"
-          descriptionSlot={`No dataset with id "${datasetId}".`}
-          actionSlot={
-            <Button render={<Link to="/datasets" />} icon={<ArrowLeft />}>
-              Back to Datasets
-            </Button>
-          }
-        />
-      </DatasetPageShell>
-    );
-  }
-
-  if (error) {
-    return (
-      <DatasetPageShell crumbs={crumbs}>
-        <EmptyState
-          tone="error"
-          titleSlot="Failed to load dataset"
-          descriptionSlot={error instanceof Error ? error.message : 'An unexpected error occurred. Please try again.'}
-        />
-      </DatasetPageShell>
-    );
-  }
-
-  const handleExperimentSuccess = (experimentId: string) => {
-    void navigate(`/experiments/${experimentId}`);
-  };
-
-  const handleDeleteSuccess = () => {
-    // Navigate back to datasets list
-    void navigate('/datasets');
-  };
-
-  return (
-    <DatasetItemPanelProvider datasetId={datasetId} items={unfilteredItems} isLoadingItems={isUnfilteredLoading}>
-      <div className="h-full">
-        <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-          <h1 className="sr-only">{datasetId}</h1>
-          <div>
-            <DatasetItemsView
-              datasetId={datasetId}
-              onAddItemClick={() => setAddItemDialogOpen(true)}
-              belowToolbarSlot={<DatasetTagsEditor datasetId={datasetId} />}
-              leftSlot={
-                <Txt as="span" variant="caption" tone="muted" className="mr-3 whitespace-nowrap">
-                  {dataset?.createdAt ? `Created ${formatDate(dataset.createdAt, 'date-time')}` : ''}
-                </Txt>
-              }
-              rightSlot={
-                <div className="flex items-center gap-2">
-                  <Button render={<Link to={`/experiments?dataset=${datasetId}`} />} icon={<FlaskConical />}>
-                    View experiments
-                  </Button>
-                  <DatasetVersions
-                    datasetId={datasetId}
-                    value={activeVersion}
-                    onValueChange={handleVersionChange}
-                    currentVersion={dataset?.version}
-                    className="w-36"
-                  />
-                  {disableExperimentTrigger ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span className="cursor-not-allowed">
-                          <div className="pointer-events-none opacity-50" inert aria-disabled="true">
-                            <Button variant="primary" icon={<Play />}>
-                              Run Experiment
-                            </Button>
-                          </div>
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent>Add items to the dataset before running an experiment</TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    <Button variant="primary" onClick={() => setExperimentDialogOpen(true)} icon={<Play />}>
-                      Run Experiment
-                    </Button>
-                  )}
-                  <DropdownMenu>
-                    <DropdownMenu.Trigger asChild>
-                      <Button size="lg" aria-label="Dataset actions menu">
-                        <MoreVertical />
-                      </Button>
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Content align="end" className="w-48">
-                      <DropdownMenu.Item onSelect={() => void navigate(`/datasets/${datasetId}/edit`)}>
-                        <Pencil /> Edit Dataset
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Item onSelect={() => setDuplicateDialogOpen(true)}>
-                        <Copy /> Duplicate Dataset
-                      </DropdownMenu.Item>
-                      <DropdownMenu.Item onSelect={() => setDeleteDialogOpen(true)} variant="destructive">
-                        <Trash2 /> Delete Dataset
-                      </DropdownMenu.Item>
-                    </DropdownMenu.Content>
-                  </DropdownMenu>
-                </div>
-              }
-            />
-          </div>
-        </PageLayout>
-
-        {/* Item detail drawer; the `items/:itemId` child route only carries the breadcrumb. */}
-        <DatasetItemDrawer />
-      </div>
-
-      <ExperimentTriggerDialog
-        key={`${datasetId}:${activeVersion ?? 'latest'}`}
-        initialDatasetId={datasetId}
-        initialDatasetVersion={activeVersion ?? undefined}
-        open={experimentDialogOpen}
-        onOpenChange={setExperimentDialogOpen}
-        onSuccess={handleExperimentSuccess}
-      />
-
-      <AddItemDialog datasetId={datasetId} open={addItemDialogOpen} onOpenChange={setAddItemDialogOpen} />
-
-      {/* Dataset duplicate dialog */}
-      {dataset && (
-        <DuplicateDatasetDialog
-          open={duplicateDialogOpen}
-          onOpenChange={setDuplicateDialogOpen}
-          sourceDatasetId={dataset.id}
-          sourceDatasetName={dataset.name}
-          sourceDatasetDescription={(dataset as { description?: string }).description}
-          sourceDatasetTargetType={dataset.targetType}
-        />
-      )}
-
-      {/* Dataset delete dialog */}
-      {dataset && (
-        <DeleteDatasetDialog
-          open={deleteDialogOpen}
-          onOpenChange={setDeleteDialogOpen}
-          datasetId={dataset.id}
-          datasetName={dataset.name}
-          onSuccess={handleDeleteSuccess}
-        />
-      )}
-    </DatasetItemPanelProvider>
-  );
+  const { datasetId } = useParams<{ datasetId: string }>();
+  if (!datasetId) return null;
+  return <DatasetRoute datasetId={datasetId} />;
 }
 
 export { DatasetPage };

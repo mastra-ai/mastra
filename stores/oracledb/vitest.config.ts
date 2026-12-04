@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from '@internal/lint/vitest';
 
 function loadEnvFile(): void {
   const candidates = [
@@ -40,6 +40,8 @@ export default defineConfig({
     name: 'e2e:stores/oracledb',
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.integration.test.ts'],
+    // Integration files share one database; the observational memory lifecycle test alters a table the shared suite reads.
+    fileParallelism: false,
     coverage: {
       reporter: ['text', 'json', 'html'],
     },

@@ -1,10 +1,8 @@
 import { boardForWorkItem, resolvePhaseSemantics } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import type {
-  FactoryDeferredDecisionRecord,
-  WorkItemRow,
-  WorkItemsStorage,
-} from '../storage/domains/work-items/base.js';
+import { workStageCarries } from '../boards/legacy-plan-role.js';
+import type { FactoryDeferredDecisionRecord, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { factoryDispatchFailureMetadata } from './dispatch-errors.js';
 
 type ApplicabilityRecord = Pick<FactoryDeferredDecisionRecord, 'id' | 'evaluationId' | 'createdAt' | 'decision'>;
 
@@ -15,6 +13,18 @@ export function skillDecisionRole(record: Pick<FactoryDeferredDecisionRecord, 'd
 }
 
 /**
+ * Whether a person may retry this decision: it failed, its failure is one a rerun
+ * can fix, and the card has not left the phase it was decided for. Overtaken is
+ * resolved by the caller (see `overtakenDecisionIds`) because it needs the card.
+ */
+export function decisionRetryable(
+  record: Pick<FactoryDeferredDecisionRecord, 'status' | 'failureCode'>,
+  overtaken: boolean,
+): boolean {
+  return record.status === 'failed' && !overtaken && factoryDispatchFailureMetadata(record.failureCode).canRetry;
+}
+
+/**
  * Whether the card has moved on from the phase a run was decided for: any stage it
  * now sits in was entered after the decision. Anchored on the decision rather than
  * an attempt, so a retry after the move is still recognised as stale, and a card
@@ -22,7 +32,7 @@ export function skillDecisionRole(record: Pick<FactoryDeferredDecisionRecord, 'd
  */
 export function decisionOvertaken(input: {
   boards: BoardRegistry;
-  item: WorkItemRow | null;
+  item: Card | null;
   record: ApplicabilityRecord;
   role: string;
   /** Decisions from the same rule evaluation as `record`. */
@@ -38,7 +48,10 @@ export function decisionOvertaken(input: {
   // triage in Intake) is fulfilled, not overtaken, when the card first
   // enters a stage that seat carries — e.g. the Investigate click.
   const board = boardForWorkItem(item);
-  const carriesRole = (stage: string) => resolvePhaseSemantics(boards, board, stage)?.role === role;
+  const contextOf = (stage: string) => resolvePhaseSemantics(boards, board, stage)?.role;
+  // Work's phases share a context, so its lanes also follow the decision's skill and the old `plan` role.
+  const carriesRole = (stage: string) =>
+    workStageCarries(boards.get(board), stage, role, record.decision.skillName) ?? contextOf(stage) === role;
   const decidedOutsideRole = !item.stageHistory.some(
     entry =>
       new Date(entry.enteredAt).getTime() <= decidedAt &&

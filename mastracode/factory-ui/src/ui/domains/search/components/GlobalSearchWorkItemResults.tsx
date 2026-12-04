@@ -1,14 +1,14 @@
 import { CommandGroup } from '@mastra/playground-ui/components/Command';
-import { CommandPaletteItem } from '@mastra/playground-ui/components/CommandPalette';
-import { Ticket } from 'lucide-react';
+import { IconTicket } from '@mastra/playground-ui/icons/central/IconTicket';
 
 import type { WorkItemSearchResult } from '../services/searchResults';
+import { GlobalSearchResultItem } from './GlobalSearchResultItem';
 
 export function GlobalSearchWorkItemResults({
   results,
   onSelect,
 }: {
-  results: WorkItemSearchResult[];
+  results: readonly WorkItemSearchResult[];
   onSelect: (result: WorkItemSearchResult) => void;
 }) {
   if (results.length === 0) return null;
@@ -16,13 +16,10 @@ export function GlobalSearchWorkItemResults({
   return (
     <CommandGroup heading="Work Items">
       {results.map(result => (
-        <CommandPaletteItem
+        <GlobalSearchResultItem
           key={result.id}
-          icon={<Ticket />}
-          title={result.title}
-          subtitle={result.context}
-          badge={result.identifier}
-          value={result.value}
+          icon={<IconTicket />}
+          result={result}
           onSelect={() => onSelect(result)}
         />
       ))}

@@ -155,6 +155,56 @@ describe('HttpTransport', () => {
   });
 
   describe('error handling and retries', () => {
+    describe('serialization', () => {
+      afterEach(() => {
+        (transport as any).logBuffer = [];
+      });
+
+      it('rejects a throwing toJSON immediately without retrying or fetching', async () => {
+        const serializationError = new Error('serializer exploded');
+        const toJSON = vi.fn(() => {
+          throw serializationError;
+        });
+        transport._transform({ msg: 'bad', toJSON } as any, 'utf8', () => {});
+
+        await expect(transport._flush()).rejects.toBe(serializationError);
+        expect(toJSON).toHaveBeenCalledTimes(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(1); // only the flush interval, no retry delay pending
+      });
+
+      it('rejects circular values immediately without fetching', async () => {
+        const circular: any = { msg: 'circular' };
+        circular.self = circular;
+        transport._transform(circular, 'utf8', () => {});
+
+        await expect(transport._flush()).rejects.toThrow(TypeError);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('rejects BigInt values immediately without fetching', async () => {
+        transport._transform({ msg: 'big', n: 10n } as any, 'utf8', () => {});
+
+        await expect(transport._flush()).rejects.toThrow(TypeError);
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('sends the identical body on every retry after a network failure', async () => {
+        let calls = 0;
+        const toJSON = vi.fn(() => ({ msg: 'stateful', call: ++calls }));
+        transport._transform({ toJSON } as any, 'utf8', () => {});
+        fetchMock.mockRejectedValueOnce(new Error('network down')).mockResolvedValueOnce({ ok: true });
+
+        const flushPromise = transport._flush();
+        await vi.advanceTimersByTimeAsync(defaultOptions.retryOptions.retryDelay);
+        await flushPromise;
+
+        expect(toJSON).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
+      });
+    });
+
     it('should retry on HTTP errors', async () => {
       fetchMock
         .mockImplementationOnce(() =>
@@ -325,6 +375,127 @@ describe('HttpTransport', () => {
       const retryDelays = setTimeoutSpy.mock.calls.map(c => c[1]).filter(d => d === 10 || d === 20);
       expect(retryDelays).toEqual([10, 10]);
       setTimeoutSpy.mockRestore();
+    });
+
+    describe('status classification', () => {
+      const respond = (status: number, headers: Record<string, string> = {}) =>
+        Promise.resolve({ ok: false, status, statusText: 'Error', headers: new Headers(headers) });
+
+      const makeTransport = () =>
+        new HttpTransport({
+          ...defaultOptions,
+          flushInterval: 60_000,
+          retryOptions: { maxRetries: 2, retryDelay: 10, exponentialBackoff: false },
+        });
+
+      it.each([400, 401, 403, 404, 413, 422])('does not retry a permanent %i response', async status => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        fetchMock.mockImplementation(() => respond(status));
+        const t = makeTransport();
+        await expect((t as any).makeHttpRequest([])).rejects.toThrow(`HTTP ${status}`);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        t.destroy();
+      });
+
+      it.each([408, 425, 429, 500, 502, 503])('retries a transient %i response', async status => {
+        fetchMock.mockImplementation(() => respond(status));
+        const t = makeTransport();
+        const assertion = expect((t as any).makeHttpRequest([])).rejects.toThrow(`HTTP ${status}`);
+        await vi.advanceTimersByTimeAsync(100);
+        await assertion;
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+      });
+
+      it('drops and counts a permanently rejected batch instead of re-queueing it', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        fetchMock.mockImplementationOnce(() => respond(400));
+        const t = makeTransport();
+        t.write({ msg: 'bad', level: 'info' });
+        t.write({ msg: 'bad2', level: 'info' });
+
+        await expect(t._flush()).rejects.toThrow('HTTP 400');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(t.getBufferedLogs()).toHaveLength(0);
+        expect(t.getDroppedLogCount()).toBe(2);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 400'));
+
+        // Later logs are no longer blocked behind the rejected batch.
+        t.write({ msg: 'good', level: 'info' });
+        await t._flush();
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body).logs.map((l: any) => l.msg)).toEqual(['good']);
+      });
+
+      it('sends logs queued during a permanently rejected request without waiting for the next interval', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let reject!: () => void;
+        fetchMock.mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              reject = () => resolve({ ok: false, status: 400, statusText: 'Error', headers: new Headers() });
+            }),
+        );
+        const t = makeTransport();
+        t.write({ msg: 'bad', level: 'info' });
+        const first = t._flush();
+
+        t.write({ msg: 'queued', level: 'info' });
+        void t._flush();
+        reject();
+        await expect(first).rejects.toThrow('HTTP 400');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body).logs.map((l: any) => l.msg)).toEqual(['queued']);
+        expect(t.getBufferedLogs()).toHaveLength(0);
+      });
+
+      it('re-queues a batch after transient failures', async () => {
+        fetchMock.mockImplementation(() => respond(503));
+        const t = makeTransport();
+        t.write({ msg: 'later', level: 'info' });
+        const assertion = expect(t._flush()).rejects.toThrow('HTTP 503');
+        await vi.advanceTimersByTimeAsync(100);
+        await assertion;
+        expect(t.getBufferedLogs()).toHaveLength(1);
+        expect(t.getDroppedLogCount()).toBe(0);
+      });
+
+      const retryDelaysFor = async (headers: Record<string, string>) => {
+        fetchMock
+          .mockImplementationOnce(() => respond(429, headers))
+          .mockImplementationOnce(() => Promise.resolve({ ok: true }));
+        const setTimeoutSpy = vi.spyOn(global, 'setTimeout');
+        const t = makeTransport();
+        const promise = (t as any).makeHttpRequest([]);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await promise;
+        // Timers are: first request timeout, retry delay, second request timeout.
+        const delays = setTimeoutSpy.mock.calls.map(c => c[1]);
+        setTimeoutSpy.mockRestore();
+        expect(delays).toHaveLength(3);
+        return delays[1];
+      };
+
+      it('waits for a Retry-After given in seconds', async () => {
+        expect(await retryDelaysFor({ 'Retry-After': '2' })).toBe(2000);
+      });
+
+      it('waits for a Retry-After given as an HTTP date', async () => {
+        const date = new Date(Date.now() + 3000).toUTCString();
+        const delay = await retryDelaysFor({ 'Retry-After': date });
+        // HTTP dates have second precision, so the wait is between 2s and 3s.
+        expect(delay).toBeGreaterThan(2000);
+        expect(delay).toBeLessThanOrEqual(3000);
+      });
+
+      it('uses the backoff delay when Retry-After is invalid or in the past', async () => {
+        expect(await retryDelaysFor({ 'Retry-After': 'soon' })).toBe(10);
+        expect(await retryDelaysFor({ 'Retry-After': new Date(Date.now() - 60_000).toUTCString() })).toBe(10);
+      });
+
+      it('caps Retry-After at the request timeout', async () => {
+        expect(await retryDelaysFor({ 'Retry-After': '3600' })).toBe(defaultOptions.timeout);
+      });
     });
   });
 
@@ -701,6 +872,46 @@ describe('HttpTransport', () => {
 
       consoleSpy.mockRestore();
     });
+
+    it('should normalize page 0 to page 1 for listLogs', async () => {
+      const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      expect(await transport.listLogs({ page: 0 })).toEqual({
+        logs: [],
+        total: 0,
+        page: 1,
+        perPage: 100,
+        hasMore: false,
+      });
+
+      consoleSpy.mockRestore();
+    });
+
+    it('should normalize page 0 to page 1 for listLogsByRunId', async () => {
+      const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      expect(await transport.listLogsByRunId({ runId: 'test-run-id', page: 0 })).toEqual({
+        logs: [],
+        total: 0,
+        page: 1,
+        perPage: 100,
+        hasMore: false,
+      });
+
+      consoleSpy.mockRestore();
+    });
+
+    it('should preserve positive page and perPage values', async () => {
+      const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      expect(await transport.listLogs({ page: 3, perPage: 10 })).toMatchObject({ page: 3, perPage: 10 });
+      expect(await transport.listLogsByRunId({ runId: 'test-run-id', page: 3, perPage: 10 })).toMatchObject({
+        page: 3,
+        perPage: 10,
+      });
+
+      consoleSpy.mockRestore();
+    });
   });
 
   describe('_transform error handling', () => {
@@ -723,6 +934,72 @@ describe('HttpTransport', () => {
         ...testLog,
         time: expect.any(Number),
       });
+    });
+  });
+
+  describe('timestamp handling', () => {
+    const now = 1_700_000_000_000;
+
+    const getSentLog = () => JSON.parse(fetchMock.mock.calls[0][1].body).logs[0];
+
+    beforeEach(() => {
+      vi.setSystemTime(now);
+    });
+
+    it('should preserve a zero timestamp from object input', async () => {
+      transport.write({ msg: 'epoch record', time: 0 } as any);
+      await transport._flush();
+
+      expect(getSentLog().time).toBe(0);
+    });
+
+    it('should preserve a zero timestamp from JSON string input', async () => {
+      transport.write(JSON.stringify({ msg: 'epoch record', time: 0 }));
+      await transport._flush();
+
+      expect(getSentLog().time).toBe(0);
+    });
+
+    it('should add the current time when time is null', async () => {
+      transport.write(JSON.stringify({ msg: 'null time', time: null }));
+      await transport._flush();
+
+      expect(getSentLog().time).toBe(now);
+    });
+
+    it('should add the current time when time is missing', async () => {
+      transport.write(JSON.stringify({ msg: 'no time' }));
+      await transport._flush();
+
+      expect(getSentLog().time).toBe(now);
+    });
+
+    it('should not mutate object input when adding a timestamp', async () => {
+      const record = { msg: 'caller-owned' };
+      transport.write(record as any);
+      await transport._flush();
+
+      expect(record).toEqual({ msg: 'caller-owned' });
+      expect(getSentLog()).toEqual({ msg: 'caller-owned', time: now });
+    });
+
+    it('should not mutate object input with a null timestamp', async () => {
+      const record = { msg: 'null time', time: null };
+      transport.write(record as any);
+      await transport._flush();
+
+      expect(record.time).toBeNull();
+      expect(getSentLog().time).toBe(now);
+    });
+
+    it('should send frozen records and pass the original chunk through', async () => {
+      const record = Object.freeze({ msg: 'frozen' });
+      const callback = vi.fn();
+      transport._transform(record as any, 'utf8', callback);
+      await transport._flush();
+
+      expect(callback).toHaveBeenCalledWith(null, record);
+      expect(getSentLog()).toEqual({ msg: 'frozen', time: now });
     });
   });
 });

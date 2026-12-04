@@ -159,6 +159,27 @@ export function getPublicOrigin(request: Request): string {
 }
 
 /**
+ * Resolves a post-login redirect against `origin`. Accepts a path on `origin`, or an
+ * http(s) URL on `origin` or localhost (dev setups where Studio runs on another port).
+ * Returns the absolute URL, or `undefined` when the target is not allowed.
+ */
+function resolvePostLoginRedirect(target: string, origin: string): string | undefined {
+  try {
+    const base = new URL(origin);
+    if (target.startsWith('/')) {
+      const resolved = new URL(target, base);
+      return resolved.origin === base.origin ? resolved.href : undefined;
+    }
+    const url = new URL(target);
+    const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+    const isLocalhost = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+    return isHttp && (url.origin === base.origin || isLocalhost) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Helper to get RBAC provider from Mastra config.
  * Checks studio config first when isStudio is true.
  */
@@ -193,6 +214,20 @@ function getFGAProvider(mastra: any, isStudio?: boolean): IFGAProvider<EEUser> |
  */
 function implementsInterface<T>(auth: unknown, method: keyof T): auth is T {
   return auth !== null && typeof auth === 'object' && typeof (auth as any)[method] === 'function';
+}
+
+/**
+ * Append the provider's expiring cookies for legacy copies of the session
+ * cookie (see `ISessionProvider.getLegacySessionClearCookies`). Best-effort:
+ * never fails the response.
+ */
+function appendLegacySessionClearCookies(headers: Headers, auth: unknown) {
+  try {
+    const cookies = (auth as Partial<ISessionProvider>).getLegacySessionClearCookies?.();
+    for (const cookie of cookies ?? []) headers.append('Set-Cookie', cookie);
+  } catch {
+    // ignore
+  }
 }
 
 // ============================================================================
@@ -322,7 +357,7 @@ export const GET_CURRENT_USER_ROUTE = createPublicRoute({
         }
       }
 
-      return {
+      const result = {
         id: user.id,
         email: user.email,
         name: user.name,
@@ -330,6 +365,20 @@ export const GET_CURRENT_USER_ROUTE = createPublicRoute({
         roles,
         permissions,
       };
+
+      // This route is public, so the auth middleware doesn't run and can't
+      // forward a session cookie the provider renewed while verifying.
+      // Best-effort: never fail the request over header forwarding.
+      try {
+        const pending = (
+          auth as { consumePendingResponseHeaders?: (r: Request) => Record<string, string> | undefined }
+        ).consumePendingResponseHeaders?.(request);
+        if (pending && Object.keys(pending).length > 0) (result as any).__refreshHeaders = pending;
+      } catch {
+        // ignore
+      }
+
+      return result;
     } catch (error) {
       return handleError(error, 'Error getting current user');
     }
@@ -367,32 +416,9 @@ export const GET_SSO_LOGIN_ROUTE = createPublicRoute({
 
       // Encode the post-login redirect in state (where user goes after auth completes)
       // State format: uuid|postLoginRedirect
-      // Validate redirect_uri to prevent open-redirect attacks: allow relative paths,
-      // same-origin URLs, and localhost URLs (for dev setups where Studio runs on a
-      // different port).
-      let postLoginRedirect = '/';
-      if (redirect_uri) {
-        if (!redirect_uri.startsWith('http')) {
-          // Relative path — always safe
-          postLoginRedirect = redirect_uri;
-        } else {
-          try {
-            const redirectUrl = new URL(redirect_uri);
-            const requestOrigin = new URL(origin);
-            const isHttps = redirectUrl.protocol === 'http:' || redirectUrl.protocol === 'https:';
-            const isSameOrigin = redirectUrl.origin === requestOrigin.origin;
-            const isLocalhost =
-              redirectUrl.hostname === 'localhost' ||
-              redirectUrl.hostname === '127.0.0.1' ||
-              redirectUrl.hostname === '[::1]';
-            if (isHttps && (isSameOrigin || isLocalhost)) {
-              postLoginRedirect = redirect_uri;
-            }
-          } catch {
-            // Malformed URL — fall back to /
-          }
-        }
-      }
+      // Only same-origin paths, same-origin URLs and localhost URLs are kept.
+      const postLoginRedirect =
+        redirect_uri && resolvePostLoginRedirect(redirect_uri, origin) !== undefined ? redirect_uri : '/';
       const stateId = crypto.randomUUID();
       const state = `${stateId}|${encodeURIComponent(postLoginRedirect)}`;
 
@@ -432,7 +458,14 @@ export const GET_SSO_CALLBACK_ROUTE = createPublicRoute({
   description: 'Handles the OAuth callback, exchanges code for session, and redirects to the app.',
   tags: ['Auth'],
   handler: async ctx => {
-    const { mastra, code, state, request } = ctx as any;
+    const { mastra, code, state, request, error, error_description } = ctx as any;
+    if (error) {
+      // A declined authorization has no code or trusted state destination.
+      return Response.json(
+        { error, error_description: error_description ?? 'The identity provider rejected the sign-in request.' },
+        { status: 400 },
+      );
+    }
     const _isStudio = isStudioRequest(request); // Kept for potential future use; currently we prefer studio auth for SSO
 
     // Build base URL for redirects (Response.redirect requires absolute URL)
@@ -451,26 +484,8 @@ export const GET_SSO_CALLBACK_ROUTE = createPublicRoute({
       }
     }
 
-    // Build absolute redirect URL.
-    // The redirect_uri was validated at the login endpoint (same-origin or localhost
-    // only), so the state should only contain safe URLs. We still apply defense-in-depth
-    // checks here: allow http(s) same-origin or localhost, reject everything else.
-    let absoluteRedirect: string;
-    if (redirectTo.startsWith('http')) {
-      try {
-        const parsed = new URL(redirectTo);
-        const baseOrigin = new URL(baseUrl);
-        const isHttps = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-        const isSameOrigin = parsed.origin === baseOrigin.origin;
-        const isLocalhost =
-          parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
-        absoluteRedirect = isHttps && (isSameOrigin || isLocalhost) ? redirectTo : `${baseUrl}/`;
-      } catch {
-        absoluteRedirect = `${baseUrl}/`;
-      }
-    } else {
-      absoluteRedirect = `${baseUrl}${redirectTo}`;
-    }
+    // The login endpoint only puts allowed targets in state; check again since state comes back from the client.
+    const absoluteRedirect = resolvePostLoginRedirect(redirectTo, baseUrl) ?? `${baseUrl}/`;
 
     try {
       // For SSO callback, the redirect from the identity provider won't include
@@ -518,6 +533,8 @@ export const GET_SSO_CALLBACK_ROUTE = createPublicRoute({
           headers.append(key, value);
         }
       }
+      // Signing in also expires legacy (e.g. shared parent-domain) session cookies.
+      appendLegacySessionClearCookies(headers, auth);
 
       return new Response(null, {
         status: 302,
@@ -591,6 +608,7 @@ export const POST_LOGOUT_ROUTE = createPublicRoute({
           headers.append(key, value);
         }
       }
+      appendLegacySessionClearCookies(headers, auth);
 
       return new Response(JSON.stringify({ success: true, redirectTo }), {
         status: 200,
@@ -649,6 +667,7 @@ export const POST_REFRESH_ROUTE = createPublicRoute({
           headers.append(key, value);
         }
       }
+      appendLegacySessionClearCookies(headers, auth);
 
       return new Response(JSON.stringify({ success: true }), {
         status: 200,

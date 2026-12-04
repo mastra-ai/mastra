@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 const { requestUIRender } = vi.hoisted(() => ({ requestUIRender: vi.fn() }));
 
-vi.mock('@earendil-works/pi-tui', () => {
+vi.mock('@earendil-works/pi-tui', async importOriginal => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
   class MockContainer {
     children: unknown[] = [];
 
@@ -28,12 +29,19 @@ vi.mock('@earendil-works/pi-tui', () => {
   }
 
   return {
+    ...actual,
     Container: MockContainer,
     ProcessTerminal: MockProcessTerminal,
     TUI: MockTUI,
     Spacer: MockSpacer,
   };
 });
+
+vi.mock('../mouse/controller.js', () => ({
+  MouseController: class {
+    dispose() {}
+  },
+}));
 
 vi.mock('../components/custom-editor.js', () => ({
   CustomEditor: class {
@@ -51,7 +59,7 @@ vi.mock('@mastra/code-sdk/onboarding/settings', async importOriginal => {
   return {
     ...actual,
     // Keep state initialization hermetic: don't read the host's real settings.
-    loadSettings: vi.fn(() => ({ voice: { enabled: false } })),
+    loadSettings: vi.fn(() => ({ voice: { enabled: false }, preferences: { mouseDialogs: false, mouseInput: false } })),
   };
 });
 
@@ -141,8 +149,6 @@ describe('createTUIState', () => {
     expect(state.pendingSubmitPlanComponents).toBeInstanceOf(Map);
     expect(state.pendingSubmitPlanComponents.size).toBe(0);
     expect(state.pendingInlineQuestions).toEqual([]);
-    expect(state.pendingFollowUpMessages).toEqual([]);
-    expect(state.pendingQueuedActions).toEqual([]);
     expect(state.followUpComponents).toEqual([]);
     expect(state.pendingSignalMessageComponentsById).toBeInstanceOf(Map);
     expect(state.pendingSignalMessageComponentsById.size).toBe(0);
@@ -152,8 +158,7 @@ describe('createTUIState', () => {
 
     expect(state.toolOutputExpanded).toBe(false);
     expect(state.hideThinkingBlock).toBe(true);
-    expect(state.quietMode).toBe(false);
-    expect(state.quietModeMaxToolPreviewLines).toBe(2);
+    expect(state.previewLines).toBe(2);
     expect(state.modelAuthStatus).toEqual({ hasAuth: true });
     expect(state.projectInfo).toEqual({ rootPath: '/tmp/mastra-code-project', gitBranch: 'main' });
 

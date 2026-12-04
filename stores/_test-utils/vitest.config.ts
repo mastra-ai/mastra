@@ -1,8 +1,8 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig } from '@internal/lint/vitest';
 
 export default defineConfig({
   test: {
-    name: 'e2e:stores/_test-utils',
+    name: 'unit:stores/_test-utils',
     environment: 'node',
     include: ['src/**/*.test.ts'],
     coverage: {

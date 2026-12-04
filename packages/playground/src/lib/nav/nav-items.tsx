@@ -1,4 +1,8 @@
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
+import { IconBook } from '@mastra/playground-ui/icons/central/IconBook';
+import { IconClipboard2 } from '@mastra/playground-ui/icons/central/IconClipboard2';
+import { IconLayoutGrid1 } from '@mastra/playground-ui/icons/central/IconLayoutGrid1';
+import { IconLibrary } from '@mastra/playground-ui/icons/central/IconLibrary';
 import { DatasetsIcon } from '@mastra/playground-ui/icons/DatasetsIcon';
 import { ExperimentsIcon } from '@mastra/playground-ui/icons/ExperimentsIcon';
 import { LogsIcon } from '@mastra/playground-ui/icons/LogsIcon';
@@ -12,7 +16,7 @@ import { ToolsIcon } from '@mastra/playground-ui/icons/ToolsIcon';
 import { TraceIcon } from '@mastra/playground-ui/icons/TraceIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
 import { WorkspacesIcon } from '@mastra/playground-ui/icons/WorkspacesIcon';
-import { BookIcon, ClipboardCheck, LayoutGrid } from 'lucide-react';
+import { CableIcon } from 'lucide-react';
 import type { ComponentType, SVGProps } from 'react';
 
 export type NavIcon = ComponentType<SVGProps<SVGSVGElement>>;
@@ -23,9 +27,7 @@ export interface NavItem {
   Icon: NavIcon;
   isOnMastraPlatform?: boolean;
   activePaths?: string[];
-  /** When true, the item stays in the registry (so breadcrumbs/routes can resolve it) but is hidden from the sidebar and command palette. */
   hidden?: boolean;
-  /** When true, the sidebar folds the item under "More" unless it was visited recently or the server reports it is in use. */
   foldable?: boolean;
 }
 
@@ -36,20 +38,14 @@ export interface NavSection {
   items: NavItem[];
 }
 
-// The Intelligence sidebar link is gated behind the dedicated MASTRA_SIGNALS_UI flag
-// so the feature can be toggled independently of the platform config that the
-// Intelligence route itself consumes.
-const isSignalsEnabled =
-  typeof window !== 'undefined' && (window as unknown as Record<string, unknown>).MASTRA_SIGNALS_UI === 'true';
+const isSignalsEnabled = typeof window !== 'undefined' && window.MASTRA_SIGNALS_UI === 'true';
 
 const signalsNavItem: NavItem = {
   name: 'Intelligence',
   url: '/intelligence',
   activePaths: ['/intelligence'],
-  Icon: LayoutGrid,
+  Icon: IconLayoutGrid1,
   isOnMastraPlatform: true,
-  // Kept in the registry so /intelligence routes and breadcrumbs always resolve, but
-  // only surfaced in the sidebar/command palette when the flag is enabled.
   hidden: !isSignalsEnabled,
 };
 
@@ -98,11 +94,24 @@ export const mainNav: NavSection[] = [
         foldable: true,
       },
       {
+        name: 'Connections',
+        url: '/connections',
+        Icon: CableIcon,
+        isOnMastraPlatform: false,
+        foldable: true,
+      },
+      {
         name: 'Workspaces',
         url: '/workspaces',
         Icon: WorkspacesIcon,
         isOnMastraPlatform: true,
         foldable: true,
+      },
+      {
+        name: 'Knowledge',
+        url: '/knowledge',
+        Icon: IconLibrary,
+        isOnMastraPlatform: false,
       },
     ],
   },
@@ -131,7 +140,7 @@ export const mainNav: NavSection[] = [
       {
         name: 'Review Queue',
         url: '/experiments/review-queue',
-        Icon: ClipboardCheck,
+        Icon: IconClipboard2,
         isOnMastraPlatform: true,
       },
     ],
@@ -151,6 +160,8 @@ export const mainNav: NavSection[] = [
         url: '/traces',
         Icon: TraceIcon,
         isOnMastraPlatform: true,
+        // /spans is reached through the Traces/Spans switch on the traces page.
+        activePaths: ['/spans', '/threads'],
       },
       signalsNavItem,
       {
@@ -165,7 +176,7 @@ export const mainNav: NavSection[] = [
 
 export const bottomNav: NavItem[] = [
   { name: 'Settings', url: '/settings', Icon: SettingsIcon, isOnMastraPlatform: false },
-  { name: 'Resources', url: '/resources', Icon: BookIcon, isOnMastraPlatform: true },
+  { name: 'Resources', url: '/resources', Icon: IconBook, isOnMastraPlatform: true },
 ];
 
 const allItems: NavItem[] = [...mainNav.flatMap(s => s.items), ...bottomNav];

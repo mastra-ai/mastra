@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { confirm, password, select, text } from '@clack/prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,6 +41,7 @@ vi.mock('./nango.js', async importOriginal => {
 });
 
 import { openBrowser } from '../auth/credentials.js';
+import { resolveProject } from '../env/resolve-project.js';
 import {
   addConnectionToProject,
   createProjectConnectSession,
@@ -107,26 +112,23 @@ describe('listProvidersAction', () => {
     expect(fetchOrgMembers).not.toHaveBeenCalled();
   });
 
-  it('falls back to "connected by <member name>" when the label is null', async () => {
+  it.each([
+    [
+      'falls back to "connected by <member name>" when the label is null',
+      'Charlie',
+      'Smith',
+      'connected by Charlie Smith',
+    ],
+    ['falls back to the member email when no name is set', null, null, 'connected by charlie@mastra.ai'],
+  ] as const)('%s', async (_title, firstName, lastName, expected) => {
     vi.mocked(fetchProjectConnections).mockResolvedValue([connection({})]);
     vi.mocked(fetchOrgMembers).mockResolvedValue([
-      { userId: 'user_1', email: 'charlie@mastra.ai', firstName: 'Charlie', lastName: 'Smith' },
+      { userId: 'user_1', email: 'charlie@mastra.ai', firstName, lastName },
     ]);
 
     await listProvidersAction();
 
-    expect(output.join('\n')).toContain('connected by Charlie Smith');
-  });
-
-  it('falls back to the member email when no name is set', async () => {
-    vi.mocked(fetchProjectConnections).mockResolvedValue([connection({})]);
-    vi.mocked(fetchOrgMembers).mockResolvedValue([
-      { userId: 'user_1', email: 'charlie@mastra.ai', firstName: null, lastName: null },
-    ]);
-
-    await listProvidersAction();
-
-    expect(output.join('\n')).toContain('connected by charlie@mastra.ai');
+    expect(output.join('\n')).toContain(expected);
   });
 
   it('still renders when the connecting member is unknown', async () => {
@@ -434,6 +436,48 @@ describe('connectProviderAction', () => {
     expect(url).toContain('params[subdomain]=acme');
   });
 
+  it('opens OAuth consent on the Nango host returned with the session', async () => {
+    vi.stubEnv('MASTRA_NANGO_HOST', '');
+    vi.mocked(createProjectConnectSession).mockResolvedValue({
+      connectionId: 'conn_new',
+      integrationId: 'linear',
+      connectUrl: 'https://connect.example/session',
+      sessionToken: 'session_tok',
+      apiBaseUrl: 'https://nango.internal.example',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    vi.mocked(fetchProjectConnections)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([connection({ id: 'conn_new' })]);
+
+    await connectProviderAction('linear', { yes: true });
+    vi.unstubAllEnvs();
+
+    expect(openBrowser).toHaveBeenCalledWith(
+      'https://nango.internal.example/oauth/connect/linear?connect_session_token=session_tok',
+    );
+  });
+
+  it('removes the pending connection when the session Nango host is not HTTPS', async () => {
+    vi.stubEnv('MASTRA_NANGO_HOST', '');
+    vi.mocked(createProjectConnectSession).mockResolvedValue({
+      connectionId: 'conn_new',
+      integrationId: 'linear',
+      connectUrl: 'https://connect.example/session',
+      sessionToken: 'session_tok',
+      apiBaseUrl: 'http://nango.internal.example',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    vi.mocked(removeProjectConnection).mockResolvedValue(undefined);
+    vi.mocked(fetchProjectConnections).mockResolvedValue([]);
+
+    await expect(connectProviderAction('linear', { yes: true })).rejects.toThrow(/HTTPS/);
+    vi.unstubAllEnvs();
+
+    expect(openBrowser).not.toHaveBeenCalled();
+    expect(removeProjectConnection).toHaveBeenCalledWith('tok', 'org_1', 'proj_1', 'conn_new');
+  });
+
   it('stops polling as soon as the connection reports an error', async () => {
     vi.mocked(fetchProjectConnections)
       .mockResolvedValueOnce([])
@@ -510,5 +554,99 @@ describe('removeConnectionAction', () => {
       'No linear connection with id conn_missing',
     );
     expect(removeProjectConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe('dotenv loading', () => {
+  let dir: string;
+  let originalCwd: typeof process.cwd;
+  const originalProjectId = process.env.MASTRA_PROJECT_ID;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'connect-env-'));
+    originalCwd = process.cwd;
+    process.cwd = () => dir;
+    delete process.env.MASTRA_PROJECT_ID;
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    vi.mocked(fetchIntegrationCatalog).mockResolvedValue([]);
+    vi.mocked(fetchProjectConnections).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    process.cwd = originalCwd;
+    if (originalProjectId === undefined) delete process.env.MASTRA_PROJECT_ID;
+    else process.env.MASTRA_PROJECT_ID = originalProjectId;
+    rmSync(dir, { recursive: true, force: true });
+    vi.mocked(resolveProject).mockReset();
+    vi.mocked(resolveProject).mockResolvedValue({ id: 'proj_1', name: 'My Project' } as never);
+    vi.restoreAllMocks();
+  });
+
+  it('loads MASTRA_PROJECT_ID from a .env file in the cwd before resolving the project', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_from_dotenv\n');
+    let seenAtCall: string | undefined;
+    vi.mocked(resolveProject).mockImplementation(async () => {
+      seenAtCall = process.env.MASTRA_PROJECT_ID;
+      return { id: 'proj_1', name: 'My Project' } as never;
+    });
+
+    await listProvidersAction();
+
+    expect(seenAtCall).toBe('proj_from_dotenv');
+  });
+
+  it('does not override an already-exported env var', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_from_dotenv\n');
+    process.env.MASTRA_PROJECT_ID = 'proj_from_shell';
+    let seenAtCall: string | undefined;
+    vi.mocked(resolveProject).mockImplementation(async () => {
+      seenAtCall = process.env.MASTRA_PROJECT_ID;
+      return { id: 'proj_1', name: 'My Project' } as never;
+    });
+
+    await listProvidersAction();
+
+    expect(seenAtCall).toBe('proj_from_shell');
+  });
+
+  it('only promotes the Mastra Connect allowlist keys from .env into process.env', async () => {
+    const originalDatabaseUrl = process.env.DATABASE_URL;
+    const originalOpenAI = process.env.OPENAI_API_KEY;
+    const originalAccessToken = process.env.MASTRA_PLATFORM_ACCESS_TOKEN;
+    const originalSecretKey = process.env.MASTRA_PLATFORM_SECRET_KEY;
+    delete process.env.DATABASE_URL;
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.MASTRA_PLATFORM_ACCESS_TOKEN;
+    delete process.env.MASTRA_PLATFORM_SECRET_KEY;
+
+    writeFileSync(
+      join(dir, '.env'),
+      [
+        'MASTRA_PROJECT_ID=proj_from_dotenv',
+        'MASTRA_PLATFORM_ACCESS_TOKEN=mp_token_from_dotenv',
+        'MASTRA_PLATFORM_SECRET_KEY=ms_secret_from_dotenv',
+        'DATABASE_URL=postgres://nope',
+        'OPENAI_API_KEY=sk-should-not-leak',
+      ].join('\n') + '\n',
+    );
+
+    try {
+      await listProvidersAction();
+
+      expect(process.env.MASTRA_PROJECT_ID).toBe('proj_from_dotenv');
+      expect(process.env.MASTRA_PLATFORM_ACCESS_TOKEN).toBe('mp_token_from_dotenv');
+      expect(process.env.MASTRA_PLATFORM_SECRET_KEY).toBe('ms_secret_from_dotenv');
+      expect(process.env.DATABASE_URL).toBeUndefined();
+      expect(process.env.OPENAI_API_KEY).toBeUndefined();
+    } finally {
+      if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = originalDatabaseUrl;
+      if (originalOpenAI === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = originalOpenAI;
+      if (originalAccessToken === undefined) delete process.env.MASTRA_PLATFORM_ACCESS_TOKEN;
+      else process.env.MASTRA_PLATFORM_ACCESS_TOKEN = originalAccessToken;
+      if (originalSecretKey === undefined) delete process.env.MASTRA_PLATFORM_SECRET_KEY;
+      else process.env.MASTRA_PLATFORM_SECRET_KEY = originalSecretKey;
+    }
   });
 });

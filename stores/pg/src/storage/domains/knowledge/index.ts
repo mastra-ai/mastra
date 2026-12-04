@@ -1,1150 +1,536 @@
-import {
-  assertKnowledgeCeilingRaised,
-  assertKnowledgeScopeWithinCeiling,
-  canonicalizeKnowledgeScope,
-  createKnowledgeUlid,
-  isKnowledgeScopeVisible,
-  KNOWLEDGE_ACTIVITY_SCHEMA,
-  KNOWLEDGE_CURSORS_SCHEMA,
-  KNOWLEDGE_RECORDS_SCHEMA,
-  KNOWLEDGE_MENTIONS_SCHEMA,
-  KNOWLEDGE_NODES_SCHEMA,
-  KNOWLEDGE_SEMANTIC_OUTBOX_SCHEMA,
-  knowledgeScopeKey,
-  knowledgeSemanticDocumentId,
-  knowledgeSemanticIdempotencyKey,
-  KnowledgeConflictError,
-  KnowledgeNotFoundError,
-  KnowledgeStorage,
-  parseKnowledgeNodeCursor,
-  parseKnowledgeWikilinks,
-  TABLE_KNOWLEDGE_ACTIVITY,
-  TABLE_KNOWLEDGE_CURSORS,
-  TABLE_KNOWLEDGE_RECORDS,
-  TABLE_KNOWLEDGE_MENTIONS,
-  TABLE_KNOWLEDGE_NODES,
-  TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-} from '@mastra/core/storage';
-import type {
-  AppendKnowledgeInput,
-  ClaimKnowledgeSemanticOutboxInput,
-  CreateKnowledgeNodeInput,
-  KnowledgeActivityAction,
-  KnowledgeActivityEvent,
-  KnowledgeCurationCursor,
-  KnowledgeNode,
-  KnowledgeRecord,
-  KnowledgeScope,
-  KnowledgeSemanticDocumentType,
-  KnowledgeSemanticOperation,
-  KnowledgeSemanticOutboxEntry,
-  QueryKnowledgeBySourceInput,
-  QueryKnowledgeInput,
-  QueryKnowledgeOutput,
-  ListKnowledgeNodesInput,
-  SearchKnowledgeInput,
-  SearchKnowledgeResult,
-  UpdateKnowledgeNodeInput,
-} from '@mastra/core/storage';
-import { parseSqlIdentifier } from '@mastra/core/utils';
+import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
+import { coreFeatures } from '@mastra/core/features';
+import { KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import { defaults as pgDefaults } from 'pg';
 
-import { parseSchemaName } from '../../../shared/schema-name';
-import type { QueryValues, TxClient } from '../../client';
-import { generateTableSQL, PgDB, resolvePgConfig } from '../../db';
+import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
+import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
-import { toPgJson } from '../../db/sanitize-json';
+import { resolvePgConfig } from '../../db';
+import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
+import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
+import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
 
-// #21830 shipped this helper in core 1.63.1; resolve it lazily so an older
-// installed core fails feature-detection instead of breaking module load.
-let assertDescriptionWithinBound: ((description: string | undefined) => void) | undefined;
-async function assertKnowledgeDescriptionWithinBoundCompat(description: string | undefined): Promise<void> {
-  let assertWithinBound = assertDescriptionWithinBound;
-  if (!assertWithinBound) {
-    const mod: Partial<typeof import('@mastra/core/storage')> = await import('@mastra/core/storage');
-    const resolvedAssert: (description: string | undefined) => void =
-      mod.assertKnowledgeDescriptionWithinBound ??
-      (value => {
-        if (value !== undefined && value.length > 400) {
-          throw new Error('Knowledge node description exceeds the 400 UTF-16 code unit limit');
-        }
+const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
+
+type PgKnowledgeIsolationConfig = {
+  schemaName?: string;
+  client?: DbClient;
+  pool?: object;
+  connectionString?: string;
+  host?: string;
+  port?: number | string;
+  database?: string;
+  user?: string;
+};
+
+type PgConnectionField = 'host' | 'port' | 'database' | 'user';
+
+// Mirrors how `pg` resolves each connection field: explicit option, then PG* env var, then pg.defaults.
+function pgSetting(config: Partial<Record<PgConnectionField, unknown>>, key: PgConnectionField): string | undefined {
+  const value = config[key] || process.env[`PG${key.toUpperCase()}`] || pgDefaults[key];
+  return value === undefined || value === null || value === '' ? undefined : String(value);
+}
+
+function effectivePgTarget(config: Partial<Record<PgConnectionField, unknown>>): string | undefined {
+  const host = pgSetting(config, 'host');
+  const database = pgSetting(config, 'database') ?? pgSetting(config, 'user');
+  if (!host || !database) return undefined;
+  const canonicalHost = host.startsWith('/') ? host : host.toLocaleLowerCase();
+  return `${canonicalHost}:${pgSetting(config, 'port') ?? '5432'}/${database}`;
+}
+
+function canonicalPgTarget(config: PgKnowledgeIsolationConfig): string | undefined {
+  if (config.connectionString) {
+    try {
+      const parsed = new URL(config.connectionString);
+      return effectivePgTarget({
+        host: decodeURIComponent(parsed.hostname) || config.host,
+        port: parsed.port || config.port,
+        database: decodeURIComponent(parsed.pathname.slice(1)) || config.database,
+        user: decodeURIComponent(parsed.username) || config.user,
       });
-    assertDescriptionWithinBound = resolvedAssert;
-    assertWithinBound = resolvedAssert;
-  }
-  assertWithinBound(description);
-}
-
-interface QueryResult {
-  rows: Record<string, unknown>[];
-  rowsAffected: number;
-}
-
-interface Executor {
-  execute(statement: string | { sql: string; args?: QueryValues }): Promise<QueryResult>;
-}
-
-const camelCaseColumns = [
-  'canonicalName',
-  'scopeKey',
-  'mergedInto',
-  'createdAt',
-  'updatedAt',
-  'node',
-  'sourceThreadId',
-  'capturedAt',
-  'maxScope',
-  'deletedAt',
-  'deletedBy',
-  'sourceType',
-  'sourceId',
-  'recordId',
-  'lastKnowledgeId',
-  'recordType',
-  'idempotencyKey',
-  'documentId',
-  'documentType',
-  'availableAt',
-  'claimedAt',
-  'claimedBy',
-  'completedAt',
-] as const;
-
-function transformSqlCode(sql: string, transform: (code: string) => string): string {
-  return sql
-    .split(/('(?:''|[^'])*')/g)
-    .map((part, index) => (index % 2 === 0 ? transform(part) : part))
-    .join('');
-}
-
-export function postgresSql(sql: string, schemaName?: string): string {
-  let normalized = transformSqlCode(sql, code => {
-    let transformed = code.replace(/jsonb\(\?\)/g, '?::jsonb');
-    for (const column of camelCaseColumns) {
-      transformed = transformed.replace(new RegExp(`(?<!")\\b${column}\\b(?!")`, 'g'), `"${column}"`);
+    } catch {
+      return config.connectionString;
     }
-    return transformed;
-  });
-  if (schemaName) {
-    const quotedSchema = `"${parseSchemaName(schemaName)}"`;
-    normalized = transformSqlCode(normalized, code => {
-      let transformed = code;
-      for (const table of [
-        TABLE_KNOWLEDGE_NODES,
-        TABLE_KNOWLEDGE_RECORDS,
-        TABLE_KNOWLEDGE_MENTIONS,
-        TABLE_KNOWLEDGE_CURSORS,
-        TABLE_KNOWLEDGE_ACTIVITY,
-        TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-      ]) {
-        transformed = transformed.replaceAll(`"${table}"`, `${quotedSchema}."${table}"`);
-      }
-      return transformed;
-    });
   }
-  let index = 0;
-  return transformSqlCode(normalized, code => code.replace(/\?/g, () => `$${++index}`));
+  return effectivePgTarget(config);
 }
 
-function createExecutor(client: Pick<DbClient, 'query'> | TxClient, schemaName?: string): Executor {
-  return {
-    async execute(statement) {
-      const sql = typeof statement === 'string' ? statement : statement.sql;
-      const args = typeof statement === 'string' ? [] : (statement.args ?? []);
-      const result = await client.query(postgresSql(sql, schemaName), args);
-      return { rows: result.rows as Record<string, unknown>[], rowsAffected: result.rowCount ?? 0 };
-    },
-  };
+function pgSourceConfig(source: object | undefined): PgKnowledgeIsolationConfig | undefined {
+  if (!source || !('options' in source)) return undefined;
+  return (source as { options?: PgKnowledgeIsolationConfig }).options;
 }
 
-const visibleSql = `(scopeKey = ? OR LEFT(?, LENGTH(scopeKey) + 1) = scopeKey || chr(31))`;
+function pgClientPool(client: DbClient | undefined): object | undefined {
+  if (!client || !('$pool' in client)) return undefined;
+  return (client as DbClient & { $pool?: object }).$pool;
+}
 
-function parseJson<T>(value: unknown): T {
-  if (typeof value === 'string') return JSON.parse(value) as T;
-  if (value instanceof Uint8Array) return JSON.parse(new TextDecoder().decode(value)) as T;
-  if (value instanceof ArrayBuffer) return JSON.parse(new TextDecoder().decode(value)) as T;
-  return value as T;
+export function getPgKnowledgeIsolationKey(config: PgKnowledgeIsolationConfig): unknown {
+  const schema = config.schemaName ?? 'public';
+  const pool = config.pool ?? pgClientPool(config.client);
+  const poolConfig = pgSourceConfig(pool);
+  const hasOwnTarget = Boolean(config.connectionString || config.host || config.database);
+  const target = hasOwnTarget ? canonicalPgTarget(config) : poolConfig ? canonicalPgTarget(poolConfig) : undefined;
+  if (target) return `pg:${target}:schema:${schema}`;
+  // Without a resolvable target, assume any two such stores may share a database so registration fails closed.
+  // Callers that know the stores are distinct can pass storageIsolationKey.
+  return `pg:unidentified:schema:${schema}`;
 }
 
 /**
- * Knowledge timestamps are written as UTC digits into timezone-naive columns
- * ({@link postgresTimestamp} and the ISO strings passed to inserts), but the
- * driver parses naive columns in the process-local timezone. Reinterpret the
- * parsed components as UTC so reads return the digits that were stored.
+ * A `DbClient` over one open transaction, for a {@link KnowledgePG} transaction view. Every query runs
+ * on the transaction; `tx` opens a savepoint, so a store method that fails undoes only its own
+ * statements and leaves the transaction usable. Savepoints nest, so calls on a view are awaited one
+ * at a time, as on a single connection. Its statements are this package's own SQL, so they may
+ * reuse the transaction's timeouts; see `TransactionTimeoutOptions`.
  */
-function toDate(value: unknown): Date {
-  if (value instanceof Date) {
-    return new Date(
-      Date.UTC(
-        value.getFullYear(),
-        value.getMonth(),
-        value.getDate(),
-        value.getHours(),
-        value.getMinutes(),
-        value.getSeconds(),
-        value.getMilliseconds(),
-      ),
-    );
+class TransactionDbClient implements DbClient {
+  readonly #raw: TxClient;
+  readonly #tx: TxClient;
+  #savepoints = 0;
+
+  constructor(tx: TxClient) {
+    this.#raw = tx;
+    this.#tx = trustedTransactionClient(tx);
   }
-  const text = String(value);
-  if (/(Z|[+-]\d{2}(:?\d{2})?)$/.test(text)) return new Date(text);
-  return new Date(`${text.replace(' ', 'T')}Z`);
+
+  get $pool(): never {
+    throw new Error('A Knowledge transaction view has no pool of its own.');
+  }
+
+  connect(): never {
+    throw new Error('A Knowledge transaction view has no pool of its own.');
+  }
+
+  none: DbClient['none'] = (query, values) => this.#tx.none(query, values);
+  one: DbClient['one'] = (query, values) => this.#tx.one(query, values);
+  oneOrNone: DbClient['oneOrNone'] = (query, values) => this.#tx.oneOrNone(query, values);
+  any: DbClient['any'] = (query, values) => this.#tx.any(query, values);
+  manyOrNone: DbClient['manyOrNone'] = (query, values) => this.#tx.manyOrNone(query, values);
+  many: DbClient['many'] = (query, values) => this.#tx.many(query, values);
+  query: DbClient['query'] = (query, values) => this.#tx.query(query, values);
+
+  tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T> {
+    const tx = this.#raw;
+    if (!(tx instanceof TransactionClient)) {
+      return Promise.reject(
+        new Error('Knowledge transactions need a client from @mastra/pg (a pool, connection string or PoolAdapter).'),
+      );
+    }
+    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, () => callback(this.#tx));
+  }
 }
 
-function optionalDate(value: unknown): Date | undefined {
-  return value == null ? undefined : toDate(value);
+const transactionClients = new WeakMap<KnowledgeStorage, TxClient>();
+const UNWRAP = Symbol.for('mastra.knowledge.unwrap');
+
+/**
+ * The transaction behind a {@link KnowledgePG} transaction view, for tables that must commit with
+ * the page writes: this package's own, and a host's (an importer host's `admit(tx)` records its
+ * claim through it, in the run's start transaction).
+ * @experimental
+ */
+export function pgKnowledgeTransactionClient(view: KnowledgeStorage): TxClient {
+  // A `getStorage()` view wraps the adapter's; it answers this key with the view it wraps.
+  const tx =
+    transactionClients.get(view) ??
+    transactionClients.get((view as { [UNWRAP]?: KnowledgeStorage })[UNWRAP] as KnowledgeStorage);
+  if (!tx) throw new Error('Not a KnowledgePG transaction view.');
+  return tx;
 }
 
-function postgresTimestamp(value: Date): string {
-  const pad = (part: number, width = 2) => String(part).padStart(width, '0');
-  return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())} ${pad(value.getUTCHours())}:${pad(value.getUTCMinutes())}:${pad(value.getUTCSeconds())}.${pad(value.getUTCMilliseconds(), 3)}`;
-}
+type PageStoreMethod = {
+  [K in keyof KnowledgePageStore]: KnowledgePageStore[K] extends (...args: never[]) => unknown ? K : never;
+}[keyof KnowledgePageStore];
 
-function canonicalName(name: string): string {
-  return name.trim().toLocaleLowerCase();
-}
-
-function nodeReferenceId(node: KnowledgeNode | string): string {
-  return typeof node === 'string' ? node : node.id;
-}
-
-function escapeLikePattern(value: string): string {
-  return value.replaceAll('=', '==').replaceAll('%', '=%').replaceAll('_', '=_');
-}
-
-function parseNode(row: Record<string, unknown>): KnowledgeNode {
-  return {
-    id: String(row.id),
-    type: 'node',
-    name: String(row.name),
-    kind: String(row.kind),
-    content: row.content == null ? undefined : String(row.content),
-    description: row.description == null ? undefined : String(row.description),
-    scope: parseJson(row.scopeJson ?? row.scope),
-    version: Number(row.version),
-    mergedInto: row.mergedInto == null ? undefined : String(row.mergedInto),
-    createdAt: toDate(row.createdAt),
-    updatedAt: toDate(row.updatedAt),
-  };
-}
-
-function parseKnowledge(row: Record<string, unknown>): KnowledgeRecord {
-  return {
-    id: String(row.id),
-    node: String(row.node),
-    text: String(row.text),
-    scope: parseJson(row.scopeJson ?? row.scope),
-    sourceThreadId: String(row.sourceThreadId),
-    capturedAt: toDate(row.capturedAt),
-    when: optionalDate(row.when),
-    maxScope: row.maxScope == null ? undefined : (String(row.maxScope) as KnowledgeRecord['maxScope']),
-    metadata: row.metadata == null ? undefined : parseJson<Record<string, unknown>>(row.metadata),
-    deletedAt: optionalDate(row.deletedAt),
-    deletedBy: row.deletedBy == null ? undefined : String(row.deletedBy),
-  };
-}
-
-function parseOutbox(row: Record<string, unknown>): KnowledgeSemanticOutboxEntry {
-  return {
-    id: String(row.id),
-    idempotencyKey: String(row.idempotencyKey),
-    documentId: String(row.documentId),
-    documentType: String(row.documentType) as KnowledgeSemanticDocumentType,
-    operation: String(row.operation) as KnowledgeSemanticOperation,
-    scope: parseJson(row.scopeJson ?? row.scope),
-    status: String(row.status) as KnowledgeSemanticOutboxEntry['status'],
-    attempts: Number(row.attempts),
-    availableAt: toDate(row.availableAt),
-    claimedAt: optionalDate(row.claimedAt),
-    claimedBy: row.claimedBy == null ? undefined : String(row.claimedBy),
-    createdAt: toDate(row.createdAt),
-    completedAt: optionalDate(row.completedAt),
-  };
-}
-
-function knowledgeIndexes(schemaName?: string): Array<{ name: string; sql: string }> {
-  const table = (name: string) => {
-    const quotedName = `"${parseSqlIdentifier(name, 'table name')}"`;
-    return schemaName ? `"${parseSchemaName(schemaName)}".${quotedName}` : quotedName;
-  };
-  return [
-    {
-      name: 'idx_knowledge_nodes_identity',
-      sql: `CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_nodes_identity ON ${table(TABLE_KNOWLEDGE_NODES)} ("type", "scopeKey", "canonicalName");`,
-    },
-    {
-      name: 'idx_knowledge_nodes_scope',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_nodes_scope ON ${table(TABLE_KNOWLEDGE_NODES)} ("scopeKey", "type");`,
-    },
-    {
-      name: 'idx_knowledge_records_node_latest',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_records_node_latest ON ${table(TABLE_KNOWLEDGE_RECORDS)} ("node", "id" DESC);`,
-    },
-    {
-      name: 'idx_knowledge_records_thread_latest',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_records_thread_latest ON ${table(TABLE_KNOWLEDGE_RECORDS)} ("sourceThreadId", "id" DESC);`,
-    },
-    {
-      name: 'idx_knowledge_mentions_record',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_mentions_record ON ${table(TABLE_KNOWLEDGE_MENTIONS)} ("recordId", "sourceType", "sourceId");`,
-    },
-    {
-      name: 'idx_knowledge_activity_latest',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_activity_latest ON ${table(TABLE_KNOWLEDGE_ACTIVITY)} ("id" DESC);`,
-    },
-    {
-      name: 'idx_knowledge_outbox_idempotency',
-      sql: `CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_outbox_idempotency ON ${table(TABLE_KNOWLEDGE_SEMANTIC_OUTBOX)} ("idempotencyKey");`,
-    },
-    {
-      name: 'idx_knowledge_outbox_claim',
-      sql: `CREATE INDEX IF NOT EXISTS idx_knowledge_outbox_claim ON ${table(TABLE_KNOWLEDGE_SEMANTIC_OUTBOX)} ("status", "availableAt", "createdAt");`,
-    },
-  ];
-}
-
-function knowledgeIndexDDL(schemaName?: string): string[] {
-  return knowledgeIndexes(schemaName).map(index => index.sql);
-}
-
+/** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
-  static readonly MANAGED_TABLES = [
-    TABLE_KNOWLEDGE_NODES,
-    TABLE_KNOWLEDGE_RECORDS,
-    TABLE_KNOWLEDGE_MENTIONS,
-    TABLE_KNOWLEDGE_CURSORS,
-    TABLE_KNOWLEDGE_ACTIVITY,
-    TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-  ] as const;
-
   static getExportDDL(schemaName?: string): string[] {
-    return [
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_NODES,
-        schema: KNOWLEDGE_NODES_SCHEMA,
-        schemaName,
-        includeAllConstraints: true,
-      }),
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_RECORDS,
-        schema: KNOWLEDGE_RECORDS_SCHEMA,
-        schemaName,
-        includeAllConstraints: true,
-      }),
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_MENTIONS,
-        schema: KNOWLEDGE_MENTIONS_SCHEMA,
-        schemaName,
-        compositePrimaryKey: ['sourceType', 'sourceId', 'recordId'],
-        includeAllConstraints: true,
-      }),
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_CURSORS,
-        schema: KNOWLEDGE_CURSORS_SCHEMA,
-        schemaName,
-        compositePrimaryKey: ['sourceThreadId', 'agent'],
-        includeAllConstraints: true,
-      }),
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_ACTIVITY,
-        schema: KNOWLEDGE_ACTIVITY_SCHEMA,
-        schemaName,
-        includeAllConstraints: true,
-      }),
-      generateTableSQL({
-        tableName: TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-        schema: KNOWLEDGE_SEMANTIC_OUTBOX_SCHEMA,
-        schemaName,
-        includeAllConstraints: true,
-      }),
-      ...knowledgeIndexDDL(schemaName),
-    ];
+    return pgKnowledgePagesDDL(schemaName).map(statement => `${statement};`);
   }
 
   readonly #client: DbClient;
-  readonly #executor: Executor;
-  /** Reader-backed executor for standalone reads; mutations and read-modify-write stay on #executor. */
-  readonly #readExecutor: Executor;
-  readonly #db: PgDB;
   readonly #schemaName?: string;
+  readonly #pages: PgKnowledgePages;
+  readonly #importers?: PgKnowledgeImporters;
+
+  /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
+  static getImportersExportDDL(schemaName?: string): string[] {
+    return pgKnowledgeImportersDDL(schemaName).map(statement => `${statement};`);
+  }
 
   constructor(config: PgDomainConfig) {
-    super();
-    const { client, readClient, schemaName, skipDefaultIndexes } = resolvePgConfig(config);
+    super({ storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config) });
+    const { client, schemaName } = resolvePgConfig(config);
     this.#client = client;
     this.#schemaName = schemaName;
-    this.#executor = createExecutor(client, schemaName);
-    this.#readExecutor = createExecutor(readClient, schemaName);
-    this.#db = new PgDB({ client, readClient, schemaName, skipDefaultIndexes });
+    if (coreFeatures.has('knowledge-importers')) this.#importers = new PgKnowledgeImporters({ client, schemaName });
+    this.#pages = new PgKnowledgePages({
+      client,
+      schemaName,
+      bounds: async () => {
+        const core = await loadKnowledgePagesCore();
+        return {
+          assertKnowledgePageDescriptionWithinBound: core.assertKnowledgePageDescriptionWithinBound,
+          assertKnowledgeNoteTextWithinBound: core.assertKnowledgeNoteTextWithinBound,
+        };
+      },
+    });
+  }
+
+  override getCapabilities() {
+    return {
+      ...super.getCapabilities(),
+      schemaVersion: KNOWLEDGE_PAGES_SCHEMA_VERSION,
+      supportsSchemaInspection: true,
+      supportsExplicitReset: true,
+      supportsPinKinds: true,
+      supportsTransactions: true,
+      enforcesTransactionDeadline: true,
+      supportsActivityDateRange: true,
+      supportsActivityAscending: true,
+      supportsPageRekey: true,
+    } as const;
+  }
+
+  /** Same client and schema as the pages: on a transaction view, the view's transaction. */
+  override get importers(): PgKnowledgeImporters | undefined {
+    return this.#importers;
   }
 
   async init(): Promise<void> {
-    await this.#db.createTable({ tableName: TABLE_KNOWLEDGE_NODES, schema: KNOWLEDGE_NODES_SCHEMA });
-    // Add description column for backwards compatibility with existing databases
-    await this.#db.alterTable({
-      tableName: TABLE_KNOWLEDGE_NODES,
-      schema: KNOWLEDGE_NODES_SCHEMA,
-      ifNotExists: ['description'],
+    await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
+  }
+
+  override async transaction<T>(
+    operation: (tx: KnowledgeStorage) => Promise<T>,
+    options?: KnowledgeTransactionOptions,
+  ): Promise<T> {
+    // A view joins its own transaction through a savepoint, under the outer deadline.
+    if (transactionClients.has(this)) return this.#client.tx(() => operation(this));
+    try {
+      return await this.#client.tx(
+        tx => {
+          const view = new KnowledgePG({
+            client: new TransactionDbClient(tx),
+            schemaName: this.#schemaName,
+            storageIsolationKey: this.getStorageIsolationKey(),
+          });
+          transactionClients.set(view, tx);
+          return operation(view);
+        },
+        { deadlineAt: options?.deadlineAt },
+      );
+    } catch (error) {
+      if (!(error instanceof TransactionDeadlineError)) throw error;
+      // Cores from before transaction deadlines have no class for it; they get the pg error.
+      const core = (await import('@mastra/core/storage')) as {
+        KnowledgeTransactionDeadlineError?: new (o: object) => Error;
+      };
+      throw core.KnowledgeTransactionDeadlineError
+        ? new core.KnowledgeTransactionDeadlineError({ cause: error })
+        : error;
+    }
+  }
+
+  override async inspectSchema() {
+    return inspectPgKnowledgePagesSchema(this.#client, this.#schemaName);
+  }
+
+  /** Pages and importer rows go together, in one transaction: no node map outlives its pages. */
+  override async dangerouslyReset(): Promise<void> {
+    await this.#client.tx(async tx => {
+      const client = new TransactionDbClient(tx);
+      if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
+      await resetPgKnowledgePagesSchema(client, this.#schemaName);
     });
-    await this.#db.createTable({ tableName: TABLE_KNOWLEDGE_RECORDS, schema: KNOWLEDGE_RECORDS_SCHEMA });
-    await this.#db.createTable({
-      tableName: TABLE_KNOWLEDGE_MENTIONS,
-      schema: KNOWLEDGE_MENTIONS_SCHEMA,
-      compositePrimaryKey: ['sourceType', 'sourceId', 'recordId'],
-    });
-    await this.#db.createTable({
-      tableName: TABLE_KNOWLEDGE_CURSORS,
-      schema: KNOWLEDGE_CURSORS_SCHEMA,
-      compositePrimaryKey: ['sourceThreadId', 'agent'],
-    });
-    await this.#db.createTable({ tableName: TABLE_KNOWLEDGE_ACTIVITY, schema: KNOWLEDGE_ACTIVITY_SCHEMA });
-    await this.#db.createTable({
-      tableName: TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-      schema: KNOWLEDGE_SEMANTIC_OUTBOX_SCHEMA,
-    });
-    await Promise.all(
-      knowledgeIndexes(this.#schemaName).map(index => this.#db.createIndexFromStatement(index.name, index.sql)),
-    );
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#transaction(async tx => {
-      for (const table of [
-        TABLE_KNOWLEDGE_MENTIONS,
-        TABLE_KNOWLEDGE_RECORDS,
-        TABLE_KNOWLEDGE_NODES,
-        TABLE_KNOWLEDGE_CURSORS,
-        TABLE_KNOWLEDGE_ACTIVITY,
-        TABLE_KNOWLEDGE_SEMANTIC_OUTBOX,
-      ]) {
-        await tx.execute(`DELETE FROM "${table}"`);
-      }
-    });
+    await this.#pages.clearAll();
   }
 
-  async createNode(input: CreateKnowledgeNodeInput): Promise<KnowledgeNode> {
-    await assertKnowledgeDescriptionWithinBoundCompat(input.description);
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    return this.#transaction(async tx => {
-      const existing = await this.#getNodeByName(tx, input.name, scope);
-      if (existing) {
-        const terminal = (await this.#resolveTerminalNode(tx, existing.id))!;
-        if (!isKnowledgeScopeVisible(terminal.scope, scope)) {
-          throw new Error(`Merged knowledge node is not visible from scope: ${input.name}`);
-        }
-        return terminal;
-      }
-      const now = new Date();
-      const node: KnowledgeNode = {
-        id: input.id ?? crypto.randomUUID(),
-        type: 'node',
-        name: input.name.trim(),
-        kind: input.kind,
-        content: input.content,
-        description: input.description,
-        scope,
-        version: 1,
-        createdAt: now,
-        updatedAt: now,
-      };
-      await tx.execute({
-        sql: `INSERT INTO "${TABLE_KNOWLEDGE_NODES}" (id,type,name,canonicalName,kind,content,description,scope,scopeKey,version,mergedInto,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,jsonb(?),?,?,NULL,?,?)`,
-        args: [
-          node.id,
-          'node',
-          node.name,
-          canonicalName(node.name),
-          node.kind,
-          node.content ?? null,
-          node.description ?? null,
-          JSON.stringify(scope),
-          knowledgeScopeKey(scope),
-          node.version,
-          now.toISOString(),
-          now.toISOString(),
-        ],
-      });
-      await this.#replaceMentions(tx, 'node', node.id, node.content ?? '', input.resolutionScope ?? scope, scope);
-      await this.#activity(tx, 'node-created', 'node', node.id, scope);
-      await this.#outbox(tx, 'node', node.id, 'upsert', node.version, scope);
-      return node;
-    });
+  /**
+   * Run once after any restore that doesn't replay to the end: a logical dump (`pg_dump`/`pg_restore`),
+   * a point-in-time recovery, or an older base backup, and after a failover to an asynchronous standby
+   * that hadn't received every transaction (the store can't detect that one). Until it runs, logically restored activity
+   * stays hidden from oldest-first reads; afterwards, positions handed out before are refused and
+   * readers restart from `since`. Not needed after `pg_upgrade` or a physical restore that replays
+   * all of the WAL.
+   */
+  rebaseActivityFeed(): Promise<void> {
+    return this.#pages.rebaseActivityFeed();
   }
 
-  async getNode(id: string): Promise<KnowledgeNode | null> {
-    return this.#getNode(this.#readExecutor, id);
+  override materializeScope(
+    input: Parameters<KnowledgePageStore['materializeScope']>[0],
+  ): ReturnType<KnowledgePageStore['materializeScope']> {
+    return this.#pages.materializeScope(input);
   }
 
-  async getNodeByName(input: { name: string; scope: KnowledgeScope }): Promise<KnowledgeNode | null> {
-    return this.#getNodeByName(this.#readExecutor, input.name, canonicalizeKnowledgeScope(input.scope));
+  override getScopesByAddress(
+    input: Parameters<KnowledgePageStore['getScopesByAddress']>[0],
+  ): ReturnType<KnowledgePageStore['getScopesByAddress']> {
+    return this.#pages.getScopesByAddress(input);
   }
 
-  async resolveNode(input: { name: string; scope: KnowledgeScope }): Promise<KnowledgeNode | null> {
-    return this.#resolveNode(this.#readExecutor, input.name, canonicalizeKnowledgeScope(input.scope));
+  override listScopeDeclarations(): ReturnType<KnowledgePageStore['listScopeDeclarations']> {
+    return this.#pages.listScopeDeclarations();
   }
 
-  async listNodes(input: ListKnowledgeNodesInput): Promise<KnowledgeNode[]> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const key = knowledgeScopeKey(scope);
-    const clauses = [`type = 'node'`, 'mergedInto IS NULL', visibleSql];
-    const args: QueryValues = [key, key];
-    if (input.namePrefix) {
-      clauses.push("canonicalName LIKE ? ESCAPE '='");
-      args.push(`${escapeLikePattern(canonicalName(input.namePrefix))}%`);
-    }
-    if (input.kind) {
-      clauses.push('kind = ?');
-      args.push(input.kind);
-    }
-    if (input.hasContent !== undefined)
-      clauses.push(input.hasContent ? "content IS NOT NULL AND content <> ''" : "(content IS NULL OR content = '')");
-    if (input.cursor) {
-      const cursor = parseKnowledgeNodeCursor(input.cursor, {
-        namePrefix: input.namePrefix,
-        kind: input.kind,
-        hasContent: input.hasContent,
-      });
-      const updatedAt = postgresTimestamp(cursor.updatedAt);
-      clauses.push('(updatedAt < ? OR (updatedAt = ? AND (name > ? OR (name = ? AND id > ?))))');
-      args.push(updatedAt, updatedAt, cursor.name, cursor.name, cursor.id);
-    }
-    args.push(input.limit ?? 100);
-    const result = await this.#readExecutor.execute({
-      sql: `SELECT *, scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_NODES}" WHERE ${clauses.join(' AND ')} ORDER BY updatedAt DESC, name ASC, id ASC LIMIT ?`,
-      args,
-    });
-    return result.rows.map(parseNode);
+  override renameScopeDeclaration(
+    input: Parameters<KnowledgePageStore['renameScopeDeclaration']>[0],
+  ): ReturnType<KnowledgePageStore['renameScopeDeclaration']> {
+    return this.#pages.renameScopeDeclaration(input);
   }
 
-  async updateNode(input: UpdateKnowledgeNodeInput): Promise<KnowledgeNode> {
-    await assertKnowledgeDescriptionWithinBoundCompat(input.description);
-    return this.#transaction(async tx => {
-      const existing = await this.#getNode(tx, input.id);
-      if (!existing) throw new KnowledgeNotFoundError('node', input.id);
-      if (existing.mergedInto) throw new Error(`Cannot update merged knowledge node: ${input.id}`);
-      const scope = canonicalizeKnowledgeScope(input.scope ?? existing.scope);
-      const name = (input.name ?? existing.name).trim();
-      const content = input.content ?? existing.content;
-      const description = input.description ?? existing.description;
-      const now = new Date();
-      const result = await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_NODES}" SET name=?,canonicalName=?,kind=?,content=?,description=?,scope=jsonb(?),scopeKey=?,version=version+1,updatedAt=? WHERE id=? AND type='node' AND version=?`,
-        args: [
-          name,
-          canonicalName(name),
-          input.kind ?? existing.kind,
-          content ?? null,
-          description ?? null,
-          JSON.stringify(scope),
-          knowledgeScopeKey(scope),
-          now.toISOString(),
-          input.id,
-          input.version,
-        ],
-      });
-      if (result.rowsAffected === 0) throw new KnowledgeConflictError(input.id);
-      if (input.content !== undefined || input.name !== undefined || input.scope !== undefined) {
-        await this.#replaceMentions(tx, 'node', input.id, content ?? '', input.resolutionScope ?? scope, scope);
-      }
-      await this.#activity(tx, 'node-updated', 'node', input.id, scope);
-      if (knowledgeScopeKey(existing.scope) !== knowledgeScopeKey(scope)) {
-        await this.#outbox(tx, 'node', input.id, 'delete', createKnowledgeUlid(), existing.scope);
-        const records = await tx.execute({
-          sql: `SELECT id,scope AS "scopeJson",deletedAt FROM "${TABLE_KNOWLEDGE_RECORDS}" WHERE node=?`,
-          args: [input.id],
-        });
-        for (const row of records.rows) {
-          const factScope = parseJson<KnowledgeScope>(row.scopeJson);
-          await this.#outbox(tx, 'record', String(row.id), 'delete', createKnowledgeUlid(), factScope);
-          if (row.deletedAt == null) {
-            await this.#outbox(tx, 'record', String(row.id), 'upsert', createKnowledgeUlid(), factScope);
-          }
-        }
-      }
-      await this.#outbox(tx, 'node', input.id, 'upsert', input.version + 1, scope);
-      return {
-        ...existing,
-        name,
-        kind: input.kind ?? existing.kind,
-        content,
-        description,
-        scope,
-        version: input.version + 1,
-        updatedAt: now,
-      };
-    });
+  override listChildScopes(
+    input: Parameters<KnowledgePageStore['listChildScopes']>[0],
+  ): ReturnType<KnowledgePageStore['listChildScopes']> {
+    return this.#pages.listChildScopes(input);
   }
 
-  async mergeNodes(input: { sourceId: string; targetId: string; sourceVersion: number }): Promise<KnowledgeNode> {
-    if (input.sourceId === input.targetId) throw new Error('Cannot merge a knowledge node into itself');
-    return this.#transaction(async tx => {
-      const source = await this.#getNode(tx, input.sourceId);
-      if (!source) throw new KnowledgeNotFoundError('node', input.sourceId);
-      const target = await this.#resolveTerminalNode(tx, input.targetId);
-      if (!target) throw new KnowledgeNotFoundError('node', input.targetId);
-      if (target.id === source.id) throw new Error('Cannot create a knowledge merge cycle');
-      if (!isKnowledgeScopeVisible(target.scope, source.scope)) {
-        throw new Error('Cannot merge a knowledge node into a target that is narrower than its source scope');
-      }
-      const affected = await tx.execute({
-        sql: `SELECT DISTINCT m.sourceType,m.sourceId,COALESCE(f.scope,r.scope) AS "scopeJson",CASE WHEN f.deletedAt IS NULL THEN 0 ELSE 1 END AS deleted FROM "${TABLE_KNOWLEDGE_MENTIONS}" m LEFT JOIN "${TABLE_KNOWLEDGE_RECORDS}" f ON m.sourceType='record' AND f.id=m.sourceId LEFT JOIN "${TABLE_KNOWLEDGE_NODES}" r ON m.sourceType='node' AND r.id=m.sourceId WHERE m.recordId=?`,
-        args: [source.id],
-      });
-      const movedFacts = await tx.execute({
-        sql: `SELECT id,scope AS "scopeJson",deletedAt FROM "${TABLE_KNOWLEDGE_RECORDS}" WHERE node=?`,
-        args: [source.id],
-      });
-      const updated = await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_NODES}" SET mergedInto=?,version=version+1,updatedAt=? WHERE id=? AND type='node' AND version=? AND mergedInto IS NULL`,
-        args: [target.id, new Date().toISOString(), source.id, input.sourceVersion],
-      });
-      if (updated.rowsAffected === 0) throw new KnowledgeConflictError(source.id);
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_RECORDS}" SET node=? WHERE node=?`,
-        args: [target.id, source.id],
-      });
-      await tx.execute({
-        sql: `DELETE FROM "${TABLE_KNOWLEDGE_MENTIONS}" WHERE recordId=? AND EXISTS (SELECT 1 FROM "${TABLE_KNOWLEDGE_MENTIONS}" target WHERE target.sourceType="${TABLE_KNOWLEDGE_MENTIONS}".sourceType AND target.sourceId="${TABLE_KNOWLEDGE_MENTIONS}".sourceId AND target.recordId=?)`,
-        args: [source.id, target.id],
-      });
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_MENTIONS}" SET recordId=? WHERE recordId=?`,
-        args: [target.id, source.id],
-      });
-      for (const row of movedFacts.rows)
-        await this.#outbox(
-          tx,
-          'record',
-          String(row.id),
-          row.deletedAt == null ? 'upsert' : 'delete',
-          createKnowledgeUlid(),
-          parseJson(row.scopeJson),
-        );
-      for (const row of affected.rows)
-        await this.#outbox(
-          tx,
-          String(row.sourceType) as 'record' | 'node',
-          String(row.sourceId),
-          Number(row.deleted) ? 'delete' : 'upsert',
-          createKnowledgeUlid(),
-          parseJson<KnowledgeScope>(row.scopeJson),
-        );
-      // Merge matrix: a target that NEVER had a description (undefined — '' is an explicit curator
-      // clear and wins) adopts the source's; otherwise the target's state is preserved.
-      let mergedTarget = target;
-      if (target.description === undefined && source.description) {
-        const adoptedAt = new Date();
-        // Adoption is conditional on the target state this merge observed: a concurrent write (a new
-        // description, or an intentional '' clear) bumps the version and loses the predicate, so the
-        // merge leaves that newer value alone instead of clobbering it with the source's synopsis.
-        const adopted = await tx.execute({
-          sql: `UPDATE "${TABLE_KNOWLEDGE_NODES}" SET description=?,version=version+1,updatedAt=? WHERE id=? AND type='node' AND version=? AND description IS NULL`,
-          args: [source.description, adoptedAt.toISOString(), target.id, target.version],
-        });
-        if (adopted.rowsAffected > 0) {
-          mergedTarget = {
-            ...target,
-            description: source.description,
-            version: target.version + 1,
-            updatedAt: adoptedAt,
-          };
-          await this.#activity(tx, 'node-updated', 'node', target.id, target.scope);
-        }
-      }
-      await this.#activity(tx, 'node-merged', 'node', source.id, source.scope);
-      await this.#outbox(tx, 'node', source.id, 'delete', input.sourceVersion + 1, source.scope);
-      await this.#outbox(tx, 'node', target.id, 'upsert', createKnowledgeUlid(), mergedTarget.scope);
-      return mergedTarget;
-    });
+  override countChildScopes(
+    input: Parameters<KnowledgePageStore['countChildScopes']>[0],
+  ): ReturnType<KnowledgePageStore['countChildScopes']> {
+    return this.#pages.countChildScopes(input);
   }
 
-  async appendKnowledge(input: AppendKnowledgeInput): Promise<KnowledgeRecord> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const resolutionScope = canonicalizeKnowledgeScope(input.resolutionScope);
-    const defaultScope = canonicalizeKnowledgeScope(input.defaultScope);
-    assertKnowledgeScopeWithinCeiling(scope, input.maxScope);
-    return this.#transaction(async tx => {
-      const parent = await this.#resolveTerminalNode(tx, nodeReferenceId(input.node));
-      if (!parent) throw new KnowledgeNotFoundError('node', nodeReferenceId(input.node));
-      const metadataJson = input.metadata ? toPgJson(input.metadata) : null;
-      const record: KnowledgeRecord = {
-        id: input.id ?? createKnowledgeUlid(),
-        node: parent.id,
-        text: input.text,
-        scope,
-        sourceThreadId: input.sourceThreadId,
-        capturedAt: new Date(),
-        when: input.when ? new Date(input.when) : undefined,
-        maxScope: input.maxScope,
-        metadata: input.metadata,
-      };
-      await tx.execute({
-        sql: `INSERT INTO "${TABLE_KNOWLEDGE_RECORDS}" (id,node,text,scope,scopeKey,sourceThreadId,capturedAt,"when",maxScope,metadata,deletedAt,deletedBy) VALUES (?,?,?,jsonb(?),?,?,?,?,?,jsonb(?),NULL,NULL)`,
-        args: [
-          record.id,
-          record.node,
-          record.text,
-          JSON.stringify(scope),
-          knowledgeScopeKey(scope),
-          record.sourceThreadId,
-          record.capturedAt.toISOString(),
-          record.when?.toISOString() ?? null,
-          record.maxScope ?? null,
-          metadataJson,
-        ],
-      });
-      await this.#replaceMentions(tx, 'record', record.id, record.text, resolutionScope, defaultScope);
-      await this.#activity(tx, 'record-created', 'record', record.id, scope, record.sourceThreadId);
-      await this.#outbox(tx, 'record', record.id, 'upsert', record.id, scope);
-      return metadataJson ? { ...record, metadata: JSON.parse(metadataJson) } : record;
-    });
+  override getPages(input: Parameters<KnowledgePageStore['getPages']>[0]): ReturnType<KnowledgePageStore['getPages']> {
+    return this.#pages.getPages(input);
   }
 
-  async getKnowledge(input: { id: string; includeDeleted?: boolean }): Promise<KnowledgeRecord | null> {
-    const result = await this.#readExecutor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_RECORDS}" WHERE id=?${input.includeDeleted ? '' : ' AND deletedAt IS NULL'}`,
-      args: [input.id],
-    });
-    return result.rows[0] ? parseKnowledge(result.rows[0]) : null;
+  override lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
+    return this.#pages.lockPages(ids);
   }
 
-  async listKnowledgeAbout(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput> {
-    return this.#queryKnowledge(input, 'about');
-  }
-  async listKnowledgeMentioning(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput> {
-    return this.#queryKnowledge(input, 'mentioning');
+  override lockSubtree(rootId: string): Promise<string[]> {
+    return this.#pages.lockSubtree(rootId);
   }
 
-  async listKnowledgeRelatedTo(input: QueryKnowledgeInput): Promise<QueryKnowledgeOutput> {
-    return this.#queryKnowledge(input, 'related');
+  override getPage(input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
+    return this.#pages.getPage(input);
   }
 
-  async knowledgeBySource(input: QueryKnowledgeBySourceInput): Promise<QueryKnowledgeOutput> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const key = knowledgeScopeKey(scope);
-    const args: QueryValues = [input.sourceThreadId, key, key];
-    if (input.after) args.push(input.after);
-    const limit = input.limit ?? 100;
-    args.push(limit + 1);
-    const result = await this.#readExecutor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_RECORDS}" WHERE sourceThreadId=? AND ${visibleSql}${input.includeDeleted ? '' : ' AND deletedAt IS NULL'}${input.after ? ' AND id > ?' : ''} ORDER BY id ASC LIMIT ?`,
-      args,
-    });
-    const records = result.rows.map(parseKnowledge);
-    return {
-      records: records.slice(0, limit),
-      nextCursor: records.length > limit ? records[limit - 1]?.id : undefined,
-    };
+  override getPageParents(
+    input: Parameters<KnowledgeStorage['getPageParents']>[0],
+  ): ReturnType<KnowledgeStorage['getPageParents']> {
+    return this.#pages.getPageParents(input);
   }
 
-  async removeKnowledge(input: { id: string; deletedBy: string }): Promise<KnowledgeRecord> {
-    return this.#transaction(async tx => {
-      const record = await this.#getKnowledge(tx, input.id, true);
-      if (!record) throw new KnowledgeNotFoundError('record', input.id);
-      if (record.deletedAt) return record;
-      const deletedAt = new Date();
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_RECORDS}" SET deletedAt=?,deletedBy=? WHERE id=? AND deletedAt IS NULL`,
-        args: [deletedAt.toISOString(), input.deletedBy, input.id],
-      });
-      await this.#activity(tx, 'record-deleted', 'record', input.id, record.scope, record.sourceThreadId);
-      await this.#outbox(tx, 'record', input.id, 'delete', deletedAt.toISOString(), record.scope);
-      return { ...record, deletedAt, deletedBy: input.deletedBy };
-    });
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pages.getPageChains(input);
   }
 
-  async restoreKnowledge(input: { id: string }): Promise<KnowledgeRecord> {
-    return this.#transaction(async tx => {
-      const record = await this.#getKnowledge(tx, input.id, true);
-      if (!record) throw new KnowledgeNotFoundError('record', input.id);
-      if (!record.deletedAt) return record;
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_RECORDS}" SET deletedAt=NULL,deletedBy=NULL WHERE id=?`,
-        args: [input.id],
-      });
-      await this.#activity(tx, 'record-restored', 'record', input.id, record.scope, record.sourceThreadId);
-      await this.#outbox(tx, 'record', input.id, 'upsert', createKnowledgeUlid(), record.scope);
-      return { ...record, deletedAt: undefined, deletedBy: undefined };
-    });
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pages.getPagesByPaths(input);
   }
 
-  async rescopeKnowledge(input: { id: string; scope: KnowledgeScope }): Promise<KnowledgeRecord> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    return this.#transaction(async tx => {
-      const record = await this.#getKnowledge(tx, input.id, true);
-      if (!record) throw new KnowledgeNotFoundError('record', input.id);
-      assertKnowledgeScopeWithinCeiling(scope, record.maxScope);
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_RECORDS}" SET scope=jsonb(?),scopeKey=? WHERE id=?`,
-        args: [JSON.stringify(scope), knowledgeScopeKey(scope), input.id],
-      });
-      await this.#activity(tx, 'record-rescoped', 'record', input.id, scope, record.sourceThreadId);
-      if (knowledgeScopeKey(record.scope) !== knowledgeScopeKey(scope))
-        await this.#outbox(tx, 'record', input.id, 'delete', createKnowledgeUlid(), record.scope);
-      if (!record.deletedAt) await this.#outbox(tx, 'record', input.id, 'upsert', createKnowledgeUlid(), scope);
-      return { ...record, scope };
-    });
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pages.getPagesAtPaths(input);
   }
 
-  async raiseKnowledgeCeiling(input: { id: string; maxScope?: KnowledgeRecord['maxScope'] }): Promise<KnowledgeRecord> {
-    return this.#transaction(async tx => {
-      const record = await this.#getKnowledge(tx, input.id, true);
-      if (!record) throw new KnowledgeNotFoundError('record', input.id);
-      assertKnowledgeScopeWithinCeiling(record.scope, input.maxScope);
-      assertKnowledgeCeilingRaised(record.maxScope, input.maxScope);
-      await tx.execute({
-        sql: `UPDATE "${TABLE_KNOWLEDGE_RECORDS}" SET maxScope=? WHERE id=?`,
-        args: [input.maxScope ?? null, input.id],
-      });
-      return { ...record, maxScope: input.maxScope };
-    });
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pages.listPinsByTier(input);
   }
 
-  async search(input: SearchKnowledgeInput): Promise<SearchKnowledgeResult[]> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const key = knowledgeScopeKey(scope);
-    const normalizedQuery = input.query.trim().toLocaleLowerCase();
-    if (!normalizedQuery) return [];
-    const query = `%${escapeLikePattern(normalizedQuery)}%`;
-    const records = await this.#readExecutor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_NODES}" WHERE mergedInto IS NULL AND ${visibleSql} AND (canonicalName LIKE ? ESCAPE '=' OR lower(COALESCE(kind,'')) LIKE ? ESCAPE '=' OR lower(COALESCE(content,'')) LIKE ? ESCAPE '=' OR lower(COALESCE(description,'')) LIKE ? ESCAPE '=') ORDER BY updatedAt DESC LIMIT ?`,
-      args: [key, key, query, query, query, query, input.limit ?? 20],
-    });
-    const results: SearchKnowledgeResult[] = records.rows.map(row => ({
-      type: String(row.type) as 'node',
-      id: String(row.id),
-      recordId: String(row.id),
-      name: String(row.name),
-      // Description joins the snippet only when present so description-less results stay byte-identical.
-      text: [
-        String(row.name),
-        ...(row.description ? [String(row.description)] : []),
-        ...(row.content ? [String(row.content)] : []),
-      ].join('\n'),
-      scope: parseJson<KnowledgeScope>(row.scopeJson),
-    }));
-    if (results.length < (input.limit ?? 20)) {
-      const records = await this.#readExecutor.execute({
-        sql: `SELECT f.*,f.scope AS "scopeJson",r.name,r.scope AS "parentScopeJson" FROM "${TABLE_KNOWLEDGE_RECORDS}" f JOIN "${TABLE_KNOWLEDGE_NODES}" r ON r.id=f.node AND r.type='node' AND r.mergedInto IS NULL WHERE f.deletedAt IS NULL AND ${visibleSql.replaceAll('scopeKey', 'f.scopeKey')} AND lower(f.text) LIKE ? ESCAPE '=' ORDER BY f.id DESC LIMIT ?`,
-        args: [key, key, query, (input.limit ?? 20) - results.length],
-      });
-      results.push(
-        ...records.rows.map(row => {
-          const parentVisible = isKnowledgeScopeVisible(parseJson<KnowledgeScope>(row.parentScopeJson), scope);
-          return {
-            type: 'record' as const,
-            id: String(row.id),
-            recordId: String(row.node),
-            name: parentVisible ? String(row.name) : '(private node)',
-            text: String(row.text),
-            scope: parseJson<KnowledgeScope>(row.scopeJson),
-          };
-        }),
-      );
-    }
-    return results;
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pages.getLastChildPositions(input);
   }
 
-  async getCurationCursor(input: { sourceThreadId: string; agent: string }): Promise<KnowledgeCurationCursor | null> {
-    const result = await this.#executor.execute({
-      sql: `SELECT * FROM "${TABLE_KNOWLEDGE_CURSORS}" WHERE sourceThreadId=? AND agent=?`,
-      args: [input.sourceThreadId, input.agent],
-    });
-    const row = result.rows[0];
-    return row
-      ? {
-          sourceThreadId: String(row.sourceThreadId),
-          agent: String(row.agent),
-          lastKnowledgeId: String(row.lastKnowledgeId),
-          updatedAt: toDate(row.updatedAt),
-        }
-      : null;
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pages.findPagesByNames(input);
   }
 
-  async advanceCurationCursor(input: {
-    sourceThreadId: string;
-    agent: string;
-    lastKnowledgeId: string;
-  }): Promise<KnowledgeCurationCursor> {
-    const updatedAt = new Date();
-    const result = await this.#executor.execute({
-      sql: `INSERT INTO "${TABLE_KNOWLEDGE_CURSORS}" (sourceThreadId,agent,lastKnowledgeId,updatedAt) VALUES (?,?,?,?) ON CONFLICT(sourceThreadId,agent) DO UPDATE SET lastKnowledgeId=excluded.lastKnowledgeId,updatedAt=excluded.updatedAt WHERE excluded.lastKnowledgeId >= "${TABLE_KNOWLEDGE_CURSORS}".lastKnowledgeId`,
-      args: [input.sourceThreadId, input.agent, input.lastKnowledgeId, updatedAt.toISOString()],
-    });
-    if (result.rowsAffected === 0) throw new Error('Knowledge curation cursor cannot move backwards');
-    return { ...input, updatedAt };
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pages.getPageSubtrees(input);
   }
 
-  async listActivity(input: {
-    scope: KnowledgeScope;
-    after?: string;
-    limit?: number;
-  }): Promise<KnowledgeActivityEvent[]> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const key = knowledgeScopeKey(scope);
-    const result = await this.#readExecutor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_ACTIVITY}" WHERE ${visibleSql}${input.after ? ' AND id < ?' : ''} ORDER BY id DESC LIMIT ?`,
-      args: [key, key, ...(input.after ? [input.after] : []), input.limit ?? 100],
-    });
-    return result.rows.map(row => ({
-      id: String(row.id),
-      action: String(row.action) as KnowledgeActivityAction,
-      recordType: String(row.recordType) as KnowledgeSemanticDocumentType,
-      recordId: String(row.recordId),
-      scope: parseJson<KnowledgeScope>(row.scopeJson),
-      sourceThreadId: row.sourceThreadId == null ? undefined : String(row.sourceThreadId),
-      createdAt: toDate(row.createdAt),
-    }));
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pages.listNotesByPages(input);
   }
 
-  async listSemanticOutbox(
-    input: { status?: KnowledgeSemanticOutboxEntry['status']; scope?: KnowledgeScope; limit?: number } = {},
-  ): Promise<KnowledgeSemanticOutboxEntry[]> {
-    const clauses: string[] = [];
-    const args: QueryValues = [];
-    if (input.status) {
-      clauses.push('status=?');
-      args.push(input.status);
-    }
-    if (input.scope) {
-      const key = knowledgeScopeKey(canonicalizeKnowledgeScope(input.scope));
-      clauses.push(visibleSql);
-      args.push(key, key);
-    }
-    args.push(input.limit ?? 100);
-    const result = await this.#executor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}"${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY createdAt ASC,id ASC LIMIT ?`,
-      args,
-    });
-    return result.rows.map(parseOutbox);
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pages.applyPageWrites(input);
   }
 
-  async claimSemanticOutbox(input: ClaimKnowledgeSemanticOutboxInput): Promise<KnowledgeSemanticOutboxEntry[]> {
-    const now = input.now ?? new Date();
-    const stale = new Date(now.getTime() - (input.claimTimeoutMs ?? 60_000));
-    return this.#transaction(async tx => {
-      const clauses = [
-        `availableAt <= ?`,
-        `(status='pending' OR (status='processing' AND claimedAt <= ?))`,
-        `NOT EXISTS (SELECT 1 FROM "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" AS earlier WHERE earlier.documentId = "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}".documentId AND earlier.status != 'completed' AND (earlier.createdAt < "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}".createdAt OR (earlier.createdAt = "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}".createdAt AND earlier.id < "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}".id)))`,
-      ];
-      const args: QueryValues = [now.toISOString(), stale.toISOString()];
-      if (input.scope) {
-        const key = knowledgeScopeKey(canonicalizeKnowledgeScope(input.scope));
-        clauses.push(visibleSql);
-        args.push(key, key);
-      }
-      args.push(input.limit ?? 100);
-      const selected = await tx.execute({
-        sql: `SELECT id FROM "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" WHERE ${clauses.join(' AND ')} ORDER BY createdAt ASC,id ASC LIMIT ? FOR UPDATE SKIP LOCKED`,
-        args,
-      });
-      const ids = selected.rows.map(row => String(row.id));
-      for (const id of ids)
-        await tx.execute({
-          sql: `UPDATE "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" SET status='processing',attempts=attempts+1,claimedAt=?,claimedBy=? WHERE id=?`,
-          args: [now.toISOString(), input.workerId, id],
-        });
-      if (!ids.length) return [];
-      const result = await tx.execute({
-        sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY createdAt ASC,id ASC`,
-        args: ids,
-      });
-      return result.rows.map(parseOutbox);
-    });
+  override getPageByPath(
+    input: Parameters<KnowledgePageStore['getPageByPath']>[0],
+  ): ReturnType<KnowledgePageStore['getPageByPath']> {
+    return this.#pages.getPageByPath(input);
   }
 
-  async completeSemanticOutbox(input: { ids: string[]; workerId: string }): Promise<void> {
-    if (!input.ids.length) return;
-    const now = new Date().toISOString();
-    await this.#transaction(async tx => {
-      for (const id of input.ids)
-        await tx.execute({
-          sql: `UPDATE "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" SET status='completed',completedAt=? WHERE id=? AND status='processing' AND claimedBy=?`,
-          args: [now, id, input.workerId],
-        });
-    });
-  }
-  async releaseSemanticOutbox(input: { ids: string[]; workerId: string; retryAt?: Date }): Promise<void> {
-    if (!input.ids.length) return;
-    await this.#transaction(async tx => {
-      for (const id of input.ids)
-        await tx.execute({
-          sql: `UPDATE "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" SET status='pending',availableAt=?,claimedAt=NULL,claimedBy=NULL WHERE id=? AND status='processing' AND claimedBy=?`,
-          args: [(input.retryAt ?? new Date()).toISOString(), id, input.workerId],
-        });
-    });
+  override findPagesByName(
+    input: Parameters<KnowledgePageStore['findPagesByName']>[0],
+  ): ReturnType<KnowledgePageStore['findPagesByName']> {
+    return this.#pages.findPagesByName(input);
   }
 
-  async #transaction<T>(operation: (tx: Executor) => Promise<T>): Promise<T> {
-    return this.#client.tx(tx => operation(createExecutor(tx, this.#schemaName)));
-  }
-  async #getNode(executor: Executor, id: string): Promise<KnowledgeNode | null> {
-    const result = await executor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_NODES}" WHERE id=? AND type='node'`,
-      args: [id],
-    });
-    return result.rows[0] ? parseNode(result.rows[0]) : null;
-  }
-  async #getNodeByName(executor: Executor, name: string, scope: KnowledgeScope): Promise<KnowledgeNode | null> {
-    const result = await executor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_NODES}" WHERE type='node' AND scopeKey=? AND canonicalName=?`,
-      args: [knowledgeScopeKey(scope), canonicalName(name)],
-    });
-    return result.rows[0] ? parseNode(result.rows[0]) : null;
-  }
-  async #resolveNode(executor: Executor, name: string, scope: KnowledgeScope): Promise<KnowledgeNode | null> {
-    for (let length = scope.length; length > 0; length--) {
-      const node = await this.#getNodeByName(executor, name, scope.slice(0, length));
-      if (node) {
-        const terminal = await this.#resolveTerminalNode(executor, node.id);
-        if (terminal && isKnowledgeScopeVisible(terminal.scope, scope)) return terminal;
-      }
-    }
-    return null;
-  }
-  async #resolveTerminalNode(executor: Executor, id: string): Promise<KnowledgeNode | null> {
-    let node = await this.#getNode(executor, id);
-    const seen = new Set<string>();
-    while (node?.mergedInto) {
-      if (seen.has(node.id)) throw new Error(`Knowledge merge cycle detected at ${node.id}`);
-      seen.add(node.id);
-      node = await this.#getNode(executor, node.mergedInto);
-    }
-    return node;
-  }
-  async #getKnowledge(executor: Executor, id: string, includeDeleted: boolean): Promise<KnowledgeRecord | null> {
-    const result = await executor.execute({
-      sql: `SELECT *,scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_RECORDS}" WHERE id=?${includeDeleted ? '' : ' AND deletedAt IS NULL'}`,
-      args: [id],
-    });
-    return result.rows[0] ? parseKnowledge(result.rows[0]) : null;
+  override listChildPages(
+    input: Parameters<KnowledgePageStore['listChildPages']>[0],
+  ): ReturnType<KnowledgePageStore['listChildPages']> {
+    return this.#pages.listChildPages(input);
   }
 
-  async #queryKnowledge(
-    input: QueryKnowledgeInput,
-    relationship: 'about' | 'mentioning' | 'related',
-  ): Promise<QueryKnowledgeOutput> {
-    const scope = canonicalizeKnowledgeScope(input.scope);
-    const node = await this.#resolveTerminalNode(this.#readExecutor, nodeReferenceId(input.node));
-    if (!node) return { records: [] };
-    const key = knowledgeScopeKey(scope);
-    const args: QueryValues = [node.id, ...(relationship === 'related' ? [node.id] : []), key, key];
-    if (input.after) args.push(input.after);
-    args.push((input.limit ?? 100) + 1);
-    const result = await this.#readExecutor.execute({
-      sql: `SELECT DISTINCT f.*,f.scope AS "scopeJson" FROM "${TABLE_KNOWLEDGE_RECORDS}" f${relationship === 'about' ? '' : ` LEFT JOIN "${TABLE_KNOWLEDGE_MENTIONS}" m ON m.sourceType='record' AND m.sourceId=f.id`} WHERE ${relationship === 'about' ? 'f.node=?' : relationship === 'mentioning' ? 'm.recordId=?' : '(f.node=? OR m.recordId=?)'} AND ${visibleSql.replaceAll('scopeKey', 'f.scopeKey')}${input.includeDeleted ? '' : ' AND f.deletedAt IS NULL'}${input.after ? ' AND f.id < ?' : ''} ORDER BY f.id DESC LIMIT ?`,
-      args,
-    });
-    const records = result.rows.map(parseKnowledge);
-    const limit = input.limit ?? 100;
-    return {
-      records: records.slice(0, limit),
-      nextCursor: records.length > limit ? records[limit - 1]?.id : undefined,
-    };
+  override listPages(
+    input: Parameters<KnowledgePageStore['listPages']>[0],
+  ): ReturnType<KnowledgePageStore['listPages']> {
+    return this.#pages.listPages(input);
   }
 
-  async #replaceMentions(
-    tx: Executor,
-    sourceType: 'record' | 'node',
-    sourceId: string,
-    text: string,
-    resolutionScope: KnowledgeScope,
-    defaultScope: KnowledgeScope,
-  ): Promise<void> {
-    await tx.execute({
-      sql: `DELETE FROM "${TABLE_KNOWLEDGE_MENTIONS}" WHERE sourceType=? AND sourceId=?`,
-      args: [sourceType, sourceId],
-    });
-    for (const name of parseKnowledgeWikilinks(text)) {
-      let node = await this.#resolveNode(tx, name, resolutionScope);
-      if (!node) {
-        node = await this.#getNodeByName(tx, name, defaultScope);
-        if (node) node = await this.#resolveTerminalNode(tx, node.id);
-        if (!node) {
-          const now = new Date();
-          node = {
-            id: crypto.randomUUID(),
-            type: 'node',
-            name,
-            kind: 'node',
-            scope: defaultScope,
-            version: 1,
-            createdAt: now,
-            updatedAt: now,
-          };
-          await tx.execute({
-            sql: `INSERT INTO "${TABLE_KNOWLEDGE_NODES}" (id,type,name,canonicalName,kind,content,scope,scopeKey,version,mergedInto,createdAt,updatedAt) VALUES (?,?,?,?,?,NULL,jsonb(?),?,?,NULL,?,?)`,
-            args: [
-              node.id,
-              'node',
-              node.name,
-              canonicalName(node.name),
-              node.kind,
-              JSON.stringify(defaultScope),
-              knowledgeScopeKey(defaultScope),
-              1,
-              now.toISOString(),
-              now.toISOString(),
-            ],
-          });
-          await this.#activity(tx, 'node-created', 'node', node.id, defaultScope);
-          await this.#outbox(tx, 'node', node.id, 'upsert', 1, defaultScope);
-        }
-      }
-      await tx.execute({
-        sql: `INSERT INTO "${TABLE_KNOWLEDGE_MENTIONS}" (sourceType,sourceId,recordId) VALUES (?,?,?) ON CONFLICT DO NOTHING`,
-        args: [sourceType, sourceId, node.id],
-      });
-    }
+  override createPage(
+    input: Parameters<KnowledgePageStore['createPage']>[0],
+  ): ReturnType<KnowledgePageStore['createPage']> {
+    return this.#pages.createPage(input);
   }
 
-  async #activity(
-    executor: Executor,
-    action: KnowledgeActivityAction,
-    recordType: KnowledgeSemanticDocumentType,
-    recordId: string,
-    scope: KnowledgeScope,
-    sourceThreadId?: string,
-  ): Promise<void> {
-    const now = new Date();
-    await executor.execute({
-      sql: `INSERT INTO "${TABLE_KNOWLEDGE_ACTIVITY}" (id,action,recordType,recordId,scope,scopeKey,sourceThreadId,createdAt) VALUES (?,?,?,?,jsonb(?),?,?,?)`,
-      args: [
-        createKnowledgeUlid(),
-        action,
-        recordType,
-        recordId,
-        JSON.stringify(scope),
-        knowledgeScopeKey(scope),
-        sourceThreadId ?? null,
-        now.toISOString(),
-      ],
-    });
+  override updatePage(
+    input: Parameters<KnowledgePageStore['updatePage']>[0],
+  ): ReturnType<KnowledgePageStore['updatePage']> {
+    return this.#pages.updatePage(input);
   }
-  async #outbox(
-    executor: Executor,
-    documentType: KnowledgeSemanticDocumentType,
-    id: string,
-    operation: KnowledgeSemanticOperation,
-    version: number | string,
-    scope: KnowledgeScope,
-  ): Promise<void> {
-    const documentId = knowledgeSemanticDocumentId(documentType, id);
-    const idempotencyKey = knowledgeSemanticIdempotencyKey(documentId, operation, version);
-    const now = new Date();
-    await executor.execute({
-      sql: `INSERT INTO "${TABLE_KNOWLEDGE_SEMANTIC_OUTBOX}" (id,idempotencyKey,documentId,documentType,operation,scope,scopeKey,status,attempts,availableAt,claimedAt,claimedBy,createdAt,completedAt) VALUES (?,?,?,?,?,jsonb(?),?,'pending',0,?,NULL,NULL,?,NULL) ON CONFLICT DO NOTHING`,
-      args: [
-        createKnowledgeUlid(),
-        idempotencyKey,
-        documentId,
-        documentType,
-        operation,
-        JSON.stringify(scope),
-        knowledgeScopeKey(scope),
-        now.toISOString(),
-        now.toISOString(),
-      ],
-    });
+
+  override movePage(input: Parameters<KnowledgePageStore['movePage']>[0]): ReturnType<KnowledgePageStore['movePage']> {
+    return this.#pages.movePage(input);
+  }
+
+  override mergePages(
+    input: Parameters<KnowledgePageStore['mergePages']>[0],
+  ): ReturnType<KnowledgePageStore['mergePages']> {
+    return this.#pages.mergePages(input);
+  }
+
+  override deletePage(
+    input: Parameters<KnowledgePageStore['deletePage']>[0],
+  ): ReturnType<KnowledgePageStore['deletePage']> {
+    return this.#pages.deletePage(input);
+  }
+
+  override getNote(input: Parameters<KnowledgePageStore['getNote']>[0]): ReturnType<KnowledgePageStore['getNote']> {
+    return this.#pages.getNote(input);
+  }
+
+  override listNotes(
+    input: Parameters<KnowledgePageStore['listNotes']>[0],
+  ): ReturnType<KnowledgePageStore['listNotes']> {
+    return this.#pages.listNotes(input);
+  }
+
+  override countChildPages(
+    input: Parameters<KnowledgePageStore['countChildPages']>[0],
+  ): ReturnType<KnowledgePageStore['countChildPages']> {
+    return this.#pages.countChildPages(input);
+  }
+
+  override replacePageBodyLinks(
+    input: Parameters<KnowledgePageStore['replacePageBodyLinks']>[0],
+  ): ReturnType<KnowledgePageStore['replacePageBodyLinks']> {
+    return this.#pages.replacePageBodyLinks(input);
+  }
+
+  override listPageBodyLinkSources(
+    input: Parameters<KnowledgePageStore['listPageBodyLinkSources']>[0],
+  ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
+    return this.#pages.listPageBodyLinkSources(input);
+  }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
+  }
+
+  override countPageLinks(
+    input: Parameters<KnowledgePageStore['countPageLinks']>[0],
+  ): ReturnType<KnowledgePageStore['countPageLinks']> {
+    return this.#pages.countPageLinks(input);
+  }
+
+  override listPageLinks(
+    input: Parameters<KnowledgePageStore['listPageLinks']>[0],
+  ): ReturnType<KnowledgePageStore['listPageLinks']> {
+    return this.#pages.listPageLinks(input);
+  }
+
+  override countNotes(
+    input: Parameters<KnowledgePageStore['countNotes']>[0],
+  ): ReturnType<KnowledgePageStore['countNotes']> {
+    return this.#pages.countNotes(input);
+  }
+
+  override listNotesMentioning(
+    input: Parameters<KnowledgePageStore['listNotesMentioning']>[0],
+  ): ReturnType<KnowledgePageStore['listNotesMentioning']> {
+    return this.#pages.listNotesMentioning(input);
+  }
+
+  override addNote(input: Parameters<KnowledgePageStore['addNote']>[0]): ReturnType<KnowledgePageStore['addNote']> {
+    return this.#pages.addNote(input);
+  }
+
+  override restampNote(
+    input: Parameters<KnowledgePageStore['restampNote']>[0],
+  ): ReturnType<KnowledgePageStore['restampNote']> {
+    return this.#pages.restampNote(input);
+  }
+
+  override removeNote(
+    input: Parameters<KnowledgePageStore['removeNote']>[0],
+  ): ReturnType<KnowledgePageStore['removeNote']> {
+    return this.#pages.removeNote(input);
+  }
+
+  override restoreNote(
+    input: Parameters<KnowledgePageStore['restoreNote']>[0],
+  ): ReturnType<KnowledgePageStore['restoreNote']> {
+    return this.#pages.restoreNote(input);
+  }
+
+  override searchPages(
+    input: Parameters<KnowledgePageStore['searchPages']>[0],
+  ): ReturnType<KnowledgePageStore['searchPages']> {
+    return this.#pages.searchPages(input);
+  }
+
+  override listPageActivity(
+    input: Parameters<KnowledgePageStore['listPageActivity']>[0],
+  ): ReturnType<KnowledgePageStore['listPageActivity']> {
+    return this.#pages.listPageActivity(input);
+  }
+
+  override addPinAudience(
+    input: Parameters<KnowledgePageStore['addPinAudience']>[0],
+  ): ReturnType<KnowledgePageStore['addPinAudience']> {
+    return this.#pages.addPinAudience(input);
+  }
+
+  override removePinAudience(
+    input: Parameters<KnowledgePageStore['removePinAudience']>[0],
+  ): ReturnType<KnowledgePageStore['removePinAudience']> {
+    return this.#pages.removePinAudience(input);
+  }
+
+  override listPins(input: Parameters<KnowledgePageStore['listPins']>[0]): ReturnType<KnowledgePageStore['listPins']> {
+    return this.#pages.listPins(input);
   }
 }

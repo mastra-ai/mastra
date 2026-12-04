@@ -3,23 +3,24 @@ import type { ReactNode } from 'react';
 
 import { useAgentControllerConnection } from '../hooks/useAgentControllerConnection';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { ChatConnectionContext } from './ChatConnectionContext';
-import type { ChatConnectionApi } from './ChatConnectionContext';
-import { useChatSessionContext } from './useChatSessionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
+import type { ChatConnectionApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
 export function ChatConnectionProvider({
   children,
   onEvent,
 }: {
   children: ReactNode;
-  onEvent: (event: AgentControllerEvent) => void;
+  onEvent: (event: AgentControllerEvent, opensStream: boolean) => void;
 }) {
-  const { resourceId, projectPath, sessionThreadId, factorySessionState, resourceReady, baseUrl } =
+  const { sessionId, resourceId, threadTags, sessionThreadId, factorySessionState, resourceReady, baseUrl } =
     useChatSessionContext();
   const connection = useAgentControllerConnection({
     agentControllerId: AGENT_CONTROLLER_ID,
+    sessionId,
     resourceId,
-    scope: projectPath,
+    threadTags,
     sessionThreadId,
     factorySessionState,
     baseUrl,

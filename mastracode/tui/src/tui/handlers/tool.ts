@@ -16,16 +16,18 @@ import { getBackgroundToolMetadata } from '../background-tool-result.js';
 import { reconcileChatBoundarySpacers } from '../chat-boundary-reconciliation.js';
 import { AskQuestionInlineComponent } from '../components/ask-question-inline.js';
 import { AssistantMessageComponent } from '../components/assistant-message.js';
+import { isCodeModeArgs, isNestedApproval, parseCodeModeSuspension } from '../components/code-mode-result.js';
 import { PlanApprovalInlineComponent } from '../components/plan-approval-inline.js';
 import { SubagentExecutionComponent } from '../components/subagent-execution.js';
 import { ToolApprovalDialogComponent } from '../components/tool-approval-dialog.js';
 import type { ApprovalAction } from '../components/tool-approval-dialog.js';
 import { ToolExecutionComponentEnhanced } from '../components/tool-execution-enhanced.js';
 import type { ToolResult } from '../components/tool-execution-enhanced.js';
-import { showModalOverlay } from '../overlay.js';
+import type { IToolExecutionComponent } from '../components/tool-execution-interface.js';
 import { DEFAULT_RENDER_COALESCE_MS, requestRender, flushRender } from '../render-scheduler.js';
 import { sanitizeAnsiForRendering } from '../sanitize-ansi.js';
 import { getMarkdownTheme } from '../theme.js';
+import { appendBoundedOutput } from '../utils/bounded-output.js';
 
 import type { EventHandlerContext } from './types.js';
 
@@ -39,7 +41,6 @@ function createPostToolAssistantComponent(ctx: EventHandlerContext, toolCallId: 
   const messageId = state.streamingMessage?.id;
   if (!messageId) {
     const component = new AssistantMessageComponent(undefined, state.hideThinkingBlock, getMarkdownTheme());
-    component.setQuietModeDisplay(state.quietMode ? 'quiet' : 'normal');
     state.streamingComponent = component;
     ctx.addChildBeforeFollowUps(component);
     return component;
@@ -53,12 +54,9 @@ export function isTaskMutationTool(toolName: string): boolean {
   return toolName === 'task_write' || toolName === 'task_update' || toolName === 'task_complete';
 }
 
-function applyQuietDisplayForNewTool(ctx: EventHandlerContext, component: ToolExecutionComponentEnhanced): void {
-  if (!ctx.state.quietMode) return;
-
+function applyDisplayForNewTool(ctx: EventHandlerContext, component: ToolExecutionComponentEnhanced): void {
   component.setCompactToolModeColor(getCurrentModeColor(ctx));
-  component.setQuietModeDisplay('quiet');
-  component.setQuietPreviewLineLimit(ctx.state.quietModeMaxToolPreviewLines);
+  component.setPreviewLineLimit(ctx.state.previewLines);
 }
 
 function reconcileToolBoundaries(ctx: EventHandlerContext): void {
@@ -73,6 +71,26 @@ interface PendingShellOutput {
 }
 
 const pendingShellOutputs = new Map<string, PendingShellOutput>();
+
+/**
+ * Rows of suspended calls the user answered. The parked run's end clears `pendingTools` before the
+ * resumed call finishes, so later events for the call (another suspension or approval, its
+ * `tool_end`) find the row here instead. An entry is dropped once the call ends.
+ */
+const resumedToolRows = new Map<string, IToolExecutionComponent>();
+
+/** Keeps a suspended call's row so the result of its resumed run is drawn on it. */
+export function keepToolRowForResume(toolCallId: string, row: IToolExecutionComponent | undefined): void {
+  if (row) resumedToolRows.set(toolCallId, row);
+}
+
+/** A call's row, whether it is still running in this run or was resumed after a suspension. */
+export function findToolRow(
+  state: EventHandlerContext['state'],
+  toolCallId: string,
+): IToolExecutionComponent | undefined {
+  return state.pendingTools.get(toolCallId) ?? resumedToolRows.get(toolCallId);
+}
 
 export function clearPendingShellOutputs(): void {
   for (const pending of pendingShellOutputs.values()) {
@@ -123,6 +141,7 @@ class AsyncStringQueue implements AsyncIterable<string> {
 }
 
 interface ToolInputParserState {
+  text: string;
   queue: AsyncStringQueue;
   iterator: AsyncIterableIterator<unknown>;
   latestArgs?: JsonObject;
@@ -157,6 +176,7 @@ function getRenderableTasks(value: unknown): TaskItemInput[] {
 function createToolInputParser(toolCallId: string): ToolInputParserState {
   const queue = new AsyncStringQueue();
   const state: ToolInputParserState = {
+    text: '',
     queue,
     iterator: parseJsonRiver(queue) as AsyncIterableIterator<unknown>,
     closed: false,
@@ -228,7 +248,7 @@ export function createStaticSubagentComponent(
     renderConfig.modelId,
     {
       collapseOnComplete: false,
-      expandOnComplete: state.quietMode,
+      expandOnComplete: true,
       forked: renderConfig.forked,
       label: renderConfig.label,
       maxActivityLines: renderConfig.maxActivityLines,
@@ -363,6 +383,21 @@ export function handleToolApprovalRequired(
   args: unknown,
 ): void {
   const { state } = ctx;
+  // A nested tool's approval inside a Code Mode call arrives under the outer call's id with the
+  // nested tool's name and args; show it as the call's waiting row until the prompt is answered.
+  // The event carries no `parentToolName`, so this relies on isNestedApproval's comparison.
+  const pendingComponent = findToolRow(state, toolCallId);
+  const pendingCall = pendingComponent?.getToolCall?.();
+  const showsNestedApproval =
+    !!pendingCall && isCodeModeArgs(pendingCall.args) && isNestedApproval(pendingCall, { toolName, args });
+  if (showsNestedApproval) pendingComponent?.setCodeModePause?.({ kind: 'approval', toolName, args });
+  const clearNestedApproval = () => {
+    if (!showsNestedApproval) return;
+    pendingComponent?.setCodeModePause?.(undefined);
+    // The approved call may finish in a later run, after this run's rows are cleared.
+    keepToolRowForResume(toolCallId, pendingComponent);
+  };
+
   // Compute category label for the dialog
   const category = getToolCategory(toolName);
   const categoryLabel = category ? TOOL_CATEGORIES[category]?.label : undefined;
@@ -371,13 +406,21 @@ export function handleToolApprovalRequired(
     state.hookManager?.runPermissionResult('tool_approval', toolCallId, toolName, decision, args).catch(() => {});
   };
 
+  // The card names the tool and its arguments itself: compact tool rows show a description instead of the
+  // command. An ask_user call has no tool row: its question preview is the row, so fill it with the final arguments.
+  const askPreview = toolName === 'ask_user' ? state.pendingAskUserComponents.get(toolCallId) : undefined;
+  askPreview?.updateArgs(args);
+  const showTarget = !askPreview;
+
   const dialog = new ToolApprovalDialogComponent({
     toolCallId,
     toolName,
     args,
     categoryLabel,
+    showTarget,
+    requestRender: () => state.ui.requestRender(),
     onAction: (action: ApprovalAction) => {
-      state.ui.hideOverlay();
+      removeApproval();
       state.pendingApprovalDismiss = null;
       // Every response carries the call id of the dialog's own tool call, so it
       // can only release that gate — never a different pending approval.
@@ -398,18 +441,43 @@ export function handleToolApprovalRequired(
     },
   });
 
+  // The prompt lives inline in the chat; keys reach it through the editor (see activeInlineApproval).
+  // Every answer (approve, always allow, YOLO, decline, dismiss) goes through here, so the call
+  // stops showing as awaiting approval: it runs on, or ends with the denial as its result.
+  const removeApproval = () => {
+    clearNestedApproval();
+    if (state.activeInlineApproval === dialog) state.activeInlineApproval = undefined;
+    state.chatContainer.removeChild(dialog);
+    state.ui.requestRender();
+  };
+
   // Set up dismissal to decline
   state.pendingApprovalDismiss = declineContext => {
-    state.ui.hideOverlay();
+    removeApproval();
     state.pendingApprovalDismiss = null;
     firePermissionResult('dismissed');
     state.session.respondToToolApproval({ decision: 'decline', toolCallId, declineContext });
   };
 
-  // Show the dialog as an overlay
-  showModalOverlay(state.ui, dialog, { widthPercent: 0.7 });
+  // Show the prompt inline, right under the pending tool call
+  ctx.addChildBeforeFollowUps(dialog);
+  state.activeInlineApproval = dialog;
   dialog.focused = true;
   flushRender(state);
+}
+
+/**
+ * Shows a Code Mode call paused by a nested `suspend()`: the calls that finished and the one it waits on.
+ * The answer is asked for by the generic resume prompt (handleGenericSuspension).
+ */
+export function handleCodeModeSuspended(ctx: EventHandlerContext, toolCallId: string, suspendPayload: unknown): void {
+  const pause = parseCodeModeSuspension(suspendPayload);
+  if (!pause) return;
+  const component = findToolRow(ctx.state, toolCallId);
+  if (!component?.setCodeModePause) return;
+  component.setCodeModePause(pause);
+  reconcileToolBoundaries(ctx);
+  requestRender(ctx.state);
 }
 
 export function handleToolStart(ctx: EventHandlerContext, toolCallId: string, toolName: string, args: unknown): void {
@@ -460,7 +528,7 @@ export function handleToolStart(ctx: EventHandlerContext, toolCallId: string, to
       const component = new ToolExecutionComponentEnhanced(
         toolName,
         args,
-        { showImages: false, collapsedByDefault: !state.toolOutputExpanded },
+        { showImages: false, collapsedByDefault: !state.toolOutputExpanded, fullRender: true },
         state.ui,
       );
       component.setExpanded(state.toolOutputExpanded);
@@ -478,7 +546,7 @@ export function handleToolStart(ctx: EventHandlerContext, toolCallId: string, to
       state.ui,
     );
     component.setExpanded(state.toolOutputExpanded);
-    applyQuietDisplayForNewTool(ctx, component);
+    applyDisplayForNewTool(ctx, component);
     ctx.addChildBeforeFollowUps(component);
     state.pendingTools.set(toolCallId, component);
     state.allToolComponents.push(component);
@@ -540,7 +608,7 @@ export function handleShellOutput(
 ): void {
   const pending = pendingShellOutputs.get(toolCallId);
   if (pending) {
-    pending.output += output;
+    pending.output = appendBoundedOutput(pending.output, output);
     return;
   }
 
@@ -618,7 +686,7 @@ export function handleToolInputStart(ctx: EventHandlerContext, toolCallId: strin
     const component = new ToolExecutionComponentEnhanced(
       toolName,
       {},
-      { showImages: false, collapsedByDefault: !state.toolOutputExpanded },
+      { showImages: false, collapsedByDefault: !state.toolOutputExpanded, fullRender: true },
       state.ui,
     );
     component.setExpanded(state.toolOutputExpanded);
@@ -642,9 +710,9 @@ export function handleToolInputStart(ctx: EventHandlerContext, toolCallId: strin
       state.ui,
     );
     component.setExpanded(state.toolOutputExpanded);
-    applyQuietDisplayForNewTool(ctx, component);
+    applyDisplayForNewTool(ctx, component);
     // Its args are about to stream in; until they do it has none, so it must not render as if complete
-    // (a quiet shell call would open a box for the project directory, then leave it).
+    // (a compact shell call would open a box for the project directory, then leave it).
     component.setArgsStreaming(true);
     ctx.addChildBeforeFollowUps(component);
     state.pendingTools.set(toolCallId, component);
@@ -775,6 +843,7 @@ export function handleToolInputDelta(ctx: EventHandlerContext, toolCallId: strin
     void processToolInputParser(ctx, toolCallId, parser);
   }
 
+  parser.text += argsTextDelta;
   parser.queue.push(argsTextDelta);
 }
 
@@ -782,12 +851,22 @@ export function handleToolInputDelta(ctx: EventHandlerContext, toolCallId: strin
  * Clean up the input buffer when tool input streaming ends.
  */
 export function handleToolInputEnd(ctx: EventHandlerContext, toolCallId: string): void {
+  const parser = toolInputParsers.get(toolCallId);
+  if (parser) {
+    // The final event can arrive before the progressive parser's next microtask.
+    try {
+      const args: unknown = JSON.parse(parser.text);
+      if (isJsonObject(args)) parser.latestArgs = args;
+    } catch {
+      // Interrupted input keeps the last valid progressive object.
+    }
+  }
   flushLatestParsedToolArgs(ctx, toolCallId);
   closeToolInputParser(toolCallId);
   const component = ctx.state.pendingTools.get(toolCallId);
   if (!component?.setArgsStreaming) return;
   component.setArgsStreaming(false);
-  // An undescribed quiet shell call leaves its bare streaming line for a box, so re-measure spacing.
+  // An undescribed compact shell call leaves its bare streaming line for a box, so re-measure spacing.
   reconcileToolBoundaries(ctx);
 }
 
@@ -798,6 +877,7 @@ export function handleToolEnd(
   isError: boolean,
   providerMetadata?: unknown,
 ): void {
+  handleToolInputEnd(ctx, toolCallId);
   flushPendingShellOutput(ctx, toolCallId);
   const { state } = ctx;
   const background = state.options?.backgroundToolsEnabled ? getBackgroundToolMetadata(providerMetadata) : undefined;
@@ -832,7 +912,7 @@ export function handleToolEnd(
     return;
   }
 
-  const component = state.pendingTools.get(toolCallId);
+  const component = findToolRow(state, toolCallId);
   if (component) {
     const isPendingTaskTool = state.pendingTaskToolIds?.has(toolCallId) ?? false;
     const effectiveIsError = isError || isToolResultError(result);
@@ -854,6 +934,7 @@ export function handleToolEnd(
     if (!isBackgroundPlaceholder) {
       state.pendingTools.delete(toolCallId);
       state.pendingTaskToolIds?.delete(toolCallId);
+      resumedToolRows.delete(toolCallId);
     }
     flushRender(state);
   }

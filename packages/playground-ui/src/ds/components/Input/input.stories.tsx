@@ -7,7 +7,7 @@ import { Input } from './input';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Input> = {
-  title: 'Elements/Input',
+  title: 'Design System/Elements/Input',
   component: Input,
   parameters: {
     layout: 'centered',
@@ -36,7 +36,7 @@ type Story = StoryObj<typeof Input>;
 
 export const Default: Story = {
   args: {
-    placeholder: 'Enter text...',
+    placeholder: 'Enter text',
     variant: 'default',
   },
 };
@@ -109,11 +109,56 @@ export const Password: Story = {
   },
 };
 
+// Password managers stay out of DS text fields unless the field asks for them: with no
+// `autoComplete`, a field renders `autocomplete="off"` plus each manager's ignore attribute.
+// A credential form opts in with a real autofill token.
+export const PasswordManagerAutofill: Story = {
+  render: () => (
+    <form className="flex w-72 flex-col gap-4" onSubmit={event => event.preventDefault()}>
+      <Field>
+        <FieldLabel>Name (opted out by default)</FieldLabel>
+        <Input placeholder="Dataset name" />
+      </Field>
+      <Field>
+        <FieldLabel>Email</FieldLabel>
+        <Input type="email" autoComplete="email" placeholder="you@example.com" />
+      </Field>
+      <Field>
+        <FieldLabel>Password</FieldLabel>
+        <Input type="password" autoComplete="current-password" placeholder="Enter password" />
+      </Field>
+    </form>
+  ),
+};
+
 export const Number: Story = {
   args: {
     type: 'number',
     placeholder: '0',
   },
+};
+
+export const Time: Story = {
+  render: () => (
+    <div className="grid w-80 grid-cols-[auto_1fr] items-center gap-x-4 gap-y-3">
+      <Txt variant="caption" tone="muted">
+        Empty
+      </Txt>
+      <Input type="time" aria-label="Empty time" />
+      <Txt variant="caption" tone="muted">
+        Filled
+      </Txt>
+      <Input type="time" aria-label="Filled time" defaultValue="12:00" />
+      <Txt variant="caption" tone="muted">
+        Small, w-24
+      </Txt>
+      <Input type="time" size="sm" aria-label="Narrow time" defaultValue="00:00" className="w-24" />
+      <Txt variant="caption" tone="muted">
+        Disabled
+      </Txt>
+      <Input type="time" aria-label="Disabled time" defaultValue="12:00" disabled />
+    </div>
+  ),
 };
 
 export const SizesWithButton: Story = {
@@ -152,25 +197,25 @@ export const OnDifferentSurfaces: Story = {
         <Txt variant="caption" tone="muted" className="mb-2">
           Sidebar
         </Txt>
-        <Input aria-label="Search agents on the sidebar" placeholder="Search agents..." />
+        <Input aria-label="Search agents on the sidebar" placeholder="Search agents" />
       </div>
       <div className="rounded-lg border border-border bg-background p-4">
         <Txt variant="caption" tone="muted" className="mb-2">
           Main canvas
         </Txt>
-        <Input aria-label="Search agents on the main canvas" placeholder="Search agents..." />
+        <Input aria-label="Search agents on the main canvas" placeholder="Search agents" />
       </div>
       <div className={`${raisedSurfaceStyle} rounded-lg p-4`}>
         <Txt variant="caption" tone="muted" className="mb-2">
           Card
         </Txt>
-        <Input aria-label="Search agents on a card" placeholder="Search agents..." />
+        <Input aria-label="Search agents on a card" placeholder="Search agents" />
       </div>
       <div className="rounded-lg border border-border bg-popover p-4">
         <Txt variant="caption" tone="muted" className="mb-2">
           Popover
         </Txt>
-        <Input aria-label="Search agents in a popover" placeholder="Search agents..." />
+        <Input aria-label="Search agents in a popover" placeholder="Search agents" />
       </div>
     </div>
   ),

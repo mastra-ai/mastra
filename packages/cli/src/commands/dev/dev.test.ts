@@ -47,6 +47,7 @@ vi.mock('get-port', () => ({
 vi.mock('../../utils/dev-logger.js', () => ({
   devLogger: {
     starting: vi.fn(),
+    stopStarting: vi.fn(),
     ready: vi.fn(),
     watching: vi.fn(),
     restarting: vi.fn(),
@@ -84,6 +85,7 @@ vi.mock('./DevBundler', () => {
   // Use a class for constructor (Vitest v4 requirement)
   class MockDevBundler {
     __setLogger = vi.fn();
+    setConfigEntryFile = vi.fn();
     loadEnvVars = vi.fn().mockImplementation(async () => new Map(loadedEnvVars));
     prepare = vi.fn().mockResolvedValue(undefined);
     getAllToolPaths = vi.fn().mockReturnValue([]);
@@ -341,7 +343,27 @@ describe('dev command - inspect flag behavior', () => {
   });
 
   describe('inspect flag with custom host:port', () => {
-    it('should pass --inspect=0.0.0.0:9229 when inspect is "0.0.0.0:9229"', async () => {
+    it.each([
+      [
+        'should pass --inspect=0.0.0.0:9229 when inspect is "0.0.0.0:9229"',
+        '0.0.0.0:9229',
+        false,
+        '--inspect=0.0.0.0:9229',
+      ],
+      ['should pass --inspect=9230 when inspect is "9230"', '9230', false, '--inspect=9230'],
+      [
+        'should pass --inspect=localhost:9230 when inspect is "localhost:9230"',
+        'localhost:9230',
+        false,
+        '--inspect=localhost:9230',
+      ],
+      [
+        'should pass --inspect-brk=0.0.0.0:9229 when inspectBrk is "0.0.0.0:9229"',
+        false,
+        '0.0.0.0:9229',
+        '--inspect-brk=0.0.0.0:9229',
+      ],
+    ] as const)('%s', async (_title, inspect, inspectBrk, expected) => {
       const { dev } = await import('./dev');
 
       await dev({
@@ -349,8 +371,8 @@ describe('dev command - inspect flag behavior', () => {
         root: process.cwd(),
         tools: undefined,
         env: undefined,
-        inspect: '0.0.0.0:9229',
-        inspectBrk: false,
+        inspect,
+        inspectBrk,
         customArgs: undefined,
         https: false,
         debug: false,
@@ -360,73 +382,7 @@ describe('dev command - inspect flag behavior', () => {
       const callArgs = execaMock.mock.calls[0];
       const commands = callArgs[1] as string[];
 
-      expect(commands).toContain('--inspect=0.0.0.0:9229');
-    });
-
-    it('should pass --inspect=9230 when inspect is "9230"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: '9230',
-        inspectBrk: false,
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect=9230');
-    });
-
-    it('should pass --inspect=localhost:9230 when inspect is "localhost:9230"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: 'localhost:9230',
-        inspectBrk: false,
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect=localhost:9230');
-    });
-
-    it('should pass --inspect-brk=0.0.0.0:9229 when inspectBrk is "0.0.0.0:9229"', async () => {
-      const { dev } = await import('./dev');
-
-      await dev({
-        dir: undefined,
-        root: process.cwd(),
-        tools: undefined,
-        env: undefined,
-        inspect: false,
-        inspectBrk: '0.0.0.0:9229',
-        customArgs: undefined,
-        https: false,
-        debug: false,
-      });
-
-      expect(execaMock).toHaveBeenCalled();
-      const callArgs = execaMock.mock.calls[0];
-      const commands = callArgs[1] as string[];
-
-      expect(commands).toContain('--inspect-brk=0.0.0.0:9229');
+      expect(commands).toContain(expected);
     });
   });
 
@@ -521,6 +477,27 @@ describe('dev command - factory mode environment', () => {
     const callOptions = execaMock.mock.calls[0][2] as { env: Record<string, string> };
     expect(callOptions.env.MASTRA_FACTORY_DEV).toBe('true');
     expect(callOptions.env.MASTRA_TELEMETRY_COMMAND).toBe('factory dev');
+    expect(callOptions.env.MASTRA_FACTORY_DEBUG).toBeUndefined();
+  });
+
+  it('should set MASTRA_FACTORY_DEBUG=true in spawned env for mastra factory dev --debug', async () => {
+    const { dev } = await import('./dev');
+
+    await dev({
+      dir: undefined,
+      root: process.cwd(),
+      tools: undefined,
+      env: undefined,
+      inspect: false,
+      inspectBrk: false,
+      customArgs: undefined,
+      https: false,
+      debug: true,
+      factory: true,
+    });
+
+    const callOptions = execaMock.mock.calls[0][2] as { env: Record<string, string> };
+    expect(callOptions.env.MASTRA_FACTORY_DEBUG).toBe('true');
   });
 
   it('should pass factory: true to DevBundler when factory is set', async () => {
@@ -731,5 +708,73 @@ describe('dev command - output directory preparation', () => {
     });
 
     expect(callOrder).toEqual(['prepare', 'getServerOptions']);
+  });
+});
+
+describe('dev command - Ctrl-C shutdown', () => {
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  let mockChildProcess: MockChildProcess;
+  let priorListeners: Map<string, Function[]>;
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
+
+    mockChildProcess = new MockChildProcess();
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('server unavailable')));
+    const { execa } = await import('execa');
+    vi.mocked(execa).mockReturnValue(mockChildProcess as unknown as ChildProcess);
+
+    priorListeners = new Map(signals.map(signal => [signal, process.listeners(signal)]));
+    exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  });
+
+  afterEach(() => {
+    for (const signal of signals) {
+      for (const listener of process.listeners(signal)) {
+        if (!priorListeners.get(signal)!.includes(listener)) {
+          process.removeListener(signal, listener);
+        }
+      }
+    }
+    exitSpy.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('gives the server the same 5 seconds as a hot reload to shut down before killing it', async () => {
+    const { dev } = await import('./dev');
+    await dev({
+      dir: undefined,
+      root: process.cwd(),
+      tools: undefined,
+      env: undefined,
+      inspect: false,
+      inspectBrk: false,
+      customArgs: undefined,
+      https: false,
+      debug: false,
+    });
+    const onSigint = process.listeners('SIGINT').find(listener => !priorListeners.get('SIGINT')!.includes(listener));
+    expect(onSigint).toBeDefined();
+
+    vi.useFakeTimers();
+    onSigint!('SIGINT');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockChildProcess.kill).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(mockChildProcess.kill).not.toHaveBeenCalledWith('SIGKILL');
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockChildProcess.kill).toHaveBeenCalledWith('SIGKILL');
+    // The CLI itself outlasts that window, since its exit would signal the server again.
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

@@ -14,7 +14,7 @@ import { Controller, useWatch } from 'react-hook-form';
 import { useAgentEditFormContext } from '../../context/agent-edit-form-context';
 import { RegisteredMemoryNotice } from '../registered-memory-notice';
 import { SectionHeader, SubSectionHeader } from '@/domains/cms';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { ModelField } from '@/domains/llm';
 
 export function MemoryPage() {
   const { form, readOnly } = useAgentEditFormContext();
@@ -65,7 +65,7 @@ export function MemoryPage() {
                     control={control}
                     render={({ field }) => (
                       <Button icon={<MemoryIcon />} variant="default" size="sm" onClick={() => field.onChange(true)}>
-                        Enable Memory
+                        Enable memory
                       </Button>
                     )}
                   />
@@ -184,7 +184,7 @@ function SemanticRecallEntity() {
             render={({ field }) => (
               <Field className="gap-1.5">
                 <FieldLabel>Vector Store</FieldLabel>
-                <FieldDescription className="mt-0 text-placeholder">
+                <FieldDescription className="mt-0 text-subtle-foreground">
                   Select a vector store for semantic search
                 </FieldDescription>
                 <Select value={field.value ?? ''} onValueChange={field.onChange} disabled={readOnly}>
@@ -209,7 +209,7 @@ function SemanticRecallEntity() {
             render={({ field }) => (
               <Field className="gap-1.5">
                 <FieldLabel>Embedder Model</FieldLabel>
-                <FieldDescription className="mt-0 text-placeholder">
+                <FieldDescription className="mt-0 text-subtle-foreground">
                   Select an embedding model for semantic search
                 </FieldDescription>
                 <Select value={field.value ?? ''} onValueChange={field.onChange} disabled={readOnly}>
@@ -300,51 +300,12 @@ function ObservationalMemoryEntity() {
 
 function ObservationalMemoryFields() {
   const { form, readOnly } = useAgentEditFormContext();
-  const { control, setValue } = form;
-  const omProvider = useWatch({ control, name: 'memory.observationalMemory.model.provider' }) ?? '';
-  const observerProvider = useWatch({ control, name: 'memory.observationalMemory.observation.model.provider' }) ?? '';
-  const reflectorProvider = useWatch({ control, name: 'memory.observationalMemory.reflection.model.provider' }) ?? '';
+  const { control } = form;
 
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-2 gap-4">
-        <Field className="gap-1.5">
-          <FieldLabel>Provider</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Provider for the observer and reflector agents
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.model.provider"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMProviders
-                  value={field.value ?? ''}
-                  onValueChange={v => {
-                    field.onChange(v);
-                    setValue('memory.observationalMemory.model.name', '', { shouldDirty: true });
-                  }}
-                />
-              </div>
-            )}
-          />
-        </Field>
-
-        <Field className="gap-1.5">
-          <FieldLabel>Model</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Model for the observer and reflector agents
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.model.name"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMModels value={field.value ?? ''} onValueChange={field.onChange} llmId={omProvider} />
-              </div>
-            )}
-          />
-        </Field>
+        <MemoryModelField role="model" label="Model" description="Model for the observer and reflector agents" />
 
         <Controller
           name="memory.observationalMemory.scope"
@@ -352,7 +313,7 @@ function ObservationalMemoryFields() {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Scope</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Whether observations are scoped per thread or shared across all threads for a resource. Resource scope
                 is deprecated and will be removed in a future release.
               </FieldDescription>
@@ -375,7 +336,7 @@ function ObservationalMemoryFields() {
           render={({ field }) => (
             <Field disabled={readOnly} className="gap-1.5">
               <FieldLabel>Share Token Budget</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Share token budget between observation and reflection
               </FieldDescription>
               <Switch checked={field.value ?? false} onCheckedChange={field.onChange} />
@@ -385,60 +346,28 @@ function ObservationalMemoryFields() {
       </div>
 
       <div className="mt-2 border-t border-border pt-4">
-        <ObserverFields observerProvider={observerProvider} />
+        <ObserverFields />
       </div>
       <div className="mt-2 border-t border-border pt-4">
-        <ReflectorFields reflectorProvider={reflectorProvider} />
+        <ReflectorFields />
       </div>
     </div>
   );
 }
 
-function ObserverFields({ observerProvider }: { observerProvider: string }) {
+function ObserverFields() {
   const { form, readOnly } = useAgentEditFormContext();
-  const { control, setValue } = form;
+  const { control } = form;
 
   return (
     <div className="flex flex-col gap-4">
       <SubSectionHeader title="Observer" />
       <div className="grid grid-cols-2 gap-4">
-        <Field className="gap-1.5">
-          <FieldLabel>Provider Override</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Override the default model provider for the observer
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.observation.model.provider"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMProviders
-                  value={field.value ?? ''}
-                  onValueChange={v => {
-                    field.onChange(v);
-                    setValue('memory.observationalMemory.observation.model.name', '', { shouldDirty: true });
-                  }}
-                />
-              </div>
-            )}
-          />
-        </Field>
-
-        <Field className="gap-1.5">
-          <FieldLabel>Model Override</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Override the default model for the observer
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.observation.model.name"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMModels value={field.value ?? ''} onValueChange={field.onChange} llmId={observerProvider} />
-              </div>
-            )}
-          />
-        </Field>
+        <MemoryModelField
+          role="observer"
+          label="Model override"
+          description="Override the default model for the observer"
+        />
 
         <Controller
           name="memory.observationalMemory.observation.messageTokens"
@@ -446,7 +375,7 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Message Tokens</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Token count of unobserved messages that triggers observation (default: 30000)
               </FieldDescription>
               <Input
@@ -472,7 +401,7 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Max Tokens Per Batch</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Maximum tokens per batch when observing multiple threads (default: 10000)
               </FieldDescription>
               <Input
@@ -498,7 +427,7 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Buffer Tokens</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Token interval for async buffering (fraction of messageTokens or absolute count, empty to use default
                 0.2, set 0 to disable)
               </FieldDescription>
@@ -530,7 +459,7 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Buffer Activation</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Ratio (0-1) of buffered observations to activate (default: 0.8)
               </FieldDescription>
               <Input
@@ -557,7 +486,7 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Block After</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Multiplier or absolute token count for synchronous blocking (default: 1.2)
               </FieldDescription>
               <Input
@@ -581,51 +510,19 @@ function ObserverFields({ observerProvider }: { observerProvider: string }) {
   );
 }
 
-function ReflectorFields({ reflectorProvider }: { reflectorProvider: string }) {
+function ReflectorFields() {
   const { form, readOnly } = useAgentEditFormContext();
-  const { control, setValue } = form;
+  const { control } = form;
 
   return (
     <div className="flex flex-col gap-4">
       <SubSectionHeader title="Reflector" />
       <div className="grid grid-cols-2 gap-4">
-        <Field className="gap-1.5">
-          <FieldLabel>Provider Override</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Override the default model provider for the reflector
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.reflection.model.provider"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMProviders
-                  value={field.value ?? ''}
-                  onValueChange={v => {
-                    field.onChange(v);
-                    setValue('memory.observationalMemory.reflection.model.name', '', { shouldDirty: true });
-                  }}
-                />
-              </div>
-            )}
-          />
-        </Field>
-
-        <Field className="gap-1.5">
-          <FieldLabel>Model Override</FieldLabel>
-          <FieldDescription className="mt-0 text-placeholder">
-            Override the default model for the reflector
-          </FieldDescription>
-          <Controller
-            name="memory.observationalMemory.reflection.model.name"
-            control={control}
-            render={({ field }) => (
-              <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                <LLMModels value={field.value ?? ''} onValueChange={field.onChange} llmId={reflectorProvider} />
-              </div>
-            )}
-          />
-        </Field>
+        <MemoryModelField
+          role="reflector"
+          label="Model override"
+          description="Override the default model for the reflector"
+        />
 
         <Controller
           name="memory.observationalMemory.reflection.observationTokens"
@@ -633,7 +530,7 @@ function ReflectorFields({ reflectorProvider }: { reflectorProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Observation Tokens</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Token count of observations that triggers reflection (default: 40000)
               </FieldDescription>
               <Input
@@ -659,7 +556,7 @@ function ReflectorFields({ reflectorProvider }: { reflectorProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Block After</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Multiplier or absolute token count for synchronous blocking (default: 1.2)
               </FieldDescription>
               <Input
@@ -685,7 +582,7 @@ function ReflectorFields({ reflectorProvider }: { reflectorProvider: string }) {
           render={({ field }) => (
             <Field className="gap-1.5">
               <FieldLabel>Buffer Activation</FieldLabel>
-              <FieldDescription className="mt-0 text-placeholder">
+              <FieldDescription className="mt-0 text-subtle-foreground">
                 Ratio (0-1) controlling when async reflection buffering starts
               </FieldDescription>
               <Input
@@ -707,5 +604,48 @@ function ReflectorFields({ reflectorProvider }: { reflectorProvider: string }) {
         />
       </div>
     </div>
+  );
+}
+
+const MEMORY_MODEL_PATHS = {
+  model: ['memory.observationalMemory.model.provider', 'memory.observationalMemory.model.name'],
+  observer: [
+    'memory.observationalMemory.observation.model.provider',
+    'memory.observationalMemory.observation.model.name',
+  ],
+  reflector: [
+    'memory.observationalMemory.reflection.model.provider',
+    'memory.observationalMemory.reflection.model.name',
+  ],
+} as const;
+
+/** The model one part of observational memory runs on: provider and model in one picker. */
+function MemoryModelField({
+  role,
+  label,
+  description,
+}: {
+  role: keyof typeof MEMORY_MODEL_PATHS;
+  label: string;
+  description: string;
+}) {
+  const { form, readOnly } = useAgentEditFormContext();
+  const [providerPath, modelPath] = MEMORY_MODEL_PATHS[role];
+  const provider = useWatch({ control: form.control, name: providerPath }) ?? '';
+  const model = useWatch({ control: form.control, name: modelPath }) ?? '';
+
+  return (
+    <Field className="col-span-2 gap-1.5">
+      <FieldLabel>{label}</FieldLabel>
+      <FieldDescription className="mt-0 text-subtle-foreground">{description}</FieldDescription>
+      <ModelField
+        readOnly={readOnly}
+        value={{ provider, model }}
+        onValueChange={next => {
+          form.setValue(providerPath, next.provider, { shouldDirty: true });
+          form.setValue(modelPath, next.model, { shouldDirty: true });
+        }}
+      />
+    </Field>
   );
 }

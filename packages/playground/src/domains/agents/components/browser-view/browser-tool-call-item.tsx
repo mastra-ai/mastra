@@ -1,9 +1,11 @@
 import { Code } from '@mastra/playground-ui/components/Code';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
+import { DisclosureChevron } from '@mastra/playground-ui/components/DisclosureChevron';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { BrowserToolCallEntry } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
-import { cn } from '@mastra/playground-ui/utils/cn';
-import { ChevronRight, Check, X, Loader2 } from 'lucide-react';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconLoadingCircle } from '@mastra/playground-ui/icons/central/IconLoadingCircle';
 import { useState } from 'react';
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
@@ -94,9 +96,7 @@ export function BrowserToolCallItem({ entry }: BrowserToolCallItemProps) {
         aria-expanded={isExpanded}
         className="flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-fill-subtle"
       >
-        <ChevronRight
-          className={cn('h-3 w-3 shrink-0 text-muted-foreground transition-transform', isExpanded && 'rotate-90')}
-        />
+        <DisclosureChevron direction="right" className="size-3 text-muted-foreground" />
 
         <StatusDot status={entry.status} />
 
@@ -147,10 +147,10 @@ export function BrowserToolCallItem({ entry }: BrowserToolCallItemProps) {
 function StatusDot({ status }: { status: BrowserToolCallEntry['status'] }) {
   switch (status) {
     case 'pending':
-      return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-muted-foreground" />;
+      return <IconLoadingCircle className="size-icon-xs shrink-0 animate-spin text-muted-foreground" />;
     case 'complete':
-      return <Check className="h-3 w-3 shrink-0 text-success-indicator" />;
+      return <IconCheckmark2Medium className="size-icon-xs shrink-0 text-success-indicator" />;
     case 'error':
-      return <X className="h-3 w-3 shrink-0 text-destructive-foreground" />;
+      return <IconCrossMedium className="size-icon-xs shrink-0 text-destructive-foreground" />;
   }
 }

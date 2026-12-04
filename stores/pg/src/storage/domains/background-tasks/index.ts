@@ -18,6 +18,7 @@ import { BackgroundTasksStorage, TABLE_BACKGROUND_TASKS, TABLE_SCHEMAS } from '@
 import { schemaNamePrefix } from '../../../shared/schema-name';
 import { PgDB, resolvePgConfig, generateTableSQL, generateIndexSQL } from '../../db';
 import type { PgDomainConfig } from '../../db';
+import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, resolveTargets } from '../../retention';
 
@@ -30,9 +31,35 @@ function getTableName(schemaName?: string) {
   return schemaName ? `${schemaName}.${quoted}` : quoted;
 }
 
-function serializeJson(v: unknown): any {
-  if (typeof v === 'object' && v != null) return toPgJson(v);
-  return v ?? null;
+/**
+ * Encode a JSON column value for the insert path.
+ *
+ * `#db.insert` runs every jsonb column through `toPgJson` (i.e. `JSON.stringify`)
+ * once more, so the value handed to it must already be one level in: strings are
+ * JSON-stringified here, while objects, numbers and booleans are passed through
+ * for `prepareValuesForInsert` to stringify. `null`/`undefined` become SQL NULL,
+ * which the reader maps back to `undefined`.
+ *
+ * Strings need that extra level because the reader (`parseJson`) applies
+ * `JSON.parse` to any string it reads back. A plain string survives its failed
+ * parse, but a JSON-looking string such as `'42'` or `'{"a":1}'` would otherwise
+ * be silently converted to a number or an object.
+ */
+function serializeJsonForInsert(v: unknown): unknown {
+  if (v === undefined || v === null) return null;
+  return typeof v === 'string' ? JSON.stringify(v) : v;
+}
+
+/**
+ * Encode a JSON column value for a raw `UPDATE ... SET` parameter.
+ *
+ * Nothing re-encodes parameters on this path, so the value is fully encoded
+ * here — with the same extra level for strings that `serializeJsonForInsert`
+ * gets from the insert path, keeping both writers compatible.
+ */
+function serializeJsonForUpdate(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  return toPgJson(typeof v === 'string' ? JSON.stringify(v) : v);
 }
 
 function parseJson(v: unknown): any {
@@ -53,6 +80,10 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
   const suspendedAt = row.suspendedAtZ || row.suspendedAt;
   const completedAt = row.completedAtZ || row.completedAt;
   const leaseExpiresAt = row.leaseExpiresAtZ || row.leaseExpiresAt;
+  // `expiresAtZ` is added with `DEFAULT NOW()` like every Z twin, so rows that
+  // predate the column carry a value there. The nullable naive column is the
+  // source of truth for whether the row has an expiry at all.
+  const expiresAt = row.expiresAt != null ? row.expiresAtZ || row.expiresAt : undefined;
   return {
     id: row.id,
     status: row.status as BackgroundTaskStatus,
@@ -82,10 +113,13 @@ function rowToTask(row: Record<string, any>): BackgroundTask {
         ? leaseExpiresAt
         : new Date(leaseExpiresAt)
       : undefined,
+    expiresAt: expiresAt ? (expiresAt instanceof Date ? expiresAt : new Date(expiresAt)) : undefined,
+    metadata: parseJson(row.metadata),
   };
 }
 
 export class BackgroundTasksPG extends BackgroundTasksStorage {
+  override readonly supportsTaskExpiry = true;
   #db: PgDB;
   #schema: string;
   #skipDefaultIndexes?: boolean;
@@ -120,7 +154,7 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
     await this.#db.alterTable({
       tableName: TABLE_BACKGROUND_TASKS,
       schema: TABLE_SCHEMAS[TABLE_BACKGROUND_TASKS],
-      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt'],
+      ifNotExists: ['suspend_payload', 'suspendedAt', 'ownerId', 'leaseExpiresAt', 'expiresAt', 'metadata'],
     });
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
@@ -163,7 +197,7 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
   }
 
   static getDefaultIndexDefs(schemaPrefix: string): CreateIndexOptions[] {
-    return [
+    return normalizeDefaultIndexNames([
       {
         name: `${schemaPrefix}mastra_bg_tasks_status_created_at_idx`,
         table: TABLE_BACKGROUND_TASKS,
@@ -184,7 +218,7 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
         table: TABLE_BACKGROUND_TASKS,
         columns: ['tool_call_id'],
       },
-    ];
+    ]);
   }
 
   static getExportDDL(schemaName?: string): string[] {
@@ -251,10 +285,10 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
         resource_id: task.resourceId ?? null,
         run_id: task.runId,
         status: task.status,
-        args: serializeJson(task.args),
-        result: serializeJson(task.result),
-        error: serializeJson(task.error),
-        suspend_payload: serializeJson(task.suspendPayload),
+        args: serializeJsonForInsert(task.args),
+        result: serializeJsonForInsert(task.result),
+        error: serializeJsonForInsert(task.error),
+        suspend_payload: serializeJsonForInsert(task.suspendPayload),
         retry_count: task.retryCount,
         max_retries: task.maxRetries,
         timeout_ms: task.timeoutMs,
@@ -269,6 +303,9 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
         ownerId: task.ownerId ?? null,
         leaseExpiresAt: task.leaseExpiresAt?.toISOString() ?? null,
         leaseExpiresAtZ: task.leaseExpiresAt?.toISOString() ?? null,
+        expiresAt: task.expiresAt?.toISOString() ?? null,
+        expiresAtZ: task.expiresAt?.toISOString() ?? null,
+        metadata: serializeJsonForInsert(task.metadata),
       },
     });
   }
@@ -288,15 +325,15 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
     }
     if ('result' in update) {
       setClauses.push(`"result" = $${paramIdx++}`);
-      params.push(serializeJson(update.result));
+      params.push(serializeJsonForUpdate(update.result));
     }
     if ('error' in update) {
       setClauses.push(`"error" = $${paramIdx++}`);
-      params.push(serializeJson(update.error));
+      params.push(serializeJsonForUpdate(update.error));
     }
     if ('suspendPayload' in update) {
       setClauses.push(`"suspend_payload" = $${paramIdx++}`);
-      params.push(serializeJson(update.suspendPayload));
+      params.push(serializeJsonForUpdate(update.suspendPayload));
     }
     if ('retryCount' in update) {
       setClauses.push(`"retry_count" = $${paramIdx++}`);
@@ -330,6 +367,16 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
       const val = update.leaseExpiresAt?.toISOString() ?? null;
       params.push(val, val);
     }
+    if ('expiresAt' in update) {
+      setClauses.push(`"expiresAt" = $${paramIdx++}`);
+      setClauses.push(`"expiresAtZ" = $${paramIdx++}`);
+      const val = update.expiresAt?.toISOString() ?? null;
+      params.push(val, val);
+    }
+    if ('metadata' in update) {
+      setClauses.push(`"metadata" = $${paramIdx++}`);
+      params.push(serializeJsonForUpdate(update.metadata));
+    }
 
     if (setClauses.length === 0) return false;
 
@@ -357,6 +404,15 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
       } else {
         where += ` AND "leaseExpiresAtZ" = $${paramIdx++}`;
         params.push(options.expectedLeaseExpiresAt.toISOString());
+      }
+    }
+    if (options?.expectedSuspendedAt !== undefined) {
+      // Timezone-aware column, for the same reason as the lease fence above.
+      if (options.expectedSuspendedAt === null) {
+        where += ` AND "suspendedAtZ" IS NULL`;
+      } else {
+        where += ` AND "suspendedAtZ" = $${paramIdx++}`;
+        params.push(options.expectedSuspendedAt.toISOString());
       }
     }
     const result = await this.#db.client.query(`UPDATE ${table} SET ${setClauses.join(', ')} WHERE ${where}`, params);
@@ -413,7 +469,17 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
           ? '"suspendedAt"'
           : filter.dateFilterBy === 'completedAt'
             ? '"completedAt"'
-            : '"createdAt"';
+            : filter.dateFilterBy === 'expiresAt'
+              ? '"expiresAtZ"'
+              : '"createdAt"';
+    // Presence lives on the nullable naive column (see rowToTask); compare
+    // times on the timezone-aware twin.
+    if (filter.hasExpiresAt !== undefined) {
+      conditions.push(filter.hasExpiresAt ? '"expiresAt" IS NOT NULL' : '"expiresAt" IS NULL');
+    }
+    if (filter.dateFilterBy === 'expiresAt' && (filter.fromDate || filter.toDate)) {
+      conditions.push('"expiresAt" IS NOT NULL');
+    }
     if (filter.fromDate) {
       conditions.push(`${dateCol} >= $${paramIdx++}`);
       params.push(filter.fromDate.toISOString());
@@ -482,7 +548,17 @@ export class BackgroundTasksPG extends BackgroundTasksStorage {
           ? '"suspendedAt"'
           : filter.dateFilterBy === 'completedAt'
             ? '"completedAt"'
-            : '"createdAt"';
+            : filter.dateFilterBy === 'expiresAt'
+              ? '"expiresAtZ"'
+              : '"createdAt"';
+    // Presence lives on the nullable naive column (see rowToTask); compare
+    // times on the timezone-aware twin.
+    if (filter.hasExpiresAt !== undefined) {
+      conditions.push(filter.hasExpiresAt ? '"expiresAt" IS NOT NULL' : '"expiresAt" IS NULL');
+    }
+    if (filter.dateFilterBy === 'expiresAt' && (filter.fromDate || filter.toDate)) {
+      conditions.push('"expiresAt" IS NOT NULL');
+    }
     if (filter.fromDate) {
       conditions.push(`${dateCol} >= $${paramIdx++}`);
       params.push(filter.fromDate.toISOString());

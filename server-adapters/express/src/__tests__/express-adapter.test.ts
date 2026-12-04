@@ -1,4 +1,5 @@
-import { request as createHttpRequest, type Server } from 'node:http';
+import { request as createHttpRequest } from 'node:http';
+import type { Server } from 'node:http';
 import { Mastra } from '@mastra/core';
 import { registerApiRoute } from '@mastra/core/server';
 import { createRoute } from '@mastra/server/server-adapter';
@@ -137,30 +138,29 @@ describe('Express Server Adapter', () => {
             stream: response.body,
             headers,
           };
-        } else {
-          // JSON response - check content type to decide how to parse
-          let data: unknown;
-          const responseContentType = response.headers.get('content-type') || '';
-
-          if (responseContentType.includes('application/json')) {
-            try {
-              data = await response.json();
-            } catch {
-              // If JSON parsing fails, return empty object
-              data = {};
-            }
-          } else {
-            // Not JSON content type, read as text
-            data = await response.text();
-          }
-
-          return {
-            status: response.status,
-            type: 'json',
-            data,
-            headers,
-          };
         }
+        // JSON response - check content type to decide how to parse
+        let data: unknown;
+        const responseContentType = response.headers.get('content-type') || '';
+
+        if (responseContentType.includes('application/json')) {
+          try {
+            data = await response.json();
+          } catch {
+            // If JSON parsing fails, return empty object
+            data = {};
+          }
+        } else {
+          // Not JSON content type, read as text
+          data = await response.text();
+        }
+
+        return {
+          status: response.status,
+          type: 'json',
+          data,
+          headers,
+        };
       } finally {
         // Always close server
         await new Promise<void>(resolve => {
@@ -768,8 +768,10 @@ describe('Express Server Adapter', () => {
 
     afterEach(async () => {
       if (server) {
+        const activeServer = server;
         await new Promise<void>(resolve => {
-          server!.close(() => resolve());
+          activeServer.close(() => resolve());
+          activeServer.closeAllConnections();
         });
         server = null;
       }
@@ -895,11 +897,9 @@ describe('Express Server Adapter', () => {
           params.abortSignal?.addEventListener('abort', signalAbort);
           return {
             fullStream: new ReadableStream({
-              async start(controller) {
+              start(controller) {
+                // Leave the response open so only a client disconnect can end it.
                 controller.enqueue({ type: 'text-delta', textDelta: 'one' });
-                await sleep(10);
-                controller.enqueue({ type: 'text-delta', textDelta: 'two' });
-                controller.close();
               },
             }),
           };
@@ -921,7 +921,8 @@ describe('Express Server Adapter', () => {
 
       const response = await fetch(`http://localhost:${port}/test/stream-close`);
       const reader = response.body!.getReader();
-      await reader.read();
+      const { done } = await reader.read();
+      expect(done).toBe(false);
       await reader.cancel();
       await waitFor(() => signalAbort.mock.calls.length > 0);
 
@@ -1340,6 +1341,8 @@ describe('Express Server Adapter', () => {
 
   createBodyLimitTestSuite({
     suiteName: 'Body Size Limit',
+    // The Express adapter never reads text/plain or octet-stream bodies; they are left to host-level parsers.
+    skipNonJsonStreamedBody: true,
 
     createApp: () => {
       const app = express();

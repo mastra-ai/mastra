@@ -65,6 +65,7 @@ function makeChannels(
   opts: {
     streaming?: boolean | { updateIntervalMs?: number };
     textFormat?: 'markdown' | 'plain';
+    textDisplay?: 'show' | 'hidden';
     onAbort?: 'flush' | 'discard';
     toolDisplay?: 'cards' | 'text' | 'timeline' | 'grouped' | 'hidden' | ((event: any, ctx: any) => any);
     typingStatus?: boolean | ((chunk: any, ctx: any) => any);
@@ -76,6 +77,7 @@ function makeChannels(
       isError?: boolean;
     }) => string | Record<string, unknown> | null;
     logger?: any;
+    formatError?: (error: Error, context: unknown) => string;
   } = {},
 ) {
   const recording = createRecording();
@@ -84,11 +86,13 @@ function makeChannels(
     streaming: opts.streaming ?? false,
   };
   if (opts.textFormat !== undefined) adapterConfig.textFormat = opts.textFormat;
+  if (opts.textDisplay !== undefined) adapterConfig.textDisplay = opts.textDisplay;
   if (opts.onAbort !== undefined) adapterConfig.onAbort = opts.onAbort;
   if (opts.toolDisplay !== undefined) adapterConfig.toolDisplay = opts.toolDisplay;
   if (opts.typingStatus !== undefined) adapterConfig.typingStatus = opts.typingStatus;
   if (opts.cards !== undefined) adapterConfig.cards = opts.cards;
   if (opts.formatToolCall !== undefined) adapterConfig.formatToolCall = opts.formatToolCall;
+  if (opts.formatError !== undefined) adapterConfig.formatError = opts.formatError;
   const channels = new AgentChannels({
     adapters: { test: adapterConfig as any },
   });
@@ -101,10 +105,10 @@ async function drive(
   chunks: any[],
   chatThread: any,
   approvalContext?: { toolCallId: string; messageId: string },
+  requestContext: Map<string, unknown> = new Map(),
 ) {
   const render = (channels as any)._buildRenderContext(chatThread, 'test', { approvalContext });
   const processor = new ChatChannelOutputProcessor();
-  const requestContext = new Map<string, unknown>();
   requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
   const state: Record<string, unknown> = {};
 
@@ -299,6 +303,234 @@ describe('ChatChannelOutputProcessor', () => {
       const posts = calls.filter(c => c.kind === 'post');
       expect(posts).toHaveLength(1);
       expect((posts[0] as any).arg).toBe('❌ Error: boom');
+    });
+
+    it.each([false, true])("hands formatError the run's request context (streaming: %s)", async streaming => {
+      const formatError = vi.fn((_error: Error, _context: unknown) => 'custom feedback');
+      const { channels, calls, chatThread } = makeChannels({ streaming, formatError });
+      const runContext = new Map<string, unknown>([['controller', { sessionId: 'session-1' }]]);
+      const error = new Error('boom');
+      await drive(channels, [{ type: 'error', payload: { error } }], chatThread, undefined, runContext);
+
+      expect(formatError).toHaveBeenCalledOnce();
+      const [formatted, context] = formatError.mock.calls[0]!;
+      expect(formatted).toBe(error);
+      expect((context as { requestContext: Map<string, unknown> }).requestContext.get('controller')).toEqual({
+        sessionId: 'session-1',
+      });
+      expect(calls.filter(c => c.kind === 'post').map(c => (c as any).arg)).toEqual(['custom feedback']);
+    });
+  });
+
+  describe('Unicode joiners (ZWNJ/ZWJ) in buffered replies', () => {
+    // Content matrix — each entry carries a meaningful internal U+200C (ZWNJ)
+    // or U+200D (ZWJ) that must survive the buffered cleanup.
+    const SURFER = '\u{1F3C4}\u{1F3FC}\u200D\u2642\uFE0F'; // 🏄🏼‍♂️ surfer + skin tone + ZWJ + male sign
+    const FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'; // 👨‍👩‍👧 man + ZWJ + woman + ZWJ + girl
+    const HEART_ON_FIRE = '\u2764\uFE0F\u200D\u{1F525}'; // ❤️‍🔥 heart + VS16 + ZWJ + fire
+    const RAINBOW_FLAG = '\u{1F3F3}\uFE0F\u200D\u{1F308}'; // 🏳️‍🌈 flag + VS16 + ZWJ + rainbow
+    const PERSIAN = 'می\u200Cخواهم'; // internal ZWNJ
+    const COMPOUND = SURFER + FAMILY + HEART_ON_FIRE + RAINBOW_FLAG + PERSIAN;
+
+    // The surfer's ZWJ arrives in its own delta, so a joiner split across
+    // chunks is exercised by both buffered paths.
+    const COMPOUND_DELTAS = [
+      '\u{1F3C4}\u{1F3FC}', // surfer + skin tone
+      '\u200D', // ZWJ alone
+      '\u2642\uFE0F', // male sign + VS16
+      FAMILY,
+      HEART_ON_FIRE,
+      RAINBOW_FLAG,
+      PERSIAN,
+    ];
+
+    const deltas = (...pieces: string[]) => pieces.map(text => ({ type: 'text-delta', payload: { text } }));
+    const stepFinish = { type: 'step-finish', payload: {} };
+    const finish = { type: 'finish', payload: {} };
+    const formats: Array<{ label: string; textFormat: 'markdown' | 'plain' | undefined }> = [
+      { label: 'markdown', textFormat: undefined },
+      { label: 'plain', textFormat: 'plain' },
+    ];
+    const expectedPost = (cleaned: string, textFormat: 'markdown' | 'plain' | undefined) =>
+      textFormat === 'plain' ? cleaned : { markdown: cleaned };
+    const onlyPosts = (calls: Call[]) => calls.filter(c => c.kind === 'post');
+
+    // Make the initial StreamingPlan post reject so the buffered fallback runs.
+    const rejectStreamingPost = async (chatThread: any, calls: Call[]) => {
+      const { StreamingPlan } = await getChatModule();
+      chatThread.post.mockImplementation(async (content: unknown) => {
+        if (content instanceof StreamingPlan) throw new Error('streaming unsupported');
+        calls.push({ kind: 'post', arg: content });
+        return { id: 'fallback-1', text: '' };
+      });
+    };
+
+    it.each(formats)('static buffered reply preserves internal ZWJ/ZWNJ ($label)', async ({ textFormat }) => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false, textFormat });
+      await drive(channels, [...deltas(...COMPOUND_DELTAS), stepFinish, finish], chatThread);
+
+      expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost(COMPOUND, textFormat) }]);
+    });
+
+    it.each(formats)(
+      'static buffered reply trims edge ZWNJ/ZWJ but keeps internal ones ($label)',
+      async ({ textFormat }) => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: false, textFormat });
+        await drive(
+          channels,
+          [...deltas('\u200D\u200C', 'Hello\u200D ', '\u200Cworld', '\u200C\u200D'), stepFinish, finish],
+          chatThread,
+        );
+
+        expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost('Hello\u200D \u200Cworld', textFormat) }]);
+      },
+    );
+
+    it.each(formats)('static buffered reply still removes U+200B/U+FEFF padding ($label)', async ({ textFormat }) => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false, textFormat });
+      await drive(channels, [...deltas('\u200BHi', '\uFEFF there', '\u200B'), stepFinish, finish], chatThread);
+
+      expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost('Hi there', textFormat) }]);
+    });
+
+    it.each(formats)(
+      'static buffered reply trims whitespace around a single-codepoint emoji ($label)',
+      async ({ textFormat }) => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: false, textFormat });
+        await drive(channels, [...deltas('  \u{1F600}  '), stepFinish, finish], chatThread);
+
+        expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost('\u{1F600}', textFormat) }]);
+      },
+    );
+
+    it.each(formats)(
+      'static buffered reply posts nothing for joiner/zero-width-only input ($label)',
+      async ({ textFormat }) => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: false, textFormat });
+        await drive(channels, [...deltas('\u200B', '\u200C\u200D \n ', '\uFEFF'), stepFinish, finish], chatThread);
+
+        expect(onlyPosts(calls)).toEqual([]);
+      },
+    );
+
+    it.each(formats)('failed-stream buffered fallback preserves internal ZWJ/ZWNJ ($label)', async ({ textFormat }) => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, textFormat });
+      await rejectStreamingPost(chatThread, calls);
+      await drive(channels, [...deltas(...COMPOUND_DELTAS), stepFinish, finish], chatThread);
+
+      expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost(COMPOUND, textFormat) }]);
+    });
+
+    it.each(formats)(
+      'failed-stream buffered fallback trims edge ZWNJ/ZWJ but keeps internal ones ($label)',
+      async ({ textFormat }) => {
+        const { channels, calls, chatThread } = makeChannels({ streaming: true, textFormat });
+        await rejectStreamingPost(chatThread, calls);
+        await drive(
+          channels,
+          [...deltas('\u200D\u200C', 'Hello\u200D ', '\u200Cworld', '\u200C\u200D'), stepFinish, finish],
+          chatThread,
+        );
+
+        expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: expectedPost('Hello\u200D \u200Cworld', textFormat) }]);
+      },
+    );
+
+    it('live streaming forwards compound-emoji deltas unchanged', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true });
+      await drive(channels, [...deltas(...COMPOUND_DELTAS), stepFinish, finish], chatThread);
+
+      const posts = onlyPosts(calls);
+      expect(posts).toHaveLength(1);
+      const plan = (posts[0] as Extract<Call, { kind: 'post' }>).arg as any;
+      expect(plan).toBeInstanceOf((await getChatModule()).StreamingPlan);
+      expect(await drainStreamingPlan(plan)).toEqual(COMPOUND_DELTAS);
+    });
+
+    // Guard: the buffered cleanup must stay linear. An anchored-alternation
+    // edge trim backtracks quadratically over a long interior run of the
+    // padding class, so a 200k-char interior run would take tens of seconds and
+    // blow this timeout; the single-pass scan completes in well under a second.
+    it('static buffered cleanup stays linear over a long interior run', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false });
+      const text = `a${' '.repeat(200_000)}b`;
+      await drive(channels, [...deltas(text), stepFinish, finish], chatThread);
+
+      expect(onlyPosts(calls)).toEqual([{ kind: 'post', arg: { markdown: text } }]);
+    }, 3000);
+  });
+
+  describe("textDisplay: 'hidden'", () => {
+    const reply = [
+      { type: 'text-start', payload: { id: 'x' } },
+      { type: 'text-delta', payload: { text: 'Running the tests now.' } },
+      { type: 'text-end', payload: { id: 'x' } },
+    ];
+
+    it('posts no reply text with the static driver', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false, textDisplay: 'hidden' });
+      await drive(
+        channels,
+        [...reply, { type: 'step-finish', payload: {} }, { type: 'finish', payload: {} }],
+        chatThread,
+      );
+      expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+    });
+
+    it('opens no streaming post with the streaming driver', async () => {
+      const { channels, calls, chatThread } = makeChannels({
+        streaming: true,
+        toolDisplay: 'hidden',
+        textDisplay: 'hidden',
+      });
+      await drive(
+        channels,
+        [...reply, { type: 'step-finish', payload: {} }, { type: 'finish', payload: {} }],
+        chatThread,
+      );
+      expect(calls.filter(c => c.kind === 'post')).toEqual([]);
+    });
+
+    it('still renders tool cards and errors', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false, textDisplay: 'hidden' });
+      await drive(
+        channels,
+        [
+          ...reply,
+          { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'Vancouver' } } },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'Vancouver' }, result: 'sunny' },
+          },
+          { type: 'error', payload: { error: new Error('boom') } },
+        ],
+        chatThread,
+      );
+      const posts = calls.filter(c => c.kind === 'post').map(c => (c as any).arg);
+      expect(posts).toContain('❌ Error: boom');
+      expect(posts.some(p => typeof p === 'object' && p !== null && !('markdown' in p))).toBe(true);
+      expect(JSON.stringify(posts)).not.toContain('Running the tests now.');
+    });
+
+    it('still shows the typing status while hidden text streams', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: false, textDisplay: 'hidden' });
+      await drive(
+        channels,
+        [...reply, { type: 'step-finish', payload: {} }, { type: 'finish', payload: {} }],
+        chatThread,
+      );
+      const typingStatuses = calls.filter(c => c.kind === 'startTyping').map(c => (c as any).status);
+      expect(typingStatuses).toContain('is typing…');
+    });
+
+    it('passes text through to the agent stream unchanged', async () => {
+      const { channels, chatThread } = makeChannels({ streaming: false, textDisplay: 'hidden' });
+      const render = (channels as any)._buildRenderContext(chatThread, 'test', {});
+      const requestContext = { get: (key: string) => (key === CHAT_CHANNEL_RENDER_CONTEXT_KEY ? render : undefined) };
+      const processor = new ChatChannelOutputProcessor();
+      const part = { type: 'text-delta', payload: { text: 'kept' } };
+      const out = await processor.processOutputStream({ part, state: {}, requestContext } as any);
+      expect(out).toBe(part);
     });
   });
 
@@ -520,12 +752,63 @@ describe('ChatChannelOutputProcessor', () => {
       expect(new Set(taskUpdates.map(t => t.id))).toEqual(new Set(['t1', 't2']));
     });
 
+    it("'grouped': one fixed plan header; rows show the tool's description when it has one", async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
+      await drive(
+        channels,
+        [
+          {
+            type: 'tool-call',
+            payload: {
+              toolCallId: 't1',
+              toolName: 'execute_command',
+              args: { description: 'Listing the repo root', command: 'ls -la' },
+            },
+          },
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'NYC' } },
+          },
+          {
+            type: 'tool-result',
+            payload: {
+              toolCallId: 't1',
+              toolName: 'execute_command',
+              args: { description: 'Listing the repo root', command: 'ls -la' },
+              result: 'ok',
+            },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
+          },
+          { type: 'finish', payload: {} },
+        ],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(1);
+      const drained = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg as any);
+
+      const planUpdates = drained.filter(
+        (p): p is { type: 'plan_update'; title: string } => typeof p === 'object' && (p as any).type === 'plan_update',
+      );
+      // The header is set once and never echoes a row title.
+      expect(planUpdates.map(p => p.title)).toEqual(['Working…']);
+
+      const starts = drained.filter(
+        (p): p is { type: 'task_update'; id: string; title?: string; status: string } =>
+          typeof p === 'object' && (p as any).type === 'task_update' && (p as any).status === 'in_progress',
+      );
+      expect(starts.map(t => t.title)).toEqual(['Listing the repo root', 'weather NYC']);
+    });
+
     it("'grouped': keeps one plan open across per-step finish chunks", async () => {
       const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
       await drive(
         channels,
         [
-          { type: 'text-delta', payload: { text: 'first ' } },
           {
             type: 'tool-call',
             payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } },
@@ -534,6 +817,7 @@ describe('ChatChannelOutputProcessor', () => {
             type: 'tool-result',
             payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
           },
+          { type: 'text-delta', payload: { text: 'first ' } },
           { type: 'finish', payload: {} },
           { type: 'step-finish', payload: { stepResult: { isContinued: true } } },
           { type: 'text-delta', payload: { text: 'second' } },
@@ -560,6 +844,236 @@ describe('ChatChannelOutputProcessor', () => {
           typeof piece === 'object' && (piece as any).type === 'task_update',
       );
       expect(new Set(taskUpdates.map(update => update.id))).toEqual(new Set(['t1', 't2']));
+    });
+
+    it("'grouped': posts a text opener as its own message before the first tool", async () => {
+      // Slack renders plan tasks above the text inside one post, so an
+      // "On it — checking X first" opener streamed into the same session
+      // would land under the widget. Flush it as its own message, then let
+      // every later step accumulate under the one widget.
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
+      await drive(
+        channels,
+        [
+          { type: 'text-delta', payload: { text: 'On it — checking the weather first.' } },
+          { type: 'text-end', payload: {} },
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
+          },
+          { type: 'finish', payload: {} },
+          { type: 'step-finish', payload: { stepResult: { isContinued: true } } },
+          { type: 'text-delta', payload: { text: 'Rainy there, trying LA. ' } },
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'LA' } },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'LA' }, result: 'sunny' },
+          },
+          { type: 'finish', payload: {} },
+          { type: 'step-finish', payload: { stepResult: { isContinued: true } } },
+          { type: 'text-delta', payload: { text: 'Sunny in LA.' } },
+          { type: 'finish', payload: {} },
+          { type: 'step-finish', payload: { stepResult: { isContinued: false } } },
+        ],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(2);
+
+      const opener = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+      expect(opener.filter((piece): piece is string => typeof piece === 'string').join('')).toBe(
+        'On it — checking the weather first.',
+      );
+      expect(opener.some(piece => typeof piece === 'object' && (piece as any).type === 'task_update')).toBe(false);
+
+      const rest = await drainStreamingPlan((posts[1] as Extract<Call, { kind: 'post' }>).arg);
+      expect(rest.filter((piece): piece is string => typeof piece === 'string').join('')).toBe(
+        'Rainy there, trying LA. Sunny in LA.',
+      );
+      const taskUpdates = rest.filter(
+        (piece): piece is { type: 'task_update'; id: string } =>
+          typeof piece === 'object' && (piece as any).type === 'task_update',
+      );
+      expect(new Set(taskUpdates.map(update => update.id))).toEqual(new Set(['t1', 't2']));
+    });
+
+    it("'grouped': a memory event before the first tool neither pins the opener nor steals the header", async () => {
+      // OM recall fires before the model says anything. It sets its own
+      // "Updating memory" header, which must not count as "tools have
+      // started": the opener still flushes on its own (with the memory row)
+      // and the first tool row still brings the `Working…` header.
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
+      await drive(
+        channels,
+        [
+          {
+            type: 'data-om-activation',
+            data: { cycleId: 'a1', operationType: 'observation', tokensActivated: 100, observationTokens: 10 },
+          },
+          { type: 'text-delta', payload: { text: 'On it — checking the weather first.' } },
+          { type: 'text-end', payload: {} },
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
+          },
+          { type: 'text-delta', payload: { text: 'Rainy.' } },
+          { type: 'finish', payload: {} },
+        ] as any,
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(2);
+
+      const opener = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+      expect(opener.filter((piece): piece is string => typeof piece === 'string').join('')).toBe(
+        'On it — checking the weather first.',
+      );
+      const planTitles = (pieces: (string | object)[]) =>
+        pieces
+          .filter((p): p is { type: 'plan_update'; title: string } => (p as any).type === 'plan_update')
+          .map(p => p.title);
+      expect(planTitles(opener)).toEqual(['Updating memory']);
+      expect(opener.some(piece => (piece as any).type === 'task_update' && (piece as any).id === 't1')).toBe(false);
+
+      const rest = await drainStreamingPlan((posts[1] as Extract<Call, { kind: 'post' }>).arg);
+      expect(planTitles(rest)).toEqual(['Working…']);
+      expect(rest.filter((piece): piece is string => typeof piece === 'string').join('')).toBe('Rainy.');
+    });
+
+    it("'grouped': a resumed run whose tool-result arrives without its tool-call still gets the header", async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
+      (channels as any).pendingApprovalCards.set('t1', {
+        displayName: 'weather',
+        argsSummary: 'NYC',
+        startedAt: Date.now() - 1000,
+        messageId: 'pending-card-1',
+      });
+      await drive(
+        channels,
+        [
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
+          },
+          { type: 'finish', payload: {} },
+        ],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(1);
+      const drained = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+      const planUpdates = drained.filter(
+        (p): p is { type: 'plan_update'; title: string } => typeof p === 'object' && (p as any).type === 'plan_update',
+      );
+      expect(planUpdates.map(p => p.title)).toEqual(['Working…']);
+      const taskUpdates = drained.filter(
+        (p): p is { type: 'task_update'; id: string; status: string; title: string } =>
+          typeof p === 'object' && (p as any).type === 'task_update',
+      );
+      expect(taskUpdates).toEqual([expect.objectContaining({ id: 't1', status: 'complete', title: 'weather NYC' })]);
+    });
+
+    it("'grouped': an opener before a result-only first tool row still posts on its own", async () => {
+      // Same resumed-approval shape, but the model speaks first. The split
+      // lives with the header logic, so a `tool-result` (or `tool-error`)
+      // that opens the widget flushes the opener exactly like a `tool-call`.
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'grouped' });
+      (channels as any).pendingApprovalCards.set('t1', {
+        displayName: 'weather',
+        argsSummary: 'NYC',
+        startedAt: Date.now() - 1000,
+        messageId: 'pending-card-1',
+      });
+      await drive(
+        channels,
+        [
+          { type: 'text-delta', payload: { text: 'Resuming the weather check.' } },
+          { type: 'text-end', payload: {} },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
+          },
+          { type: 'text-delta', payload: { text: 'Sunny.' } },
+          { type: 'finish', payload: {} },
+        ],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(2);
+
+      const opener = await drainStreamingPlan((posts[0] as Extract<Call, { kind: 'post' }>).arg);
+      expect(opener).toEqual(['Resuming the weather check.']);
+
+      const rest = await drainStreamingPlan((posts[1] as Extract<Call, { kind: 'post' }>).arg);
+      expect(rest.filter(p => typeof p === 'object' && (p as any).type === 'plan_update')).toEqual([
+        expect.objectContaining({ title: 'Working…' }),
+      ]);
+      expect(rest.some(p => typeof p === 'object' && (p as any).type === 'task_update' && (p as any).id === 't1')).toBe(
+        true,
+      );
+      expect(rest.filter((p): p is string => typeof p === 'string').join('')).toBe('Sunny.');
+    });
+
+    it("'timeline': one fixed plan header per message, never a per-row echo", async () => {
+      // Timeline shares the header rule with grouped: rows carry the tool
+      // detail, so the header is a fixed label rather than the current row's
+      // title (which used to be re-pushed on every result). Timeline still
+      // flushes before each sequential tool, so each tool is its own post.
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, toolDisplay: 'timeline' });
+      await drive(
+        channels,
+        [
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'rainy' },
+          },
+          {
+            type: 'tool-call',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'LA' } },
+          },
+          {
+            type: 'tool-result',
+            payload: { toolCallId: 't2', toolName: 'weather', args: { city: 'LA' }, result: 'sunny' },
+          },
+          { type: 'finish', payload: {} },
+        ],
+        chatThread,
+      );
+
+      const posts = calls.filter(c => c.kind === 'post');
+      expect(posts).toHaveLength(2);
+      for (const [i, expectedTitle] of [['weather NYC'], ['weather LA']].entries()) {
+        const drained = await drainStreamingPlan((posts[i] as Extract<Call, { kind: 'post' }>).arg);
+        const planUpdates = drained.filter(
+          (p): p is { type: 'plan_update'; title: string } =>
+            typeof p === 'object' && (p as any).type === 'plan_update',
+        );
+        expect(planUpdates.map(p => p.title)).toEqual(['Working…']);
+        const starts = drained.filter(
+          (p): p is { type: 'task_update'; title: string; status: string } =>
+            typeof p === 'object' && (p as any).type === 'task_update' && (p as any).status === 'in_progress',
+        );
+        expect(starts.map(t => t.title)).toEqual(expectedTitle);
+      }
     });
 
     it("flushes pending OM tasks as 'complete' before closing the session", async () => {
@@ -1054,11 +1568,14 @@ describe('ChatChannelOutputProcessor', () => {
       expect(posts).toHaveLength(1);
     });
 
-    it('toolDisplay fn returning empty { markdown } posts nothing (empty-markdown guard)', async () => {
+    it.each([
+      ['toolDisplay fn returning empty { markdown } posts nothing (empty-markdown guard)', ''],
+      ['toolDisplay fn returning whitespace-only { markdown } posts nothing', '  \n\t '],
+    ] as const)('%s', async (_title, markdown) => {
       const { channels, calls, chatThread } = makeChannels({
         streaming: false,
         toolDisplay: event => {
-          if (event.kind === 'result') return { kind: 'post', message: { markdown: '' } };
+          if (event.kind === 'result') return { kind: 'post', message: { markdown } };
           return undefined;
         },
       });
@@ -1078,60 +1595,14 @@ describe('ChatChannelOutputProcessor', () => {
       expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
     });
 
-    it('toolDisplay fn returning whitespace-only { markdown } posts nothing', async () => {
-      const { channels, calls, chatThread } = makeChannels({
-        streaming: false,
-        toolDisplay: event => {
-          if (event.kind === 'result') return { kind: 'post', message: { markdown: '  \n\t ' } };
-          return undefined;
-        },
-      });
-      await drive(
-        channels,
-        [
-          { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
-          {
-            type: 'tool-result',
-            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
-          },
-          { type: 'finish', payload: {} },
-        ],
-        chatThread,
-      );
-
-      expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
-    });
-
-    it('streaming toolDisplay fn returning empty { markdown } posts nothing', async () => {
+    it.each([
+      ['streaming toolDisplay fn returning empty { markdown } posts nothing', ''],
+      ['streaming toolDisplay fn returning whitespace-only { markdown } posts nothing', '  \n\t '],
+    ] as const)('%s', async (_title, markdown) => {
       const { channels, calls, chatThread } = makeChannels({
         streaming: true,
         toolDisplay: event => {
-          if (event.kind === 'result') return { kind: 'post', message: { markdown: '' } };
-          return undefined;
-        },
-      });
-      await drive(
-        channels,
-        [
-          { type: 'tool-call', payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' } } },
-          {
-            type: 'tool-result',
-            payload: { toolCallId: 't1', toolName: 'weather', args: { city: 'NYC' }, result: 'sunny' },
-          },
-          { type: 'finish', payload: {} },
-        ],
-        chatThread,
-      );
-
-      expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
-      expect(calls.filter(c => c.kind === 'editMessage')).toHaveLength(0);
-    });
-
-    it('streaming toolDisplay fn returning whitespace-only { markdown } posts nothing', async () => {
-      const { channels, calls, chatThread } = makeChannels({
-        streaming: true,
-        toolDisplay: event => {
-          if (event.kind === 'result') return { kind: 'post', message: { markdown: '  \n\t ' } };
+          if (event.kind === 'result') return { kind: 'post', message: { markdown } };
           return undefined;
         },
       });
@@ -1443,11 +1914,15 @@ describe('ChatChannelOutputProcessor', () => {
       expect(typingStatuses).toEqual(['is typing…', '', 'is typing…', '']);
     });
 
-    it('does not emit a clear when the run never set a status', async () => {
+    it('clears a status set before the run even when the run sets none itself', async () => {
+      // A channel handler may pin a status (e.g. an early "is thinking..."
+      // acknowledgement) before dispatching. A run whose stream never maps to
+      // a status must still clear it, or it stays on the thread indefinitely.
       const { channels, calls, chatThread } = makeChannels({
         streaming: false,
         typingStatus: () => undefined,
       });
+      await chatThread.startTyping('is thinking...');
       await drive(
         channels,
         [
@@ -1456,7 +1931,27 @@ describe('ChatChannelOutputProcessor', () => {
         ],
         chatThread,
       );
-      expect(calls.filter(c => c.kind === 'startTyping')).toEqual([]);
+      await drive(channels, [{ type: 'finish', payload: {} }], chatThread);
+      const typingStatuses = calls.filter(c => c.kind === 'startTyping').map(c => (c as any).status);
+      expect(typingStatuses).toEqual(['is thinking...', '', '']);
+    });
+
+    it('leaves a status set before the run to the streaming post while the streaming gate is active', async () => {
+      const { channels, calls, chatThread } = makeChannels({ streaming: true, typingStatus: () => undefined });
+      await chatThread.startTyping('is thinking...');
+      // A streaming post still in flight when the run ends owns the clear.
+      async function* chunks() {
+        yield { type: 'text-delta', payload: { text: 'hi' } };
+        yield { type: 'finish', payload: {} };
+      }
+      const adapterConfig = { typingStatus: () => undefined };
+      for await (const _ of (channels as any).withTypingStatus(chunks(), chatThread, 'test', adapterConfig, {
+        active: true,
+      })) {
+        // drain
+      }
+      const typingStatuses = calls.filter(c => c.kind === 'startTyping').map(c => (c as any).status);
+      expect(typingStatuses).toEqual(['is thinking...']);
     });
 
     it('typingStatus function exceptions are swallowed and stream continues', async () => {
@@ -1476,7 +1971,8 @@ describe('ChatChannelOutputProcessor', () => {
           chatThread,
         ),
       ).resolves.not.toThrow();
-      expect(calls.filter(c => c.kind === 'startTyping')).toEqual([]);
+      // No status from the throwing function; only the run-end clear.
+      expect(calls.filter(c => c.kind === 'startTyping').map(c => (c as any).status)).toEqual(['']);
     });
   });
 
@@ -2502,5 +2998,71 @@ describe('ChatChannelOutputProcessor fallback render context', () => {
 
     const posts = calls.filter(c => c.kind === 'post');
     expect(posts).toEqual([{ kind: 'post', arg: { markdown: 'inbound message' } }]);
+  });
+
+  it('rebuilds the render context when the requestContext entry is a serialized husk (#31310)', async () => {
+    const { channels, calls, chatThread } = await makeFallbackChannels();
+
+    // What a replica restores from a durable/evented snapshot: the live render
+    // context round-tripped through JSON, so `wrapStream` and every other method
+    // is gone. It must not be used as-is -- calling `husk.wrapStream` is the
+    // `render.wrapStream is not a function` failure from the issue.
+    const live = (channels as any)._buildRenderContext(chatThread, 'test');
+    const husk = JSON.parse(JSON.stringify(live));
+    expect(typeof husk.wrapStream).toBe('undefined');
+
+    const requestContext = new Map<string, unknown>();
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, husk);
+
+    const rebuild = vi.spyOn(channels as any, 'buildRenderContextForThread');
+
+    await driveFallback(channels, [{ type: 'text-delta', payload: { text: 'resumed on replica' } }], {
+      threadId: FALLBACK_THREAD_ID,
+      requestContext,
+    });
+
+    // The husk was rejected and the run rebuilt a working context from its thread.
+    expect(rebuild).toHaveBeenCalledWith(FALLBACK_THREAD_ID);
+    const posts = calls.filter(c => c.kind === 'post');
+    expect(posts).toEqual([{ kind: 'post', arg: { markdown: 'resumed on replica' } }]);
+  });
+
+  it('falls through to the non-channel path when a serialized husk has no thread to rebuild from (#31310)', async () => {
+    const { channels, calls, chatThread } = await makeFallbackChannels();
+
+    const live = (channels as any)._buildRenderContext(chatThread, 'test');
+    const husk = JSON.parse(JSON.stringify(live));
+
+    const requestContext = new Map<string, unknown>();
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, husk);
+
+    // No `MastraMemory` thread id and no live render: there is nothing to rebuild
+    // from, so the run must answer into memory rather than call `husk.wrapStream`.
+    await expect(
+      driveFallback(channels, [{ type: 'text-delta', payload: { text: 'no thread to rebuild from' } }], {
+        requestContext,
+      }),
+    ).resolves.toBeUndefined();
+    expect(calls.filter(c => c.kind === 'post')).toHaveLength(0);
+  });
+
+  it('uses a live requestContext render context without rebuilding (#31310)', async () => {
+    const { channels, calls, chatThread } = await makeFallbackChannels();
+
+    const live = (channels as any)._buildRenderContext(chatThread, 'test');
+    expect(typeof live.wrapStream).toBe('function');
+
+    const requestContext = new Map<string, unknown>();
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, live);
+
+    const rebuild = vi.spyOn(channels as any, 'buildRenderContextForThread');
+
+    await driveFallback(channels, [{ type: 'text-delta', payload: { text: 'live path' } }], {
+      threadId: FALLBACK_THREAD_ID,
+      requestContext,
+    });
+
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(calls.filter(c => c.kind === 'post')).toEqual([{ kind: 'post', arg: { markdown: 'live path' } }]);
   });
 });

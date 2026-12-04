@@ -1,6 +1,7 @@
 import type { LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
 import type { LanguageModelV3, LanguageModelV3CallOptions } from '@ai-sdk/provider-v6';
 import { aiV5PromptToAIV6Prompt } from '../../../../agent/message-list/conversion';
+import { isMastraGatewayChatModel, markMastraGatewayChatModel } from '../../mastra-gateway-provider-tools';
 import type { MastraLanguageModelV3 } from '../../shared.types';
 import { createStreamFromGenerateResult } from '../generate-to-stream';
 
@@ -53,7 +54,7 @@ export class AISDKV6LanguageModel implements MastraLanguageModelV3 {
   /**
    * The language model must specify which language model interface version it implements.
    */
-  readonly specificationVersion: 'v3' = 'v3';
+  readonly specificationVersion = 'v3' as const;
   /**
    * Name of the provider for logging purposes.
    */
@@ -62,6 +63,8 @@ export class AISDKV6LanguageModel implements MastraLanguageModelV3 {
    * Provider-specific model ID for logging purposes.
    */
   readonly modelId: string;
+  /** Full `provider/model` ID this model was resolved from, when known. */
+  id?: string;
   /**
    * Supported URL patterns by media type for the provider.
    *
@@ -85,6 +88,9 @@ export class AISDKV6LanguageModel implements MastraLanguageModelV3 {
     this.provider = this.#model.provider;
     this.modelId = this.#model.modelId;
     this.supportedUrls = this.#model.supportedUrls;
+    if (isMastraGatewayChatModel(config)) {
+      markMastraGatewayChatModel(this);
+    }
     const supportsStructuredOutputs = (config as { supportsStructuredOutputs?: unknown }).supportsStructuredOutputs;
     if (typeof supportsStructuredOutputs === 'boolean') {
       this.supportsStructuredOutputs = supportsStructuredOutputs;

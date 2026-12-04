@@ -1,6 +1,5 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { useWorkflowsRunCounts } from '@mastra/react/hooks/workflows';
-import { ChevronRightIcon, PauseIcon, WorkflowIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { SyntheticEvent } from 'react';
 import { sortWorkflows } from './workflows-sort';
@@ -10,11 +9,15 @@ import type { WorkflowTreeRow } from '@/domains/workflows/utils/nested-workflows
 import { Badge } from '@/ds/components/Badge';
 import type { DataListSort } from '@/ds/components/DataList';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
+import { IconPause } from '@/ds/icons/central/IconPause';
+import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { focusRing } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { useLinkComponent } from '@/lib/framework';
+import { filterBySearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 import { truncateString } from '@/utils/truncate-string';
 
@@ -88,7 +91,7 @@ function TreeToggleCell({
             onToggle();
           }}
         >
-          <ChevronRightIcon className={cn('size-4 transition-transform', isExpanded && 'rotate-90')} />
+          <DisclosureChevron direction="right" className="size-4" />
         </button>
       ) : (
         <span className="size-5 shrink-0" aria-hidden />
@@ -174,7 +177,7 @@ function WorkflowRow({
                 title={`Nested workflows: ${nestedIds.join(', ')}`}
                 className="inline-flex shrink-0 items-center gap-1"
               >
-                <WorkflowIcon aria-hidden className="size-3.5" />
+                <WorkflowIcon aria-hidden className="size-icon-sm" />
                 {nestedIds.length}
               </Txt>
             ) : null}
@@ -200,7 +203,7 @@ function WorkflowRow({
               className="inline-flex items-center gap-1.5 text-warning-foreground"
               aria-label={`${suspendedCount} run${suspendedCount === 1 ? '' : 's'} awaiting input`}
             >
-              <PauseIcon aria-hidden className="size-3.5" />
+              <IconPause aria-hidden className="size-icon-sm" />
               {suspendedCount}
             </span>
           ) : (
@@ -233,12 +236,16 @@ export function WorkflowsList({
     [workflows],
   );
 
-  const filteredData = useMemo(() => {
-    const term = search.toLowerCase();
-    return workflowData.filter(
-      wf => wf.name?.toLowerCase().includes(term) || wf.description?.toLowerCase().includes(term),
-    );
-  }, [workflowData, search]);
+  const filteredData = useMemo(
+    () =>
+      filterBySearch(
+        workflowData,
+        search,
+        wf => wf.name ?? wf.id,
+        wf => (wf.description ? [wf.description] : []),
+      ),
+    [workflowData, search],
+  );
 
   // Sort applies to root workflows only; nested rows keep their tree order.
   const sortedData = useMemo(() => sortWorkflows(filteredData, sort, runCounts), [filteredData, sort, runCounts]);

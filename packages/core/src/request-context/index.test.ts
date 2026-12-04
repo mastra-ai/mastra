@@ -1,7 +1,54 @@
 import { describe, it, expect } from 'vitest';
-import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from './index';
+import { MASTRA_AUTH_TOKEN_KEY, MASTRA_INHERITED_MEMORY_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from './index';
 
 describe('RequestContext', () => {
+  describe('write count', () => {
+    it('grows on every write, including one that puts a value back, and stays out of the entries', () => {
+      const requestContext = new RequestContext([['tenant', 'a']]);
+      const counts = [requestContext.__getWriteCount()];
+      const writes = [
+        () => requestContext.set('tenant', 'b'),
+        () => requestContext.set('tenant', 'a'),
+        () => requestContext.setRaw('mastra__route', 'x'),
+        () => requestContext.delete('tenant'),
+        () => requestContext.deleteRaw('mastra__route'),
+        () => requestContext.clear(),
+      ];
+      for (const write of writes) {
+        write();
+        counts.push(requestContext.__getWriteCount());
+      }
+
+      expect(counts).toEqual([0, 1, 2, 3, 4, 5, 6]);
+      requestContext.set('tenant', 'a');
+      expect([...requestContext.entries()]).toEqual([['tenant', 'a']]);
+      expect(requestContext.toJSON()).toEqual({ tenant: 'a' });
+      expect(new RequestContext([['tenant', 'a']])).toEqual(requestContext);
+      expect(Object.keys(requestContext)).toEqual(Object.keys(new RequestContext()));
+    });
+
+    // Studio wraps the context in a Proxy that forwards everything but `get`, so methods run with
+    // the proxy as `this`.
+    it('keeps working behind a Proxy', () => {
+      const requestContext = new RequestContext([['tenant', 'a']]);
+      const proxied = new Proxy(requestContext, {
+        get(target, prop) {
+          if (prop === 'get') return (key: string) => target.get(key) ?? `<${key}>`;
+          return Reflect.get(target, prop);
+        },
+      });
+
+      proxied.set('tenant', 'b');
+      expect(proxied.get('tenant')).toBe('b');
+      proxied.delete('tenant');
+      expect(proxied.get('tenant')).toBe('<tenant>');
+      proxied.set('region', 'eu');
+      proxied.clear();
+      expect(proxied.size()).toBe(0);
+      expect(proxied.__getWriteCount()).toBe(4);
+    });
+  });
+
   describe('constructor', () => {
     it('should construct from a plain object (e.g. deserialized from JSON)', () => {
       const original = new RequestContext();
@@ -522,15 +569,41 @@ describe('RequestContext', () => {
   });
 
   describe('serializeForSpan', () => {
-    it('should redact the auth token key', () => {
+    it('should omit the auth token key', () => {
       const ctx = new RequestContext();
       ctx.set(MASTRA_AUTH_TOKEN_KEY, 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.secret');
       ctx.set('userId', 'user-123');
 
       const result = ctx.serializeForSpan();
 
-      expect(result[MASTRA_AUTH_TOKEN_KEY]).toBe('[REDACTED]');
-      expect(result['userId']).toBe('user-123');
+      expect(result).toEqual({ userId: 'user-123' });
+    });
+
+    it('should omit reserved mastra__ and __mastra_ keys', () => {
+      class TelegramAdapter {
+        staticBotToken = '123456789:FAKEtelegramTOKEN';
+      }
+      class MastraMemory {
+        connectionString = 'postgres://user:FAKEpassword@db/mastra';
+      }
+      const ctx = new RequestContext();
+      // Plain wrappers around live instances, as core sets them for channel and delegated runs.
+      ctx.set('__mastra_chat_channel_render', { adapter: new TelegramAdapter(), platform: 'telegram' });
+      ctx.set(MASTRA_INHERITED_MEMORY_KEY, { agentId: 'sub-agent', memory: new MastraMemory() });
+      ctx.set(MASTRA_THREAD_ID_KEY, 'thread-1');
+      ctx.set('userId', 'user-123');
+
+      const result = ctx.serializeForSpan();
+
+      expect(result).toEqual({ userId: 'user-123' });
+    });
+
+    it('should keep user keys that only contain a reserved prefix in the middle', () => {
+      const ctx = new RequestContext();
+      ctx.set('my_mastra__key', 'a');
+      ctx.set('x__mastra_y', 'b');
+
+      expect(ctx.serializeForSpan()).toEqual({ my_mastra__key: 'a', x__mastra_y: 'b' });
     });
 
     it('should include primitive values as-is', () => {

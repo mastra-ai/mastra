@@ -13,11 +13,13 @@ import {
 } from '../shared/config';
 import type { PostgresStoreConfig } from '../shared/config';
 import { buildConnectionStringPoolConfig } from '../shared/pool-config';
+import { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
 import { parseSchemaName } from '../shared/schema-name';
 import { PinnedClientAdapter, PoolAdapter, RoutingDbClient } from './client';
 import type { DbClient, PoolClient } from './client';
 import type { PgDomainClientConfig } from './db';
 import { getSchemaName } from './db';
+import { backoffAfterDeadlock, isRetryableDeadlock } from './db/pg-errors';
 import { loadSchemaSnapshot } from './db/schema-snapshot';
 import { AgentsPG } from './domains/agents';
 import { BackgroundTasksPG } from './domains/background-tasks';
@@ -26,7 +28,7 @@ import { ChannelsPG } from './domains/channels';
 import { DatasetsPG } from './domains/datasets';
 import { ExperimentsPG } from './domains/experiments';
 import { FavoritesPG } from './domains/favorites';
-import { KnowledgePG } from './domains/knowledge';
+import { getPgKnowledgeIsolationKey, KnowledgePG, pgKnowledgeTransactionClient } from './domains/knowledge';
 import { MCPClientsPG } from './domains/mcp-clients';
 import { MCPServersPG } from './domains/mcp-servers';
 import { MemoryPG } from './domains/memory';
@@ -68,16 +70,20 @@ type HostPoolConfig = {
   idleTimeoutMillis?: number;
 };
 
-function createConnectionStringPool(config: ConnectionStringPoolConfig): Pool {
-  return new Pool(
-    buildConnectionStringPoolConfig(config, {
+// `pipeline` is an argument, not read from the config, so a config spread into the observability
+// pool's settings cannot turn it on there.
+function createConnectionStringPool(config: ConnectionStringPoolConfig, pipeline?: boolean): Pool {
+  return new Pool({
+    ...buildConnectionStringPoolConfig(config, {
       max: DEFAULT_MAX_CONNECTIONS,
       idleTimeoutMillis: DEFAULT_IDLE_TIMEOUT_MS,
     }),
-  );
+    // Not in the shared helper: `PgVector` builds its pools with it and does not take this option.
+    pipeline,
+  });
 }
 
-function createHostPool(config: HostPoolConfig): Pool {
+function createHostPool(config: HostPoolConfig, pipeline?: boolean): Pool {
   return new Pool({
     host: config.host,
     port: config.port,
@@ -87,6 +93,7 @@ function createHostPool(config: HostPoolConfig): Pool {
     ssl: config.ssl,
     max: config.max ?? DEFAULT_MAX_CONNECTIONS,
     idleTimeoutMillis: config.idleTimeoutMillis ?? DEFAULT_IDLE_TIMEOUT_MS,
+    pipeline,
   });
 }
 
@@ -141,6 +148,8 @@ export function exportSchemas(schemaName?: string): string {
   return statements.join('\n');
 }
 // Export domain classes for direct use with MastraStorage composition
+export { pgKnowledgeTransactionClient };
+export type { TxClient as PgKnowledgeTransactionClient } from './client';
 export {
   AgentsPG,
   BackgroundTasksPG,
@@ -169,7 +178,16 @@ export {
 };
 export type { VNextPostgresObservabilityConfig };
 export { PoolAdapter } from './client';
-export type { DbClient, TxClient, QueryValues, Pool, PoolClient, QueryResult } from './client';
+export type {
+  DbClient,
+  TxClient,
+  FlightOptions,
+  FlightResults,
+  QueryValues,
+  Pool,
+  PoolClient,
+  QueryResult,
+} from './client';
 export type { PgDomainConfig, PgDomainClientConfig, PgDomainPoolConfig, PgDomainRestConfig } from './db';
 export { PgFactoryStorage, type PgFactoryStorageConfig } from './factory-storage';
 
@@ -234,8 +252,11 @@ export class PostgresStore extends MastraCompositeStore {
 
       // Wrap the writer adapter in a routing client so init() can temporarily
       // pin all DDL traffic to a single PoolClient. See PostgresStore.init().
-      this.#db = new RoutingDbClient(new PoolAdapter(this.#writePool));
-      this.#readDb = this.#readPool === this.#writePool ? this.#db : new PoolAdapter(this.#readPool);
+      const onRollbackError = (error: unknown) => this.logger?.error?.('Transaction rollback failed', { error });
+      const timeouts = { timeoutHeadroomMs: config.transactionTimeoutHeadroomMs };
+      this.#db = new RoutingDbClient(new PoolAdapter(this.#writePool, onRollbackError, timeouts));
+      this.#readDb =
+        this.#readPool === this.#writePool ? this.#db : new PoolAdapter(this.#readPool, onRollbackError, timeouts);
 
       const domainConfig: PgDomainClientConfig = {
         client: this.#db,
@@ -250,7 +271,10 @@ export class PostgresStore extends MastraCompositeStore {
         workflows: new WorkflowsPG(domainConfig),
         workflowDefinitions: new WorkflowDefinitionsPG(domainConfig),
         memory: new MemoryPG(domainConfig),
-        knowledge: new KnowledgePG(domainConfig),
+        knowledge: new KnowledgePG({
+          ...domainConfig,
+          storageIsolationKey: config.storageIsolationKey ?? getPgKnowledgeIsolationKey(config),
+        }),
         notifications: new NotificationsPG(domainConfig),
         observability: new ObservabilityPG(domainConfig),
         agents: new AgentsPG(domainConfig),
@@ -300,16 +324,18 @@ export class PostgresStore extends MastraCompositeStore {
       );
     });
 
+    guardCheckedOutClientErrors(pool, message => this.logger?.warn?.(message));
+
     return pool;
   }
 
   #buildPool(config: PostgresStoreConfig): Pool {
     if (isConnectionStringConfig(config)) {
-      return createConnectionStringPool(config);
+      return createConnectionStringPool(config, config.pipeline);
     }
 
     if (isHostConfig(config)) {
-      return createHostPool(config);
+      return createHostPool(config, config.pipeline);
     }
 
     if (isCloudSqlConfig(config)) {
@@ -353,17 +379,35 @@ export class PostgresStore extends MastraCompositeStore {
     // blip during boot) is caught below and resets #initPromise, keeping
     // init() retryable instead of permanently rejecting.
     let pinnedClient: PoolClient | undefined;
+    let pinned: PinnedClientAdapter | undefined;
 
     try {
       pinnedClient = await this.#writePool.connect();
-      const pinned = new PinnedClientAdapter(this.#writePool, pinnedClient);
+      pinned = new PinnedClientAdapter(this.#writePool, pinnedClient, error =>
+        this.logger?.error?.('Transaction rollback failed', { error }),
+      );
       this.#db.pin(pinned);
       // Read the schema's catalog once, up front, so the domains below can
       // answer "does this table/column/index already exist?" locally instead of
       // asking the server ~350 times over this one serialized connection.
       // Cleared in the finally: the snapshot never outlives init().
-      this.#db.setSchemaSnapshot(await loadSchemaSnapshot(pinned, this.schema));
-      await super.init();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        this.#db.setSchemaSnapshot(await loadSchemaSnapshot(pinned, this.schema));
+        // Knowledge activates lazily through getStore('knowledge'). Settle every
+        // domain before retrying or unpinning: Promise.all rejects while siblings
+        // can still be issuing DDL through the pinned client and snapshot.
+        const results = await Promise.allSettled(
+          Object.entries(this.stores)
+            .filter(([name, store]) => name !== 'knowledge' && store)
+            .map(([, store]) => Promise.resolve().then(() => store.init())),
+        );
+        const failures = results.filter(result => result.status === 'rejected');
+        if (failures.length === 0) break;
+        const terminal = failures.find(result => !isRetryableDeadlock(result.reason));
+        if (terminal || attempt === 3) throw (terminal ?? failures[0])!.reason;
+        this.#db.setSchemaSnapshot(null);
+        await backoffAfterDeadlock(attempt);
+      }
       // Only mark initialized after schema creation actually finishes so a
       // racing second init() caller can't return early and issue runtime
       // queries against tables that aren't yet created.
@@ -386,6 +430,8 @@ export class PostgresStore extends MastraCompositeStore {
         error,
       );
     } finally {
+      // Snapshot loading can reject before its other queued catalog reads settle.
+      await pinned?.drain();
       // Drop the snapshot unconditionally — including when loading it or
       // super.init() threw — so no code path can read a stale catalog picture
       // after init returns.
@@ -394,7 +440,7 @@ export class PostgresStore extends MastraCompositeStore {
       // failed connect() pinnedClient is undefined and pin() never ran.
       if (pinnedClient) {
         this.#db.unpin();
-        pinnedClient.release();
+        pinnedClient.release(pinned?.shouldDestroyClient || undefined);
       }
     }
   }
@@ -576,6 +622,7 @@ export class PostgresStoreVNext extends PostgresStore {
     // 'error' listener, an idle client dropped by the backend escalates to an
     // uncaughtException. Only for pools this store created.
     if (built.owned) {
+      guardCheckedOutClientErrors(built.pool, message => this.logger?.warn?.(message));
       built.pool.on('error', err => {
         this.logger?.warn?.(
           'PostgresStoreVNext: idle observability pool client error (pool discards the client and reconnects on next checkout)',
@@ -625,6 +672,11 @@ export class PostgresStoreVNext extends PostgresStore {
     // Cloud SQL connector / pg ClientConfig style — pass through to pg.Pool.
     const pool = new Pool(cfg as never);
     return { client: new PoolAdapter(pool), pool, owned: true };
+  }
+
+  /** See {@link ObservabilityStoragePostgresVNext.ensurePartitions}. */
+  async ensurePartitions(): Promise<void> {
+    await (this.stores.observability as ObservabilityStoragePostgresVNext).ensurePartitions();
   }
 
   /**

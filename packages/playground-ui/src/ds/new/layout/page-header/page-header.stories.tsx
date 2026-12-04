@@ -1,9 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ArrowLeftIcon, BotIcon } from 'lucide-react';
-
 import { PageHeader } from './page-header';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
+import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 function StoryFrame({ children }: { children: React.ReactNode }) {
   return <div className="w-[min(42rem,calc(100vw-7rem))] py-10">{children}</div>;
@@ -37,7 +37,7 @@ function PageHeaderStory({
       <PageHeader>
         {showIcon && (
           <PageHeader.Icon>
-            <BotIcon strokeWidth={2.5} />
+            <IconRobot />
           </PageHeader.Icon>
         )}
         {showTitle && <PageHeader.Title isLoading={isLoading}>{title}</PageHeader.Title>}
@@ -59,9 +59,23 @@ function PageHeaderStory({
 }
 
 const meta = {
-  title: 'Layout/PageHeader',
+  title: 'Design System/Layout/PageHeader',
   component: PageHeaderStory,
-  parameters: { layout: 'centered' },
+  tags: ['autodocs'],
+  parameters: {
+    layout: 'centered',
+    docs: {
+      description: {
+        component: [
+          'PageHeader groups a page title, description, metadata and actions. `spacing="default"` is the default and keeps the existing padding and normal-flow eyebrow layout.',
+          'Use `spacing="breathing"` only on a specific page-level header in a bar-less PageLayout when that page should align with related pages that have a breadcrumb or header-actions bar. A missing bar alone does not require breathing spacing.',
+          'Breathing spacing reserves 40px above the heading. An optional PageHeader.Eyebrow sits inside that band, so adding or removing it does not move the title.',
+          'Keep the default when PageLayout renders a bar, in compact toolbars or action rows such as agent-builder lists, or when the surrounding layout already supplies the top space. Breathing spacing does not detect a bar or turn itself off when one appears; the caller owns that choice. Do not make it a global default or use it for general section spacing.',
+          'See Layout/PageLayout → Top Bar Spacing Comparison for the intended alignment and the unchanged bar-less default.',
+        ].join('\n\n'),
+      },
+    },
+  },
   args: {
     description: 'Searches trusted sources and writes cited summaries.',
     isLoading: false,
@@ -121,7 +135,7 @@ export const MetaBesideLargeIcon: Story = {
       <PageHeader>
         <PageHeader.Icon>
           <span className="grid size-8 place-items-center">
-            <BotIcon />
+            <IconRobot />
           </span>
         </PageHeader.Icon>
         <PageHeader.Title>Frontend Notion</PageHeader.Title>
@@ -141,7 +155,7 @@ export const EyebrowBackLink: Story = {
       <PageHeader>
         <PageHeader.Eyebrow>
           <a href="#alerts">
-            <ArrowLeftIcon aria-hidden />
+            <IconArrowLeft aria-hidden />
             Back to alerts
           </a>
         </PageHeader.Eyebrow>
@@ -160,12 +174,12 @@ export const EverySlotWrapping: Story = {
       <PageHeader>
         <PageHeader.Eyebrow>
           <a href="#agents">
-            <ArrowLeftIcon aria-hidden />
+            <IconArrowLeft aria-hidden />
             Back to agents
           </a>
         </PageHeader.Eyebrow>
         <PageHeader.Icon>
-          <BotIcon strokeWidth={2.5} />
+          <IconRobot />
         </PageHeader.Icon>
         <PageHeader.Title>Customer support escalation agent</PageHeader.Title>
         <PageHeader.Meta beside>
@@ -216,7 +230,7 @@ export const IconOnly: Story = {
     <StoryFrame>
       <PageHeader>
         <PageHeader.Icon>
-          <BotIcon strokeWidth={2.5} />
+          <IconRobot />
         </PageHeader.Icon>
       </PageHeader>
     </StoryFrame>

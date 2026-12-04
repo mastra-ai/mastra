@@ -41,6 +41,9 @@ export type SegmentedControlProps<T extends string = string> = RadioGroupPassthr
  * one tab stop, arrow keys move the selection. The selected item is marked by a thumb that
  * slides between items, so items keep their natural width.
  *
+ * Use it to set a value (a policy, a theme, on/off), where the layout around it stays the same.
+ * When the choice swaps what is shown below it (Form vs JSON, Overview vs Playground), use `Tabs`.
+ *
  * ```tsx
  * <SegmentedControl aria-label="Permission" value={policy} onValueChange={setPolicy}>
  *   <SegmentedControlItem value="allow">Allow</SegmentedControlItem>
@@ -114,6 +117,7 @@ export function SegmentedControl<T extends string = string>({
         data-size={size}
         className={cn(
           raisedSurfaceStyle,
+          '[--surface-rim:var(--control-rim)]',
           'relative inline-flex w-fit shrink-0 items-stretch rounded-full p-0.5',
           // Circular icon items have no padding of their own to keep them apart.
           iconOnly && 'gap-0.5',
@@ -174,7 +178,7 @@ export function SegmentedControlItem({
         iconOnly ? 'aspect-square' : 'px-3',
         // A whole disabled group is dimmed on the track; a single disabled item dims itself.
         disabled && 'opacity-50',
-        '[&_svg]:size-3.5 [&_svg]:shrink-0',
+        '[&_svg]:size-icon-sm [&_svg]:shrink-0',
         'text-muted-foreground hover:text-foreground data-[checked]:text-foreground',
         'focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-border-focus',
         'data-[disabled]:cursor-not-allowed data-[disabled]:hover:text-muted-foreground',

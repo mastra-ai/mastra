@@ -18,6 +18,30 @@ interface HttpTransportOptions {
   maxBufferSize?: number;
 }
 
+class HttpResponseError extends Error {
+  constructor(
+    readonly status: number,
+    statusText: string,
+    readonly retryAfterMs: number | undefined,
+  ) {
+    super(`HTTP ${status}: ${statusText}`);
+  }
+}
+
+// Other 4xx responses mean the request itself is wrong and will fail the same way on every retry.
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+// Retry-After is either delta-seconds or an HTTP date (RFC 9110). Invalid values are ignored.
+function parseRetryAfter(headers: Headers | undefined): number | undefined {
+  const value = headers?.get('retry-after')?.trim();
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
 export class HttpTransport extends LoggerTransport {
   private url: string;
   private method: string;
@@ -70,15 +94,32 @@ export class HttpTransport extends LoggerTransport {
 
     // Start flush interval
     this.flushIntervalId = setInterval(() => this.requestFlush(), this.flushInterval);
+    this.updateIntervalRef();
   }
 
-  private async makeHttpRequest(data: any, retryCount = 0): Promise<Response> {
+  // The interval only keeps the process alive while logs are waiting to be sent, so an idle transport
+  // doesn't stop a script from exiting, but buffered logs still get delivered (or retried) first.
+  // Web-standard runtimes return a numeric timer id without ref()/unref(), so those calls are optional.
+  private updateIntervalRef(): void {
+    if (this.logBuffer.length > 0 || this.flushPromise) {
+      this.flushIntervalId.ref?.();
+    } else {
+      this.flushIntervalId.unref?.();
+    }
+  }
+
+  private async makeHttpRequest(data: any): Promise<Response> {
+    // Serialize once, outside the retry loop: serialization failures are not retryable,
+    // and every retry must send the exact same payload.
+    const body = JSON.stringify({ logs: data });
+    return this.sendWithRetry(body);
+  }
+
+  private async sendWithRetry(body: string, retryCount = 0): Promise<Response> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.timeout);
 
     try {
-      const body = JSON.stringify({ logs: data });
-
       const response = await fetch(this.url, {
         method: this.method,
         headers: this.headers,
@@ -89,20 +130,24 @@ export class HttpTransport extends LoggerTransport {
       clearTimeout(timeoutId);
 
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        throw new HttpResponseError(response.status, response.statusText, parseRetryAfter(response.headers));
       }
 
       return response;
     } catch (error) {
       clearTimeout(timeoutId);
 
-      if (retryCount < this.retryOptions.maxRetries) {
-        const delay = this.retryOptions.exponentialBackoff
+      const isPermanent = error instanceof HttpResponseError && !isRetryableStatus(error.status);
+      if (!isPermanent && retryCount < this.retryOptions.maxRetries) {
+        const backoff = this.retryOptions.exponentialBackoff
           ? this.retryOptions.retryDelay * Math.pow(2, retryCount)
           : this.retryOptions.retryDelay;
+        // Honor the server's Retry-After, capped at the request timeout so a large value can't stall shutdown.
+        const retryAfter = error instanceof HttpResponseError ? (error.retryAfterMs ?? 0) : 0;
+        const delay = Math.max(backoff, Math.min(retryAfter, this.timeout));
 
         await new Promise(resolve => setTimeout(resolve, delay));
-        return this.makeHttpRequest(data, retryCount + 1);
+        return this.sendWithRetry(body, retryCount + 1);
       }
 
       throw error;
@@ -149,18 +194,22 @@ export class HttpTransport extends LoggerTransport {
     this.flushRequested = false;
     const flush = this.flushBatch().finally(() => {
       this.flushPromise = null;
+      this.updateIntervalRef();
     });
     this.flushPromise = flush;
     // Flushes requested while this request was in flight only got this promise back, so send their logs now,
-    // and keep draining full batches. On failure, wait for the next interval instead of retrying straight away.
-    flush.then(
-      () => {
-        if (this.logBuffer.length >= this.batchSize || (this.flushRequested && this.logBuffer.length > 0)) {
-          this.requestFlush();
-        }
-      },
-      () => {},
-    );
+    // and keep draining full batches. On a transient failure, wait for the next interval instead of retrying
+    // straight away. A permanently rejected batch was dropped, so the logs behind it can go out now.
+    const continueDraining = () => {
+      if (this.logBuffer.length >= this.batchSize || (this.flushRequested && this.logBuffer.length > 0)) {
+        this.requestFlush();
+      }
+    };
+    flush.then(continueDraining, error => {
+      if (error instanceof HttpResponseError && !isRetryableStatus(error.status)) {
+        continueDraining();
+      }
+    });
     return flush;
   }
 
@@ -172,7 +221,16 @@ export class HttpTransport extends LoggerTransport {
       await this.makeHttpRequest(logs);
       this.lastFlush = now;
     } catch (error) {
-      // On error, put logs back in the buffer
+      // The endpoint rejected this batch outright, so resending it can't succeed and would block the logs behind it.
+      if (error instanceof HttpResponseError && !isRetryableStatus(error.status)) {
+        this.droppedLogCount += logs.length;
+        console.warn(
+          `HttpTransport: endpoint rejected a batch with HTTP ${error.status}; dropping ${logs.length} logs. Use getDroppedLogCount() to track drops.`,
+        );
+        throw error;
+      }
+
+      // On a transient error, put logs back in the buffer
       this.logBuffer.unshift(...logs);
       this.enforceBufferLimit();
       throw error;
@@ -194,16 +252,15 @@ export class HttpTransport extends LoggerTransport {
   _transform(chunk: string, _enc: string, cb: Function): void {
     try {
       // Parse the log line if it's a string
-      const log = typeof chunk === 'string' ? JSON.parse(chunk) : chunk;
+      const parsed = typeof chunk === 'string' ? JSON.parse(chunk) : chunk;
 
-      // Add timestamp if not present
-      if (!log.time) {
-        log.time = Date.now();
-      }
+      // Add timestamp if not present, on a copy so caller-owned (possibly frozen) records stay untouched
+      const log = parsed.time === undefined || parsed.time === null ? { ...parsed, time: Date.now() } : parsed;
 
       // Add to buffer
       this.logBuffer.push(log);
       this.enforceBufferLimit();
+      this.updateIntervalRef();
 
       // Flush if buffer reaches batch size
       if (this.logBuffer.length >= this.batchSize) {
@@ -265,7 +322,7 @@ export class HttpTransport extends LoggerTransport {
     return {
       logs: [],
       total: 0,
-      page: params?.page ?? 1,
+      page: params?.page === 0 ? 1 : (params?.page ?? 1),
       perPage: params?.perPage ?? 100,
       hasMore: false,
     };
@@ -303,7 +360,7 @@ export class HttpTransport extends LoggerTransport {
     return {
       logs: [],
       total: 0,
-      page: page ?? 1,
+      page: page === 0 ? 1 : (page ?? 1),
       perPage: perPage ?? 100,
       hasMore: false,
     };
@@ -316,6 +373,7 @@ export class HttpTransport extends LoggerTransport {
 
   public clearBuffer(): void {
     this.logBuffer = [];
+    this.updateIntervalRef();
   }
 
   public getDroppedLogCount(): number {

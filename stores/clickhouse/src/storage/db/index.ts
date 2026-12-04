@@ -1,4 +1,4 @@
-import type { ClickHouseClient } from '@clickhouse/client';
+import type { ClickHouseClient, ClickHouseSettings } from '@clickhouse/client';
 import { createClient } from '@clickhouse/client';
 import { MastraBase } from '@mastra/core/base';
 import { ErrorCategory, ErrorDomain, MastraError } from '@mastra/core/error';
@@ -45,6 +45,8 @@ export interface ClickhouseDomainRestConfig {
   url: string;
   username: string;
   password: string;
+  /** ClickHouse settings applied to every query the domain runs. */
+  clickhouse_settings?: ClickHouseSettings;
   ttl?: ClickhouseConfig['ttl'];
   replication?: ClickhouseConfig['replication'];
 }
@@ -71,6 +73,7 @@ export function resolveClickhouseConfig(config: ClickhouseDomainConfig): {
     username: config.username,
     password: config.password,
     clickhouse_settings: {
+      ...config.clickhouse_settings,
       date_time_input_format: 'best_effort',
       date_time_output_format: 'iso',
       use_client_time_zone: 1,
@@ -607,8 +610,8 @@ export class ClickhouseDB extends MastraBase {
               ${columns}
             )
             ENGINE = ${TABLE_ENGINES[tableName] ?? 'MergeTree()'}
-            PRIMARY KEY (createdAt, ${'id'})
-            ORDER BY (createdAt, ${'id'})
+            PRIMARY KEY (createdAt, id)
+            ORDER BY (createdAt, id)
             ${this.ttl?.[tableName]?.row ? `TTL toDateTime(createdAt) + INTERVAL ${this.ttl[tableName].row.interval} ${this.ttl[tableName].row.unit}` : ''}
             SETTINGS index_granularity = 8192
           `;
@@ -756,6 +759,13 @@ export class ClickhouseDB extends MastraBase {
       }
       if ('updatedAt' in filteredRecord || (await this.getTableColumns(tableName)).has('updatedAt')) {
         filteredRecord.updatedAt = rawUpdatedAt instanceof Date ? rawUpdatedAt.toISOString() : rawUpdatedAt;
+      }
+      // Like batchInsert: ClickHouse 26.8+ reads bare numbers in DateTime64 columns as
+      // Unix seconds, so epoch-millisecond timestamps must be sent as ISO strings.
+      for (const [key, value] of Object.entries(filteredRecord)) {
+        if (TABLE_SCHEMAS[tableName]?.[key]?.type === 'timestamp' && typeof value === 'number') {
+          filteredRecord[key] = new Date(value).toISOString();
+        }
       }
 
       await this.client.insert({

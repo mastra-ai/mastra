@@ -4,7 +4,8 @@ import { InMemoryStore } from '../storage/mock';
 import { MastraLanguageModelV2Mock } from '../test-utils/llm-mock';
 import { submitPlanTool } from '../tools/builtin/submit-plan';
 import { AgentController } from './agent-controller';
-import { migratePersistedModelSelection, type Session } from './session';
+import { migratePersistedModelSelection } from './session';
+import type { Session } from './session';
 import { createMockWorkspace } from './test-utils';
 
 type AgentControllerTestState = { currentModelId?: string };
@@ -103,6 +104,13 @@ describe('AgentController single-model persistence across restarts', () => {
 
   beforeEach(() => {
     storage = new InMemoryStore();
+  });
+
+  it('keeps mode agents with the same id usable without replacing the first registration', async () => {
+    const { controller, agents } = await buildController(storage);
+    const mastra = controller.getMastra();
+    expect(mastra?.getAgent('test-agent')).toBe(agents.build);
+    expect(agents.plan.getMastraInstance()).not.toBe(mastra);
   });
 
   it('keeps the selected model when switching modes', async () => {
@@ -302,10 +310,12 @@ describe('AgentController single-model persistence across restarts', () => {
       events.length = 0;
       await session.respondToToolSuspension({ toolCallId: resuspended.toolCallId, resumeData: { action: 'approved' } });
 
-      expect(planCalls).toBe(2);
+      await vi.waitFor(() => expect(planCalls).toBe(3));
       expect(planResume).toHaveBeenCalledTimes(2);
       expect(buildResume).not.toHaveBeenCalled();
       expect(events.some(event => event.type === 'error')).toBe(false);
+      expect(events.some(event => event.type === 'agent_end' && event.reason === 'complete')).toBe(true);
+      expect(events.some(event => event.type === 'agent_end' && event.reason === 'aborted')).toBe(false);
     },
   );
 });

@@ -5,36 +5,48 @@
  * Every `__TOKEN__` reference in docs code blocks and inline code
  * is replaced at build time by the remark-model-tokens plugin.
  *
- * GATEWAY_ tokens use the `provider/model` format for Mastra's model routing.
+ * GATEWAY_ tokens use the `provider/model` format for Mastra's model router
+ * (`model: 'provider/model'` in Mastra code). Despite the prefix, they are not
+ * Mastra Gateway IDs. Values must match the IDs the router lists for that
+ * provider in packages/core/src/llm/model/capabilities/.
+ * MASTRA_GATEWAY_ tokens use the `provider/model` IDs that Mastra Gateway accepts
+ * when you call it directly (Gateway API, or an SDK whose base URL points at
+ * Gateway). Gateway IDs can differ from router IDs, for example Gateway uses dots
+ * in Anthropic version numbers. Use them only in the Gateway docs.
  * AI_SDK_ tokens use the bare model name for direct AI SDK usage.
  */
 
 export const MODEL_TOKENS: Record<string, string> = {
   // OpenAI
-  __GATEWAY_OPENAI_MODEL__: 'openai/gpt-5.6-sol',
-  __GATEWAY_OPENAI_MODEL_MINI__: 'openai/gpt-5-mini',
-  __GATEWAY_OPENAI_MODEL_NANO__: 'openai/gpt-5-nano',
-  __GATEWAY_OPENAI_MODEL_BASE__: 'openai/gpt-5',
-  __AI_SDK_OPENAI_MODEL_BASE__: 'gpt-5',
+  __GATEWAY_OPENAI_MODEL__: 'openai/gpt-6.2-sol',
+  __GATEWAY_OPENAI_MODEL_LUNA__: 'openai/gpt-6-luna',
+  __GATEWAY_OPENAI_MODEL_BASE__: 'openai/gpt-6.2-sol',
+  __AI_SDK_OPENAI_MODEL_BASE__: 'gpt-6.2-sol',
   __GATEWAY_OPENAI_EMBEDDING_MODEL__: 'openai/text-embedding-3-small',
   __AI_SDK_OPENAI_EMBEDDING_MODEL__: 'text-embedding-3-small',
-  __AI_SDK_OPENAI_MODEL_REALTIME__: 'gpt-5.1-realtime',
+  __AI_SDK_OPENAI_MODEL_REALTIME__: 'gpt-realtime-2.1',
 
   // Anthropic
-  __GATEWAY_ANTHROPIC_MODEL_SONNET__: 'anthropic/claude-sonnet-4-6',
-  __GATEWAY_ANTHROPIC_MODEL_OPUS__: 'anthropic/claude-opus-4-7',
-  __GATEWAY_ANTHROPIC_MODEL_HAIKU__: 'anthropic/claude-haiku-4-5',
-  __AI_SDK_ANTHROPIC_MODEL_SONNET__: 'claude-sonnet-4-6',
+  __GATEWAY_ANTHROPIC_MODEL_SONNET__: 'anthropic/claude-sonnet-5-5',
+  __GATEWAY_ANTHROPIC_MODEL_OPUS__: 'anthropic/claude-opus-5-5',
+  __GATEWAY_ANTHROPIC_MODEL_HAIKU__: 'anthropic/claude-haiku-5-5',
+  __AI_SDK_ANTHROPIC_MODEL_SONNET__: 'claude-sonnet-5-5',
+  __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__: 'anthropic/claude-sonnet-5.5',
+  __MASTRA_GATEWAY_ANTHROPIC_MODEL_OPUS__: 'anthropic/claude-opus-5.5',
+  __MASTRA_GATEWAY_ANTHROPIC_MODEL_HAIKU__: 'anthropic/claude-haiku-5.5',
 
   // Google
-  __GATEWAY_GOOGLE_MODEL__: 'google/gemini-2.5-pro',
-  __GATEWAY_GOOGLE_MODEL_FLASH__: 'google/gemini-2.5-flash',
+  __GATEWAY_GOOGLE_MODEL_FLASH__: 'google/gemini-3.8-flash',
+  __MASTRA_GATEWAY_GOOGLE_VIDEO_MODEL__: 'google/veo-3.1',
+
+  // Cohere
+  __MASTRA_GATEWAY_COHERE_RERANK_MODEL__: 'cohere/rerank-v5-fast',
 
   // TypeSafe AI
-  __AI_SDK_TYPESAFE_EVALUATION_MODEL__: 'jev-latest',
+  __AI_SDK_TYPESAFE_DECISION_MODEL__: 'jev-latest',
 
   // Alibaba
-  __GATEWAY_ALIBABA_MODEL__: 'alibaba/qwen-max',
+  __GATEWAY_ALIBABA_MODEL__: 'alibaba/qwen3.8-max',
 
   // Amazon Bedrock
   __GATEWAY_BEDROCK_MODEL_OPUS__: 'amazon-bedrock/us.anthropic.claude-opus-4-6-v1',

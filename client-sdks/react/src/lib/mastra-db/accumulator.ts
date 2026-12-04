@@ -6,7 +6,13 @@ import type {
   MastraToolInvocation,
   MastraToolInvocationPart,
 } from '@mastra/core/agent/message-list';
-import type { AgentChunkType, ChunkType, NetworkChunkType } from '@mastra/core/stream';
+import type {
+  AgentChunkType,
+  ChunkType,
+  NetworkChunkType,
+  UserMessageCancelledChunk,
+  UserMessagePendingChunk,
+} from '@mastra/core/stream';
 import type { StepResult, WorkflowStreamResult } from '@mastra/core/workflows';
 import { uint8ArrayToBase64, encodeFilePartDataForStorage } from '../../agent/signal-data';
 import { formatCompletionFeedback, formatStreamCompletionFeedback } from './formatCompletionFeedback';
@@ -57,6 +63,10 @@ function toolErrorText(error: unknown): string {
         }
       }
     }
+    // An Error subclass that sets `name` crosses JSON as `{ name }`, since `message` isn't enumerable.
+    // Never dump the object itself: its cause can hold private provider diagnostics.
+    if ('name' in error && typeof error.name === 'string' && error.name) return error.name;
+    return 'The tool call failed.';
   }
   return String(error);
 }
@@ -137,7 +147,12 @@ const withMetadata = (message: MastraDBMessage, metadata: MastraDBMessageMetadat
 // key from an optimistic user message once its server echo confirms it, leaving
 // the rest of the metadata intact.
 const clearPendingStatus = (message: MastraDBMessage): MastraDBMessage => {
-  const { status: _status, [CLIENT_MESSAGE_ID_KEY]: _clientMessageId, ...rest } = message.content.metadata ?? {};
+  const {
+    status: _status,
+    queued: _queued,
+    [CLIENT_MESSAGE_ID_KEY]: _clientMessageId,
+    ...rest
+  } = message.content.metadata ?? {};
   return withMetadata(message, rest);
 };
 
@@ -147,7 +162,7 @@ const clearPendingStatus = (message: MastraDBMessage): MastraDBMessage => {
 // React unmount/remount and the resulting layout shift. `clientMessageId` is
 // still stripped from persisted threads by `resolveInitialMessages`.
 const clearPendingStatusKeepClientId = (message: MastraDBMessage): MastraDBMessage => {
-  const { status: _status, ...rest } = message.content.metadata ?? {};
+  const { status: _status, queued: _queued, ...rest } = message.content.metadata ?? {};
   return withMetadata(message, rest);
 };
 
@@ -403,6 +418,81 @@ export const mapWorkflowStreamChunkToWatchResult = (
   return previous;
 };
 
+// ----- Which row a run's output belongs to -----
+// Core saves a run's output in the response row named by `start` /
+// `step-start`, and saves user messages and signals that arrive mid-run as
+// their own rows. The live view follows the same rule: a run's chunks go to
+// that run's latest assistant row, wherever it sits, instead of to the last
+// row on screen.
+
+const runRowIndex = (conversation: MastraDBMessage[], runId: string | undefined): number =>
+  conversation.findLastIndex(
+    message => message.role === 'assistant' && (runId === undefined || message.content.metadata?.runId === runId),
+  );
+
+/**
+ * Index of the run's reply when it is the last row and has no model content
+ * yet, i.e. framed by `start`/`step-start` but still waiting for output.
+ */
+const waitingReplyIndex = (conversation: MastraDBMessage[], runId: string | undefined): number => {
+  if (!runId) return -1;
+  const index = runRowIndex(conversation, runId);
+  return index !== -1 && index === conversation.length - 1 && !hasModelContent(conversation[index]!) ? index : -1;
+};
+
+/** Add rows that storage saves before the run's waiting reply above it; otherwise at the end. */
+const insertAboveWaitingReply = (
+  conversation: MastraDBMessage[],
+  runId: string | undefined,
+  rows: MastraDBMessage[],
+): MastraDBMessage[] => {
+  const index = waitingReplyIndex(conversation, runId);
+  if (index === -1) return [...conversation, ...rows];
+  return [...conversation.slice(0, index), ...rows, conversation[index]!];
+};
+
+// Chunks that frame rows or create rows of their own; everything else is run output.
+const FRAMING_CHUNKS = new Set(['start', 'step-start', 'tripwire', 'error', 'data-user-message', 'data-signal']);
+
+const hasModelContent = (message: MastraDBMessage): boolean =>
+  message.content.parts.some(part => part.type !== 'step-start' && !String(part.type).startsWith('data-'));
+
+// Moves a run's row that holds no model output yet to the end under `id`: the
+// step that is starting now is saved there, below any rows that came first.
+const takeRunRow = (conversation: MastraDBMessage[], index: number, id: string): MastraDBMessage[] => {
+  const row = conversation[index]!;
+  return [...conversation.slice(0, index), ...conversation.slice(index + 1), { ...row, id }];
+};
+
+type AgentSignalData = {
+  id: string;
+  type?: string;
+  tagName?: string;
+  contents?: unknown;
+  createdAt?: string;
+  transient?: boolean;
+  providerOptions?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+// The row core saves for a signal (see `signalToDBMessage` in core).
+const signalDataToMessage = (data: AgentSignalData): MastraDBMessage => {
+  const parts = signalContentsToUserMessages(data.contents, {}).flatMap(message => message.content.parts);
+  const { contents: _contents, providerOptions, ...signal } = data;
+  return {
+    id: data.id,
+    role: 'signal',
+    type: data.tagName ?? data.type,
+    createdAt: data.createdAt ? new Date(data.createdAt) : new Date(),
+    content: {
+      format: 2,
+      parts: parts.length ? parts : [{ type: 'text', text: '' }],
+      ...(providerOptions ? { providerMetadata: providerOptions } : {}),
+      metadata: { signal },
+    },
+  } as unknown as MastraDBMessage;
+};
+
 const signalContentsToUserMessages = (contents: unknown, metadata: MastraDBMessageMetadata): MastraDBMessage[] => {
   const makeUserMessage = (parts: MastraMessagePart[]): MastraDBMessage => ({
     id: `signal-${Date.now()}`,
@@ -561,8 +651,83 @@ export interface AccumulateChunkArgs {
  * React SDK; consumers downstream (e.g. `toAISdkV5Messages` in the playground)
  * translate the result into AI SDK / assistant-ui shapes as needed.
  */
+const isQueuedUserBubble = (message: MastraDBMessage): boolean =>
+  message.role === 'user' && message.content.metadata?.queued === true;
+
+const isUserMessagePendingChunk = (chunk: ChunkType): chunk is UserMessagePendingChunk =>
+  chunk.type === 'data-user-message-pending';
+
+const isUserMessageCancelledChunk = (chunk: ChunkType): chunk is UserMessageCancelledChunk =>
+  chunk.type === 'data-user-message-cancelled';
+
 export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChunkArgs): MastraDBMessage[] => {
   const result = [...conversation];
+
+  // ----- Queued follow-ups: user messages waiting for their own run -----
+  // A follow-up queued behind the active run is shown as a pending bubble the
+  // moment it is queued. It has to stay below everything the active run still
+  // streams, so run chunks are applied to the conversation without the queued
+  // tail, which is put back afterwards.
+  if (isUserMessageCancelledChunk(chunk)) {
+    return result.filter(message => !(message.id === chunk.data.id && message.content.metadata?.status === 'pending'));
+  }
+  const isQueuedChunk = isUserMessagePendingChunk(chunk) && chunk.data.metadata.status === 'queued';
+  const queuedTailLength = (() => {
+    let count = 0;
+    while (count < result.length && isQueuedUserBubble(result[result.length - 1 - count]!)) count++;
+    return count;
+  })();
+  if (!isQueuedChunk && queuedTailLength > 0) {
+    // The echo of a queued follow-up (its run started) settles it: it leaves the
+    // queue and is appended as a delivered message below the finished run output.
+    const echoedId = isDataChunk(chunk) && chunk.type === 'data-user-message' ? (chunk as any).data?.id : undefined;
+    const tailStart = result.length - queuedTailLength;
+    const queuedTail = result.slice(tailStart).filter(message => message.id !== echoedId);
+    // Queued bubbles that are not at the tail (the user sent something after them) stay where they are.
+    return [...accumulateChunk({ chunk, conversation: result.slice(0, tailStart), metadata }), ...queuedTail];
+  }
+
+  if (isUserMessagePendingChunk(chunk)) {
+    const { id, contents, metadata: signalMetadata } = chunk.data;
+    const clientId = signalMetadata[CLIENT_MESSAGE_ID_KEY];
+    const existing = result.find(
+      message =>
+        message.id === id ||
+        (typeof clientId === 'string' && message.content.metadata?.[CLIENT_MESSAGE_ID_KEY] === clientId),
+    );
+    if (existing) {
+      if (existing.content.metadata?.status !== 'pending') return result;
+      return result.map(message =>
+        message === existing
+          ? {
+              ...message,
+              id,
+              content: {
+                ...message.content,
+                metadata: {
+                  ...message.content.metadata,
+                  ...(signalMetadata.status === 'queued' ? { queued: true } : {}),
+                },
+              },
+            }
+          : message,
+      );
+    }
+    const pendingMessages = signalContentsToUserMessages(contents, {
+      ...metadata,
+      status: 'pending',
+      ...(typeof clientId === 'string' ? { [CLIENT_MESSAGE_ID_KEY]: clientId } : {}),
+      ...(signalMetadata.status === 'queued' ? { queued: true } : {}),
+    });
+    // Presentation must not close the active assistant or steal its tool results.
+    return [
+      ...result,
+      ...pendingMessages.map((message, index) => ({
+        ...message,
+        id: index === 0 ? id : `${id}-${index}`,
+      })),
+    ];
+  }
 
   // ----- Template-literal passthrough chunk types from NetworkChunkType -----
   // `agent-execution-event-*` and `workflow-execution-event-*` carry nested
@@ -574,6 +739,18 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     return result;
   }
 
+  // ----- Run output lands on the run's row, even with rows below it -----
+  // Rows after it (a mid-step user message, a signal) stay where they are.
+  if (!FRAMING_CHUNKS.has(chunk.type)) {
+    const index = runRowIndex(result, chunk.runId || undefined);
+    if (index !== -1 && index < result.length - 1) {
+      return [
+        ...accumulateChunk({ chunk, conversation: result.slice(0, index + 1), metadata }),
+        ...result.slice(index + 1),
+      ];
+    }
+  }
+
   // ----- Custom `data-*` chunks (including signal-echo) -----
   if (isDataChunk(chunk)) {
     if (
@@ -582,6 +759,18 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       ((chunk as any).data?.type === 'user-message' || (chunk as any).data?.type === 'user')
     ) {
       const signalId = (chunk as any).data.id;
+
+      // A message delivered mid-step does not end the step: the model keeps
+      // streaming into the run's reply until the next `step-start`, and storage
+      // saves that output there. Otherwise the previous reply is done.
+      const runIndex = chunk.runId ? runRowIndex(result, chunk.runId) : -1;
+      const midStep =
+        runIndex !== -1 && runIndex === runRowIndex(result, undefined) && hasModelContent(result[runIndex]!);
+      // A reply framed before its user message echoes is still waiting for
+      // output; finishing it would drop it as an empty shell and lose its id.
+      const replyWaiting = waitingReplyIndex(result, chunk.runId) !== -1;
+      const settle = (rows: MastraDBMessage[]) =>
+        midStep || replyWaiting ? rows : finishStreamingAssistantMessage(rows);
 
       // Preferred reconciliation: the optimistic pending bubble and the outgoing
       // message both carry a client-generated `clientMessageId`; the server
@@ -597,7 +786,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
             message.content.metadata[CLIENT_MESSAGE_ID_KEY] === echoedClientMessageId,
         )
       ) {
-        return finishStreamingAssistantMessage(
+        return settle(
           result.map(message =>
             message.content.metadata?.status === 'pending' &&
             message.content.metadata[CLIENT_MESSAGE_ID_KEY] === echoedClientMessageId
@@ -611,7 +800,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       }
 
       if (typeof signalId === 'string' && result.some(message => message.id === signalId)) {
-        return finishStreamingAssistantMessage(
+        return settle(
           result.map(message =>
             message.id === signalId && message.content.metadata?.status === 'pending'
               ? reconcilePendingUserEcho(message, (chunk as any).data.contents, metadata, {
@@ -625,15 +814,23 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       const userMessages = signalContentsToUserMessages((chunk as any).data.contents, metadata);
       if (!userMessages.length) return result;
 
-      const conversationWithFinishedAssistant = finishStreamingAssistantMessage(result);
       const messageIdPrefix = typeof signalId === 'string' ? signalId : `signal-${chunk.runId}-${Date.now()}`;
-      return [
-        ...conversationWithFinishedAssistant,
-        ...userMessages.map((message, index) => ({
-          ...message,
-          id: index === 0 ? messageIdPrefix : `${messageIdPrefix}-${index}`,
-        })),
-      ];
+      const echoed = userMessages.map((message, index) => ({
+        ...message,
+        id: index === 0 ? messageIdPrefix : `${messageIdPrefix}-${index}`,
+      }));
+      // The run's reply opened before its own user message echoed and has no model
+      // content yet: storage saves it after that message, so it moves below it.
+      return insertAboveWaitingReply(settle(result), chunk.runId, echoed);
+    }
+
+    if (chunk.type === 'data-signal' && typeof (chunk as any).data?.id === 'string') {
+      const data = (chunk as any).data as AgentSignalData;
+      // Delivery-only signals are never saved, so they get no row.
+      if (data.transient || result.some(message => message.id === data.id)) return result;
+      // Core echoes input signals before model output, and storage saves them
+      // above the reply they lead into.
+      return insertAboveWaitingReply(result, chunk.runId, [signalDataToMessage(data)]);
     }
 
     const dataPart = {
@@ -643,7 +840,9 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
     } as unknown as MastraMessagePart;
 
     const lastMessage = result[result.length - 1];
-    if (!lastMessage || lastMessage.role !== 'assistant') {
+    const ownedByOtherRun =
+      !!chunk.runId && !!lastMessage?.content.metadata?.runId && lastMessage.content.metadata.runId !== chunk.runId;
+    if (!lastMessage || lastMessage.role !== 'assistant' || ownedByOtherRun) {
       return appendAssistantMessage(result, `data-${chunk.runId}-${Date.now()}`, [dataPart], metadata);
     }
 
@@ -673,6 +872,11 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       // Retained stream history may contain `start` chunks emitted without a payload.
       const messageId = typeof chunk.payload?.messageId === 'string' ? chunk.payload.messageId : undefined;
       if (messageId && result.some(message => message.id === messageId)) return result;
+      // Run data that arrived before `start` opened a row for this run; the response is saved there.
+      const runIndex = chunk.runId ? runRowIndex(result, chunk.runId) : -1;
+      if (messageId && runIndex !== -1 && !hasModelContent(result[runIndex]!)) {
+        return takeRunRow(result, runIndex, messageId);
+      }
       return [...result, newAssistantMessage(messageId ?? `start-${chunk.runId + Date.now()}`, [], metadata)];
     }
 
@@ -1499,6 +1703,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       let suspPayload: unknown;
       let suspSuspendedAt: Date | undefined;
       let suspTaskId: string | undefined;
+      let suspResumeSchema: string | undefined;
       if (chunk.type === 'background-task-suspended') {
         suspToolCallId = chunk.payload.toolCallId;
         suspToolName = chunk.payload.toolName;
@@ -1511,6 +1716,8 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
         suspToolName = chunk.payload.toolName;
         suspArgs = chunk.payload.args as Record<string, unknown>;
         suspPayload = chunk.payload.suspendPayload;
+        // Kept as the JSON text core stores, so a live entry matches a reloaded one.
+        suspResumeSchema = typeof chunk.payload.resumeSchema === 'string' ? chunk.payload.resumeSchema : undefined;
       }
 
       const location = isBgTaskEvent
@@ -1547,6 +1754,7 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
               args: suspArgs,
               suspendPayload: suspPayload,
               runId: chunk.runId,
+              ...(suspResumeSchema !== undefined ? { resumeSchema: suspResumeSchema } : {}),
             },
           },
         },
@@ -1609,15 +1817,44 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
       const stepMessageId = typeof chunk.payload?.messageId === 'string' ? chunk.payload.messageId : undefined;
       if (!stepMessageId) return result;
 
-      const lastMessage = result[result.length - 1];
-      if (!lastMessage || lastMessage.role !== 'assistant') return result;
       if (result.some(message => message.id === stepMessageId)) return result;
+
+      if (chunk.runId) {
+        const runIndex = runRowIndex(result, chunk.runId);
+        if (runIndex !== -1) {
+          let row = result[runIndex]!;
+          // A step that streamed only thinking never ends a run by itself: core
+          // cut it off (a steer during thinking), retries, and saves nothing for it.
+          if (
+            row.content.parts.every(
+              part => part.type === 'reasoning' || part.type === 'step-start' || String(part.type).startsWith('data-'),
+            )
+          ) {
+            row = withParts(
+              row,
+              row.content.parts.filter(part => part.type !== 'reasoning'),
+            );
+          }
+          if (!hasModelContent(row)) {
+            return takeRunRow(replaceAt(result, runIndex, row), runIndex, stepMessageId);
+          }
+          return [
+            ...finishStreamingAssistantMessage(result.slice(0, runIndex + 1)),
+            ...result.slice(runIndex + 1),
+            newAssistantMessage(stepMessageId, [], metadata),
+          ];
+        }
+      }
+
+      const lastMessage = result[result.length - 1];
+      if (!lastMessage || lastMessage.role !== 'assistant') {
+        return appendAssistantMessage(result, stepMessageId, [], metadata);
+      }
 
       // Re-key the pending message in place while it only holds `data-*` parts
       // (they belong to the run, not a persisted row); once model content has
       // streamed under the previous id, split into a new message instead.
-      const hasModelContent = lastMessage.content.parts.some(part => !String(part.type).startsWith('data-'));
-      if (!hasModelContent) {
+      if (!hasModelContent(lastMessage)) {
         return replaceLast(result, { ...lastMessage, id: stepMessageId });
       }
 

@@ -1,29 +1,28 @@
 import type { AgentControllerSessionSettings } from '@mastra/client-js';
-import { useEffect } from 'react';
-import { useLocation, useParams } from 'react-router';
+import { useParams } from 'react-router';
 import { toast } from '@mastra/playground-ui/components/Toaster';
+import { SettingsSections } from '@mastra/playground-ui/domains/factory';
 
-import { useChatPermissions } from '../../chat/context/useChatPermissions';
-import { useChatSessionContext } from '../../chat/context/useChatSessionContext';
+import { useChatPermissions } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatPermissions';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 import { useSettingsSection } from '../hooks/useSettingsSection';
 import { useAgentControllerSettings } from '../../../../hooks/useAgentControllerSettings';
-import { useAvailableModelsQuery } from '../../../../hooks/useAvailableModels';
 import {
   SettingsUpdateVerificationError,
   useUpdateAgentControllerSettingsMutation,
 } from '../../../../hooks/useUpdateAgentControllerSettingsMutation';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
-import { ConnectedAccountsSection } from './ConnectedAccountsSection';
+import { FactorySkillsSection } from '../../boardConfig/components/skills/FactorySkillsSection';
+import { DebugSection } from './DebugSection';
+import { ConnectionsSection } from './ConnectionsSection';
 import { AccountSettingsSection } from './AccountSettingsSection';
+import { ConnectToolsSection } from './ConnectToolsSection';
 import { FactoryManagementSection } from './FactoryManagementSection';
-import { FactorySkillsSection } from './FactorySkillsSection';
 import { IntakeSection } from './IntakeSection';
 import { RepositoriesSection } from './RepositoriesSection';
-import { SettingsSubsection } from './SettingsSubsection';
-import { BehaviorSettings, GeneralSettings } from './SettingsPanel.parts';
-import { FactoryModelsSettings } from './FactoryModelsSettings';
-import { PersonalModelsSettings } from './PersonalModelsSettings';
+import { BehaviorSettings } from './SettingsPanel.parts';
 import { MemorySettings } from './MemorySettings';
+import { ModelsSettings } from './models/ModelsSettings';
 
 function getSettingsUpdateErrorMessage(error: unknown): string {
   if (error instanceof SettingsUpdateVerificationError) return error.message;
@@ -33,30 +32,20 @@ function getSettingsUpdateErrorMessage(error: unknown): string {
 
 export function SettingsPanel() {
   const section = useSettingsSection();
-  const { hash } = useLocation();
   const { factoryId } = useParams<{ factoryId: string }>();
-
-  useEffect(() => {
-    if (!hash) return;
-    document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: 'start' });
-  }, [hash, section]);
-  const { resourceId, resourceEnabled, projectPath, baseUrl } = useChatSessionContext();
+  const { sessionId: chatSessionId, sessionThreadId, resourceId, resourceEnabled, baseUrl } = useChatSessionContext();
   const { permissions, setPermissionForCategory } = useChatPermissions();
-  const sessionScope = resourceEnabled && projectPath ? projectPath : undefined;
   const hookArgs = {
     agentControllerId: AGENT_CONTROLLER_ID,
-    resourceId,
-    scope: sessionScope,
+    sessionId: chatSessionId,
     baseUrl,
     enabled: resourceEnabled,
   };
 
-  const modelsQuery = useAvailableModelsQuery();
   const settingsQuery = useAgentControllerSettings(hookArgs);
   const updateSettingsMutation = useUpdateAgentControllerSettingsMutation(hookArgs);
-  const models = modelsQuery.data ?? [];
   const settings = settingsQuery.data ?? null;
-  const sessionResourceId = resourceEnabled ? resourceId : undefined;
+  const sessionId = resourceEnabled ? chatSessionId : undefined;
 
   const onBehaviorChange = (updates: Partial<AgentControllerSessionSettings>) => {
     if (!settings) return Promise.resolve();
@@ -67,44 +56,47 @@ export function SettingsPanel() {
   };
 
   return (
-    <section aria-label="Settings" className="mt-6 grid grid-cols-[minmax(0,1fr)] pb-5">
-      {section === 'account' && <AccountSettingsSection />}
-      {section === 'preferences' && <GeneralSettings />}
-      {section === 'factory' && <FactoryManagementSection />}
-      {section === 'connections' && (
-        <SettingsSubsection
-          scope="personal"
-          title="Connected accounts"
-          description="Connect your account to use Factory from Slack."
-        >
-          <ConnectedAccountsSection />
-        </SettingsSubsection>
-      )}
-      {section === 'repositories' && <RepositoriesSection />}
-      {section === 'intake' && <IntakeSection />}
-      {section === 'models' && (
-        <FactoryModelsSettings models={models} settings={settings} onBehaviorChange={onBehaviorChange} />
-      )}
-      {section === 'personal-models' && <PersonalModelsSettings models={models} />}
-      {(section === 'memory' || section === 'factory-memory') && (
-        <MemorySettings
-          key={section}
-          scope={section === 'factory-memory' ? 'factory' : 'personal'}
-          factoryId={factoryId}
-          models={models}
-          sessionResourceId={sessionResourceId}
-          sessionScope={sessionScope}
-        />
-      )}
-      {section === 'skills' && <FactorySkillsSection factoryId={factoryId} />}
-      {section === 'behavior' && (
-        <BehaviorSettings
-          settings={settings}
-          onBehaviorChange={onBehaviorChange}
-          permissions={permissions ?? null}
-          setPermissionForCategory={setPermissionForCategory}
-        />
-      )}
-    </section>
+    <SettingsSections
+      active={section}
+      sections={{
+        account: (
+          <AccountSettingsSection
+            notifications={{
+              mode: settings?.notifications ?? 'off',
+              disabled: !settings,
+              onChange: notifications => void onBehaviorChange({ notifications }),
+            }}
+          />
+        ),
+        factory: <FactoryManagementSection />,
+        connections: <ConnectionsSection />,
+        repositories: <RepositoriesSection />,
+        intake: (
+          <div className="flex flex-col gap-8">
+            <IntakeSection />
+          </div>
+        ),
+        models: factoryId && <ModelsSettings factoryId={factoryId} />,
+        memory: factoryId && (
+          <MemorySettings
+            factoryId={factoryId}
+            sessionId={sessionId}
+            threadId={sessionId ? (sessionThreadId ?? sessionId) : undefined}
+            resourceId={resourceId}
+          />
+        ),
+        tools: <ConnectToolsSection />,
+        skills: factoryId && <FactorySkillsSection factoryId={factoryId} />,
+        debug: <DebugSection />,
+        behavior: (
+          <BehaviorSettings
+            settings={settings}
+            onBehaviorChange={onBehaviorChange}
+            permissions={permissions ?? null}
+            setPermissionForCategory={setPermissionForCategory}
+          />
+        ),
+      }}
+    />
   );
 }

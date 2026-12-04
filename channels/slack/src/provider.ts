@@ -15,7 +15,7 @@ import type { ApiRoute, ContextWithMastra } from '@mastra/core/server';
 import { type ChannelsStorage, type ChannelInstallation } from '@mastra/core/storage';
 import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
-import { SlackManifestClient } from './client';
+import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
 import { buildManifest } from './manifest';
 import {
@@ -61,8 +61,13 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     formatError,
     streaming: topLevelStreaming,
     textFormat,
+    textDisplay,
     typingStatus,
+    toolApprovers,
     toolDisplay: topLevelToolDisplay,
+    generativeUI,
+    replyMode,
+    threadLink,
   } = channelConfig;
   const topLevel = {
     cors,
@@ -70,8 +75,13 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     formatError,
     streaming: topLevelStreaming,
     textFormat,
+    textDisplay,
     typingStatus,
+    toolApprovers,
     toolDisplay: topLevelToolDisplay,
+    generativeUI,
+    replyMode,
+    threadLink,
   };
   const filteredTopLevel = Object.fromEntries(Object.entries(topLevel).filter(([, value]) => value !== undefined));
   const filteredAdapterConfig = Object.fromEntries(
@@ -85,8 +95,9 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
   // Keep in sync with the `@default` JSDoc on `SlackAdapterChannelConfig` in ./types.ts.
   const merged = { ...filteredAdapterConfig, ...filteredTopLevel } as Partial<SlackAdapterChannelConfig>;
   const streaming = merged.streaming ?? true;
-  // `'grouped'` requires streaming; fall back to `'cards'` when streaming is off.
-  const toolDisplay = merged.toolDisplay ?? (streaming ? 'grouped' : 'cards');
+  // Reply mode keeps tool calls out of the thread. Otherwise `'grouped'`, which
+  // requires streaming; fall back to `'cards'` when streaming is off.
+  const toolDisplay = merged.toolDisplay ?? (merged.replyMode ? 'hidden' : streaming ? 'grouped' : 'cards');
   return {
     ...merged,
     streaming,
@@ -616,7 +627,8 @@ export class SlackProvider implements ChannelProvider {
 
   /**
    * Get the base URL for webhook callbacks.
-   * Prefers explicit config, then derives from Mastra server config.
+   * Prefers explicit config, then Mastra server public-URL overrides, then the
+   * `MASTRA_SERVER_URL` env var, then derives from the server bind config.
    */
   #getBaseUrl(): string | undefined {
     // Explicit config takes precedence
@@ -624,10 +636,22 @@ export class SlackProvider implements ChannelProvider {
       return stripTrailingSlash(this.#baseUrl);
     }
 
+    const server = this.#mastra?.getServer();
+
+    // MASTRA_SERVER_URL is the server's public URL (deployment platforms
+    // inject it). It beats bind-address derivation — a deployed server binds
+    // 0.0.0.0, which is never reachable for OAuth callbacks or webhooks — but
+    // explicit `server.studio*` overrides in user config still win.
+    const hasPublicOverride =
+      server?.studioHost != null || server?.studioPort != null || server?.studioProtocol != null;
+    const envUrl = process.env.MASTRA_SERVER_URL?.trim();
+    if (!hasPublicOverride && envUrl) {
+      return stripTrailingSlash(envUrl);
+    }
+
     // Derive from Mastra server config + environment
     // process.env.PORT is set by the CLI with the actual resolved port
     // (e.g. 4112 if 4111 was taken), so it's more reliable than server config
-    const server = this.#mastra?.getServer();
     const protocol = server?.studioProtocol ?? 'http';
     const host = server?.studioHost ?? server?.host ?? process.env.MASTRA_HOST ?? 'localhost';
     const port = server?.studioPort ?? server?.port ?? (Number(process.env.PORT) || 4111);
@@ -1163,14 +1187,7 @@ export class SlackProvider implements ChannelProvider {
     // Set app icon if provided
     if (config.iconUrl) {
       try {
-        const iconResponse = await fetch(config.iconUrl, {
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!iconResponse.ok) {
-          throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
-        }
-        const iconData = await iconResponse.arrayBuffer();
-        await client.setAppIcon(appCredentials.appId, iconData);
+        await this.#uploadIcon(client, appCredentials.appId, config.iconUrl);
       } catch (error) {
         // Log but don't fail app creation if icon upload fails
         console.warn(`[Slack] Failed to set app icon for "${agentId}":`, error);
@@ -1184,7 +1201,7 @@ export class SlackProvider implements ChannelProvider {
     const scopes = manifest.oauth_config?.scopes?.bot?.join(',') ?? '';
     const slackBaseUrl =
       appCredentials.oauthAuthorizeUrl ??
-      `https://slack.com/oauth/v2/authorize?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
+      `${new URL('../oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
 
     // Append our redirect_uri and state to the URL
     const authUrl = new URL(slackBaseUrl);
@@ -1274,6 +1291,41 @@ export class SlackProvider implements ChannelProvider {
       // Remove from storage (active, pending, or error)
       await this.#deleteInstallation(record.id);
     }
+  }
+
+  /**
+   * Set the icon of the agent's Slack app, e.g. after the agent's avatar changes.
+   * `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL;
+   * Slack wants a square image between 512x512px and 2000x2000px.
+   * Throws when the agent has no Slack app or Slack rejects the image.
+   */
+  async setIcon(agentId: string, iconUrl: string): Promise<void> {
+    // Inline only, so a caller passing user-supplied avatars can't make the server fetch arbitrary URLs.
+    if (!/^data:image\/(?:png|jpeg);base64,/.test(iconUrl)) {
+      throw new Error('setIcon expects a data:image/png or data:image/jpeg base64 URL');
+    }
+    const client = this.#requireManifestClient();
+    const storage = await this.#getStorage();
+    const record = await storage.getInstallationByAgent(PLATFORM, agentId);
+    // A pending installation's app already exists in Slack, so it takes the icon too.
+    const appId =
+      record?.status === 'active'
+        ? this.#decryptInstallation(this.#parseInstallation(record)).appId
+        : record?.status === 'pending'
+          ? this.#decryptPendingInstallation(this.#parsePendingInstallation(record)).appId
+          : undefined;
+    if (!appId) {
+      throw new Error(`No Slack installation found for agent "${agentId}"`);
+    }
+    await this.#uploadIcon(client, appId, iconUrl);
+  }
+
+  async #uploadIcon(client: SlackManifestClient, appId: string, iconUrl: string): Promise<void> {
+    const iconResponse = await fetch(iconUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!iconResponse.ok) {
+      throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
+    }
+    await client.setAppIcon(appId, await iconResponse.arrayBuffer(), { throwOnError: true });
   }
 
   /**
@@ -1438,7 +1490,7 @@ export class SlackProvider implements ChannelProvider {
 
     try {
       // Exchange code for tokens
-      const tokenResponse = await fetch('https://slack.com/api/oauth.v2.access', {
+      const tokenResponse = await fetch(slackApiUrl('oauth.v2.access'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
