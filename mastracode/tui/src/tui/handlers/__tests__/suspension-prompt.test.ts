@@ -112,6 +112,9 @@ describe('resume schema -> prompt', () => {
     // An empty answer is "" for a required string, leaves an optional field out, and is missing otherwise.
     expect(parseFieldAnswer(field('string'), '')).toEqual({ value: '' });
     expect(parseFieldAnswer({ ...field('string'), required: false }, '')).toEqual({ omit: true });
+    expect(parseFieldAnswer({ ...field('string'), required: false }, '""')).toEqual({ value: '' });
+    // A required string takes `""` literally: an empty answer already sends the empty string.
+    expect(parseFieldAnswer(field('string'), '""')).toEqual({ value: '""' });
     expect(parseFieldAnswer(field('number'), '')).toEqual({ error: 'f is required' });
     expect(parseFieldAnswer({ ...field('number'), required: false }, ' ')).toEqual({ omit: true });
     expect(parseFieldAnswer(field('enum', { values: ['a'] }), '')).toEqual({ error: 'f is required' });
@@ -180,29 +183,29 @@ describe('handleGenericSuspension', () => {
   });
 
   it.each([
-    { required: ['note'], expected: { note: '' } },
-    { required: [], expected: {} },
-  ])(
-    'submits an empty answer to a string field as $expected when required is $required',
-    async ({ required, expected }) => {
-      const { ctx, state, type } = createCtx();
-      const done = handleGenericSuspension(
-        ctx,
-        'call-6',
-        'note',
-        {},
-        {
-          type: 'object',
-          properties: { note: { type: 'string' } },
-          required,
-        },
-      );
-      type('');
-      await done;
-      const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
-      expect({ ...resumeData }).toStrictEqual(expected);
-    },
-  );
+    { name: 'required, empty', required: ['note'], answer: '', expected: { note: '' } },
+    { name: 'optional, empty (left out)', required: [], answer: '', expected: {} },
+    { name: 'optional, explicit ""', required: [], answer: '""', expected: { note: '' } },
+  ])('string field $name', async ({ required, answer, expected }) => {
+    const { ctx, state, type, screen } = createCtx();
+    const done = handleGenericSuspension(
+      ctx,
+      'call-6',
+      'note',
+      {},
+      {
+        type: 'object',
+        properties: { note: { type: 'string' } },
+        required,
+      },
+    );
+    // Only an optional string field mentions how to send an empty string.
+    expect(screen().includes('type "" for an empty string')).toBe(required.length === 0);
+    type(answer);
+    await done;
+    const [[{ resumeData }]] = (state.session.respondToToolSuspension as any).mock.calls;
+    expect({ ...resumeData }).toStrictEqual(expected);
+  });
 
   it('keeps a field named __proto__ as an own property of the answer', async () => {
     const { ctx, state, type } = createCtx();

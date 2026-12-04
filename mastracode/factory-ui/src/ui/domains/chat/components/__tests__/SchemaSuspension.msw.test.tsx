@@ -98,6 +98,40 @@ describe('a suspended tool with a resume schema', () => {
     expect(sessionFixture.posted).toEqual([]);
   });
 
+  it('resumes the call with a value that is not an object when the schema asks for one', async () => {
+    const captureToolResume = vi.fn();
+    server.use(
+      http.post(`${agentControllerBaseUrl}/sessions/:resourceId/tool-suspension`, async ({ request, params }) => {
+        captureToolResume(params.resourceId, await request.json());
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const user = userEvent.setup();
+    const { client: queryClient } = renderThread();
+    await releaseSession(sessionFixture.finishWorkspace, queryClient);
+
+    await act(async () => {
+      await sessionFixture.emit({
+        ...plainSuspension,
+        suspendPayload: { question: 'How many?' },
+        resumeSchema: JSON.stringify({ type: 'number' }),
+      });
+    });
+
+    const form = await screen.findByRole('region', { name: 'Answer pick_size' });
+    await user.type(within(form).getByRole('spinbutton'), '3');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+    await waitForMutationsIdle(queryClient);
+
+    await waitFor(() =>
+      expect(captureToolResume).toHaveBeenCalledExactlyOnceWith(SESSION_ID, {
+        toolCallId: plainSuspension.toolCallId,
+        resumeData: 3,
+      }),
+    );
+  });
+
   it('keeps the question card for a tool without a schema', async () => {
     const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
     const { client: queryClient } = renderThread();

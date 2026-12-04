@@ -97,16 +97,21 @@ export function getResumeForm(schema: Record<string, unknown> | undefined): Resu
   return { kind: 'fields', fields };
 }
 
+/** What an optional string field takes to send an empty string, since an empty answer leaves it out. */
+const EXPLICIT_EMPTY_STRING = '""';
+
 /**
  * Reads one answer into the field's value: `{ value }`, `{ omit }` for a skipped optional field, or
  * `{ error }`. An empty answer leaves an optional field out. For a required field it is `""` when the
- * field is a string, and a missing value for any other kind.
+ * field is a string, and a missing value for any other kind. An optional string field takes `""`
+ * (typed as two quotes) as an explicit empty string.
  */
 export function parseFieldAnswer(
   field: ResumeField,
   answer: string,
 ): { value: unknown } | { omit: true } | { error: string } {
   const text = answer.trim();
+  if (field.kind === 'string' && !field.required && text === EXPLICIT_EMPTY_STRING) return { value: '' };
   if (!text) {
     if (!field.required) return { omit: true };
     return field.kind === 'string' ? { value: answer } : { error: `${field.name} is required` };
@@ -176,7 +181,14 @@ export function describeSuspension(toolName: string, suspendPayload: unknown): s
 }
 
 function fieldLabel(field: ResumeField): string {
-  const optional = field.required ? '' : theme.fg('dim', ' (optional)');
+  const optional = field.required
+    ? ''
+    : theme.fg(
+        'dim',
+        field.kind === 'string'
+          ? ` (optional: leave empty to skip, type ${EXPLICIT_EMPTY_STRING} for an empty string)`
+          : ' (optional)',
+      );
   const type = field.kind === 'enum' || field.kind === 'boolean' ? '' : theme.fg('dim', ` (${field.kind})`);
   const description = field.description ? theme.fg('dim', `: ${toSingleLine(field.description)}`) : '';
   return `${field.name}${type}${optional}${description}`;

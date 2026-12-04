@@ -15,7 +15,7 @@ import type { ApprovalTool } from './approval';
 import { describeTool, searchCatalog, suggestNames, toolPath } from './catalog';
 import type { CatalogEntry } from './catalog';
 import {
-  capString,
+  capJsonString,
   capValue,
   createLogCollector,
   createSemaphore,
@@ -350,7 +350,10 @@ export function createSession({
         : capValue(outcome.output, settings.maxEventValueBytes, outcome.outputJson);
     if (output !== undefined) row.output = output;
     if (outcome.error) {
-      row.error = { ...outcome.error, message: capString(outcome.error.message, settings.maxEventValueBytes) };
+      row.error = {
+        ...outcome.error,
+        message: capJsonString(outcome.error.message, settings.maxEventValueBytes) ?? '',
+      };
     }
     emitEnd(row);
   };
@@ -630,7 +633,9 @@ export function createSession({
       if (logs.full) return undefined;
       const text = args.map(formatLogArg).join(' ');
       const line = level === 'warn' || level === 'error' ? `[${level}] ${text}` : text;
-      if (logs.push(line)) emit({ type: 'code-mode-log', message: capString(line, settings.maxEventValueBytes) });
+      if (logs.push(line)) {
+        emit({ type: 'code-mode-log', message: capJsonString(line, settings.maxEventValueBytes) ?? '' });
+      }
       return undefined;
     });
 

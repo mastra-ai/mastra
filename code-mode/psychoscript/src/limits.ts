@@ -45,9 +45,26 @@ export function capString(text: string, maxBytes: number): string {
 }
 
 /**
- * The value itself when its JSON fits in `maxBytes`, otherwise its JSON as a string, cut so that
- * the string's own JSON (quotes and escapes included) fits and ending in {@link TRUNCATION_MARKER}.
- * Values JSON can't represent, and any value when not even `""` fits, become `undefined`.
+ * A string cut so that its JSON (quotes and escapes included) fits in `maxBytes`, ending in
+ * {@link TRUNCATION_MARKER} when cut. `undefined` when not even `""` fits.
+ */
+export function capJsonString(text: string, maxBytes: number): string | undefined {
+  if (jsonBytes(text) <= maxBytes) return text;
+  if (maxBytes < 2) return undefined;
+  // Escapes make the encoded string longer than its text: shrink by the overshoot until it fits.
+  let room = maxBytes - 2;
+  for (;;) {
+    const cut = capString(text, room);
+    const overshoot = jsonBytes(cut) - maxBytes;
+    if (overshoot <= 0) return cut;
+    room -= overshoot;
+  }
+}
+
+/**
+ * The value itself when its JSON fits in `maxBytes`, otherwise its JSON as a string, cut by
+ * {@link capJsonString}. Values JSON can't represent, and any value when not even `""` fits, become
+ * `undefined`.
  */
 export function capValue(
   value: unknown,
@@ -56,15 +73,7 @@ export function capValue(
 ): unknown {
   if (value === undefined || json === undefined) return undefined;
   if (utf8Length(json) <= maxBytes) return value;
-  if (maxBytes < 2) return undefined;
-  // Escapes make the encoded string longer than its text: shrink by the overshoot until it fits.
-  let room = maxBytes - 2;
-  for (;;) {
-    const cut = capString(json, room);
-    const overshoot = jsonBytes(cut) - maxBytes;
-    if (overshoot <= 0) return cut;
-    room -= overshoot;
-  }
+  return capJsonString(json, maxBytes);
 }
 
 /** Validates a numeric option before anything runs. Counts need at least 1; byte caps accept 0. */

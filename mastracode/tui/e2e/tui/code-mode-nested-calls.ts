@@ -383,7 +383,11 @@ export const codeModePausedCallsScenario: McE2eScenario = {
     runtime.printScreen('nested suspend prompt', terminal);
     terminal.write('\x1b[B'); // env: pick "prod"
     terminal.write('\r');
-    await runtime.waitForScreenText(/note \(string\) \(optional\)/, terminal, 8_000);
+    await runtime.waitForScreenText(
+      /note \(string\) \(optional: leave empty to skip, type "" for an empty string\)/,
+      terminal,
+      8_000,
+    );
     terminal.write('ship it');
     terminal.write('\r');
     await runtime.waitForScreenText(/Code Mode program resumed\./, terminal, 12_000);

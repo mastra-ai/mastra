@@ -293,6 +293,52 @@ describe('concurrency and limits', () => {
     }
   });
 
+  it('keeps streamed log lines within maxEventValueBytes as JSON, escapes included', async () => {
+    const line = '"\\'.repeat(300);
+    const code = `console.log(${JSON.stringify(line)}); return 1`;
+    for (const maxEventValueBytes of [100, 5]) {
+      const { result, events } = await run(code, { maxEventValueBytes });
+      const [logged] = events.filter(e => e.type === 'code-mode-log') as Array<{ message: string }>;
+      expect(Buffer.byteLength(JSON.stringify(logged!.message))).toBeLessThanOrEqual(maxEventValueBytes);
+      // Cut from the line itself, not from its JSON text.
+      expect(line.startsWith(logged!.message.replace(TRUNCATION_MARKER, ''))).toBe(true);
+      // The marker fits in 100 bytes, not in 5.
+      expect(logged!.message.endsWith(TRUNCATION_MARKER)).toBe(maxEventValueBytes === 100);
+      // The result's logs keep the full line; only the streamed event is capped.
+      expect(result.logs).toEqual([line]);
+    }
+  });
+
+  it('keeps nested error messages in events and toolCalls within maxEventValueBytes as JSON, escapes included', async () => {
+    const message = '"\\'.repeat(300);
+    const failing = createTool({
+      id: 'failing',
+      description: 'Fails with a message JSON escapes',
+      inputSchema: z.object({}),
+      execute: async () => {
+        throw new Error(message);
+      },
+    });
+    for (const maxEventValueBytes of [100, 5]) {
+      const { result, events } = await run(
+        `try { await tools.failing({}) } catch {} return 1`,
+        { maxEventValueBytes },
+        {
+          failing,
+        } as never,
+      );
+      const ended = events.find(e => e.type === 'code-mode-call' && e.status === 'error') as {
+        error: { message: string };
+      };
+      for (const capped of [ended.error.message, result.toolCalls?.[0]?.error?.message ?? '']) {
+        expect(Buffer.byteLength(JSON.stringify(capped))).toBeLessThanOrEqual(maxEventValueBytes);
+        // Cut from the message itself, not from its JSON text.
+        expect(message.startsWith(capped.replace(TRUNCATION_MARKER, ''))).toBe(true);
+        expect(capped.endsWith(TRUNCATION_MARKER)).toBe(maxEventValueBytes === 100);
+      }
+    }
+  });
+
   it('keeps toolCalls within maxToolCallsBytes when calls fail with long errors', async () => {
     const loud = createTool({
       id: 'loud',

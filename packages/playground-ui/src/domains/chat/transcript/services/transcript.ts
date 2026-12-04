@@ -68,11 +68,11 @@ export interface SuspensionPrompt {
 }
 
 /**
- * What answers a suspended tool: a string (or strings) for `ask_user`, "Yes"/"No" for
- * `request_access`, a plan decision for `submit_plan`, and for any other tool an object
- * matching its resume schema.
+ * What answers a suspended tool, sent to it as is: a string (or strings) for `ask_user`, "Yes"/"No"
+ * for `request_access`, a {@link PlanResume} for `submit_plan`, and for any other tool any JSON value
+ * its resume schema accepts (an object, but also a boolean, number, null or array).
  */
-export type SuspensionResumeData = string | string[] | PlanResume | Record<string, unknown>;
+export type SuspensionResumeData = unknown;
 
 /** Tools with their own answer card, whatever resume schema they declare. */
 const OWN_ANSWER_CARD = new Set(['ask_user', 'submit_plan', 'request_access']);

@@ -219,6 +219,35 @@ describe('a transcript drawn by a host that plugs in no slots', () => {
 
     expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
   });
+
+  it('sends an answer that is not an object as is, when the resume schema asks for one', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    render(
+      <TranscriptEntries
+        entries={[
+          assistantCalling('assistant-1', 'call-count', 'pick_count', { question: 'How many?' }),
+          {
+            kind: 'suspension',
+            id: 'suspension-count',
+            toolCallId: 'call-count',
+            toolName: 'pick_count',
+            args: { question: 'How many?' },
+            suspendPayload: { question: 'How many?' },
+            resumeSchema: JSON.stringify({ type: 'number' }),
+          },
+        ]}
+        onApprove={noop}
+        onRespond={onRespond}
+      />,
+    );
+
+    const form = screen.getByRole('region', { name: 'Answer pick_count' });
+    await user.type(within(form).getByRole('spinbutton'), '3');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-count', 3, 'suspension-count');
+  });
 });
 
 describe('a transcript drawn by a host that draws its own data parts', () => {

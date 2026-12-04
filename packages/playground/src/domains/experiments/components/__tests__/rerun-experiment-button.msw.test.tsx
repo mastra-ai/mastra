@@ -135,7 +135,7 @@ describe('RerunExperimentButton', () => {
     const versionField = await screen.findByRole<HTMLInputElement>('combobox', { name: /^Agent version/ });
     await waitFor(() => expect(versionField.value).toBe('v1'));
     // A pinned version does not change a code-defined agent's model, so the picker keeps showing the agent's own.
-    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('gpt-4o-mini'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model:/ }).textContent).toContain('GPT-4o Mini'));
     fireEvent.click(runButton());
 
     await waitFor(() => expect(triggerCalls).toHaveLength(1));

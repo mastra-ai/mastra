@@ -29,7 +29,7 @@ const agent = new Agent({
 
 Checkpoints go to Mastra's server cache. To resume after a restart or on another instance, configure a persistent cache (Redis, Valkey, or Convex).
 
-A checkpoint is taken right after each nested call to a tool that may change something, so a restart doesn't repeat it, and at least every 5 seconds for read-only calls. Tools without MCP annotations count as mutating. Annotate read-only tools with `mcp: { annotations: { readOnlyHint: true } }` to skip those checkpoints.
+A checkpoint is taken right after each nested call to a tool that may change something, which makes a repeat after a restart unlikely: a crash before that checkpoint is saved still runs the call again. Read-only calls are checkpointed at least every 5 seconds. Tools without MCP annotations count as mutating. Annotate read-only tools with `mcp: { annotations: { readOnlyHint: true } }` to skip those checkpoints.
 
 Nested calls run at least once: a restart can run a call again. Make tools with side effects idempotent.
 
