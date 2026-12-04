@@ -1,4 +1,5 @@
 import { createAnthropic } from '@ai-sdk/anthropic-v5';
+import { createAnthropic as createAnthropicV7 } from '@ai-sdk/anthropic-v7';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { AnthropicCacheProcessor } from '../../../../processors';
@@ -75,5 +76,49 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
     // The first step's latest message is the user's; on the second step only the tool result is marked.
     expect(countMarks(sentBodies[0]!)).toBe(3);
     expect(countMarks(sentBodies[1]!)).toBe(3);
+  });
+
+  it('adds no mark past four when the caller already marked system messages and turned on automatic caching', async () => {
+    const llm = getMock();
+    const sentBodies: WireBody[] = [];
+    const model = createAnthropicV7({
+      apiKey: 'test',
+      baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+      fetch: async (url, init) => {
+        sentBodies.push(JSON.parse(init!.body as string));
+        return fetch(url, init);
+      },
+    })(SCENARIO_MODEL_ID);
+    const callerMark = { anthropic: { cacheControl: { type: 'ephemeral' as const } } };
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm,
+      model,
+      prompt: 'Hello',
+      instructions: [
+        { role: 'system', content: 'AGENT_RULE: you are a helpful assistant.', providerOptions: callerMark },
+        { role: 'system', content: 'SECOND_RULE: be brief.', providerOptions: callerMark },
+        { role: 'system', content: 'THIRD_RULE: answer in English.' },
+      ],
+      inputProcessors: [new AnthropicCacheProcessor()],
+      // Request-level automatic caching: the v7 adapter sends it as a top-level breakpoint, outside its own count.
+      providerOptions: callerMark,
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Hi there.' });
+      },
+    });
+
+    expect(await output.text).toContain('Hi there.');
+    expect(sentBodies).toHaveLength(1);
+    const [body] = sentBodies as [WireBody & { cache_control?: unknown }];
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    // Two caller marks + automatic caching leave one breakpoint; it goes on the end of the system prompt.
+    expect(countMarks(body)).toBe(4);
+    expect(body.system?.map(block => block.cache_control ?? null)).toEqual([
+      { type: 'ephemeral' },
+      { type: 'ephemeral' },
+      { type: 'ephemeral', ttl: '1h' },
+    ]);
   });
 });

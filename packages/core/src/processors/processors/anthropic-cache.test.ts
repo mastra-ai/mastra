@@ -210,6 +210,23 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(out)).toEqual([0, 1, 5, 8]);
   });
 
+  it('keeps every mark inside the limit, marking the end of the system prompt first', async () => {
+    const processor = new AnthropicCacheProcessor();
+    const state: Record<string, unknown> = {};
+    await processor.processInputStep({
+      tools: { search: { providerOptions: oneHour } },
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      state,
+    } as never);
+    const { prompt, messageList } = memoryRequest('new');
+    prompt[0] = { ...prompt[0]!, providerOptions: oneHour } as LanguageModelV2Prompt[number];
+
+    const out = await run(processor, prompt, { messageList, state });
+
+    // Tool mark + automatic caching + the caller's mark leave one: the last system message gets it.
+    expect(markedIndexes(out)).toEqual([0, 5]);
+  });
+
   it('marks only the last system message and the latest message on Chat Completions routes', async () => {
     // Core merges leading system messages into one for `*.chat` and skips the merge when an earlier one carries
     // providerOptions, so only the last system message may hold a mark.
