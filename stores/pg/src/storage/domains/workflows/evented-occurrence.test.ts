@@ -34,8 +34,15 @@ describe.each([1, 2] as const)('Postgres evented occurrence replay on storage v%
         expect(n).toBe(0);
       }
     } finally {
-      await storage.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      // Closed first: an agent run's cleanup the last case left in flight holds row locks in an open
+      // transaction, which the drop would deadlock with. Closing waits for its connection.
       await storage.close();
+      const admin = new Pool({ connectionString, max: 1 });
+      try {
+        await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      } finally {
+        await admin.end();
+      }
     }
   });
 
