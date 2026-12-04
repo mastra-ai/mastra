@@ -85,7 +85,7 @@ export class AnthropicSchemaCompatLayer extends SchemaCompatLayer {
   processZodType(value: ZodType): ZodType {
     if (this.isOptional(value)) {
       const handleTypes: string[] = ['ZodObject', 'ZodArray', 'ZodUnion', 'ZodNever', 'ZodUndefined', 'ZodTuple'];
-      if (this.getModel().modelId.includes('claude-3.5-haiku')) handleTypes.push('ZodString');
+      if (this.#isHaikuModel()) handleTypes.push('ZodString');
       return this.defaultZodOptionalHandler(value, handleTypes);
     } else if (this.isObj(value)) {
       return this.defaultZodObjectHandler(value);
@@ -97,7 +97,7 @@ export class AnthropicSchemaCompatLayer extends SchemaCompatLayer {
       // the claude-3.5-haiku model support these properties but the model doesn't respect them, but it respects them when they're
       // added to the tool description
 
-      if (this.getModel().modelId.includes('claude-3.5-haiku')) {
+      if (this.#isHaikuModel()) {
         return this.defaultZodStringHandler(value, ['max', 'min']);
       }
       return value;
@@ -166,8 +166,7 @@ export class AnthropicSchemaCompatLayer extends SchemaCompatLayer {
       this.defaultArrayHandler(schema);
     } else if (isNumberSchema(schema)) {
       this.defaultNumberHandler(schema);
-    } else if (isStringSchema(schema) && this.getModel().modelId.includes('claude-3.5-haiku')) {
-      // Match the Zod path: only Haiku needs string constraints moved into the description.
+    } else if (isStringSchema(schema) && this.#isHaikuModel()) {
       this.defaultStringHandler(schema);
     }
   }
@@ -228,7 +227,7 @@ export class AnthropicSchemaCompatLayer extends SchemaCompatLayer {
   // }
 
   #isHaikuModel(): boolean {
-    return this.getModel().modelId.includes('claude-3.5-haiku');
+    return /claude-3[.-]5-haiku/.test(this.getModel().modelId);
   }
 
   #getCompatValidationStandardSchema<T>(

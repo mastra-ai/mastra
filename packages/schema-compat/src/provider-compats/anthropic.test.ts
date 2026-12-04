@@ -121,7 +121,7 @@ describe('AnthropicSchemaCompatLayer', () => {
     it('keeps pattern and length constraints for non-Haiku Claude models', () => {
       const out = new AnthropicSchemaCompatLayer({
         provider: 'anthropic',
-        modelId: 'claude-sonnet-4-5',
+        modelId: 'claude-sonnet-4-5-20250929',
         supportsStructuredOutputs: false,
       }).processToJSONSchema(structuredClone(jsonSchema) as any) as any;
 
@@ -133,17 +133,20 @@ describe('AnthropicSchemaCompatLayer', () => {
       });
     });
 
-    it('still moves string constraints into the description for Haiku', () => {
-      const out = new AnthropicSchemaCompatLayer({
-        provider: 'anthropic',
-        modelId: 'claude-3.5-haiku-20241022',
-        supportsStructuredOutputs: false,
-      }).processToJSONSchema(structuredClone(jsonSchema) as any) as any;
+    it.each(['claude-3-5-haiku-20241022', 'claude-3.5-haiku-20241022'])(
+      'still moves string constraints into the description for Haiku (%s)',
+      modelId => {
+        const out = new AnthropicSchemaCompatLayer({
+          provider: 'anthropic',
+          modelId,
+          supportsStructuredOutputs: false,
+        }).processToJSONSchema(structuredClone(jsonSchema) as any) as any;
 
-      expect(out.properties.code.minLength).toBeUndefined();
-      expect(out.properties.code.maxLength).toBeUndefined();
-      expect(out.properties.code.description).toContain('minimum length 3');
-    });
+        expect(out.properties.code.minLength).toBeUndefined();
+        expect(out.properties.code.maxLength).toBeUndefined();
+        expect(out.properties.code.description).toContain('minimum length 3');
+      },
+    );
   });
 
   describe('Haiku string length constraints', () => {
