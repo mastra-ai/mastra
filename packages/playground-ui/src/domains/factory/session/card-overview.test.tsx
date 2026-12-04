@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { CardDescription } from './card-description';
+import { CardDescription, CardDescriptionError } from './card-description';
 import { CardOverview } from './card-overview';
 
 afterEach(cleanup);
@@ -37,17 +37,12 @@ describe('CardDescription', () => {
   });
 
   it('says the description could not be loaded when the read failed and there is none', () => {
-    render(<CardDescription source={null} own={null} failed />);
+    render(<CardDescription source={null} own={null} note={<CardDescriptionError />} />);
     expect(screen.getByText('The description could not be loaded.')).toBeTruthy();
   });
 
   it('renders nothing when there is no description', () => {
     const { container } = render(<CardDescription source={null} own="  " />);
     expect(container.innerHTML).toBe('');
-  });
-
-  it('shows a loading placeholder while the upstream body loads', () => {
-    render(<CardDescription loading />);
-    expect(screen.getByRole('status', { name: 'Loading description' })).toBeTruthy();
   });
 });

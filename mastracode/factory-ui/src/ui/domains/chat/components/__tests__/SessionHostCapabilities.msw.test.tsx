@@ -87,10 +87,6 @@ function renderTitle(threads?: ChatSessionActionsApi['threads'], item?: WorkItem
           sessionItems: item ? [item] : [],
           board: undefined,
           boards: [],
-          loading: false,
-          failed: false,
-          boardsLoading: false,
-          boardsFailed: false,
         }}
       >
         <PageTitle />

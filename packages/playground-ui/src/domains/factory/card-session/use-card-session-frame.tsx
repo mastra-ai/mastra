@@ -1,16 +1,15 @@
 import { cardContextSessions, phaseContext } from '@internal/factory-contract';
 import type { CardContextSession, WorkItem, WorkItemSessionRef } from '@internal/factory-contract';
-import type { InstalledBoardInfo } from '@mastra/client-js';
+import type { InstalledBoardInfo, PullRequestSubscription } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
 import { boardPhaseIconKind } from '../card/board-flow';
 import { currentItemStage, phaseLabel } from '../card/board-stages';
+import type { CardControls } from '../card-panel/card-controls';
+import type { CardWorkspaceSlot } from '../card-panel/card-panel-host';
+import { CardPanelStageBar } from '../card-panel/card-panel-stage-bar';
 import { NO_SESSION_CARD } from '../card-panel/session-card-context';
 import type { SessionCardState } from '../card-panel/session-card-context';
-import { SessionCardStageBar } from '../card-panel/session-card-stage-bar';
-import { SessionPanelOverview } from '../card-panel/session-panel-overview';
-import { SessionPanelSubject } from '../card-panel/session-panel-subject';
-import type { SessionPanelSubjectFallback } from '../card-panel/session-panel-subject';
 import { CardStageSummary } from '../session/card-stage-bar';
 import { useSessionHost } from '../session/thread/chat/context/SessionHostContext';
 import type { SessionFrameSlots } from './session-frame';
@@ -25,12 +24,21 @@ export interface CardSessionFrameOptions {
   sessionCard?: SessionCardState;
   /** The open session's workspace; the side panel shows only for a session that has one. */
   workspacePath?: string;
-  /** The project failed to load, so the card's stage can't be moved. */
-  projectFailed?: boolean;
-  /** The signed-in user, whose own moves the stage bar tells apart. */
-  viewerId?: string;
-  /** The open session's own title and kind, shown while its thread has no card. */
-  session?: SessionPanelSubjectFallback;
+  /**
+   * Why the card's stage can't be moved, e.g. "Couldn't load the factory": the header then shows the stage
+   * with this note instead of the stage bar.
+   */
+  stageNote?: string;
+  /** Who holds the card, and the moves the host sends: `useCardControls` from `@mastra/react`. Without it the header shows no stage bar. */
+  controls?: CardControls;
+  /** The open session's repository slug and the pull requests its thread follows, for the stage bar's descriptions. */
+  pullRequests?: { repository: string | undefined; subscriptions: readonly PullRequestSubscription[] };
+  /** The open session's own title, shown in the header while its thread has no card. Leave it out while the host reads the card. */
+  sessionTitle?: string;
+  /** The side panel's heading: `SessionPanelSubject`, or its `Skeleton` while the host reads. */
+  panelSubject?: (lead: ReactNode) => ReactNode;
+  /** The side panel's body: `SessionPanelOverview`, or its `Skeleton` while the host reads. */
+  panelOverview?: (workspace: CardWorkspaceSlot | undefined) => ReactNode;
   /** A menu switching between the card's sessions; the frame adds a link to the one at work. */
   contextMenu?: (sessions: readonly CardSession[], openSessionId: string) => ReactNode;
   /** The title menu of a session whose card holds no other, e.g. sharing it. */
@@ -68,45 +76,31 @@ function openSessionContext(
   return { ...open, workingSession: sessions.find(candidate => candidate.current) };
 }
 
-function stageUnavailable(
-  board: InstalledBoardInfo | undefined,
-  boards: readonly InstalledBoardInfo[] | undefined,
-  boardsFailed: boolean,
-  projectFailed: boolean,
-): string | undefined {
-  if (boardsFailed) return "Couldn't load the board";
-  if (boards !== undefined && board === undefined) return 'Board not installed';
-  if (projectFailed) return "Couldn't load the factory";
-  return undefined;
-}
-
 /** The header and panel of an open thread: its card's stage bar and the card, else the session's own. */
 export function useCardSessionFrame({
   sessionCard = NO_SESSION_CARD,
   workspacePath,
-  projectFailed = false,
-  viewerId,
-  session,
+  stageNote,
+  controls,
+  pullRequests,
+  sessionTitle,
+  panelSubject,
+  panelOverview,
   contextMenu,
   sessionMenu,
 }: CardSessionFrameOptions = {}): SessionFrameSlots {
-  const { factoryProjectId, sessionId, threadId, links, LinkComponent } = useSessionHost();
-  const { item, sessionItems, board, boards, loading: cardLoading, boardsFailed } = sessionCard;
+  const { sessionId, threadId, links, LinkComponent } = useSessionHost();
+  const { item, sessionItems, board, boards } = sessionCard;
 
   const openContext = item && sessionId && threadId ? openSessionContext(item, board, sessionId, threadId) : undefined;
   const switchable = openContext && openContext.sessions.length > 1 ? openContext : undefined;
-  // No title until the card is known: the session's own would flash, then go.
-  const title = item ? switchable && `${switchable.label} session` : cardLoading ? undefined : session?.title;
-  const stageNote = stageUnavailable(board, boards, boardsFailed, projectFailed);
+  const title = item ? switchable && `${switchable.label} session` : sessionTitle;
+  const note = (boards !== undefined && board === undefined ? 'Board not installed' : undefined) ?? stageNote;
   const stage = item && currentItemStage(item, board);
 
   return {
-    panel: workspacePath
-      ? {
-          subject: lead => <SessionPanelSubject lead={lead} fallback={session} />,
-          overview: workspace => <SessionPanelOverview workspace={workspace} />,
-        }
-      : undefined,
+    panel:
+      workspacePath && panelSubject && panelOverview ? { subject: panelSubject, overview: panelOverview } : undefined,
     title,
     titleMenu:
       switchable && sessionId ? (
@@ -129,19 +123,20 @@ export function useCardSessionFrame({
         sessionMenu
       ),
     headerCenter:
-      item && board && factoryProjectId && !projectFailed ? (
-        <SessionCardStageBar
+      item && board && controls && stageNote === undefined ? (
+        <CardPanelStageBar
           item={item}
           sessionItems={sessionItems}
           board={board}
-          factoryProjectId={factoryProjectId}
-          currentUserId={viewerId}
+          controls={controls}
+          repository={pullRequests?.repository}
+          subscriptions={pullRequests?.subscriptions}
           openContext={openContext?.context}
         />
-      ) : stage !== undefined && stageNote ? (
+      ) : stage !== undefined && note ? (
         <CardStageSummary
           phase={{ id: stage, name: phaseLabel(board, stage), kind: boardPhaseIconKind(board, stage) }}
-          note={stageNote}
+          note={note}
         />
       ) : undefined,
   };

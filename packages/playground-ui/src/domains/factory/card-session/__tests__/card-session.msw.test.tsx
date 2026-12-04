@@ -8,7 +8,7 @@ import type {
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
+import { useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
 import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
@@ -122,8 +122,6 @@ function sessionHost(overrides: Partial<SessionHost>): SessionHost {
 const cardPanelHost: CardPanelHost = {
   LinkComponent: 'a',
   relatedCardHref: item => `/cards/${item.id}`,
-  useLiveSessions: () => [],
-  useSourceDescription: () => undefined,
 };
 
 function serveCard(served: WireCard) {
@@ -189,14 +187,41 @@ const draftStart = (): CardDraftStart => ({ ready: true, start: vi.fn(), ownsSes
 const draftHost = () => sessionHost({ routeKind: 'card-draft', workItemId: 'w1', draftSessionId: 'draft-1' });
 
 function CardDraftPage() {
+  const panel = useCardSessionPanel(FP, {
+    workItemId: 'w1',
+    sessionId: undefined,
+    threadId: undefined,
+    viewerId: undefined,
+  });
   const { item, board } = useDraftCard(FP, 'w1');
+  const controls = useCardControls(FP, undefined, { runQueue: true });
   return (
-    <CardSessionFrame draft={{ item, board }}>
+    <CardSessionFrame panel={panel}>
       {item ? (
-        <CardDraftView item={item} board={board} start={draftStart()} emptyThreadState={<p>No messages yet</p>} />
+        <CardDraftView
+          item={item}
+          board={board}
+          start={draftStart()}
+          controls={controls}
+          emptyThreadState={<p>No messages yet</p>}
+        />
       ) : (
         <CardDraftView.Skeleton />
       )}
+    </CardSessionFrame>
+  );
+}
+
+function CardThreadPage() {
+  const panel = useCardSessionPanel(FP, {
+    workItemId: undefined,
+    sessionId: THREAD,
+    threadId: THREAD,
+    viewerId: undefined,
+  });
+  return (
+    <CardSessionFrame panel={panel} workspacePath={THREAD}>
+      <SessionView emptyState={<p>No messages yet</p>} />
     </CardSessionFrame>
   );
 }
@@ -228,17 +253,21 @@ describe('card session', () => {
   it("shows the card's stage bar over the session the card holds", async () => {
     serveCard({ ...card, sessions: { chat: { sessionId: THREAD, threadId: THREAD } } });
     const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
-    function SessionPage() {
-      const sessionCard = useSessionCard(FP, THREAD, THREAD);
-      return (
-        <CardSessionFrame sessionCard={sessionCard} workspacePath={THREAD}>
-          <SessionView emptyState={<p>No messages yet</p>} />
-        </CardSessionFrame>
-      );
-    }
-    renderHost(host, <SessionPage />);
+    renderHost(host, <CardThreadPage />);
 
     const stageBar = await screen.findByRole('group', { name: 'Card stage' });
     expect(within(stageBar).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
+  });
+
+  it("notes the board couldn't be read next to the card's stage, which can't be moved", async () => {
+    serveCard({ ...card, sessions: { chat: { sessionId: THREAD, threadId: THREAD } } });
+    server.use(http.get(`${API}/boards`, () => HttpResponse.json({ error: 'down' }, { status: 500 })));
+    const host = sessionHost({ routeKind: 'user-thread', sessionId: THREAD, threadId: THREAD });
+    renderHost(host, <CardThreadPage />);
+
+    expect(await screen.findByText("Couldn't load the board")).toBeTruthy();
+    const stage = screen.getByRole('group', { name: 'Card stage' });
+    expect(within(stage).getByText("Couldn't load the board")).toBeTruthy();
+    expect(within(stage).queryByRole('button', { name: /^Change stage/ })).toBeNull();
   });
 });
