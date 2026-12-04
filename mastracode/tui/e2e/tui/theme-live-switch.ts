@@ -18,7 +18,7 @@ async function expectThemeStatus(terminal: McE2eTerminal, runtime: McE2eScenario
   if (latest !== expected) throw new Error(`Expected "${expected}", received "${latest}"`);
 }
 
-/** Ask /theme status until it reports `expected`, for switches that land on the next background poll. */
+/** Ask /theme status until it reports `expected`, since the theme follows a switch asynchronously. */
 async function waitForThemeStatus(terminal: McE2eTerminal, runtime: McE2eScenarioRuntime, expected: string) {
   const deadline = Date.now() + 10_000;
   for (;;) {
@@ -44,15 +44,11 @@ export const themeLiveSwitchScenario: McE2eScenario = {
     await expectThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
 
     setColorScheme('light', '#fafafa');
-    // Let the theme re-check the background before asking for status.
-    await runtime.sleep(300);
-    await expectThemeStatus(terminal, runtime, 'Theme: light (preference: auto)');
+    await waitForThemeStatus(terminal, runtime, 'Theme: light (preference: auto)');
     runtime.printScreen('after switching to light', terminal);
 
     setColorScheme('dark', '#101010');
-    // Let the theme re-check the background before asking for status.
-    await runtime.sleep(300);
-    await expectThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
+    await waitForThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
 
     terminal.submit('/theme dark');
     await runtime.waitForScreenText(/Theme set to dark/, terminal, 8_000);
