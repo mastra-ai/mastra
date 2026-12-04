@@ -679,8 +679,8 @@ describe('TokenCounter', () => {
       const googleTokens = googleCounter.countMessage(buildMessage());
       const anthropicTokens = anthropicCounter.countMessage(buildMessage());
 
-      // Google bills PDFs at 258 tokens/page (~5KB/page); Anthropic bills at
-      // 1500–3000 tokens/page. So for any given non-trivial size Google's
+      // Google bills PDFs at 560 tokens/page (measured with Gemini countTokens);
+      // Anthropic bills at 1500–3000 tokens/page. So for the same PDF Google's
       // estimate is significantly smaller.
       expect(googleTokens).toBeLessThan(anthropicTokens);
     });
