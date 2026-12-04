@@ -163,6 +163,7 @@ import {
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
+  IconPickerHeader,
   IconPickerSearch,
   IconPickerTrigger,
   IconTile,
@@ -176,8 +177,10 @@ const icon = parseIconAppearance(board.icon);
 <IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })}>
   <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} />
   <IconPickerContent>
-    <IconPickerSearch />
-    <IconPickerColors />
+    <IconPickerHeader>
+      <IconPickerSearch />
+      <IconPickerColors />
+    </IconPickerHeader>
     <IconPickerGrid />
     <IconPickerClear />
   </IconPickerContent>

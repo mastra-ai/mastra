@@ -8,6 +8,7 @@ export {
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
+  IconPickerHeader,
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
@@ -16,6 +17,7 @@ export type {
   IconPickerColorsProps,
   IconPickerContentProps,
   IconPickerGridProps,
+  IconPickerHeaderProps,
   IconPickerProps,
   IconPickerSearchProps,
   IconPickerTriggerProps,

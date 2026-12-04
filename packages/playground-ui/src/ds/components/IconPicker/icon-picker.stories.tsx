@@ -6,6 +6,7 @@ import {
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
+  IconPickerHeader,
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
@@ -39,8 +40,10 @@ function Picker({ initial, clear }: { initial: IconAppearance | undefined; clear
       <IconPicker value={value} onValueChange={setValue}>
         <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} />
         <IconPickerContent>
-          <IconPickerSearch />
-          <IconPickerColors />
+          <IconPickerHeader>
+            <IconPickerSearch />
+            <IconPickerColors />
+          </IconPickerHeader>
           <IconPickerGrid />
           {clear ? <IconPickerClear /> : null}
         </IconPickerContent>
@@ -72,8 +75,10 @@ export const InFormRow: Story = {
           <IconPicker value={value} onValueChange={setValue}>
             <IconPickerTrigger label="Board icon" fallback={<IconKanbanView />} size="md" />
             <IconPickerContent>
-              <IconPickerSearch />
-              <IconPickerColors />
+              <IconPickerHeader>
+                <IconPickerSearch />
+                <IconPickerColors />
+              </IconPickerHeader>
               <IconPickerGrid />
               <IconPickerClear />
             </IconPickerContent>

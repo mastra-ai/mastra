@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import {
   IconPickerColors,
   IconPickerContent,
   IconPickerGrid,
+  IconPickerHeader,
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
@@ -31,8 +32,10 @@ function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultC
     >
       <IconPickerTrigger label="Board icon" fallback={<span>default</span>} />
       <IconPickerContent>
-        <IconPickerSearch />
-        <IconPickerColors />
+        <IconPickerHeader>
+          <IconPickerSearch />
+          <IconPickerColors />
+        </IconPickerHeader>
         <IconPickerGrid />
         <IconPickerClear />
       </IconPickerContent>
@@ -85,18 +88,42 @@ describe('IconPicker', () => {
     expect(screen.getByRole('toolbar', { name: 'Icons' })).toBeTruthy();
   });
 
-  it('applies a color at once when an icon is set', async () => {
+  it('names the picker dialog and keeps the colors behind one swatch until it is opened', async () => {
+    await open({ name: 'bot', color: 'blue' });
+
+    expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Color: Blue' })).toBeTruthy();
+  });
+
+  it('applies a clicked color at once when an icon is set, and closes only the color list', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
 
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    expect(screen.getByRole('dialog', { name: 'Color' })).toBeTruthy();
     await user.click(screen.getByRole('radio', { name: 'Green' }));
 
     expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
-    expect(screen.getByRole('toolbar')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Color' })).toBeNull());
+    expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
+  });
+
+  it('moves through colors with arrow keys without closing the list', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Blue' })));
+    await user.keyboard('{ArrowRight}');
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'purple' });
+    expect(screen.getByRole('dialog', { name: 'Color' })).toBeTruthy();
   });
 
   it('keeps a color for the next pick when no icon is set', async () => {
     const user = await open();
 
+    await user.click(screen.getByRole('button', { name: 'Color: Neutral' }));
     await user.click(screen.getByRole('radio', { name: 'Pink' }));
     expect(emitted).not.toHaveBeenCalled();
     await user.click(icon('Star'));
@@ -188,11 +215,12 @@ describe('IconPicker', () => {
   });
 
   it('marks the current icon pressed and the colors as a labelled radio group', async () => {
-    await open({ name: 'rocket', color: 'purple' });
+    const user = await open({ name: 'rocket', color: 'purple' });
 
     expect(screen.getAllByRole('button', { pressed: true }).map(cell => cell.getAttribute('aria-label'))).toEqual([
       'Rocket',
     ]);
+    await user.click(screen.getByRole('button', { name: 'Color: Purple' }));
     const colors = screen.getByRole('radiogroup', { name: 'Color' });
     expect(colors.querySelectorAll('[role="radio"]')).toHaveLength(9);
     expect(screen.getByRole('radio', { name: 'Purple' }).getAttribute('aria-checked')).toBe('true');

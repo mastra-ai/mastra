@@ -131,19 +131,35 @@ function triggerLabel(label: string, value: IconAppearance | undefined) {
 }
 
 export interface IconPickerContentProps {
+  /** Names the picker's dialog for screen readers. */
+  label?: string;
   children: ReactNode;
   className?: string;
 }
 
 /** The popover holding the picker's parts, in the order the host places them. */
-export function IconPickerContent({ children, className }: IconPickerContentProps) {
+export function IconPickerContent({ label = 'Choose an icon', children, className }: IconPickerContentProps) {
   return (
     // `--radius-card` is the capsule search's radius plus `p-2`, and so is the cells' `rounded-xl` plus `p-2`.
     // Written as a variable because `card` is not in the radius tokens tailwind-merge reads, so `rounded-card` would lose to the default `rounded-xl`.
-    <PopoverContent align="start" className={cn('flex flex-col gap-3 rounded-(--radius-card) p-2', className)}>
+    <PopoverContent
+      align="start"
+      aria-label={label}
+      className={cn('flex flex-col gap-3 rounded-(--radius-card) p-2', className)}
+    >
       {children}
     </PopoverContent>
   );
+}
+
+export interface IconPickerHeaderProps {
+  children: ReactNode;
+  className?: string;
+}
+
+/** Puts the search and the color button on one row. */
+export function IconPickerHeader({ children, className }: IconPickerHeaderProps) {
+  return <div className={cn('flex items-center gap-2', className)}>{children}</div>;
 }
 
 export interface IconPickerSearchProps {
@@ -162,8 +178,9 @@ export function IconPickerSearch({ label = 'Search icons', className }: IconPick
       size="sm"
       autoComplete="off"
       spellCheck={false}
-      // InputGroup's `flex-1` zeroes its height in the content's column, which would squash the capsule below `h-control-sm`.
-      className={cn('flex-none', className)}
+      // InputGroup's `flex-1` has a zero basis, which squashes the capsule below `h-control-sm` in a column.
+      // An auto basis keeps its height there, and still shrinks it beside the color button in a row.
+      className={cn('basis-auto', className)}
       value={search}
       onValueChange={setSearch}
       onKeyDown={event => {
@@ -182,38 +199,65 @@ export interface IconPickerColorsProps {
   className?: string;
 }
 
-/** The 9 colors as swatches. With an icon set, a color applies at once; without one, the next pick uses it. */
+/**
+ * A swatch of the current color that opens the 9 colors. With an icon set, a color applies at once;
+ * without one, the next pick uses it. Clicking a color closes the list; arrow keys move through it.
+ */
 export function IconPickerColors({ label = 'Color', className }: IconPickerColorsProps) {
   const { color, pickColor } = useIconPicker();
+  const [open, setOpen] = useState(false);
+  const checked = useRef<HTMLButtonElement>(null);
 
   return (
-    <RadioGroup
-      aria-label={label}
-      value={color}
-      onValueChange={(next: unknown) => {
-        const picked = ICON_COLORS.find(known => known === next);
-        if (picked) pickColor(picked);
-      }}
-      className={cn('flex justify-between gap-0', className)}
-    >
-      {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
-      {ICON_COLORS.map(swatch => (
-        <RadioPrimitive.Root
-          key={swatch}
-          value={swatch}
-          aria-label={ICON_COLOR_STYLES[swatch].label}
-          className={cn('group flex size-7 cursor-pointer items-center justify-center rounded-full', focusRing)}
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        variant="default"
+        size="icon-sm"
+        aria-label={`${label}: ${ICON_COLOR_STYLES[color].label}`}
+        className={className}
+      >
+        <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
+      </PopoverTrigger>
+      {/* Swatches are `size-7` circles, so `--radius-card` (their 14px plus `p-2`) keeps the corners concentric. */}
+      <PopoverContent
+        side="bottom"
+        align="end"
+        aria-label={label}
+        initialFocus={checked}
+        className="w-auto rounded-(--radius-card) p-2"
+      >
+        <RadioGroup
+          aria-label={label}
+          value={color}
+          onValueChange={(next: unknown) => {
+            const picked = ICON_COLORS.find(known => known === next);
+            if (picked) pickColor(picked);
+          }}
+          className="grid grid-cols-5 gap-1"
         >
-          <span
-            aria-hidden
-            className={cn(
-              'size-4 rounded-full outline-offset-2 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground',
-              ICON_COLOR_STYLES[swatch].swatch,
-            )}
-          />
-        </RadioPrimitive.Root>
-      ))}
-    </RadioGroup>
+          {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
+          {ICON_COLORS.map(swatch => (
+            <RadioPrimitive.Root
+              key={swatch}
+              ref={swatch === color ? checked : undefined}
+              value={swatch}
+              aria-label={ICON_COLOR_STYLES[swatch].label}
+              // A click (or Space) is a choice; arrow keys only move, so the list stays open for them.
+              onClick={() => setOpen(false)}
+              className={cn('group flex size-7 cursor-pointer items-center justify-center rounded-full', focusRing)}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  'size-4 rounded-full outline-offset-2 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground',
+                  ICON_COLOR_STYLES[swatch].swatch,
+                )}
+              />
+            </RadioPrimitive.Root>
+          ))}
+        </RadioGroup>
+      </PopoverContent>
+    </Popover>
   );
 }
 
