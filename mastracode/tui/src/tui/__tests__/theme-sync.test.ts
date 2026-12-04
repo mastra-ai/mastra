@@ -171,6 +171,16 @@ describe('theme follows terminal light/dark switches', () => {
     expect(getThemeMode()).toBe('dark');
   });
 
+  it('keeps a queued report when resuming in a terminal that does not answer the background query', async () => {
+    start();
+
+    terminal.send(DARK_REPORT);
+    terminal.send(LIGHT_REPORT);
+    void sync.resume();
+
+    await vi.waitFor(() => expect(getThemeMode()).toBe('light'), { timeout: 2000 });
+  });
+
   it('re-checks the background on resume after a suspend', async () => {
     start();
     sync.pause();

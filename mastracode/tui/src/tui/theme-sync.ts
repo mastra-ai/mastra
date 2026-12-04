@@ -75,7 +75,8 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
   }
 
   function resync(scheme?: TerminalColorScheme): Promise<void> {
-    latestScheme = scheme;
+    // Reports carry the terminal's current scheme, so the last one stays the best fallback.
+    if (scheme) latestScheme = scheme;
     if (running) {
       // Terminals can send several reports in a burst; run once more after the current sync.
       pending = true;
