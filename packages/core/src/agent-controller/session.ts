@@ -1069,7 +1069,7 @@ export class SessionThread {
    * for example with `respondToPersistedToolApproval`.
    */
   detachFromCurrent(): void {
-    this.#owner.abort({ localOnly: true, keepParked: true });
+    void this.#owner.abort({ localOnly: true, keepParked: true });
     this.cleanupSubscription();
   }
 
@@ -1441,7 +1441,7 @@ export class SessionThread {
     if (isDeletingCurrentThread) {
       // The run ends with its thread: stop it and give it a bounded wait to end while the row exists, so a run that
       // ends in time has saved before the delete.
-      session.abort();
+      void session.abort();
       await session.abortSettled({ untilIdle: true });
     }
 
@@ -5246,8 +5246,13 @@ export class Session<TState = unknown> {
    * orphaned), aborts the live subscription, and marks the run as aborting; this
    * additionally clears the display-state mirror of those suspensions and
    * notifies subscribers so stale suspension UI doesn't linger.
+   *
+   * Those effects happen before this returns. The returned promise resolves once
+   * the abort has stored the denial of any parked tool calls and torn down the
+   * run (bounded by the abort grace); await it before reading the thread if you
+   * need the stored state. It never rejects.
    */
-  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): void {
+  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): Promise<void> {
     const hadPendingSuspensions = this.displayState.get().pendingSuspensions.size > 0;
     this.displayState.clearPendingSuspensions();
     this.abortRun(options);
@@ -5257,6 +5262,7 @@ export class Session<TState = unknown> {
     if (hadPendingSuspensions) {
       this.emit({ type: 'display_state_changed', displayState: this.displayState.get() });
     }
+    return this.abortSettled();
   }
 
   /**
@@ -5735,6 +5741,11 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      /**
+       * @internal The request context the session's FGA check authorizes this signal with,
+       * when it differs from the context the run gets. Defaults to `requestContext`.
+       */
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       /**
        * When true, the returned `accepted` promise awaits the agent's real
@@ -5815,7 +5826,7 @@ export class Session<TState = unknown> {
     );
     const signal = submittedWhileWorking ? asInterjection(submitted) : submitted;
     const accepted = Promise.resolve().then(async () => {
-      await this.machinery.authorizeExecute?.(requestContextInput);
+      await this.machinery.authorizeExecute?.(options?.authorizationRequestContext ?? requestContextInput);
       const threadId = await this.thread.ensureId({ requestContext: requestContextInput });
 
       const agent = this.machinery.getAgent();
@@ -6124,6 +6135,7 @@ export class Session<TState = unknown> {
     tracingContext,
     tracingOptions,
     requestContext: requestContextInput,
+    authorizationRequestContext,
     untilIdle,
     author,
     scopes,
@@ -6133,6 +6145,11 @@ export class Session<TState = unknown> {
     tracingContext?: TracingContext;
     tracingOptions?: TracingOptions;
     requestContext?: RequestContext;
+    /**
+     * @internal The request context the session's FGA check authorizes this message with,
+     * when it differs from the context the run gets. Defaults to `requestContext`.
+     */
+    authorizationRequestContext?: RequestContext;
     untilIdle?: boolean | { maxIdleMs?: number };
     author?: MessageAuthor;
     scopes?: string[];
@@ -6153,6 +6170,7 @@ export class Session<TState = unknown> {
           tracingContext,
           tracingOptions,
           requestContext: requestContextInput,
+          authorizationRequestContext,
           untilIdle,
           author,
           scopes,
@@ -6171,6 +6189,7 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
@@ -6191,7 +6210,7 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true },
+        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
@@ -6380,7 +6399,7 @@ export class Session<TState = unknown> {
     /** Scopes for the run the steering message starts; see `sendMessage`. */
     scopes?: string[];
   }): Promise<void> {
-    this.abort();
+    void this.abort();
     await this.sendMessage({ content, files, requestContext, author, ...(scopes?.length ? { scopes } : {}) });
   }
 

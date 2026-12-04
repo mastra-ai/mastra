@@ -4,6 +4,7 @@
     "deepseek-v4.1-flash:1017",
     "gemma4:31b",
     "glm-5.3-flash",
+    "glm-5.4",
     "hy4",
     "inkling-2-small",
     "kimi-k2.6",
@@ -28,6 +29,7 @@
     "glm-5.2",
     "glm-5.3",
     "glm-5.3-flash",
+    "glm-5.4",
     "gpt-oss:120b",
     "gpt-oss:20b",
     "hy4",
@@ -46,9 +48,10 @@
     "nemotron-3-ultra"
   ],
   "reasoning": {
-    "mimo-v2.6-flash": [
+    "ergo": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
       }
     ],
     "muse-spark-open": [
@@ -60,46 +63,15 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "mimo-v2.6-pro": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "glm-5.4": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "beam": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "nemotron-3-ultra": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "hy4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nemotron-3-super": [
-      {
-        "type": "toggle"
       }
     ],
     "gpt-oss:120b": [
@@ -108,16 +80,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "minimax-m3": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "nemotron-3-nano:30b": [
+    "kimi-k2.6": [
       {
         "type": "toggle"
       }
@@ -131,23 +94,30 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k2.7-code": [
+    "mistral-large-4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "nemotron-3-nano:30b": [
       {
         "type": "toggle"
       }
     ],
-    "gemma4:31b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "kimi-k3": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "deepseek-v4-pro": [
@@ -159,6 +129,12 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "hy4": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
     "kimi-k3.1-pro": [
       {
         "type": "toggle"
@@ -168,16 +144,9 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "minimax-m3.1-flash": [
+    "kimi-k2.7-code": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "mistral-large-4": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
+        "type": "toggle"
       }
     ],
     "inkling-2-small": [
@@ -189,6 +158,17 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
+    "gemma4:31b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek-v4.1-flash:1017": [
       {
         "type": "toggle"
@@ -196,6 +176,11 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "nemotron-3-super": [
+      {
+        "type": "toggle"
       }
     ],
     "glm-5.2": [
@@ -207,13 +192,22 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "beam": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "mimo-v2.6-pro": [
+    "nemotron-3-ultra": [
       {
         "type": "toggle"
       }
@@ -222,6 +216,26 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "mimo-v2.6-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "minimax-m3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

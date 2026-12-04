@@ -208,6 +208,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       (globalSettings.preferences.webSearchProvider === 'parallel' && !process.env.PARALLEL_API_KEY)
         ? 'auto'
         : globalSettings.preferences.webSearchProvider,
+    experimentalCodeMode: globalSettings.experimentalCodeMode ?? false,
     tavilyKeyAvailable: !!process.env.TAVILY_API_KEY,
     parallelKeyAvailable: !!process.env.PARALLEL_API_KEY,
   };
@@ -316,6 +317,12 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         current.preferences.webSearchProvider = provider;
         saveSettings(current);
         ctx.showInfo(`Web search provider: ${provider}`);
+      },
+      onExperimentalCodeModeChange: enabled => {
+        const current = loadSettings();
+        current.experimentalCodeMode = enabled;
+        saveSettings(current);
+        ctx.showInfo(`Experimental Code Mode: ${enabled ? 'on' : 'off'} (restart required)`);
       },
       onApiKeys: () => {
         ctx.state.ui.hideOverlay();

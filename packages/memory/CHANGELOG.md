@@ -1,5 +1,56 @@
 # @mastra/memory
 
+## 1.42.1-alpha.3
+
+### Patch Changes
+
+- Fixed the `recall` tool hinting at search when search is not configured. The `before`, `after`, and `limit` descriptions no longer mention search or observations in browse-only mode, so models stop making search calls that fail validation. ([#32473](https://github.com/mastra-ai/mastra/pull/32473))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
+## 1.42.1-alpha.2
+
+### Patch Changes
+
+- `Memory` now updates thread metadata through its storage's atomic update when `@mastra/core` batches state signal tracking. With `@mastra/pg` the tracking of a model step is merged into the latest thread metadata under a row lock, so concurrent writers from other processes keep their changes. A subclass of `Memory` that overrides `getThreadById` or `saveThread` gets the tracking through those methods instead, so it lands where that subclass keeps its threads. The tracking save no longer re-applies a string `metadata.workingMemory` to the resource on this path. Older `@mastra/core` versions do not call the new method. ([#32428](https://github.com/mastra-ai/mastra/pull/32428))
+
+- Fixed the recall tool rejecting message IDs that contain colons, such as channel thread-history messages, as if they were ranges. ([#32342](https://github.com/mastra-ai/mastra/pull/32342))
+
+- Agents now fail with a clear error when observational memory is enabled on a storage adapter that doesn't support it (for example Cloudflare D1). Previously the agent ran without saving or recalling any messages and logged nothing. ([#31611](https://github.com/mastra-ai/mastra/pull/31611))
+
+  The call fails before the model runs. `generate()` throws an `AGENT_GENERATE_FAILED` error and `stream()` throws an `AGENT_STREAM_FAILED` error; the `cause` of either has `cause.code` set to `MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED` and a message that names the adapter. `memory.getInputProcessors()` and `memory.getOutputProcessors()` throw the same error, so an observational-memory processor can't be built on these adapters.
+
+  `memory.omEngine` still resolves to `null` on these adapters, so `memory.getContext()` and `memory.cloneThread()` skip observations instead of failing.
+
+  An observational-memory processor you pass to the agent, directly or as a step in a processor workflow, replaces the config one in the phase you add it to and uses its own storage. Add it to both `inputProcessors` and `outputProcessors`: if only one phase has it, the other phase uses the Memory's storage and the call fails.
+
+  To fix the error, switch to a storage adapter that supports observational memory, or turn observational memory off and remove any observational-memory processor backed by that adapter:
+
+  ```ts
+  // Before: fails on D1
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: true } });
+  const agent = new Agent({ memory /* ... */ });
+
+  // After
+  const memory = new Memory({ storage: d1Store, options: { observationalMemory: false } });
+  const agent = new Agent({ memory /* ... */ });
+  ```
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+
+## 1.42.1-alpha.1
+
+### Patch Changes
+
+- Prevented multi-megabyte tool results from stalling Observational Memory. Oversized results are scanned once, and only a prefix bounded by non-whitespace content is tokenized. Smaller results still use exact token counts. For oversized results, the dropped-token count is approximate. Whitespace padding never hides the text after it and is tokenized once, not once per search step. Large results that fit the budget are returned unchanged. ([#31297](https://github.com/mastra-ai/mastra/pull/31297))
+
+- Fixed `observeAttachments: 'auto'` sending images and files to a text-only observer when the observer model is a fallback list. Attachments now reach the observer only when every model in the list accepts them. ([#32186](https://github.com/mastra-ai/mastra/pull/32186))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+
 ## 1.42.1-alpha.0
 
 ### Patch Changes

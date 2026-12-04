@@ -189,7 +189,7 @@ describe('getDynamicMemory', () => {
     expect(config.embedder).toBeUndefined();
 
     expect(config.options.generateTitle.model({ requestContext })).toEqual({
-      modelId: 'google/gemini-3.5-flash',
+      modelId: 'google/gemini-3.8-flash',
     });
 
     const om = config.options.observationalMemory;
@@ -218,11 +218,11 @@ describe('getDynamicMemory', () => {
     expect(om.observation.instruction).toContain('Do NOT observe or extract information from these messages');
     expect(om.reflection.instruction).toBeUndefined();
 
-    expect(om.autoModels).toEqual({ google: 'google/gemini-3.5-flash' });
+    expect(om.autoModels).toMatchObject({ google: 'google/gemini-3.8-flash' });
     expect(om.observation.model({ requestContext })).toBe('auto');
     expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('user')).toEqual({ workosId: 'user-1', organizationId: 'org-1' });
-    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.5-flash', {
+    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.8-flash', {
       remapForCodexOAuth: true,
       requestContext,
       anthropicPromptCacheScope: 'system',
@@ -488,9 +488,9 @@ describe('getDynamicMemory', () => {
     expect(om.observation.model({ requestContext })).toBe('auto');
     expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('om.observer.selectionMode')).toBe('auto');
-    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
     expect(requestContext.get('om.reflector.selectionMode')).toBe('auto');
-    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
 
     modelId = 'openai/gpt-5.6-sol';
     expect(om.observation.model({ requestContext })).toBe('auto');
@@ -512,14 +512,14 @@ describe('getDynamicMemory', () => {
 
     activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'openai/gpt-5.6-sol']);
     expect(om.observation.model({ requestContext })).toEqual([
-      { id: 'anthropic/claude-haiku-4-5', model: { modelId: 'anthropic/claude-haiku-4-5' } },
+      { id: 'anthropic/claude-haiku-5-5', model: { modelId: 'anthropic/claude-haiku-5-5' } },
       { id: 'openai/gpt-6-luna', model: { modelId: 'openai/gpt-6-luna' } },
     ]);
-    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
 
     activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'anthropic/claude-sonnet-5-5']);
     expect(om.reflection.model({ requestContext })).toBe('auto');
-    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
   });
 
   it('keeps an explicit role pinned while the auto role follows the main model', async () => {

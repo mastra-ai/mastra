@@ -112,6 +112,7 @@ function createConfig(overrides: Partial<SettingsConfig> = {}): SettingsConfig {
     experimentalAgent: null,
     backgroundToolsEnabled: false,
     webSearchProvider: 'auto',
+    experimentalCodeMode: false,
     tavilyKeyAvailable: false,
     parallelKeyAvailable: false,
     ...overrides,
@@ -134,6 +135,7 @@ function createCallbacks(overrides: Partial<SettingsCallbacks> = {}): SettingsCa
     onExperimentalAgentChange: vi.fn(),
     onBackgroundToolsChange: vi.fn(),
     onWebSearchProviderChange: vi.fn(),
+    onExperimentalCodeModeChange: vi.fn(),
     onClose: vi.fn(),
     ...overrides,
   };
@@ -309,6 +311,26 @@ describe('SettingsComponent isolated new threads submenu', () => {
     mocks.selectLists.at(-1).onCancel();
     expect(callbacks.onIsolatedNewThreadsChange).not.toHaveBeenCalled();
     expect(done).toHaveBeenCalledWith();
+  });
+});
+
+describe('SettingsComponent experimental Code Mode submenu', () => {
+  it.each([false, true])('displays and changes the saved setting from %s', async enabled => {
+    const config = createConfig({ experimentalCodeMode: enabled });
+    const callbacks = createCallbacks();
+    new SettingsComponent(config, callbacks);
+    const item = mocks.lastSettingsList.items.find((setting: { id: string }) => setting.id === 'experimentalCodeMode');
+    expect(item.label).toBe('Experimental Code Mode');
+    expect(item.currentValue).toBe(enabled ? 'On' : 'Off');
+    expect(item.description).toContain('restart required');
+    const done = vi.fn();
+    item.submenu('', done);
+    const select = mocks.selectLists.at(-1);
+    expect(select.selectedIndex).toBe(enabled ? 0 : 1);
+    await select.onSelect({ value: enabled ? 'off' : 'on' });
+    expect(callbacks.onExperimentalCodeModeChange).toHaveBeenCalledWith(!enabled);
+    expect(config.experimentalCodeMode).toBe(!enabled);
+    expect(done).toHaveBeenCalledWith(enabled ? 'Off' : 'On');
   });
 });
 

@@ -70,7 +70,6 @@ The Mastra documentation is organized into several sections:
 - **guides/**: Step-by-step guides (`src/content/en/guides/`)
 - **reference/**: API reference documentation (`src/content/en/reference/`)
 - **models/**: Model provider documentation (`src/content/en/models/`). These docs are auto-generated and should not be edited manually.
-- **course/**: Tutorial and course content (`src/course/`)
 
 All documentation should be written in English and placed in the appropriate section under `src/content/en/`. English is the only supported language and there are no plans to support other languages at this time.
 

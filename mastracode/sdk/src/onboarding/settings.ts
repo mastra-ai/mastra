@@ -397,6 +397,8 @@ export interface GlobalSettings {
   experimentalAgent: unknown;
   // Internal load diagnostic retained on clones until the user repairs the setting.
   _experimentalAgentSettingsPath?: string;
+  // Experimental Code Mode: an `execute` tool that runs programs calling the agent's tools
+  experimentalCodeMode: boolean;
   // Native background execution for eligible Mastra Code tools
   backgroundTools: BackgroundToolSettings;
   // Signal routing configuration
@@ -566,6 +568,7 @@ const DEFAULTS: GlobalSettings = {
   shellPassthrough: { mode: 'default' },
   voice: { enabled: false, engine: defaultVoiceEngine(), provider: DEFAULT_STT_PROVIDER },
   experimentalAgent: null,
+  experimentalCodeMode: false,
   backgroundTools: { enabled: false },
   signals: {
     unixSocketPubSub: false,
@@ -1157,6 +1160,7 @@ function migrateFromAuth(settingsPath: string): boolean {
         voice: parseVoiceSettings(raw.voice),
         experimentalAgent: experimentalAgentSetting.selection,
         _experimentalAgentSettingsPath: experimentalAgentSetting.settingsPath,
+        experimentalCodeMode: raw.experimentalCodeMode === true,
         backgroundTools: parseBackgroundToolSettings(raw.backgroundTools),
         signals: parseSignalSettings(raw.signals),
         mcp: parseMcpDiscoverySettings(raw.mcp),
@@ -1298,6 +1302,7 @@ export function loadSettings(filePath: string = getSettingsPath()): GlobalSettin
       voice: parseVoiceSettings(raw.voice),
       experimentalAgent: experimentalAgentSetting.selection,
       _experimentalAgentSettingsPath: experimentalAgentSetting.settingsPath,
+      experimentalCodeMode: raw.experimentalCodeMode === true,
       backgroundTools: parseBackgroundToolSettings(raw.backgroundTools),
       signals: parseSignalSettings(raw.signals),
       mcp: parseMcpDiscoverySettings(raw.mcp),

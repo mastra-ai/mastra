@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import '@/ds/components/Arrival/arrival.css';
 
 const meta: Meta = {
-  title: 'Foundations/Utilities',
+  title: 'Design System/Foundations/Utilities',
   parameters: {
     layout: 'fullscreen',
     docs: {

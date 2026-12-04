@@ -1,5 +1,73 @@
 # @mastra/factory
 
+## 0.33.0-alpha.4
+
+### Patch Changes
+
+- Fixed Factory sandbox checkouts failing when the repository already had more than one `credential.helper` value. The GitHub credential helper is now installed with `git config --replace-all`, leaving a single helper in place. ([#32472](https://github.com/mastra-ai/mastra/pull/32472))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/code-sdk@1.23.0-alpha.4
+  - @mastra/mcp@2.13.0-alpha.0
+
+## 0.33.0-alpha.3
+
+### Patch Changes
+
+- Fixed brokered Factory pull request creation to add the linked card creator alongside the requester without replacing existing assignees. Verified linked GitHub accounts are included in creation-tool guidance for best-effort CLI assignment. PR observers remain subscription-only; no assignee state is persisted. ([#32396](https://github.com/mastra-ai/mastra/pull/32396))
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`3b13e72`](https://github.com/mastra-ai/mastra/commit/3b13e7299040aba7052d53deb97d9945417db942), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/code-sdk@1.23.0-alpha.3
+
+## 0.33.0-alpha.2
+
+### Patch Changes
+
+- Update Factory onboarding recommendations and tenant fallbacks for connected providers to GPT-6.1 Sol, Claude Fable 5.2, Grok 4.7, Gemini 4 Neon, and DeepSeek V4 Pro. Saved choices are unchanged. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Factory no longer replays a whole run when the model provider rate-limits the request or the account is out of quota. The run now stops after the first attempt with a "Provider rate limit or quota reached" failure you can retry by hand once the limit resets, instead of repeating the same request until the attempts run out. Recovery guidance for a rate-limited run also suggests reducing the context or starting a new session when the provider says the request itself exceeds the allowance, alongside continuing, switching credential or switching model. ([#32181](https://github.com/mastra-ai/mastra/pull/32181))
+
+  Model-layer retries, fallback and routing are unchanged.
+
+  Fixes #28696.
+
+- Updated dependencies [[`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/code-sdk@1.23.0-alpha.2
+  - @mastra/core@1.88.0-alpha.2
+
+## 0.33.0-alpha.1
+
+### Patch Changes
+
+- Board rules now make every call about where pull request events move a card. Factory no longer runs hidden checks of its own on top of them. ([#32142](https://github.com/mastra-ai/mastra/pull/32142))
+
+  **What changed**
+
+  - Rules can test two new facts on pull request events: whether the person behind the event has write access to the repository (or is Factory), and whether the pull request is the one the card works on.
+  - The built-in Work rules for opened pull requests, pushes and review requests check write access in their conditions, so the board shows the protection. Someone without write access still can't start a review run on their code.
+  - Existing projects keep their protection. The next time Factory reads an older project's rules, it adds the hidden outside-author check to the conditions of the rules that relied on it.
+  - The "Let outside authors match" option is gone. You can now see and edit the protection in each rule's conditions.
+
+  **Custom boards**
+
+  A custom board with its own pull request review phase only moves cards when a pull request opens, gets new commits or gets a review request if you add rules for those events. Merges and closes still work without extra rules.
+
+- Fixed pull requests Factory opened from a card landing on a new card in Intake instead of on the card that wrote them. This happened for cards created by hand or from a Slack thread, and for cards filed from a Dependabot alert. The pull request now joins its card, which moves on to pull request review and keeps its own title and source. Pull requests from anyone else are filed as before. ([#32377](https://github.com/mastra-ai/mastra/pull/32377))
+
+- Fixed Factory pull requests from Slack requests to assign the linked requester without changing repository credentials. ([#32382](https://github.com/mastra-ai/mastra/pull/32382))
+
+- Picking a model or pack for a session now starts its next run on the first model of that route, even right after a fallback. A pick that storage fails to save now returns an error instead of reporting success. ([#32178](https://github.com/mastra-ai/mastra/pull/32178))
+
+- Updated dependencies [[`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`a34f901`](https://github.com/mastra-ai/mastra/commit/a34f901eb55e73325d9b5baef3293e779ecb3434), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/code-sdk@1.23.0-alpha.1
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/slack@1.11.1-alpha.0
+  - @mastra/mcp@2.13.0-alpha.0
+  - @mastra/auth-workos@1.7.2-alpha.0
+  - @mastra/connect@1.6.1-alpha.1
+
 ## 0.33.0-alpha.0
 
 ### Minor Changes

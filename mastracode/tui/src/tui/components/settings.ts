@@ -38,6 +38,7 @@ export interface SettingsConfig {
   experimentalAgent: ExperimentalAgent | null;
   backgroundToolsEnabled: boolean;
   webSearchProvider: WebSearchProviderSetting;
+  experimentalCodeMode: boolean;
   tavilyKeyAvailable: boolean;
   parallelKeyAvailable: boolean;
 }
@@ -58,6 +59,7 @@ export interface SettingsCallbacks {
   onExperimentalAgentChange: (agent: ExperimentalAgent | null) => void;
   onBackgroundToolsChange: (enabled: boolean) => void;
   onWebSearchProviderChange: (provider: WebSearchProviderSetting) => void;
+  onExperimentalCodeModeChange: (enabled: boolean) => void;
   onApiKeys?: () => void;
   onClose: () => void;
 }
@@ -647,6 +649,31 @@ export class SettingsComponent extends Container implements Focusable, MenuChrom
                     ? 'Evented'
                     : 'Off',
               );
+            },
+            () => done(),
+          ),
+      },
+      {
+        id: 'experimentalCodeMode',
+        label: 'Experimental Code Mode',
+        description: 'Let the agent run JavaScript programs that call its tools (restart required).',
+        currentValue: config.experimentalCodeMode ? 'On' : 'Off',
+        submenu: (_currentValue, done) =>
+          new SelectSubmenu(
+            [
+              {
+                value: 'on',
+                label: 'On',
+                description: 'Add an execute tool; tool calls inside it follow your approval rules',
+              },
+              { value: 'off', label: 'Off', description: 'The agent calls tools one at a time' },
+            ],
+            config.experimentalCodeMode ? 'on' : 'off',
+            value => {
+              const enabled = value === 'on';
+              callbacks.onExperimentalCodeModeChange(enabled);
+              config.experimentalCodeMode = enabled;
+              done(enabled ? 'On' : 'Off');
             },
             () => done(),
           ),

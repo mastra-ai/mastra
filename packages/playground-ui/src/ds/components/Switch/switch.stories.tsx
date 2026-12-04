@@ -102,7 +102,7 @@ function RepositoryVisibilitySwitch() {
 }
 
 const meta: Meta<typeof Switch> = {
-  title: 'Elements/Switch',
+  title: 'Design System/Elements/Switch',
   component: Switch,
   parameters: {
     layout: 'centered',

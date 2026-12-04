@@ -4,7 +4,7 @@ import { BorderColors, Colors } from './colors';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Surface',
+  title: 'Design System/Foundations/Surface',
   parameters: {
     layout: 'fullscreen',
     docs: {

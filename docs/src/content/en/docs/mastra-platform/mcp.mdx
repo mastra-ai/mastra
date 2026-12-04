@@ -113,6 +113,8 @@ The tools only read data. They can't change anything in your organization.
 | `aggregate_spans` | Count spans and compute durations and token usage, optionally grouped and bucketed over time. |
 | `query_threads` | Search conversation threads by the traces recorded in them. |
 
+The tools don't search span input, output, or error text. To find spans by their content, use [word search](/docs/mastra-platform/observability/overview#search-span-content) on the **Traces** and **Spans** pages or through the API.
+
 ### Logs, metrics, scores, and feedback
 
 | Tool | Description |

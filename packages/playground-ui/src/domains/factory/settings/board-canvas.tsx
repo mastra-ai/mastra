@@ -1,9 +1,19 @@
-import type { BoardCatalogResponse, StoredBoardResponse } from '@mastra/client-js';
-import { factoryKeys, useSaveBoardMutation, useIntakeTestQuery } from '@mastra/react/hooks/factory';
-import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import type {
+  InstalledBoardInfo,
+  IntakeDryRunResponse,
+  IntakeOrderResponse,
+  IntakeRouteListResponse,
+  IntakeSkippedResponse,
+  IntakeTestResponse,
+  ReplaceBoardBody,
+  StoredBoardResponse,
+} from '@mastra/client-js';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
+  BoardHeaderSkeleton,
   CanvasFrame,
+  PhaseFlowSkeleton,
   CanvasToolbar,
   DraftBar,
   LeaveDialog,
@@ -17,20 +27,21 @@ import {
   boardName,
 } from '..';
 import type { StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
-import { useBoardActions } from './board-actions';
+import { useBoardWrite } from './board-actions';
 import { BoardSettingsHeader } from './board-header';
 import { useBoardSettingsHost } from './board-settings-host';
 import { BoardSettingsTabs } from './board-settings-tabs';
 import { readCanvasFocus } from './canvas-focus';
 import type { CanvasFocus } from './canvas-focus';
 import { canvasModel, emphasisOf, orderNote } from './canvas-model';
-import type { RuleLine } from './canvas-model';
+import type { RuleLine, RuleSkips } from './canvas-model';
 import { CanvasPanel } from './canvas-panel';
 import { BoardSettingsOtherBoards } from './other-boards';
 import { BoardSettingsPhaseFlow } from './phase-flow';
+import type { PhaseRunners } from './phase-runners';
 import { useBoardDraft } from './use-board-draft';
-import { useCanvasData } from './use-canvas-data';
 import { useUnfinishedFields } from './use-unfinished-fields';
+import { EmptyState } from '@/ds/components/EmptyState';
 
 /** Why the draft can't be saved yet, or undefined when it can. */
 function saveHold(draft: BoardDraft, toFix: readonly StoredPhaseInfo[]): string | undefined {
@@ -39,32 +50,81 @@ function saveHold(draft: BoardDraft, toFix: readonly StoredPhaseInfo[]): string 
   return `Fix ${toFix.map(candidate => candidate.name || candidate.key).join(', ')} to save.`;
 }
 
-/**
- * One board's settings as a canvas: the board's name as the page's title, its phases top to bottom with the rules into
- * each, and a side panel for a phase, a rule or a test. The board's edits share one draft and save together; rules
- * save from their panel.
- */
-export function BoardCanvas({
-  factoryId,
-  boardId,
-  phaseKey,
-  response,
-  onReload,
-}: {
+/** A navigation away from the board's settings the host holds while the draft has edits. */
+export interface BoardLeaveRequest {
+  onStay: () => void;
+  onLeave: () => void;
+}
+
+export interface BoardCanvasProps {
   factoryId: string;
   boardId: string;
   phaseKey: string | undefined;
   response: StoredBoardResponse;
+  /** The project's boards, from the catalog; empty until it loads. */
+  boards: readonly InstalledBoardInfo[];
+  /** The project's rules; absent when they couldn't be read, so the canvas draws none and says so. */
+  rules: IntakeRouteListResponse | undefined;
+  /** The order intake asks the boards in; absent, the canvas doesn't say where the board stands. */
+  order?: IntakeOrderResponse;
+  /** What the saved rules filed in the last 30 days; absent, the rules show no counts. */
+  dryRun?: IntakeDryRunResponse;
+  /** What the rules skipped in the last 30 days; absent, no rule shows skips. */
+  skipped?: IntakeSkippedResponse;
+  /** The cards in each phase now, from the view `boardCanvasPhasesRequest` names; absent, no totals show. */
+  cards?: readonly { phase: string; total: number }[];
+  /** Where the open test's item goes under the saved rules, which the canvas lights up. */
+  tested?: IntakeTestResponse;
+  /** What the phase panel offers to run a phase on. */
+  runners: PhaseRunners;
+  /** The side panel for the focused rule, new rule or test (`readCanvasFocus`), which the host renders. */
+  focusPanel?: ReactNode;
+  /** Set while the host holds a navigation away from the board's unsaved edits. */
+  leaveRequest?: BoardLeaveRequest;
+  onSave: (body: ReplaceBoardBody) => Promise<unknown>;
+  /** Resets the board to its code, sent with the revision it was read at. */
+  onReset: (expectedRevision: number) => Promise<unknown>;
+  /** Deletes the board, sent with the revision it was read at. The host moves on before the board leaves its cache. */
+  onDelete: (expectedRevision: number) => Promise<unknown>;
+  /** Whether leaving now would lose edits; the host holds navigation while it is true. */
+  onDirtyChange: (dirty: boolean) => void;
   onReload: () => void;
-}) {
+}
+
+/**
+ * One board's settings as a canvas: the board's name as the page's title, its phases top to bottom with the rules into
+ * each, and a side panel for a phase, or the host's panel for a rule or a test. The board's edits share one draft and
+ * save together; rules save from their panel.
+ */
+function BoardCanvasRoot({
+  factoryId,
+  boardId,
+  phaseKey,
+  response,
+  boards,
+  rules,
+  order,
+  dryRun,
+  skipped,
+  cards,
+  tested,
+  runners,
+  focusPanel,
+  leaveRequest,
+  onSave,
+  onReset,
+  onDelete,
+  onDirtyChange,
+  onReload,
+}: BoardCanvasProps) {
   const { board, canEdit = false } = response;
-  const { draft, locked, setDraft, discard } = useBoardDraft(factoryId, boardId, board);
-  const data = useCanvasData(factoryId, boardId);
+  const { draft, setDraft, discard } = useBoardDraft(factoryId, boardId, board);
   const host = useBoardSettingsHost();
   const focus = readCanvasFocus(host.searchParams);
-  const queryClient = useQueryClient();
-  const save = useSaveBoardMutation(factoryId, boardId);
-  const writes = useBoardActions({ factoryId, boardId, boards: data.boards, onDeleted: discard });
+  const save = useBoardWrite(onSave);
+  const writes = { reset: useBoardWrite(onReset), remove: useBoardWrite(onDelete) };
+  // A save answers with the next revision, which starts a fresh draft: edits made while it's on its way would be lost.
+  const locked = save.running || writes.reset.running || writes.remove.running;
   const phone = usePhoneLayout();
   // Rule editors read their rule once, so a discard gives the phase panel fresh ones.
   const [discards, setDiscards] = useState(0);
@@ -88,15 +148,13 @@ export function BoardCanvas({
     candidate => phaseHasProblem(candidate) || (candidate === phase && unfinished.fields.length > 0),
   );
   const hold = saveHold(draft, toFix);
-  const stale = save.error?.code === 'revision_mismatch';
+  const stale = save.refusal?.code === 'revision_mismatch';
 
-  const leaveGuard = host.useLeaveGuard(boardId, () => {
-    // A deleted board leaves the catalog before its panel navigates away: there is nothing left to save.
-    const listed = queryClient
-      .getQueryData<BoardCatalogResponse>(factoryKeys.boardCatalog(factoryId))
-      ?.boards.some(other => other.id === boardId);
-    return changed && listed !== false;
-  });
+  useEffect(() => {
+    onDirtyChange(changed);
+    // An unmounted canvas holds no edits the host should guard.
+    return () => onDirtyChange(false);
+  }, [changed, onDirtyChange]);
 
   const discardEdits = () => {
     discard();
@@ -108,28 +166,32 @@ export function BoardCanvas({
       phases: current.phases.map(candidate => (candidate.key === next.key ? next : candidate)),
     }));
 
+  const filed = new Map(
+    (dryRun?.boards ?? []).flatMap(entry => entry.rules.map(rule => [rule.routeId, rule.filed] as const)),
+  );
+  const skips = new Map<string, RuleSkips>((skipped?.skipped ?? []).map(skip => [skip.routeId, skip]));
+  const totals = new Map((cards ?? []).map(entry => [entry.phase, entry.total] as const));
   const model = canvasModel({
     boardKey: boardId,
     phases: draft.phases,
-    rules: data.rules,
-    flow: data.installed?.flow,
-    filed: data.filed,
-    skips: data.skips,
+    rules: rules?.intakeRoutes,
+    flow: boards.find(entry => entry.id === boardId)?.flow,
+    filed,
+    skips,
   });
   const selectedRule = focus && 'rule' in focus ? focus.rule : undefined;
   const selectedPhase = focus ? undefined : phase?.key;
   const subject = focus && 'test' in focus ? focus.test : undefined;
-  const tested = useIntakeTestQuery(factoryId, selectedRule ? undefined : subject);
   const emphasis = emphasisOf(model, draft.phases, {
     phase: selectedPhase,
     rule: selectedRule,
-    test: tested.data && { boardKey: boardId, result: tested.data },
+    test: !selectedRule && tested ? { boardKey: boardId, result: tested } : undefined,
     lane,
   });
   const landing = (line: RuleLine) => {
     const away = line.rule.target.moveToBoardKey;
     if (away && away !== boardId) {
-      const other = data.boards.find(candidate => candidate.id === away);
+      const other = boards.find(candidate => candidate.id === away);
       return other ? boardName(other) : away;
     }
     const key = line.rule.target.phaseKey ?? draft.phases[0]?.key;
@@ -150,27 +212,27 @@ export function BoardCanvas({
             manageable={!readOnly}
             locked={locked}
             writes={writes}
-            rulesFailed={data.rulesFailed}
+            rulesUnavailable={rules === undefined}
             onChange={patch => setDraft(current => ({ ...current, ...patch }))}
           />
         }
         panel={
           focus || phaseKey
             ? {
-                content: (
+                content: focus ? (
+                  focusPanel
+                ) : (
                   <CanvasPanel
-                    factoryId={factoryId}
                     boardId={boardId}
-                    focus={focus}
                     phase={phase}
                     phasePage={phasePage}
                     phases={draft.phases}
                     boardTitle={title}
                     codeBehaviour={board.codeBehaviour}
                     skills={host.skills}
+                    runners={runners}
                     disabled={frozen}
-                    totals={data.totals}
-                    onFocus={next => open(undefined, next)}
+                    totals={totals}
                     onClose={() => open()}
                     onChange={updatePhase}
                     unfinished={unfinished.fields}
@@ -191,10 +253,10 @@ export function BoardCanvas({
               <DraftBar
                 hold={hold}
                 stale={stale}
-                error={save.error?.reasons}
-                saving={save.isPending}
+                error={save.refusal?.reasons}
+                saving={save.running}
                 onSave={() =>
-                  save.mutate({
+                  save.send({
                     name: draft.name,
                     description: draft.description,
                     phases: draft.phases,
@@ -216,15 +278,15 @@ export function BoardCanvas({
             factoryId={factoryId}
             boardId={boardId}
             model={model}
-            boards={data.boards}
-            totals={data.totals}
+            boards={boards}
+            totals={totals}
             emphasis={emphasis}
             lanes={lanes}
             selectedPhase={selectedPhase}
             selectedRule={selectedRule}
             problems={new Set(toFix.map(candidate => candidate.key))}
-            rulesEditable={data.rulesEditable}
-            order={data.order}
+            rulesEditable={rules?.canEdit ?? false}
+            order={order}
             skills={host.skills?.skills}
             edit={
               frozen
@@ -257,7 +319,7 @@ export function BoardCanvas({
           <BoardSettingsOtherBoards
             factoryId={factoryId}
             boardId={boardId}
-            boards={data.boards}
+            boards={boards}
             leaving={model.leaving}
             stray={model.stray}
             strayIncoming={model.strayIncoming}
@@ -269,13 +331,65 @@ export function BoardCanvas({
       </CanvasFrame>
       <LeaveDialog
         boardName={board.name}
-        open={leaveGuard.blocked}
-        onStay={() => leaveGuard.stay()}
+        open={leaveRequest !== undefined}
+        onStay={() => leaveRequest?.onStay()}
         onLeave={() => {
           discard();
-          leaveGuard.leave();
+          leaveRequest?.onLeave();
         }}
       />
     </>
   );
 }
+
+/** The canvas while the board, the catalog and the rules load: its tabs, header and phases as placeholders. */
+function BoardCanvasSkeleton({ boardId }: { boardId: string }) {
+  return (
+    <CanvasFrame
+      label="Board settings"
+      tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
+      header={<BoardHeaderSkeleton />}
+    >
+      <PhaseFlowSkeleton />
+    </CanvasFrame>
+  );
+}
+
+/** The canvas for a board the project doesn't have installed, keeping its tabs in place. */
+function BoardCanvasUnavailable({ boardId }: { boardId: string }) {
+  return (
+    <BoardCanvasStatus boardId={boardId}>
+      <EmptyState
+        variant="fill"
+        titleSlot={<span role="alert">Board unavailable: this board is not installed.</span>}
+      />
+    </BoardCanvasStatus>
+  );
+}
+
+export interface BoardCanvasErrorProps {
+  boardId: string;
+  /** The host's error view for the failed read, with its retry. */
+  children: ReactNode;
+}
+
+/** The canvas when the board can't load, keeping its tabs in place so switching views never drops them. */
+function BoardCanvasError({ boardId, children }: BoardCanvasErrorProps) {
+  return <BoardCanvasStatus boardId={boardId}>{children}</BoardCanvasStatus>;
+}
+
+function BoardCanvasStatus({ boardId, children }: { boardId: string; children: ReactNode }) {
+  return (
+    <CanvasFrame
+      label="Board settings"
+      tabs={<BoardSettingsTabs boardId={boardId} active="settings" />}
+      status={children}
+    />
+  );
+}
+
+export const BoardCanvas = Object.assign(BoardCanvasRoot, {
+  Skeleton: BoardCanvasSkeleton,
+  Unavailable: BoardCanvasUnavailable,
+  Error: BoardCanvasError,
+});
