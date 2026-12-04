@@ -53,7 +53,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
  * The API's version. The provider refuses a sandboxd whose protocol differs from its own, so an image built from an
  * older or newer package fails with a clear error instead of with odd answers. Bump it on any incompatible API change.
  */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 export const HOOKS = '/aws/lambda-microvms/runtime/v1/';
 export const LIMITS = {
   /** Control requests are small JSON; file bytes go through /v1/fs/file as a raw stream, never JSON. */
@@ -103,6 +103,11 @@ const HOOK_PORT = Number(process.env.SANDBOXD_HOOK_PORT ?? PORTS.hooks);
  * fails its build instead of failing its first command. SANDBOXD_SHELL is for tests.
  */
 const SHELL = process.env.SANDBOXD_SHELL ?? '/bin/bash';
+/**
+ * Whether a command's text goes into the process_started log line (redacted, see commandForLog). Off by default: no
+ * redaction knows every credential a command line can carry, so only the id, pid and time limit are logged.
+ */
+const LOG_COMMANDS = process.env.SANDBOXD_LOG_COMMANDS === '1';
 const REQUIRED = [SHELL];
 const log = (event, fields = {}) =>
   process.stdout.write(`${JSON.stringify({ t: new Date().toISOString(), event, ...fields })}\n`);
@@ -218,7 +223,7 @@ function startProcess({ command, cwd, env, stdin, timeoutMs }) {
   log('process_started', {
     id: p.id,
     pid: p.pid,
-    command: commandForLog(command),
+    ...(LOG_COMMANDS ? { command: commandForLog(command) } : {}),
     ...(limit ? { timeoutMs: limit } : {}),
   });
   return p;
@@ -612,7 +617,22 @@ async function fsOp(b) {
  */
 async function moveNoReplace(src, dest) {
   if ((await fs.promises.lstat(src)).isDirectory()) {
-    await fs.promises.cp(src, dest, { recursive: true, force: false, errorOnExist: true });
+    // The destination is claimed first (mkdir fails with EEXIST, atomically), so the copy never merges into a
+    // directory another writer made meanwhile; it is removed again if the copy fails.
+    await fs.promises.mkdir(dest);
+    try {
+      // Entry by entry into the claimed directory (fs.cp refuses a destination directory that exists).
+      for (const name of await fs.promises.readdir(src)) {
+        await fs.promises.cp(path.join(src, name), path.join(dest, name), {
+          recursive: true,
+          force: false,
+          errorOnExist: true,
+        });
+      }
+    } catch (e) {
+      await fs.promises.rm(dest, { recursive: true, force: true });
+      throw e;
+    }
   } else {
     try {
       await fs.promises.link(src, dest);
@@ -890,10 +910,19 @@ async function grep(b) {
   } catch {
     throw new HttpError(422, 'unsupported pattern', 'EPATTERN');
   }
-  const release = await grepSlot();
+  const release = once(await grepSlot());
+  let worker;
   try {
+    worker = new Worker(fileURLToPath(import.meta.url), { workerData: { grep: b } });
+  } catch (e) {
+    release();
+    throw e;
+  }
+  // The slot is free once the worker has exited, not when its answer (or its time limit) comes: a worker being
+  // terminated still runs until then, and the next grep must not start beside it.
+  worker.once('exit', release);
+  {
     return await new Promise((resolve, reject) => {
-      const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { grep: b } });
       const timer = setTimeout(() => {
         void worker.terminate();
         reject(new HttpError(422, `grep did not finish within ${LIMITS.grepTimeMs / 1000} s`, 'ETIMEDOUT'));
@@ -909,10 +938,14 @@ async function grep(b) {
         reject(new HttpError(500, String(e?.message ?? e)));
       });
     });
-  } finally {
-    release();
   }
 }
+const once = fn => {
+  let done = false;
+  return () => {
+    if (!done) ((done = true), fn());
+  };
+};
 
 /* ---------------------------------------------------------------- HTTP */
 
@@ -923,8 +956,12 @@ function jsonBody(req) {
     req.on('data', c => {
       n += c.length;
       if (n > LIMITS.jsonBodyBytes) {
-        reject(new HttpError(413, 'body too large'));
-        req.destroy();
+        // Answered before the connection goes (see handleApi): the rest of the body is read and dropped, not kept.
+        if (!req.tooLarge) {
+          req.tooLarge = true;
+          chunks.length = 0;
+          reject(new HttpError(413, 'body too large'));
+        }
       } else chunks.push(c);
     });
     req.on('end', () => {
@@ -1022,9 +1059,66 @@ export async function handleApi(req, res) {
     return send(res, 404, { error: 'not found' });
   } catch (e) {
     if (!(e instanceof HttpError)) log('api_error', { error: String(e?.message ?? e) });
+    // A body over the limit: answered, then the connection closes rather than read the rest.
+    if (req.tooLarge && !res.headersSent) {
+      res.setHeader('connection', 'close');
+      res.once('finish', () => req.destroy());
+    }
     if (!res.headersSent)
       send(res, e.status ?? 500, { error: String(e?.message ?? e), ...(e.code ? { code: e.code } : {}) });
     else res.destroy();
+  }
+}
+
+/**
+ * Answers by request id (`x-mastra-request-id`), so a request the provider sends again after its connection was cut
+ * (a suspend, a network fault) gets the first attempt's answer rather than running again: a spawn, an append or stdin
+ * write, a move. A duplicate that arrives while the first is still running waits for it. Kept for the last
+ * ANSWERS_KEPT requests; an answer larger than ANSWER_BYTES (a listing, a grep, all reads) is not kept, so a duplicate
+ * of one runs again, which a read may.
+ */
+const ANSWERS_KEPT = 256;
+const ANSWER_BYTES = 16 << 10;
+const answers = new Map();
+async function answerOnce(req, res) {
+  const rid = req.method !== 'GET' ? req.headers['x-mastra-request-id'] : undefined;
+  if (typeof rid !== 'string' || !rid || rid.length > 128) return handleApi(req, res);
+  const first = answers.get(rid);
+  if (first) {
+    const a = await first;
+    if (a) {
+      res.writeHead(a.status, { 'content-type': 'application/json' });
+      return void res.end(a.body);
+    }
+  }
+  let settle;
+  answers.set(rid, new Promise(r => (settle = r)));
+  while (answers.size > ANSWERS_KEPT) answers.delete(answers.keys().next().value);
+  let status = 200;
+  const writeHead = res.writeHead.bind(res);
+  const end = res.end.bind(res);
+  res.writeHead = (code, ...rest) => ((status = code), writeHead(code, ...rest));
+  res.end = (body, ...rest) => {
+    const text = body === undefined ? '' : String(body);
+    if (Buffer.byteLength(text) <= ANSWER_BYTES) settle({ status, body: text });
+    else {
+      settle(undefined);
+      answers.delete(rid);
+    }
+    return end(body, ...rest);
+  };
+  try {
+    return await handleApi(req, res);
+  } finally {
+    // Ended without an answer (cut part way, its outcome unknown): a duplicate learns that, rather than running it
+    // again. A no-op when it answered: the answer was kept above.
+    settle({
+      status: 503,
+      body: JSON.stringify({
+        error: 'the first attempt of this request ended without an answer',
+        code: 'EINTERRUPTED',
+      }),
+    });
   }
 }
 
@@ -1072,7 +1166,7 @@ export async function handleHook(req, res) {
 }
 
 export function main() {
-  const api = http.createServer((req, res) => void handleApi(req, res));
+  const api = http.createServer((req, res) => void answerOnce(req, res));
   const hooks = http.createServer((req, res) => void handleHook(req, res));
   for (const s of [api, hooks]) {
     s.requestTimeout = 0;

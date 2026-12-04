@@ -328,7 +328,16 @@ describe('S3FilesVolumes', () => {
     vm.mounted.set('/mnt/workspace', 'mount by hand');
     await volumes([workspace]).apply(vm.run);
     expect(vm.made).toEqual(['/mnt/workspace']);
-    expect(vm.record.get(':mnt:workspace')).toBe('/mnt/workspace fs-0abc|fsap-0def|rw|us-east-1\n');
+    expect(vm.record.get(':mnt:workspace')).toBe('/mnt/workspace fs-0abc|fsap-0def|rw|us-east-1|role\n');
+  });
+
+  it('remounts when the credentials move between the profile and the VM role, and not on a renewal', async () => {
+    const vm = fakeVm();
+    await volumes([workspace], creds).apply(vm.run);
+    await volumes([workspace], { ...creds, secretAccessKey: 'renewed' }).apply(vm.run);
+    expect(vm.made).toEqual(['/mnt/workspace']);
+    await volumes([workspace]).apply(vm.run);
+    expect(vm.made).toEqual(['/mnt/workspace', '/mnt/workspace']);
   });
 
   it('unmounts a removed volume and forgets it in one locked command', async () => {

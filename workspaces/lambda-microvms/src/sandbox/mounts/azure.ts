@@ -76,9 +76,6 @@ function parseConnectionString(cs: string): ParsedConnectionString {
     else if (key === 'EndpointSuffix') out.endpointSuffix = value;
     else if (key === 'DefaultEndpointsProtocol') out.protocol = value;
   }
-  if (!out.endpoint && out.accountName) {
-    out.endpoint = `${out.protocol || 'https'}://${out.accountName}.blob.${out.endpointSuffix || 'core.windows.net'}`;
-  }
   return out;
 }
 
@@ -110,6 +107,10 @@ function resolveAuth(config: LambdaMicrovmAzureBlobMountConfig): ResolvedAuth {
     accountKey = accountKey ?? parsed.accountKey;
     sasToken = sasToken ?? parsed.sasToken;
     endpoint = endpoint ?? parsed.endpoint;
+    // The default endpoint is the account the mount authenticates as: an explicit accountName wins over the string's.
+    if (!endpoint && accountName) {
+      endpoint = `${parsed.protocol || 'https'}://${accountName}.blob.${parsed.endpointSuffix || 'core.windows.net'}`;
+    }
   }
 
   let mode: 'key' | 'sas' | 'msi';

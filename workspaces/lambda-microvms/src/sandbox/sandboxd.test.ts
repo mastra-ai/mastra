@@ -357,6 +357,51 @@ describe('sandboxd over HTTP', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('answers a repeated request id from the first attempt, without running it again', async () => {
+    const runs = path.join(tmp, 'runs');
+    const send = () =>
+      json<{ id: string; pid: string }>('/v1/processes', {
+        method: 'POST',
+        headers: { 'x-mastra-request-id': 'req-1' },
+        body: JSON.stringify({ command: `echo x >> ${runs}`, cwd: tmp }),
+      });
+    const first = await send();
+    expect(await send()).toEqual(first);
+    // Another id is another request.
+    await json('/v1/processes', {
+      method: 'POST',
+      headers: { 'x-mastra-request-id': 'req-2' },
+      body: JSON.stringify({ command: `echo y >> ${runs}`, cwd: tmp }),
+    });
+    for (let i = 0; i < 100 && (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8') : '').length < 4; i++) {
+      await new Promise(r => setTimeout(r, 20));
+    }
+    await new Promise(r => setTimeout(r, 200));
+    expect(fs.readFileSync(runs, 'utf8').split('\n').filter(Boolean).sort()).toEqual(['x', 'y']);
+  });
+
+  it('answers a JSON body over its limit with 413 before closing the connection', async () => {
+    const { id } = await spawn('cat >/dev/null', { stdin: 'pipe' });
+    const r = await api(`/v1/processes/${id}/stdin`, {
+      method: 'POST',
+      body: JSON.stringify({ data: 'x'.repeat(LIMITS.jsonBodyBytes + 10) }),
+    });
+    expect(r.status).toBe(413);
+  });
+
+  it('moves a directory without replacing, onto a destination it claims first', async () => {
+    fs.mkdirSync(path.join(tmp, 'a'));
+    fs.writeFileSync(path.join(tmp, 'a', 'f.txt'), 'a');
+    const move = (dest: string) =>
+      api('/v1/fs/op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'move', src: path.join(tmp, 'a'), dest: path.join(tmp, dest), overwrite: false }),
+      });
+    expect((await move('b')).status).toBe(200);
+    expect(fs.readFileSync(path.join(tmp, 'b', 'f.txt'), 'utf8')).toBe('a');
+    expect(fs.existsSync(path.join(tmp, 'a'))).toBe(false);
+  });
+
   it('answers an upload it refuses with its code, rather than cutting the request', async () => {
     fs.mkdirSync(path.join(tmp, 'dir'));
     for (const mode of ['append', 'write']) {
@@ -419,11 +464,14 @@ describe('sandboxd over HTTP', () => {
   });
 
   it('forgets a process released while running once it ends', async () => {
-    const { id } = await spawn('sleep 0.3');
+    // Runs until its stdin closes, so it is still running when released, however late the release lands.
+    const { id } = await spawn('cat >/dev/null', { stdin: 'pipe' });
+    const ids = async () => (await json<{ id: string }[]>('/v1/processes')).map(p => p.id);
     expect((await api(`/v1/processes/${id}`, { method: 'DELETE' })).status).toBe(200);
-    expect((await json<{ id: string }[]>('/v1/processes')).map(p => p.id)).toContain(id);
-    await new Promise(r => setTimeout(r, 800));
-    expect((await json<{ id: string }[]>('/v1/processes')).map(p => p.id)).not.toContain(id);
+    expect(await ids()).toContain(id);
+    await json(`/v1/processes/${id}/stdin/close`, { method: 'POST', body: '{}' });
+    for (let i = 0; i < 100 && (await ids()).includes(id); i++) await new Promise(r => setTimeout(r, 20));
+    expect(await ids()).not.toContain(id);
   });
 
   it('reports the exit of a command that leaves a child holding its output, and lets the child be killed', async () => {
@@ -499,8 +547,9 @@ describe('sandboxd over HTTP', () => {
 });
 
 describe('sandboxd log', () => {
-  it('logs each command as it starts, with its credentials redacted and its time limit', async () => {
-    const d = await launchSandboxd({}, { logs: 'pipe' });
+  /** The process_started line of one command, run on a sandboxd started with `env`. */
+  const startedLine = async (env: Record<string, string>) => {
+    const d = await launchSandboxd(env, { logs: 'pipe' });
     let lines = '';
     d.child.stdout!.setEncoding('utf8').on('data', (s: string) => (lines += s));
     try {
@@ -518,10 +567,22 @@ describe('sandboxd log', () => {
         .filter(Boolean)
         .map(l => JSON.parse(l) as Record<string, unknown>)
         .find(l => l.event === 'process_started');
-      expect(started).toMatchObject({ id, command: 'TOKEN=[redacted] echo hi', timeoutMs: 5000 });
-      expect(lines).not.toContain('abc123');
+      return { id, started, lines };
     } finally {
       d.child.kill();
     }
+  };
+
+  it('logs each command as it starts with its id and time limit, and no command text by default', async () => {
+    const { id, started, lines } = await startedLine({});
+    expect(started).toMatchObject({ id, timeoutMs: 5000 });
+    expect(started).not.toHaveProperty('command');
+    expect(lines).not.toContain('abc123');
+  });
+
+  it('logs the command text, its credentials redacted, when SANDBOXD_LOG_COMMANDS=1', async () => {
+    const { id, started, lines } = await startedLine({ SANDBOXD_LOG_COMMANDS: '1' });
+    expect(started).toMatchObject({ id, command: 'TOKEN=[redacted] echo hi', timeoutMs: 5000 });
+    expect(lines).not.toContain('abc123');
   });
 });

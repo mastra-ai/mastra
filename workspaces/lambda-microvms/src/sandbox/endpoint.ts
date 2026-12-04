@@ -17,6 +17,7 @@
  * endpoint's 502/503) for the sandbox's `unresponsiveTimeoutMs` cannot be used and will not recover by itself: it is
  * ended, and the request fails as for a VM that ended (MicrovmGoneError), so the sandbox starts a new one.
  */
+import { randomUUID } from 'node:crypto';
 import {
   CreateMicrovmAuthTokenCommand,
   GetMicrovmCommand,
@@ -54,7 +55,16 @@ export const DEFAULT_UNRESPONSIVE_MS = 300_000;
  * When each VM in this process last went from answering to not (its first request in a row that got no answer from
  * sandboxd), by VM id: kept across the Endpoints made for the same VM (a sandbox adopts it again after a failed start).
  */
-const silentSince = new Map<string, number>();
+const silentSince = new Map<string, Silence>();
+/**
+ * `since`: the first unanswered request. `runningAt`: when a check first found the VM RUNNING after `since`. Silence
+ * before that may span a suspend and a resume this process never saw (another host's): AWS gives no resume time, so
+ * the VM is ended only once it has also stayed silent for the whole limit after `runningAt`.
+ */
+interface Silence {
+  since: number;
+  runningAt?: number;
+}
 
 /** The sandbox's way to end a VM that answers nothing (UnresponsiveHandling). */
 export interface UnresponsiveHandling {
@@ -128,12 +138,6 @@ export interface RequestOptions {
    * VM that its owner suspended, so it waits on AWS's state instead (LambdaMicrovmProcessHandle).
    */
   resume?: boolean;
-  /**
-   * False for a request that must not reach sandboxd twice (a spawn, an append). One cut mid-flight is then not sent
-   * again, even when the VM turns out suspended: the suspend may have come after sandboxd took it. Its error says so
-   * (MicrovmGoneError.requestMaybeDelivered) when the VM turns out ended.
-   */
-  replay?: boolean;
 }
 
 /** `e`, marked as following a request that may have reached sandboxd when it says the VM ended. */
@@ -176,14 +180,14 @@ export class Endpoint {
     if (!this.unresponsive) return e;
     const id = this.target.microvmId;
     const now = Date.now();
-    const since = silentSince.get(id);
+    const silence = silentSince.get(id);
     // The first silence starts the clock without asking AWS (a paused process reader calls nothing). A resume this
     // process makes clears it (#resume), so time suspended before the resume never counts.
-    if (since === undefined) {
-      silentSince.set(id, now);
+    if (silence === undefined) {
+      silentSince.set(id, { since: now });
       return e;
     }
-    if (now - since < this.unresponsive.afterMs) return e;
+    if (now - (silence.runningAt ?? silence.since) < this.unresponsive.afterMs) return e;
     let state: string;
     try {
       state = await this.state();
@@ -193,11 +197,17 @@ export class Endpoint {
     // Suspended or starting: not answering is what it should do; the caller resumes it or waits for it. Only time the
     // VM runs counts, so the silence starts again at the next request that finds it running and gets no answer.
     if (state !== 'RUNNING') {
-      if (silentSince.get(id) === since) silentSince.delete(id);
+      if (silentSince.get(id) === silence) silentSince.delete(id);
       return e;
     }
     // An answer came while GetMicrovm was in flight: that silence is over, so it ends nothing.
-    if (silentSince.get(id) !== since) return e;
+    if (silentSince.get(id) !== silence) return e;
+    // Seen running for the first time in this silence: it must now stay silent for the whole limit again.
+    if (silence.runningAt === undefined) {
+      silence.runningAt = now;
+      return e;
+    }
+    const since = silence.since;
     try {
       await this.unresponsive.end(now - since);
     } catch {
@@ -309,10 +319,14 @@ export class Endpoint {
     let resumed = false;
     let freshToken = false;
     let throttled = 0;
+    // One id for every attempt of this request: sandboxd answers a repeat with the first attempt's answer, so a request
+    // sent again after a cut connection (a spawn, an append, a stdin write, a move) never runs twice on this VM.
+    const requestId = method === 'GET' ? undefined : randomUUID();
     for (;;) {
       const headers: Record<string, string> = {
         'X-aws-proxy-auth': await this.token(freshToken),
         'X-aws-proxy-port': String(API_PORT),
+        ...(requestId ? { 'x-mastra-request-id': requestId } : {}),
       };
       let body: RequestInit['body'];
       if (opts.json !== undefined) {
@@ -336,11 +350,11 @@ export class Endpoint {
         clearTimeout(timer);
         // The caller gave up: that says nothing about the VM.
         if (opts.signal?.aborted) throw e;
-        if (errorName(e) === 'TimeoutError' || resumed || opts.resume === false || opts.replay === false) {
+        if (errorName(e) === 'TimeoutError' || resumed || opts.resume === false) {
           throw maybeDelivered(await this.unanswered(e));
         }
-        // Sent again only when the VM is found suspended. A suspend can also cut a request sandboxd already took, so a
-        // request that must not run twice (a spawn, an append) is never sent again here (`replay: false`, above).
+        // Sent again only when the VM is found suspended. A suspend can also cut a request sandboxd already took: the
+        // request id makes sandboxd answer the repeat from the first attempt instead of running it again.
         resumed = true;
         if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
           await this.onResumed?.();

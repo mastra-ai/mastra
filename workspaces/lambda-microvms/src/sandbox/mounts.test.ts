@@ -161,6 +161,22 @@ describe('portable mounts (FUSE)', () => {
     expect(sandbox.mounts.get(at)?.state).toBe('mounted');
   });
 
+  it.skipIf(!root)('mounts again, before the call goes on, a mount lost while the VM was suspended', async () => {
+    installTools();
+    fs.mkdirSync(path.join(remote, 'b-1'));
+    fs.writeFileSync(path.join(remote, 'b-1', 'hello.txt'), 'from s3');
+    const sandbox = make();
+    const at = path.join(tmp, 'data');
+    sandbox.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'b-1', region: 'eu-west-1' }) });
+    await sandbox.start();
+    await sh(sandbox, `umount ${at}`);
+    // As the idle policy does: the next call resumes the VM itself, without a start.
+    await aws.suspendFromOutside(sandbox.microvmId!);
+    expect(await sh(sandbox, `cat ${at}/hello.txt`)).toBe('from s3');
+    expect(logLines('s3fs')).toHaveLength(2);
+    expect(sandbox.mounts.get(at)?.state).toBe('mounted');
+  });
+
   it.skipIf(!root)("keeps another sandbox's live mount and its marker when a start reconciles", async () => {
     // The fake runs every VM's commands on this host, so every VM shares the marker directory, as two sandboxes in one
     // VM would. A start that reconciles must leave a mount that is still there to its owner.

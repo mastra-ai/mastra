@@ -248,7 +248,7 @@ export const DEFAULT_MAX_IDLE_SECONDS = 300;
 /** The shortest idle time AWS takes (IdlePolicy API reference: maxIdleDurationSeconds, minimum 60). */
 export const MIN_IDLE_SECONDS = 60;
 /** The sandboxd API protocol this package speaks (server/sandboxd.mjs `PROTOCOL`). */
-export const SANDBOXD_PROTOCOL = 3;
+export const SANDBOXD_PROTOCOL = 4;
 
 function seconds(name: string, value: number | undefined, fallback: number, min = 1): number {
   if (value === undefined) return fallback;
@@ -329,6 +329,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * the next call) to check, rather than waited on, since the check would queue behind the operation itself.
    */
   readonly #volumeOp = new AsyncLocalStorage<true>();
+  /** Set while the mounts are checked after a resume: a resume their own commands cause doesn't start another check. */
+  readonly #mountOp = new AsyncLocalStorage<true>();
+  /** That check, shared by every call that resumed the VM at once. */
+  #mountsCheck?: Promise<void>;
 
   constructor(options: LambdaMicrovmSandboxOptions) {
     super({
@@ -585,10 +589,29 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * caused is only counted: the next call checks.
    */
   async #afterResume(endpoint: Endpoint): Promise<void> {
-    if (!this.#volumes) return;
-    this.#resumes++;
-    if (this.#volumeOp.getStore()) return;
-    await this.#checkVolumes(endpoint);
+    if (this.#volumes) {
+      this.#resumes++;
+      if (!this.#volumeOp.getStore()) await this.#checkVolumes(endpoint);
+    }
+    await this.#checkMounts();
+  }
+
+  /**
+   * After a resume a call made (the idle policy had suspended the VM): the FUSE mounts are checked before the call goes
+   * on, as at a start, since a suspend can leave one stale. A live mount costs a few commands; a stale or lost one is
+   * mounted again, so the call never reaches the VM's own directory where the mount should be.
+   */
+  async #checkMounts(): Promise<void> {
+    if (this.#mountOp.getStore()) return;
+    const mounted = [...this.mounts.entries].filter(([, e]) => e.state === 'mounted').map(([path]) => path);
+    if (!mounted.length && !this.#mountsCheck) return;
+    this.#mountsCheck ??= this.#mountOp
+      .run(true, async () => {
+        for (const path of mounted) this.mounts.set(path, { state: 'pending', error: undefined });
+        await this.mounts.processPending();
+      })
+      .finally(() => (this.#mountsCheck = undefined));
+    await this.#mountsCheck;
   }
 
   /** Mounts this instance made, or that failed, are tried again at the next start. */
@@ -761,8 +784,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       recordedOurs = await this.registry.put(this.id, record);
     } catch (e) {
       // Not known to be recorded: end the VM, so it can't run on unseen, and forget it only if it was recorded.
-      await this.terminate(r.microvmId).catch(() => {});
-      await this.registry.delete(this.id, r.microvmId).catch(() => {});
+      await this.#endAndForget(r.microvmId);
       throw e;
     }
     if (!recordedOurs) return this.yieldTo(r.microvmId, signal);
@@ -772,8 +794,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     } catch (e) {
       // A VM that never became usable is ended and forgotten, so the next start launches a fresh one rather than
       // waiting on this one again.
-      await this.terminate(r.microvmId).catch(() => {});
-      await this.registry.delete(this.id, r.microvmId).catch(() => {});
+      await this.#endAndForget(r.microvmId);
       throw e;
     }
     // Read the record again now the VM answers: with a registry that has no insert-if-absent (storage), two processes
@@ -783,6 +804,20 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this._endpoint = endpoint;
     this._createdAt = new Date();
     return 'created';
+  }
+
+  /**
+   * End a VM this start launched and could not use, and forget it only once it is ended: one that could not be ended
+   * stays recorded, so the next start finds it (and ends or uses it) rather than launching another beside it.
+   */
+  async #endAndForget(microvmId: string): Promise<void> {
+    try {
+      await this.terminate(microvmId);
+    } catch (err) {
+      this.logger.warn(`Sandbox ${this.id}: could not end MicroVM ${microvmId}; the next start finds it again`, err);
+      return;
+    }
+    await this.registry.delete(this.id, microvmId).catch(() => {});
   }
 
   /** This start's VM lost the registry to another process's: end it and connect to the one recorded. */

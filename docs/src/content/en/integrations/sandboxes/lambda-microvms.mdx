@@ -158,6 +158,7 @@ The image is built for ARM64 unless you pass `--cpu-configurations architecture=
 
 - The `validate` hook fails the image build when `/bin/bash` is missing. A broken image then fails its build instead of its first command.
 - `sandboxd` asks a caller for nothing. The VM's endpoint lets a request in only with an unexpired token from `CreateMicrovmAuthToken` for that VM and port, so whoever may call `lambda:CreateMicrovmAuthToken` on the VM can run commands in it. The provider's tokens allow port 8080 only, so callers that hold one can't reach the hooks on port 9000.
+- `sandboxd` logs each command's ID, process ID, and time limit when it starts, not the command line, since a command line can carry a credential that no redaction recognizes. To log command lines too, set `ENV SANDBOXD_LOG_COMMANDS=1` in the `Dockerfile`. They're then logged with common credential forms redacted, such as tokens, keys, passwords, and `Authorization` headers.
 - `sandboxd` reports the API protocol it speaks. Copy `sandboxd.mjs` again and rebuild the image whenever you upgrade the package. A VM already registered for the ID whose `sandboxd` is older than the package is terminated at the next `start()`, which launches a new one from the image. When the image itself is still older, `start()` fails with an error that says to rebuild it. A VM whose `sandboxd` is newer than the package is left running for the newer package, and `start()` fails until you upgrade.
 
 To rebuild or change the image, upload a new zip and run `aws lambda-microvms update-microvm-image --image-identifier <imageArn>` with the options you created the image with, `--hooks` included. The update replaces the image's whole configuration rather than merging into it. It builds a new version, and `get-microvm-image` reports `UPDATED` when it's done. Sandboxes without `imageVersion` launch new VMs from the latest version.
@@ -285,7 +286,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'unresponsiveTimeoutMs',
     type: 'number',
     description:
-      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137 and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out.',
+      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137 and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out. Once a check finds the VM running, the silence has to last this long again before the VM is ended, so time it spent suspended never counts, even when another server resumed it.',
     isOptional: true,
     defaultValue: '300000',
   },
@@ -436,7 +437,7 @@ The record lasts only as long as the database. A `file:` LibSQL database on a se
 
 Without `storage`, the sandboxes in a process share one in-memory registry. It lives only as long as the process, so a restarted process doesn't know the VMs the old one started, and launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
 
-When two processes start the same ID at once, each may launch a VM. The process whose VM isn't recorded terminates it and uses the recorded one.
+When two processes start the same ID at once, each may launch a VM. The process whose VM isn't recorded terminates it and uses the recorded one. Mastra's `threadState` storage has no insert-if-absent. The sandbox writes the record, reads it back, and reads it again once its VM answers. That catches most overlaps, but two starts that land almost together can still both keep their own VM, and a cleanup can remove a record another process wrote moments before. When several processes start the same IDs at once, pass a `registry` whose `put()` and `delete()` are atomic, such as a unique-key insert and a conditional delete in your database.
 
 For a store that Mastra's storage can't reach, pass a `registry` instead. It implements `get()`, `put()`, and `delete()`:
 

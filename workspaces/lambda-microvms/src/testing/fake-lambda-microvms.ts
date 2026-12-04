@@ -45,19 +45,50 @@ export async function launchSandboxd(
     env: { ...process.env, ...env, SANDBOXD_API_PORT: String(api), SANDBOXD_HOOK_PORT: String(hooks) },
     stdio: ['ignore', logs, 'ignore'],
   });
+  let exited: string | undefined;
+  child.once('exit', (code, signal) => (exited = `exited (${code ?? signal})`));
   const answers = (url: string, init?: RequestInit) =>
     fetch(url, init).then(
-      () => true,
+      r => r.ok,
       () => false,
     );
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 100 && !exited; i++) {
     const up =
       (await answers(`http://127.0.0.1:${hooks}${HOOKS}ready`, { method: 'POST' })) &&
       (await answers(`http://127.0.0.1:${api}/v1/status`));
-    if (up) break;
+    if (up) return { child, api, hooks };
     await new Promise(r => setTimeout(r, 50));
   }
-  return { child, api, hooks };
+  // Never ready: fail here, with what is known, rather than at a test's first call.
+  child.kill('SIGKILL');
+  throw new Error(
+    `sandboxd did not start: ${exited ?? 'its listeners did not answer within 5 s'} (API port ${api}, hooks port ${hooks})`,
+  );
+}
+
+/**
+ * Stop a sandboxd and every command session it started first: those are detached (each in a session of its own), so
+ * killing sandboxd alone would leave them running on this host.
+ */
+export function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): void {
+  const base = `http://127.0.0.1:${d.api}/v1/processes`;
+  void fetch(base)
+    .then(r => r.json() as Promise<{ id: string; running: boolean }[]>)
+    .then(list =>
+      Promise.all(
+        list
+          .filter(p => p.running)
+          .map(p =>
+            fetch(`${base}/${p.id}/kill`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ signal: 'SIGKILL' }),
+            }),
+          ),
+      ),
+    )
+    .catch(() => {})
+    .finally(() => d.child.kill(signal));
 }
 
 export const hookUrl = (port: number, hook: string) => `http://127.0.0.1:${port}${HOOKS}${hook}`;
@@ -355,7 +386,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
           if (v.state === 'SUSPENDING' || v.resuming) throw conflict(v, 'terminate');
           v.state = 'TERMINATED';
           cut(v);
-          v.child.kill();
+          stopSandboxd(v);
           closeServers(v);
           return {};
         }
@@ -376,7 +407,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       const v = vm(id);
       v.state = 'TERMINATED';
       cut(v);
-      v.child.kill('SIGKILL');
+      stopSandboxd(v, 'SIGKILL');
     },
     stopAnswering(id: string) {
       const v = vm(id);
@@ -399,7 +430,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
     close() {
       for (const v of vms.values()) {
         cut(v);
-        v.child.kill();
+        stopSandboxd(v);
         closeServers(v);
       }
     },

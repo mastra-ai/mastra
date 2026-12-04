@@ -633,7 +633,7 @@ describe('LambdaMicrovmSandbox start', () => {
     const seen: (string | undefined)[] = [];
     const onStart: LambdaMicrovmSandboxOptions['onStart'] = async ({ sandbox: sb, outcome }) => {
       seen.push(outcome);
-      await sb.executeCommand!(`touch ${path.join(tmp, `set-up-${seen.length}`)}`);
+      await sb.executeCommand!('touch', [path.join(tmp, `set-up-${seen.length}`)]);
     };
     expect(await make({ onStart }).start()).toEqual({ outcome: 'created' });
     expect(await make({ onStart }).start()).toEqual({ outcome: 'connected' });
@@ -764,6 +764,32 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     await sandbox.processes.list();
     expect(sandbox.microvmId).toBe('mvm-1');
   }, 20_000);
+
+  it('does not end a VM whose silence spans a suspend and a resume by another host', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1_000 });
+    await sandbox.start();
+    aws.stopAnswering('mvm-1');
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await aws.suspendFromOutside('mvm-1');
+    await new Promise(r => setTimeout(r, 1_200));
+    // Another host resumes it: this process never sees the resume, and AWS gives no time for one.
+    await aws.client.send(new ResumeMicrovmCommand({ microvmIdentifier: 'mvm-1' }));
+    await until(() => aws.vm('mvm-1').state === 'RUNNING');
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    expect(count('TerminateMicrovm')).toBe(0);
+    // Silent for the whole limit again, now seen running: then it is ended.
+    await new Promise(r => setTimeout(r, 1_100));
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+  }, 20_000);
+
+  it('keeps the record of a launched VM it could not end, so the next start finds it', async () => {
+    aws.rewriteStatus = s => ({ ...s, protocol: 99 });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    await expect(make().start()).rejects.toThrow(/protocol 99/);
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-1');
+  });
 
   it('does not send an append again, to this VM or a new one, once it may have reached sandboxd', async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });

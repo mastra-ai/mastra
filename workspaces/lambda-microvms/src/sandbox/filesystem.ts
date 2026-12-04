@@ -128,6 +128,8 @@ export const GREP_TEXT_EXTENSIONS = [
 
 /** core's NODE_MODULES test (gitignore.ts): node_modules is skipped unless the search itself points inside one. */
 const NODE_MODULES = /(^|\/)node_modules(\/|$)/;
+/** sandboxd fs ops that change something: not sent to a new VM once they may have run on the ended one. */
+const MUTATING_OPS = new Set(['delete', 'copy', 'move', 'mkdir', 'rmdir']);
 
 export class LambdaMicrovmFilesystem extends MastraFilesystem {
   readonly id: string;
@@ -180,7 +182,9 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
   }
 
   private op<T>(op: string, p: string, body: Record<string, unknown>, dirOp = false): Promise<T> {
-    return this.call(p, e => e.json<T>('/v1/fs/op', { json: { op, ...body } }), dirOp);
+    // A change is not sent to a new VM once it may have run on the ended one: a move or delete done there would fail
+    // the second time on shared storage (a volume, a mount), or undo a newer change. Reads are retried.
+    return this.call(p, e => e.json<T>('/v1/fs/op', { json: { op, ...body } }), dirOp, MUTATING_OPS.has(op));
   }
 
   async readFile(p: string, options?: ReadOptions): Promise<string | Buffer> {
@@ -200,6 +204,7 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
   }
 
   async writeFile(p: string, content: FileContent, options?: WriteOptions): Promise<void> {
+    // (A whole write is repeatable on a new VM; a create is not: the second attempt would find the first's file.)
     const at = this.abs(p);
     if (options?.expectedMtime) {
       // Only a missing file skips the check (nothing to be stale against): any other failure stops the write.
@@ -212,20 +217,24 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
       }
     }
     const mode = options?.overwrite === false ? 'create' : 'write';
-    await this.call(at, e =>
-      e.json('/v1/fs/file', {
-        method: 'PUT',
-        query: { path: at, mode, mkdir: options?.recursive === false ? undefined : 1 },
-        raw: content,
-        timeoutMs: this.writeTimeout(content),
-      }),
+    await this.call(
+      at,
+      e =>
+        e.json('/v1/fs/file', {
+          method: 'PUT',
+          query: { path: at, mode, mkdir: options?.recursive === false ? undefined : 1 },
+          raw: content,
+          timeoutMs: this.writeTimeout(content),
+        }),
+      false,
+      mode === 'create',
     );
   }
 
   async appendFile(p: string, content: FileContent): Promise<void> {
     const at = this.abs(p);
-    // An append is not repeatable: one that may have reached sandboxd is never sent again, to this VM or the next
-    // (a volume or a mount outlives the VM, and would get the bytes twice). Its error goes to the caller instead.
+    // An append is not repeatable: one that may have reached an ended VM's sandboxd is not sent to the next VM (a volume
+    // or a mount outlives the VM, and would get the bytes twice); its error goes to the caller instead.
     await this.call(
       at,
       e =>
@@ -234,7 +243,6 @@ export class LambdaMicrovmFilesystem extends MastraFilesystem {
           query: { path: at, mode: 'append', mkdir: 1 },
           raw: content,
           timeoutMs: this.writeTimeout(content),
-          replay: false,
         }),
       false,
       true,

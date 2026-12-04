@@ -268,7 +268,8 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
       throw new RangeError(`timeout must be a number of ms, 0 (no limit) or more; got ${timeoutMs}`);
     }
     // A VM that ended before the spawn reached it is replaced and the spawn sent once more (nothing ran yet). One that
-    // may have reached sandboxd (cut mid-flight) is never sent again: the command could run twice.
+    // may have reached the ended VM's sandboxd (cut mid-flight) is not sent to the new one: the command could run
+    // twice. A repeat to the same VM is safe: sandboxd answers it from the first attempt (Endpoint.fetch).
     const { started, endpoint } = await this.sandbox.retryOnDead(
       async e => ({
         endpoint: e,
@@ -281,7 +282,6 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
             stdin: options.stdinMode ?? 'pipe',
             timeoutMs,
           },
-          replay: false,
         }),
       }),
       { onceOnly: true },

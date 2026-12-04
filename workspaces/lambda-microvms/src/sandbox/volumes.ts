@@ -99,12 +99,20 @@ interface Logger {
   warn(message: string, ...args: unknown[]): void;
 }
 
-const keyOf = (v: LambdaMicrovmVolume, region: string) =>
-  [v.fileSystemId, v.accessPointId ?? '', v.readOnly ? 'ro' : 'rw', v.region ?? region].join('|');
+/**
+ * What a mount is made with: a change remounts it. Includes where its credentials come from (the sandbox's profile or
+ * the VM's role), so a process that adopts the VM with the other source remounts rather than keep a mount that reads a
+ * profile it never renews; the credentials' values are left out, so a renewal never remounts.
+ */
+const keyOf = (v: LambdaMicrovmVolume, region: string, source: 'profile' | 'role') =>
+  [v.fileSystemId, v.accessPointId ?? '', v.readOnly ? 'ro' : 'rw', v.region ?? region, source].join('|');
 
 export class S3FilesVolumes {
   /** When the credentials are next renewed (ms since epoch). */
   #renewAt = 0;
+  get #source(): 'profile' | 'role' {
+    return this.opts.credentials ? 'profile' : 'role';
+  }
   #renewing?: Promise<void>;
   /** Applies and renewals run one at a time: each rewrites the credentials file and the state record. */
   #queue: Promise<unknown> = Promise.resolve();
@@ -240,7 +248,7 @@ export class S3FilesVolumes {
     if (refuseRemoval) {
       const gone = Object.keys(state).filter(path => {
         const v = volumes.find(x => x.mountPath === path);
-        return !v || keyOf(v, region) !== state[path];
+        return !v || keyOf(v, region, this.#source) !== state[path];
       });
       if (gone.length) throw new VolumesRemovedError(gone);
     }
@@ -262,7 +270,7 @@ export class S3FilesVolumes {
       removed.push(path);
     }
 
-    for (const v of volumes) await this.#mount(run, v, region, keyOf(v, region));
+    for (const v of volumes) await this.#mount(run, v, region, keyOf(v, region, this.#source));
 
     if (volumes.length) {
       // efs-utils' watchdog restarts a dead efs-proxy and renews its TLS certificate. efs-utils starts it through the
