@@ -75,6 +75,8 @@ export type ScenarioName =
   | 'experimental-agent-durable'
   | 'experimental-agent-evented'
   | 'experimental-agent-settings'
+  | 'experimental-code-mode-runtime'
+  | 'experimental-code-mode-settings'
   | 'file-attachment-blocked-retry'
   | 'file-attachment-history-reload'
   | 'file-autocomplete'
