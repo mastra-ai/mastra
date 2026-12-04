@@ -5,6 +5,7 @@ import { useEffect, useEffectEvent } from 'react';
 import type { ReactNode } from 'react';
 
 import { currentItemStage } from '../card/board-stages';
+import type { CardControls } from '../card-panel/card-controls';
 import { CardDraftEmptyState } from '../card-panel/card-draft-empty-state';
 import { SessionView } from '../session/thread/chat/components/SessionView';
 import type { DraftSessionStart } from '../session/thread/chat/context/DraftSessionStartContext';
@@ -32,8 +33,8 @@ export interface CardDraftViewProps {
   start: CardDraftStart;
   /** Shown in the started thread before its first message lands. */
   emptyThreadState: ReactNode;
-  /** The signed-in user, whose own moves the stage bar tells apart. */
-  viewerId?: string;
+  /** Who holds the card, and the moves and decisions the host sends: `useCardControls` from `@mastra/react`. Without it the draft offers no actions. */
+  controls?: CardControls;
   /** Drawn instead of the draft while the host can't start a session, e.g. no model configured. */
   unconfigured?: (item: WorkItem) => ReactNode;
   /** Shown above the draft's composer. */
@@ -55,7 +56,7 @@ export function CardDraftView({
   item,
   board,
   start,
-  viewerId,
+  controls,
   emptyThreadState,
   unconfigured,
   notices,
@@ -91,15 +92,7 @@ export function CardDraftView({
       <SessionView
         start={openedSession ? { ...start, ready: false } : start}
         openingSession={Boolean(openedSession)}
-        emptyState={
-          <CardDraftEmptyState
-            item={item}
-            board={board}
-            factoryProjectId={factoryProjectId}
-            currentUserId={viewerId}
-            notices={notices}
-          />
-        }
+        emptyState={<CardDraftEmptyState item={item} board={board} controls={controls} notices={notices} />}
       />
     </>
   );

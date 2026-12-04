@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import { DescriptionMarkdown } from './description-markdown';
 import { Button } from '@/ds/components/Button';
@@ -42,39 +42,42 @@ export function SourceDescriptionLoading() {
   );
 }
 
+/** Says the upstream body couldn't be read; the host passes it as `CardDescription`'s `note`. */
+export function CardDescriptionError() {
+  return (
+    <Txt variant="meta" tone="muted" className="m-0">
+      The description could not be loaded.
+    </Txt>
+  );
+}
+
 export interface CardDescriptionProps {
   /** The body fetched from the card's upstream source. */
   source?: string | null;
   /** The body written on the card itself. */
   own?: string | null;
-  loading?: boolean;
-  /** The upstream body could not be read. */
-  failed?: boolean;
+  /** Drawn between the two bodies, e.g. `CardDescriptionError` when the upstream body couldn't be read. */
+  note?: ReactNode;
   /** Names where `own` was written, shown when both bodies are present. */
   ownLabel?: string;
 }
 
-/** A card's description, clamped with a "Show more" toggle; the upstream body first, the card's own under it. */
+/**
+ * A card's description, clamped with a "Show more" toggle; the upstream body first, the card's own under it.
+ * The host draws `SourceDescriptionLoading` instead while it reads the upstream body.
+ */
 export function CardDescription({
   source: sourceText,
   own: ownText,
-  loading = false,
-  failed = false,
+  note,
   ownLabel = 'Added in Factory',
 }: CardDescriptionProps) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
 
-  if (loading) return <SourceDescriptionLoading />;
   const source = sourceText?.trim() || undefined;
   const own = ownText?.trim() || undefined;
-  if (!source && !own) {
-    return failed ? (
-      <Txt variant="meta" tone="muted" className="m-0 px-2">
-        The description could not be loaded.
-      </Txt>
-    ) : null;
-  }
+  if (!source && !own) return note ? <div className="px-2">{note}</div> : null;
 
   return (
     <div className="group/description relative flex flex-col items-center gap-0.5" style={clampStyle}>
@@ -88,11 +91,7 @@ export function CardDescription({
       >
         <div ref={markClamped} className="flex flex-col gap-2">
           {source ? <DescriptionMarkdown titleLevel="h2">{source}</DescriptionMarkdown> : null}
-          {failed ? (
-            <Txt variant="meta" tone="muted" className="m-0">
-              The description could not be loaded.
-            </Txt>
-          ) : null}
+          {note}
           {own ? (
             <div className="flex flex-col gap-1">
               {source ? (

@@ -17,6 +17,7 @@ import {
   prefetchBoardRouting,
   prefetchBoardSettings,
   prefetchProviderSettings,
+  runQueueQueryOptions,
   sessionActivityQueryOptions,
   sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
@@ -250,6 +251,9 @@ export const prefetchCardDraft: Prefetch = (services, args) => {
     .catch(noop);
   void queryClient.query(boardCatalogQueryOptions(factory)).catch(noop);
   void queryClient.query(boardDecisionsQueryOptions(factory)).catch(noop);
+  // The draft's stage bar and actions (`useCardControls`): who holds the card, and where its run waits.
+  void queryClient.query(sessionActivityQueryOptions(factory)).catch(noop);
+  void queryClient.query(runQueueQueryOptions(factory)).catch(noop);
 };
 
 // The loader fills in what is missing; the page's own queries refresh what is cached.
@@ -312,6 +316,12 @@ export const prefetchSessionFrame: Prefetch = (services, { params, request }) =>
           .catch(noop),
       ]
     : [];
+  if (params.sessionId) {
+    // The card's stage bar (`useCardControls`): its decisions, and who holds the session's cards.
+    const factory = api.mastra.getFactory(factoryId);
+    void queryClient.query({ ...boardDecisionsQueryOptions(factory), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
+    void queryClient.query({ ...sessionActivityQueryOptions(factory), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
+  }
   return Promise.all([
     ...cardReads,
     prefetchSessionSubscriptions(services, factoryId, sessionId, threadId).catch(noop),

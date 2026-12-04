@@ -7,11 +7,8 @@ export interface SessionCardState {
   item: WorkItem | undefined;
   sessionItems: readonly WorkItem[];
   board: InstalledBoardInfo | undefined;
+  /** The project's boards; undefined until the host has read them. */
   boards: readonly InstalledBoardInfo[] | undefined;
-  loading: boolean;
-  failed: boolean;
-  boardsLoading: boolean;
-  boardsFailed: boolean;
 }
 
 /** A thread with no card. */
@@ -20,10 +17,6 @@ export const NO_SESSION_CARD: SessionCardState = {
   sessionItems: [],
   board: undefined,
   boards: undefined,
-  loading: false,
-  failed: false,
-  boardsLoading: false,
-  boardsFailed: false,
 };
 
 /**

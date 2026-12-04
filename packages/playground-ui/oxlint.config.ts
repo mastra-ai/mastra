@@ -112,12 +112,11 @@ export default defineConfig({
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
     },
     {
-      // `session-panel.tsx` and `card-description.tsx` draw the card panel's subject and description;
-      // they join with `card-panel/**` once its card state stops carrying `loading`/`failed`.
       files: [
+        'src/domains/factory/card-panel/**/*.{ts,tsx}',
         'src/domains/factory/card-session/**/*.{ts,tsx}',
         'src/domains/factory/session/{thread,frame}/**/*.{ts,tsx}',
-        'src/domains/factory/session/{card-overview,card-stage-bar,description-markdown,empty-thread-state,moves-graph,moves-graph-model,panel-frame,session-layout}.{ts,tsx}',
+        'src/domains/factory/session/{card-description,card-overview,card-stage-bar,description-markdown,empty-thread-state,moves-graph,moves-graph-model,panel-frame,session-layout,session-panel}.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors, noHookMemberSelector] },
     },
