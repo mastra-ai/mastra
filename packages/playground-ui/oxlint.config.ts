@@ -112,8 +112,13 @@ export default defineConfig({
     },
     copyRuleExclusions,
     {
+      // The design system is where the loaders live.
       files: ['src/ds/**/*.{ts,tsx}'],
-      rules: { 'playground-ui/font-mono': 'off' },
+      rules: { 'playground-ui/font-mono': 'off', 'playground-ui/no-adhoc-loading': 'off' },
+    },
+    {
+      files: ['src/**/*.{test,spec}.*', 'src/**/*.stories.*', 'src/**/__tests__/**', 'src/test/**'],
+      rules: { 'playground-ui/no-adhoc-loading': 'off' },
     },
     {
       files: [

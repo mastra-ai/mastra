@@ -20,6 +20,7 @@
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
+//   playground-ui/no-adhoc-loading   loading comes from the component that loads or the page layout, not a Spinner, pulse or "Loading…"
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -708,6 +709,45 @@ function dateLocale(context) {
   };
 }
 
+// --- no-adhoc-loading ------------------------------------------------------------------------------------
+// One way to show loading: the component that loads owns it (`Table`/`DataList` loading rows, a card's
+// `.Skeleton`, `SkeletonText` in a value's line box) and the shell or page layout owns the rest. So app code
+// doesn't draw its own: no `Spinner` or `BrandLoader` outside a prop (a button's `icon` while its action runs),
+// no `animate-pulse` / `animate-spin` classes, and no "Loading…" copy.
+// Options: { components: ['Spinner', 'BrandLoader'] }, the loader components to report.
+const LOADING_COPY = /^\s*loading\b[^]*$/i;
+const LOADING_MESSAGE =
+  'Use the loading state of the component that loads (Table/DataList loading rows, a card .Skeleton, SkeletonText) or the page layout, not an ad-hoc loader. A spinner belongs only in a button while its action runs.';
+
+function noAdhocLoading(context) {
+  const { components = ['Spinner', 'BrandLoader'] } = context.options[0] ?? {};
+  const names = new Set(components);
+  const report = node => context.report({ node, message: LOADING_MESSAGE });
+  // Inside a prop (`icon={<Spinner />}`) the component decides where the spinner goes.
+  const inProp = node => {
+    for (let current = node.parent; current; current = current.parent) {
+      if (current.type === 'JSXAttribute') return true;
+      if (current.type === 'JSXElement' && current !== node) return false;
+    }
+    return false;
+  };
+  const handlers = {
+    JSXOpeningElement(node) {
+      const name = jsxName(node.name).split('.').pop();
+      if (names.has(name) && !inProp(node.parent)) report(node);
+    },
+    JSXText(node) {
+      if (LOADING_COPY.test(node.value)) report(node);
+    },
+    'JSXExpressionContainer > Literal'(node) {
+      if (typeof node.value === 'string' && LOADING_COPY.test(node.value) && node.parent.parent.type !== 'JSXAttribute')
+        report(node);
+    },
+  };
+  for (const selector of classStrings('(^|\\s)(animate-pulse|animate-spin)(\\s|$)')) handlers[selector] = report;
+  return handlers;
+}
+
 const plugin = {
   meta: { name: 'playground-ui' },
   rules: {
@@ -725,6 +765,7 @@ const plugin = {
     'page-layout-props': { meta: { type: 'problem', schema: false }, create: pageLayoutProps },
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
+    'no-adhoc-loading': { meta: { type: 'suggestion', schema: false }, create: noAdhocLoading },
   },
 };
 
@@ -756,6 +797,7 @@ export const recommended = {
   'playground-ui/page-layout-props': 'error',
   'playground-ui/date-locale': 'error',
   'playground-ui/no-page-spacing': 'error',
+  'playground-ui/no-adhoc-loading': 'error',
   ...copyRules,
 };
 
