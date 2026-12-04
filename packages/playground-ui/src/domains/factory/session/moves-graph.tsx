@@ -1,4 +1,4 @@
-import { differenceInCalendarDays, format } from 'date-fns';
+import { differenceInCalendarDays, format, isSameDay } from 'date-fns';
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
@@ -19,6 +19,7 @@ import type { HypnogramSegment } from '@/ds/components/Hypnogram';
 import { Txt } from '@/ds/components/Txt';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
+import { formatClock, formatDate } from '@/utils/date-format';
 
 function timeLabel(time: number, now: number, withClock: boolean): string {
   const days = differenceInCalendarDays(now, time);
@@ -165,7 +166,10 @@ export function MovesGraph({
           onFocus={() => setStepped(current => current ?? pointed ?? last)}
           onBlur={() => setStepped(undefined)}
           onScrub={segment => setPointed(segment === undefined ? undefined : Number(segment))}
-          tooltip={at => labels.moment(Math.min(timeAt(at), now), now)}
+          tooltip={at => {
+            const time = Math.min(timeAt(at), now);
+            return isSameDay(time, now) ? formatClock(time) : formatDate(time, 'day-time');
+          }}
           className={focusRing}
         />
         {ticks.length > 0 ? <HypnogramAxis ticks={ticks} /> : null}

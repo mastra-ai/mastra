@@ -3,10 +3,11 @@ import type { HypnogramLane, HypnogramSegment } from './hypnogram-types';
 /** Height of one lane, in px; `h-7` on the lane labels matches it. */
 export const HYPNOGRAM_LANE_HEIGHT = 28;
 const BLOCK = 16;
-/** How far a segment's tinted container reaches past the segment. */
-const PAD = 1.5;
-/** Half the width of the band joining two containers. */
-const BAND = 2.5;
+/**
+ * How far a segment's tinted container reaches past the segment, and half the width of the band
+ * joining two containers: the band's sides line up with the containers' outer edges.
+ */
+const PAD = 2;
 /** Radius of the rounded joins where a band meets a container. */
 const FILLET = 4;
 const MIN_WIDTH = 4;
@@ -102,8 +103,8 @@ function fillet(x: number, y: number, dx: number, dy: number, r: number) {
 function join(a: HypnogramBox, aShell: HypnogramRect, b: HypnogramBox, bShell: HypnogramRect): HypnogramJoin {
   const left = Math.min(aShell.x, bShell.x);
   const right = Math.max(aShell.x + aShell.width, bShell.x + bShell.width);
-  const xl = clamp(b.x0 - BAND, left, right - 2 * BAND);
-  const xr = xl + 2 * BAND;
+  const xl = clamp(b.x0 - PAD, left, right - 2 * PAD);
+  const xr = xl + 2 * PAD;
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
   const top = upper.y + upper.height;
   const bottom = lower.y;
@@ -120,7 +121,7 @@ function join(a: HypnogramBox, aShell: HypnogramRect, b: HypnogramBox, bShell: H
   return {
     from: a.segment,
     to: b.segment,
-    x: xl + BAND,
+    x: xl + PAD,
     y0: a.cy < b.cy ? top : bottom,
     y1: a.cy < b.cy ? bottom : top,
     path,

@@ -17,13 +17,13 @@ describe('hypnogramGeometry', () => {
     const { boxes, height } = hypnogramGeometry(
       lanes,
       [segment('a', 'awake', 0, 0.25), segment('b', 'deep', 0.25, 1)],
-      203,
+      204,
     );
 
     expect(height).toBe(3 * HYPNOGRAM_LANE_HEIGHT);
     expect(boxes.map(({ segment: { id }, lane, x0, x1 }) => [id, lane, x0, x1])).toEqual([
-      ['a', 0, 1.5, 51.5],
-      ['b', 2, 51.5, 201.5],
+      ['a', 0, 2, 52],
+      ['b', 2, 52, 202],
     ]);
   });
 
@@ -56,8 +56,9 @@ describe('hypnogramGeometry', () => {
     // Going up: the gradient starts at the lower container and ends at the upper one.
     expect(band.y0).toBe(deep.y);
     expect(band.y1).toBe(awake.y + awake.height);
-    // It sits on the move, where one container ends and the next begins.
-    expect(Math.abs(band.x - 100)).toBeLessThanOrEqual(2.5);
+    // It sits on the move, its sides flush with the edges of the two containers it joins.
+    expect(band.path.startsWith(`M${awake.x} `)).toBe(true);
+    expect(band.path).toContain(`H${deep.x + deep.width}V`);
     // Rounded joins where a container runs on past the band.
     expect(band.path.match(/A/g)).toHaveLength(2);
   });
@@ -77,9 +78,9 @@ describe('hypnogramGeometry', () => {
 
 describe('hypnogramFraction', () => {
   it('maps a pointer back onto the scale segments use', () => {
-    expect(hypnogramFraction(1.5, 203)).toBe(0);
-    expect(hypnogramFraction(101.5, 203)).toBe(0.5);
-    expect(hypnogramFraction(500, 203)).toBe(1);
+    expect(hypnogramFraction(2, 204)).toBe(0);
+    expect(hypnogramFraction(102, 204)).toBe(0.5);
+    expect(hypnogramFraction(500, 204)).toBe(1);
   });
 });
 

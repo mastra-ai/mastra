@@ -120,6 +120,7 @@ export function HypnogramPlot({ onScrub, tooltip, className, ...props }: Hypnogr
   const { lanes, segments, active } = useHypnogram();
   const { ref, width } = usePlotWidth();
   const [pointer, setPointer] = useState<number>();
+  const [pointerY, setPointerY] = useState(0);
   const geometry = width > 0 ? hypnogramGeometry(lanes, segments, width) : undefined;
   return (
     <div
@@ -129,8 +130,10 @@ export function HypnogramPlot({ onScrub, tooltip, className, ...props }: Hypnogr
       style={{ height: lanes.length * HYPNOGRAM_LANE_HEIGHT }}
       onPointerMove={event => {
         if (!geometry) return;
-        const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        const x = event.clientX - bounds.left;
         setPointer(x);
+        setPointerY(event.clientY - bounds.top);
         onScrub?.(hypnogramSegmentAt(geometry.boxes, x)?.id);
       }}
       onPointerLeave={() => {
@@ -143,14 +146,11 @@ export function HypnogramPlot({ onScrub, tooltip, className, ...props }: Hypnogr
         <ChartTooltip
           aria-hidden
           className={cn(
-            'pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap',
-            pointer < width * 0.2
-              ? '-translate-x-3'
-              : pointer > width * 0.8
-                ? '-translate-x-[calc(100%-0.75rem)]'
-                : '-translate-x-1/2',
+            // Beside the cursor line, on whichever side has room, so it never covers what the line points at.
+            'pointer-events-none absolute z-10 -translate-y-1/2 whitespace-nowrap',
+            pointer > width / 2 ? '-translate-x-[calc(100%+0.5rem)]' : 'translate-x-2',
           )}
-          style={{ left: pointer }}
+          style={{ left: pointer, top: pointerY }}
         >
           {tooltip(hypnogramFraction(pointer, width), hypnogramSegmentAt(geometry.boxes, pointer))}
         </ChartTooltip>
