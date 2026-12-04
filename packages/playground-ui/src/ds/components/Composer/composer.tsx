@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { use, useLayoutEffect, useMemo, useRef } from 'react';
+import { use, useMemo, useRef } from 'react';
 
 import { ChatShellComposerInputContext } from '../ChatShell/chat-shell-context';
 import { ScrollArea } from '../ScrollArea';
@@ -7,6 +7,7 @@ import { attachComposerEngagement, claimComposerPress, COMPOSER_FIT_EVENT } from
 import { observeComposerStatus } from './composer-status-presence';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
 import { mergeRefs } from '@/lib/merge-refs';
+import { useIsomorphicLayoutEffect } from '@/hooks/use-isomorphic-layout-effect';
 import { cn } from '@/lib/utils';
 
 import './composer.css';
@@ -121,7 +122,7 @@ export function ComposerInput({
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
   // A controlled value set from outside, such as the reset after Send, fires no `input` event; nor does a new placeholder.
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
   }, [props.value, placeholder]);
   return (
