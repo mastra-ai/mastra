@@ -2484,6 +2484,20 @@ describe('createMastraCode', () => {
       const ids = await resolveIds({ entries: [], modelId: 'anthropic/claude-opus-4-6' });
       expect(ids.at(-1)).toBe('anthropic-cache');
     });
+
+    it('keeps it, last, when the route cannot be read', async () => {
+      requestModelRouteMock.mockImplementation(() => {
+        throw new Error('no route');
+      });
+      try {
+        const { createMastraCode } = await import('../index.js');
+        await createMastraCode({ disablePlugins: true });
+        expect((await resolveInputProcessors()).map(processor => processor.id).at(-1)).toBe('anthropic-cache');
+      } finally {
+        requestModelRouteMock.mockReset();
+        requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
+      }
+    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {
