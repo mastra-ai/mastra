@@ -7,6 +7,7 @@ import {
   TRACE_AGGREGATE_MAX_ROWS,
 } from '@mastra/core/storage';
 import type { TraceAggregateInterval } from '@mastra/core/storage';
+import { sendRequest } from '@mastra/react/hooks/dashboards';
 import { describe, expect, it } from 'vitest';
 import { kpisIssues } from '../kinds/kpis/options';
 import type { KpisOptions } from '../kinds/kpis/options';
@@ -14,12 +15,13 @@ import { scoresIssues } from '../kinds/scores/options';
 import type { ResolvedView } from '../widget-kind';
 import { dashboardDefaults, inScope, targetScope, viewDrilldown } from './definition';
 import { intersectFilters } from './filters';
-import { buildPreviousRequest, buildRequest, pageQuery, sendRequest } from './requests';
+import { buildPreviousRequest, buildRequest, pageQuery } from './requests';
 import type { DashboardAnswer, DashboardPageContext, DashboardRequest, DashboardRequestOptions } from './requests';
 import {
   buildTableRows,
   countRows,
   formatChange,
+  formatValue,
   listedRows,
   openingView,
   parseColumns,
@@ -594,6 +596,14 @@ describe('table rows', () => {
     expect(formatChange(valueChange(errors, 0.1, 0.1), errors)).toBe('0 pt');
   });
 
+  it('shows a score column with two decimals', () => {
+    const count = valueColumn('count');
+    const score: ValueColumn = { ...count, options: { ...count.options, format: 'score' } };
+    expect(parseColumns([score])).toEqual({ columns: [score], issues: [] });
+    expect(formatValue(score, 0.853, undefined)).toBe('0.85');
+    expect(formatValue(score, 1, undefined)).toBe('1.00');
+  });
+
   it('drills into a row by its dimensions, an entity as a span filter', () => {
     const row = firstRow(aggregate);
     const fields = { projectId: 'projectId', entityName: 'entityName' } as const;
@@ -652,20 +662,13 @@ describe('openingView', () => {
     expect(openingView([view(), view()], 5)).toBe(0);
   });
 
-  it('opens on the openWhen view while its rows load', () => {
-    expect(openingView(views, 'loading')).toBe(0);
-  });
-
-  it('opens on the openWhen view once it has minRows rows', () => {
-    expect(openingView(views, 2)).toBe(0);
-  });
-
-  it('passes over the openWhen view with fewer than minRows rows', () => {
-    expect(openingView(views, 1)).toBe(1);
-  });
-
-  it("passes over the openWhen view when it can't count its rows", () => {
-    expect(openingView(views, 'uncountable')).toBe(1);
+  it.each([
+    ['opens on the openWhen view while its rows load', 'loading', 0],
+    ['opens on the openWhen view once it has minRows rows', 2, 0],
+    ['passes over the openWhen view with fewer than minRows rows', 1, 1],
+    ["passes over the openWhen view when it can't count its rows", 'uncountable', 1],
+  ] as const)('%s', (_title, input, expected) => {
+    expect(openingView(views, input)).toBe(expected);
   });
 
   it('opens on the first view when a passed-over openWhen view is last', () => {

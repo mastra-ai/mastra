@@ -225,7 +225,7 @@ export function createMcpManager(
   configDirName = DEFAULT_CONFIG_DIR,
   extraServers?: Record<string, McpServerConfig>,
   externalDiscovery?: ExternalMcpDiscoveryOptions,
-  options?: { discoveryTimeoutMs?: number },
+  options?: { discoveryTimeoutMs?: number; registerProcessHooks?: boolean },
 ): McpManager {
   const discoveryTimeoutMs = options?.discoveryTimeoutMs ?? DEFAULT_MCP_DISCOVERY_TIMEOUT_MS;
   /** Merge programmatic servers into a base config (highest priority). */
@@ -509,6 +509,7 @@ export function createMcpManager(
       id: 'mastra-code-mcp',
       servers: serverDefs,
       timeout: MASTRACODE_MCP_TIMEOUT_MS,
+      registerProcessHooks: options?.registerProcessHooks ?? true,
     });
     client = attemptClient;
 

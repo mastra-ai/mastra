@@ -4,7 +4,7 @@ import { fn } from 'storybook/test';
 import { PrevNextNav } from './prev-next-nav';
 
 const meta: Meta<typeof PrevNextNav> = {
-  title: 'Navigation/PrevNextNav',
+  title: 'Design System/Navigation/PrevNextNav',
   component: PrevNextNav,
   parameters: { layout: 'centered' },
   args: {

@@ -1,12 +1,15 @@
-import { useMetricsScores } from '../hooks/use-metrics-scores';
-import type { ScorerAverage } from '../hooks/use-metrics-scores';
+import type { MetricsScoresData } from '@mastra/react/hooks/metrics';
+import type { ReactNode } from 'react';
 import { BUCKET_AXIS } from '../lib/chart-axis';
 import { CHART_COLORS } from '../lib/chart-colors';
+import { metricsScores } from '../lib/scores-buckets';
+import type { ScorerAverage } from '../lib/scores-buckets';
 import { ChartArea } from './chart-area';
 import { ChartCard } from './chart-card';
-import { ChartCardError } from './chart-card-error';
 import type { MetricsLineChartSeries } from '@/ds/components/MetricsLineChart';
 import { MetricsLineChart } from '@/ds/components/MetricsLineChart';
+
+const TITLE = 'Scores';
 
 /** Scores aren't problems, so no warm hues; past five scorers the colors repeat. */
 const SCORER_COLORS = [
@@ -29,36 +32,48 @@ function scorerSeries(scorers: ScorerAverage[]): MetricsLineChartSeries[] {
   }));
 }
 
-/** Average result of each scorer over time, 0 to 1. */
-export function ScoresCard() {
-  const { data, isLoading, isError, isPlaceholderData } = useMetricsScores();
-  const scorers = data?.scorers ?? [];
+export type ScoresCardProps = {
+  /** `ScoresCardBody` once the scores have loaded, `ScoresCardBodySkeleton` while they load, a `ChartCardError` on failure. */
+  children: ReactNode;
+};
 
-  const layout = { title: 'Scores' };
+/**
+ * Average result of each scorer over time, 0 to 1. The host renders this one card in every state and
+ * fills its body; while a new range loads over the scores, it wraps the card in `CardUpdating`.
+ */
+export function ScoresCard({ children }: ScoresCardProps) {
+  return <ChartCard title={TITLE}>{children}</ChartCard>;
+}
 
-  if (isError) {
-    return (
-      <ChartCard {...layout}>
-        <ChartCardError />
-      </ChartCard>
-    );
-  }
+export type ScoresCardBodyProps = {
+  /** The scorers' averages, from `useMetricsScores`. */
+  scores: MetricsScoresData;
+};
 
+/** One line per scorer once the scores have loaded. */
+export function ScoresCardBody({ scores }: ScoresCardBodyProps) {
+  const { scorers, buckets } = metricsScores(scores);
   return (
-    <ChartCard {...layout} isUpdating={isPlaceholderData}>
-      <ChartArea isEmpty={!isLoading && scorers.length === 0}>
-        <MetricsLineChart
-          lineStyle="thin"
-          data={data?.buckets ?? []}
-          series={scorerSeries(scorers)}
-          height="fill"
-          yDomain={[0, 1]}
-          valueFormatter={formatScore}
-          axisFormatter={axisScore}
-          isLoading={isLoading}
-          {...BUCKET_AXIS}
-        />
-      </ChartArea>
-    </ChartCard>
+    <ChartArea isEmpty={scorers.length === 0}>
+      <MetricsLineChart
+        lineStyle="thin"
+        data={buckets}
+        series={scorerSeries(scorers)}
+        height="fill"
+        yDomain={[0, 1]}
+        valueFormatter={formatScore}
+        axisFormatter={axisScore}
+        {...BUCKET_AXIS}
+      />
+    </ChartArea>
+  );
+}
+
+/** The chart while the host loads the scores. */
+export function ScoresCardBodySkeleton() {
+  return (
+    <ChartArea>
+      <MetricsLineChart data={[]} series={[]} height="fill" isLoading />
+    </ChartArea>
   );
 }

@@ -20,6 +20,7 @@ import type {
   StoredWorkflowRun,
   StoredWorkflowRunHeader,
   WorkflowRunAppendHeader,
+  WorkflowRunAppendResult,
   WorkflowRunHeader,
 } from './journal';
 import type { StatePatchOp } from './state-patch';
@@ -29,6 +30,37 @@ const RUN_OWNERSHIP_READ_CONCURRENCY = 8;
 
 /** Reads of one step before a run that keeps being written to fail the read instead of retrying. */
 const STEP_READ_ATTEMPTS = 5;
+
+/**
+ * The arguments of `appendWorkflowRunEntriesContinuing`: a header-less guarded append that marks
+ * the stored step `continued` names as `__continuationStarted` without carrying its result.
+ * With `startGuard`, `steps` holds the guarded step's record and `continued` its predecessor.
+ * With `completionGuard` (a prune), `steps` is `{}` and `continued.stepId` is the guarded step,
+ * whose occurrence is `completionGuard.eventId`: the prune form names no other event.
+ * @experimental
+ */
+export type WorkflowRunContinuingAppend = {
+  workflowName: string;
+  runId: string;
+  steps: Record<string, StepResult<any, any, any, any>>;
+  statePatch?: StatePatchOp[];
+  requestContext?: Record<string, any>;
+  headerPatch?: UpdateWorkflowStateOptions;
+  fence?: RunFence;
+} & (
+  | {
+      /** The predecessor to mark, and the event that started the occurrence to mark. */
+      continued: { stepId: string; eventId: string };
+      startGuard: Omit<WorkflowStepStartGuard, 'previousStep'>;
+      completionGuard?: undefined;
+    }
+  | {
+      /** The step to mark. Its occurrence is `completionGuard.eventId`. */
+      continued: { stepId: string; eventId?: never };
+      completionGuard: WorkflowStepCompletionGuard & { pruneOnly: true };
+      startGuard?: undefined;
+    }
+);
 
 function runJournalNotSupportedError(adapter: string): MastraError {
   return new MastraError({
@@ -86,6 +118,16 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * @experimental
    */
   supportsRunJournal(): boolean {
+    return false;
+  }
+
+  /**
+   * Whether `appendWorkflowRunEntries` applies a `headerPatch` in the same write as the append.
+   * Callers check it before passing one: an adapter written before the option existed ignores it.
+   * Without it, append first and then call `updateWorkflowRunHeader`, as two writes.
+   * @experimental
+   */
+  supportsAppendHeaderPatch(): boolean {
     return false;
   }
 
@@ -341,6 +383,15 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * marked `__continuationStarted`, and the run's state and request context stay as stored. With
    * `startGuard.previousStep`, that step's result is written too when it's still the one the
    * guard's event started, as `updateWorkflowResults` does.
+   *
+   * `headerPatch` (on stores whose `supportsAppendHeaderPatch()` is true, header-less appends only)
+   * patches the stored header in the same write, as `updateWorkflowRunHeader` would right after the
+   * append: only when the header's status matches the patch's `expectedStatus`, checked under the
+   * same lock as the guards, with `requestContext` merged into the patched header. The entries are
+   * appended either way. The result then says whether the patch was applied (`headerApplied`) and
+   * holds the header as stored after the write (`header`). A rejection by the guards or the fence
+   * (thrown) or by the append's own `expectedStatus` (null) writes neither, and so does a run that
+   * isn't stored (null).
    * @experimental
    */
   async appendWorkflowRunEntries(
@@ -357,8 +408,45 @@ export abstract class WorkflowsStorage extends StorageDomain {
       startGuard?: WorkflowStepStartGuard;
       completionGuard?: WorkflowStepCompletionGuard;
     } & WorkflowRunAppendHeader,
-  ): Promise<{ lastSeq: number; runToken?: string } | null> {
+  ): Promise<WorkflowRunAppendResult | null> {
     throw runJournalNotSupportedError(this.constructor.name);
+  }
+
+  /**
+   * A guarded header-less `appendWorkflowRunEntries` that names the step to mark
+   * `__continuationStarted` instead of passing its result, so the result needn't leave the store.
+   *
+   * With `startGuard`, it is the append with `startGuard.previousStep`: `continued` is the
+   * predecessor, written marked when it is still the successful occurrence `continued.eventId`
+   * started. With `completionGuard` (`pruneOnly`), it is the prune of `continued.stepId`, guarded
+   * by `completionGuard.eventId` alone. The guard
+   * and the write are those of `appendWorkflowRunEntries`, with the stored result in place of the
+   * given one: the marked entry is the stored result with its stored metadata and the flag.
+   *
+   * The default loads the stored result and calls `appendWorkflowRunEntries` with it, so the
+   * guard still checks the run under the store's lock. Adapters override it to build the marked
+   * entry from the stored one inside the append.
+   * @experimental
+   */
+  async appendWorkflowRunEntriesContinuing(args: WorkflowRunContinuingAppend): Promise<WorkflowRunAppendResult | null> {
+    const stepId = args.continued.stepId;
+    const loaded = await this.loadWorkflowRunSteps({
+      workflowName: args.workflowName,
+      runId: args.runId,
+      stepIds: [stepId],
+    });
+    // Own keys only: a step id such as `constructor` must not find an inherited member.
+    const result = loaded && Object.hasOwn(loaded, stepId) ? loaded[stepId] : undefined;
+    if (args.completionGuard) {
+      const { continued: _continued, startGuard: _startGuard, completionGuard, ...append } = args;
+      // A missing result is passed on as it is: the append checks the fence, then the guard rejects it.
+      return this.appendWorkflowRunEntries({ ...append, steps: { [stepId]: result! }, completionGuard });
+    }
+    const { continued, startGuard, completionGuard: _completionGuard, ...append } = args;
+    return this.appendWorkflowRunEntries({
+      ...append,
+      startGuard: { ...startGuard, ...(result && { previousStep: { ...continued, result } }) },
+    });
   }
 
   /**
@@ -594,10 +682,27 @@ export abstract class WorkflowsStorage extends StorageDomain {
     storageVersion?: 1 | 2;
   }): Promise<WorkflowRun | null>;
 
+  /**
+   * Whether `deleteWorkflowRunById` enforces its `expectedStatus` and `expectedGuardedOnlySnapshotId`
+   * guards atomically with the delete. Adapters that return false ignore them, so callers that need
+   * them must keep the run instead.
+   */
+  supportsGuardedRunDeletes(): boolean {
+    return false;
+  }
+
+  /**
+   * `expectedStatus` and `expectedGuardedOnlySnapshotId` are optional compare-and-delete guards,
+   * honored only by adapters where `supportsGuardedRunDeletes()` is true: when the run is stored (in
+   * `storageVersion`'s store, or in either without it) with a status that is not one of these
+   * values, or without that `guardedOnlySnapshotId`, nothing is deleted.
+   */
   abstract deleteWorkflowRunById(args: {
     runId: string;
     workflowName: string;
     storageVersion?: 1 | 2;
     fence?: RunFence;
+    expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
+    expectedGuardedOnlySnapshotId?: string;
   }): Promise<void>;
 }

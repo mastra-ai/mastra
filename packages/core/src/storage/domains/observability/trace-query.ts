@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { normalizeTraceQueryText } from '../../trace-query-text';
 import {
   defaultDeltaLimit,
   deltaCursorSchema,
@@ -1090,7 +1091,11 @@ type PredicateContext = TraceQueryPredicateScope | 'spanQuery' | 'threadQuery';
 /** @internal */
 export interface PlannerState {
   allowTokenSearch?: boolean;
+  /** Admits `metadata.<key>` in span-query and thread-query predicates. */
+  allowMetadata?: boolean;
   isThreadQuery?: boolean;
+  /** Set while planning beneath `or`/`not` in a thread query, where metadata is not allowed. */
+  insideThreadDisjunction?: boolean;
   nodes: number;
   relatedClauses: number;
   literalUnits: number;
@@ -1219,6 +1224,12 @@ export function parseGetTraceQueryValuesArgs(input: unknown): NormalizedGetTrace
 export interface TraceQueryPlanOptions {
   /** Opt in only when the host checks indexed token-search support before execution. */
   allowTokenSearch?: boolean;
+  /**
+   * Opt in only when the store compiles `metadata.<key>` predicates for span and thread-row
+   * queries. Trace queries always accept them. Thread rows accept them only as top-level `and`
+   * clauses; a thread matches when one of its traces in the window matches all of them.
+   */
+  allowMetadataPredicates?: boolean;
   /** The host provides an aggregated-root reader. Defaults to false. */
   allowAggregatedRoots?: boolean;
   /** Opaque host authorization state bound into keyset cursors. */
@@ -1383,8 +1394,9 @@ export function planSpanQuerySelectionPredicate(
   where: TraceQueryScalarPredicate,
   issues: TraceQueryIssue[],
   allowTokenSearch = false,
+  allowMetadata = false,
 ): TrustedTraceQueryScalarPredicate | undefined {
-  const state: PlannerState = { nodes: 0, relatedClauses: 0, literalUnits: 0, issues, allowTokenSearch };
+  const state: PlannerState = { nodes: 0, relatedClauses: 0, literalUnits: 0, issues, allowTokenSearch, allowMetadata };
   // Scalar grammar cannot produce a related-record predicate.
   return planPredicate(where, 'spanQuery', ['where'], 1, state) as TrustedTraceQueryScalarPredicate | undefined;
 }
@@ -1393,8 +1405,16 @@ export function planSpanQuerySelectionPredicate(
 export function planThreadQuerySelectionPredicate(
   where: TraceQueryScalarPredicate,
   issues: TraceQueryIssue[],
+  allowMetadata = false,
 ): TrustedTraceQueryScalarPredicate | undefined {
-  const state: PlannerState = { nodes: 0, relatedClauses: 0, literalUnits: 0, issues, isThreadQuery: true };
+  const state: PlannerState = {
+    nodes: 0,
+    relatedClauses: 0,
+    literalUnits: 0,
+    issues,
+    isThreadQuery: true,
+    allowMetadata,
+  };
   return planPredicate(where, 'threadQuery', ['where'], 1, state) as TrustedTraceQueryScalarPredicate | undefined;
 }
 
@@ -1449,13 +1469,19 @@ export function planPredicate(
   }
 
   if (predicate.op === 'and' || predicate.op === 'or') {
+    const outer = state.insideThreadDisjunction;
+    if (predicate.op === 'or') state.insideThreadDisjunction = state.isThreadQuery;
     const args = predicate.args
       .map((arg, index) => planPredicate(arg, context, [...path, 'args', index], depth + 1, state, underNegation))
       .filter((arg): arg is TrustedTraceQueryPredicate => arg !== undefined);
+    state.insideThreadDisjunction = outer;
     return { type: 'boolean', operator: predicate.op, args };
   }
   if (predicate.op === 'not') {
+    const outer = state.insideThreadDisjunction;
+    state.insideThreadDisjunction = state.isThreadQuery;
     const arg = planPredicate(predicate.arg, context, [...path, 'arg'], depth + 1, state, true);
+    state.insideThreadDisjunction = outer;
     return arg ? { type: 'not', arg } : undefined;
   }
 
@@ -1639,13 +1665,23 @@ function getRule(
   path: Array<string | number>,
   state: PlannerState,
 ): FieldRule | undefined {
-  if (context === 'trace' && field.startsWith('metadata.')) {
+  const metadataAllowed =
+    context === 'trace' || ((context === 'spanQuery' || context === 'threadQuery') && state.allowMetadata);
+  if (metadataAllowed && field.startsWith('metadata.')) {
     const key = field.slice('metadata.'.length);
     if (key.length === 0 || key.includes('.')) {
       state.issues.push({
         code: 'invalid_metadata_key',
         path,
         message: 'Metadata predicates require one non-empty top-level key',
+      });
+      return undefined;
+    }
+    if (context === 'threadQuery' && state.insideThreadDisjunction) {
+      state.issues.push({
+        code: 'invalid_request',
+        path,
+        message: 'Thread metadata predicates must be top-level and clauses; they cannot appear beneath or/not',
       });
       return undefined;
     }
@@ -1683,27 +1719,7 @@ export function normalizeTraceQueryPath(path: string): string {
   return normalized;
 }
 
-/**
- * Lowercases text and reduces it to its words: maximal runs of Unicode letters, combining
- * marks, and digits, joined by single spaces. Text is composed to NFC first, so an accent
- * stored as a separate mark equals its precomposed form, and marks stay inside their word,
- * so `नमस्ते` is one word. After that, `İ` folds to plain `i`: it is the only letter whose lowercase form
- * is two code points, and the stores' `lower()` returns one. A Greek final `ς` becomes `σ`, since
- * `toLowerCase()` picks the final form by position and the stores' `lower()` does not. `matches` succeeds when the
- * normalized literal appears as a contiguous word sequence inside the normalized field
- * value. Stores apply the same normalization in SQL, so `incorrect` matches
- * `This answer is incorrect.` but not `This was incorrectly formatted.`
- */
-export function normalizeTraceQueryText(text: string): string {
-  return text
-    .normalize('NFC')
-    .replace(/\u0130/g, 'i')
-    .toLowerCase()
-    .replace(/\u03c2/g, '\u03c3')
-    .split(/[^\p{L}\p{M}\p{N}]+/u)
-    .filter(word => word.length > 0)
-    .join(' ');
-}
+export { normalizeTraceQueryText };
 
 function normalizeLiteral(
   value: TraceQueryLiteral,

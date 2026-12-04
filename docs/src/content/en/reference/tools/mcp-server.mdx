@@ -75,9 +75,9 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
   {
     name: 'id',
     type: 'string',
-    isOptional: false,
+    isOptional: true,
     description:
-      'Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById().',
+      "Unique identifier for the server. This ID is preserved when the server is registered with Mastra and can be used to retrieve the server via getMCPServerById(). When omitted, Mastra uses the server's registration key. Without a key, including `addMCPServer(server)` with no key argument, the server keeps a generated UUID that changes when the server is recreated. Set `id` or register under a key if you need a stable ID.",
   },
   {
     name: 'name',
@@ -172,6 +172,13 @@ The constructor accepts an `MCPServerConfig` object with the following propertie
     isOptional: true,
     description:
       "Cache hints (`ttlMs` / `cacheScope`) advertised on cacheable results, keyed by operation: 'tools/list', 'prompts/list', 'resources/list', 'resources/templates/list', 'resources/read' and 'server/discover'.",
+  },
+  {
+    name: 'serverCard',
+    type: 'boolean | MCPServerCardOptions',
+    isOptional: true,
+    description:
+      'Serves an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) from `startHTTP()` at `<httpPath>/server-card`: public metadata clients and registries read before connecting. `true` derives every field from the server. An object overrides `name`, `title`, `description`, `websiteUrl`, `repository`, `icons`, or `url` (the public endpoint as an absolute `http` or `https` URL without credentials and not a template, listed in normalized form, which also lets shared caches store the card). The constructor checks the `name`, `title`, `description`, `url`, and `websiteUrl` overrides and throws on an invalid one, such as a `title` over 100 characters or a relative `websiteUrl`. `repository` and `icons` are published as given. Off by default.',
   },
   {
     name: 'legacy',
@@ -364,9 +371,9 @@ A powerful feature of `MCPServer` is its ability to automatically expose your Ma
 
 - **Tool Functionality**:
   - **Description**: The generated tool's description will be in the format: "Ask agent `<AgentName>` a question. Agent description: `<agent description>`".
-  - **Input**: The tool expects a single object argument with a `message` property (string): `{ message: "Your question for the agent" }`.
+  - **Input**: The tool expects an object argument with a `message` property (string), plus optional `threadId` and `resourceId` strings used to continue a conversation when the agent has memory: `{ message: "Your question for the agent", threadId: "...", resourceId: "..." }`.
   - **Execution**: When this tool is called, it invokes the corresponding agent's `generate()` method with the provided `message`.
-  - **Output**: The direct result from the agent's `generate()` method is returned as the output of the tool.
+  - **Output**: The direct result from the agent's `generate()` method is returned as the output of the tool. When the call runs with memory (see [Continuing a conversation with memory](#continuing-a-conversation-with-memory)), the output also carries a `threadId` field naming the conversation the run used.
 
 - **Name collisions.** If an explicit tool defined in the `tools` configuration has the same name as an agent-derived tool (e.g., a tool with the name `ask_myAgentKey` alongside an agent keyed as `myAgentKey`), the _explicitly defined tool will take precedence_. The agent won't be converted into a tool in this conflicting case, and a warning will be logged.
 
@@ -381,6 +388,16 @@ The description for this generated tool will be: "Ask agent `<agent.name>` a que
 For an agent to be converted into a tool, it **must** have a non-empty `description` string property set in its configuration when it was instantiated (e.g., `new Agent({ id: 'my-agent', name: 'myAgent', description: 'This agent does X.', ... })`). If an agent is passed to `MCPServer` with a missing or empty `description`, an error will be thrown when the `MCPServer` is instantiated, and server setup will fail.
 
 Clients can use MCP to access your agents' generative capabilities and ask them questions directly.
+
+### Continuing a conversation with memory
+
+When an agent is configured with [memory](/docs/memory/overview), a caller can continue a conversation through the generated `ask_<agentKey>` tool by passing `threadId` and `resourceId` alongside `message`:
+
+- **Both `threadId` and `resourceId`**: reads and writes that specific conversation.
+- **Only `resourceId`**: starts a new conversation. The server creates a fresh `threadId`, uses it for the run, and returns it in the tool output as the `threadId` field. Pass that value back on later calls to continue the same conversation.
+- **Neither**: the call stays stateless, exactly as before this behavior existed. The agent runs without memory and nothing is persisted.
+
+Thread and resource ids select a conversation. They don't authenticate the caller. The agent still checks that the thread belongs to the resource, and a thread id with no resource id is rejected. A deployment that needs tenant isolation must establish the trusted identity itself, either through the transport's authentication or by setting the reserved request-context keys in [`mapAuthInfoToUser`](#authentication-context). When the trusted request context already carries those keys (`mastra__threadId` and `mastra__resourceId`), they win over the ids a caller sends in the tool arguments, so a request body can't route memory to another user's thread.
 
 ### Accessing MCP context in tools
 
@@ -685,6 +702,14 @@ This method closes the server and releases all resources.
 async close(): Promise<void>
 ```
 
+### `getServerCard()`
+
+The method returns the server's MCP Server Card for its Streamable HTTP endpoint at `url`, applying the `serverCard` overrides. Use it to serve the card from your own HTTP framework. When `name` isn't already a reverse-DNS name such as `com.example/weather`, the card's name is built from the host of `url` and the server `id`. A `title` or `description` taken from the server is shortened to 100 characters, and a blank one falls back to the server `name`. A `title` or `description` override over 100 characters isn't shortened: the constructor rejects it.
+
+```typescript oxfmt:false
+getServerCard({ url }: { url: string }): ServerCard
+```
+
 ### `getServerInfo()`
 
 The method returns the server's basic information.
@@ -826,6 +851,9 @@ export type MCPServerResources = {
     requestContext: RequestContext
   }) => Promise<ResourceTemplate[]>
 
+  // Optional callback to suggest template variable values; see Argument completion
+  complete?: (params: { uri: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getResourceContent expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -949,6 +977,9 @@ export type MCPServerPrompts = {
     params: { name: string; args?: Record<string, unknown> } & MCPServerRequest,
   ) => Promise<PromptMessage[] | void>
 
+  // Optional callback to suggest argument values; see Argument completion
+  complete?: (params: { name: string } & MCPServerCompletionRequest) => Promise<MCPServerCompletion>
+
   // Shape of the answer a suspended getPromptMessages expects
   resumeSchema?: StandardSchemaWithJSON
 }
@@ -1015,6 +1046,81 @@ await serverWithPrompts.prompts.notifyListChanged();
 - Validate all required arguments in `getPromptMessages`.
 - Return an error for unknown prompts or missing required arguments.
 - Notify clients whenever prompts change.
+
+## Argument completion
+
+Clients can ask the server to suggest values while a user fills in a prompt argument or a resource template variable (`completion/complete`). Add a `complete` callback to `prompts`, `resources`, or both. The server declares the `completions` capability only when at least one `complete` callback is set. Without one, `completion/complete` fails with `Method not found`.
+
+```typescript oxfmt:false
+// On MCPServerPrompts
+complete?: (
+  params: { name: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+// On MCPServerResources; `uri` is the template's `uriTemplate`
+complete?: (
+  params: { uri: string } & MCPServerCompletionRequest,
+) => Promise<MCPServerCompletion>
+
+export interface MCPServerCompletionRequest {
+  argument: { name: string; value: string }
+  context?: { arguments?: Record<string, string> }
+  extra: MCPRequestHandlerExtra
+  requestContext: RequestContext
+}
+
+export interface MCPServerCompletion {
+  values: string[]
+  total?: number
+  hasMore?: boolean
+}
+```
+
+`argument.value` is what the user has typed so far. `context.arguments` holds the values of the arguments the user already chose, so a callback can narrow its suggestions. The callback receives the same `extra` and `requestContext` as the other prompt and resource callbacks.
+
+The server checks each request before it calls your callback:
+
+- The prompt must be in the caller's `listPrompts`, and `argument.name` must be one of its `arguments`.
+- `ref.uri` must be one of the caller's `resourceTemplates`, either its `uriTemplate` or a concrete URI that matches it, and `argument.name` must be one of its variables. The callback always receives the template's `uriTemplate` as `uri`.
+- Otherwise the request fails with `Invalid params` (`-32602`). If the callback throws or returns something other than `{ values: string[] }`, the request fails with `Internal error` (`-32603`).
+
+When only one of `prompts.complete` and `resources.complete` is set, a valid request for the other kind returns no values.
+
+A response carries at most 100 values. When the callback returns more, the server sends the first 100, sets `hasMore: true`, and sets `total` to the number returned unless the callback set it. The server also sets `hasMore: true` when `total` is larger than the number of values sent, so a callback that returns one page of results and the full `total` doesn't need to set `hasMore` itself.
+
+Example:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+
+const languages = ['javascript', 'python', 'rust', 'typescript']
+const frameworks = new Map([['python', ['django', 'fastapi', 'flask']]])
+
+const server = new MCPServer({
+  id: 'review-server',
+  name: 'Review Server',
+  version: '1.0.0',
+  tools: {},
+  prompts: {
+    listPrompts: async () => [
+      {
+        name: 'code-review',
+        arguments: [{ name: 'language', required: true }, { name: 'framework' }],
+      },
+    ],
+    getPromptMessages: async ({ args }) => [
+      { role: 'user', content: { type: 'text', text: `Review this ${args?.language} code.` } },
+    ],
+    complete: async ({ argument, context }) => {
+      const options =
+        argument.name === 'language'
+          ? languages
+          : (frameworks.get(context?.arguments?.language ?? '') ?? [])
+      return { values: options.filter(value => value.startsWith(argument.value)) }
+    },
+  },
+})
+```
 
 ## Dynamic tool management
 
@@ -1760,6 +1866,128 @@ const server = new MCPServer({
 A client that doesn't declare the extension sees the server as if it had no apps. The server hides its `ui://` resources, app links on tools and tool results, app-only tools, and the MCP Apps capability from that client.
 
 The declaration is read on every request. Clients on the 2026-07-28 protocol send it with each request. Clients on older protocol versions declare it once, at `initialize`. Over stateless HTTP, the server answers that `initialize` with an `Mcp-Session-Id`, and the client sends it back on every later request. That id only marks the client as one that renders apps: the server keeps no record of it, and it grants no access. A client that doesn't declare the extension gets no session id, and the rest of its stateless traffic is unchanged.
+
+## Agent skills (`skills`)
+
+The `skills` option serves [Agent Skills](https://agentskills.io) over the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`). Clients that support it, such as VS Code and ChatGPT, list your skills, show their descriptions to the model, and load a skill's files when the task needs them.
+
+Each folder holding a `SKILL.md` is one skill, named after the folder. Its files are served as `skill://` resources. Point `files` at a [workspace filesystem](/docs/sandbox/filesystem), such as a `LocalFilesystem`:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import { LocalFilesystem } from '@mastra/core/workspace'
+
+const server = new MCPServer({
+  id: 'docs-server',
+  name: 'Docs Server',
+  version: '1.0.0',
+  tools: {},
+  skills: { files: new LocalFilesystem({ basePath: './skills' }) },
+})
+```
+
+With `git-workflow/SKILL.md` and `git-workflow/references/REFERENCE.md` in the skills folder, the server serves `skill://git-workflow/SKILL.md` and `skill://git-workflow/references/REFERENCE.md`.
+
+A relative `basePath` resolves from the directory the server runs in. That's `src/mastra/public` under `mastra dev` and `.mastra/output` after `mastra build`, which copies `src/mastra/public` into its output. To use the same path in both, keep the skills in `src/mastra/public/skills` or pass an absolute path.
+
+When the folder is missing, listing skills fails and the server logs a warning.
+
+To serve the skills in an agent's workspace, pass its filesystem and the folder that holds them: `{ files: workspace.filesystem, root: 'skills' }`. Set `root` to the skills folder rather than the workspace root, because the server walks every folder under `root` to find skills.
+
+The server reads each file once to list it with its size and SHA-256 digest, then reads it again when a client asks for it. It keeps only that metadata in memory, not the file contents. If a file changed since it was listed, reading it fails, and the next request lists the skills afresh. Symbolic links are skipped.
+
+`files` also takes:
+
+- An object of contents, keyed by `/`-separated path: `{ 'git-workflow/SKILL.md': '---\nname: git-workflow\n...' }`. A value can be a string or a `Uint8Array`. Use this on runtimes without a filesystem, such as Cloudflare Workers.
+- An MCP SDK `SkillFiles` adapter, an object with `list(dir)` and `read(path)`, for other storage.
+
+The server answers `skills/list`, `skills/get`, and `resources/directory/read`, and lists each skill's `SKILL.md` in `resources/list`. Clients without the extension can still read the files with `resources/read`.
+
+A `SKILL.md` must start with frontmatter that has a `name` matching its folder and a `description`. A skill that fails these checks is skipped, with a warning in the server log.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'files',
+    type: 'Record<string, string | Uint8Array> | SkillFilesystem | SkillFiles',
+    isOptional: false,
+    description:
+      "Where the skill files are: an object of contents, a filesystem with `readdir` and `readFile`, or an MCP SDK `SkillFiles` adapter. Files outside a skill folder aren't served. Pass `source` instead to serve your own `SkillSource`.",
+  },
+  {
+    name: 'root',
+    type: 'string',
+    isOptional: true,
+    description: 'Folder within `files` that holds the skills. Defaults to its root.',
+  },
+  {
+    name: 'prefix',
+    type: 'string',
+    isOptional: true,
+    description:
+      "Path served before every skill. With `prefix: 'acme'`, a skill is served at `skill://acme/<skill>/SKILL.md`.",
+  },
+  {
+    name: 'pageSize',
+    type: 'number',
+    isOptional: true,
+    description: 'Entries per page of `skills/list` and `resources/directory/read`. Defaults to `100`.',
+  },
+  {
+    name: 'cacheHint',
+    type: "{ ttlMs: number; cacheScope: 'public' | 'private' }",
+    isOptional: true,
+    description:
+      "How long clients may cache listings and directory reads. Defaults to `{ ttlMs: 0, cacheScope: 'private' }`.",
+  },
+]}
+/>
+
+### Custom skill sources
+
+To decide yourself what each caller gets, pass a `SkillSource` from the MCP SDK as `source` instead of `files`. Use it for skills that differ per user, are generated on request, or live in a remote registry. The server calls the source on every request and adds the `cacheHint`:
+
+```typescript
+import { MCPServer } from '@mastra/mcp'
+import type { MCPSkill, SkillSource } from '@mastra/mcp'
+
+// Your own store of skill entries and file contents
+interface SkillRegistry {
+  listSkills(): Promise<MCPSkill[]>
+  getSkill(uri: string): Promise<MCPSkill | undefined>
+  readFile(uri: string): Promise<string | undefined>
+}
+
+function registrySource(registry: SkillRegistry): SkillSource {
+  return {
+    async list() {
+      return { skills: await registry.listSkills() }
+    },
+    async get(uri) {
+      return registry.getSkill(uri)
+    },
+    async read(uri) {
+      const text = await registry.readFile(uri)
+      return text === undefined ? undefined : { text }
+    },
+  }
+}
+
+declare const registry: SkillRegistry
+const source = registrySource(registry)
+
+const server = new MCPServer({
+  id: 'registry-server',
+  name: 'Registry Server',
+  version: '1.0.0',
+  tools: {},
+  skills: { source },
+})
+```
+
+Each skill lists its files with their digests, or `resources: 'dynamic'` when its files change too often to hash. `read` returns `{ text }` or `{ bytes }`, with an optional `mimeType`, or `undefined` for a file it doesn't serve. A source may serve files under its own URI scheme, such as `github://`. `resources/read` asks the source first and falls back to the server's other resources when it returns `undefined`. A source can also implement `readDirectory` to answer `resources/directory/read`, and `listResources` to add entries to `resources/list`. Without `readDirectory`, the server declares no directory reads.
+
+To read skills from a server, use the [`MCPClient` `skills` property](/reference/tools/mcp-client#skills-property).
 
 ## Events (experimental)
 

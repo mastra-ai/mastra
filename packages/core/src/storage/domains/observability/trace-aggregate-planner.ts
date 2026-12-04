@@ -1,4 +1,10 @@
 import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVAL_MS,
+  TRACE_AGGREGATE_MAX_BUCKETS,
+  TRACE_AGGREGATE_MAX_ROWS,
+} from '../../trace-aggregate-limits';
+import {
   TRACE_AGGREGATE_COUNT_DISTINCT_PREFIX,
   TRACE_AGGREGATE_INTERVALS,
   TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
@@ -39,17 +45,11 @@ import type {
  * cap. Only allowlisted identifiers and finite numeric literals reach the plan.
  */
 
-export const TRACE_AGGREGATE_MAX_BUCKETS = 1000;
-
-/** Upper bound on `limit × bucket count` when `interval` is present. */
-export const TRACE_AGGREGATE_MAX_ROWS = 10_000;
-
-export const TRACE_AGGREGATE_INTERVAL_MS: Record<TraceAggregateInterval, number> = {
-  '1m': 60_000,
-  '5m': 5 * 60_000,
-  '15m': 15 * 60_000,
-  '1h': 60 * 60_000,
-  '1d': 24 * 60 * 60_000,
+export {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVAL_MS,
+  TRACE_AGGREGATE_MAX_BUCKETS,
+  TRACE_AGGREGATE_MAX_ROWS,
 };
 
 /** A trusted measure whose `countDistinct` target is one of the scope's fields `F`. */
@@ -186,15 +186,6 @@ export interface TrustedTraceAggregatePlan {
   orderBy: TrustedTraceAggregateOrderBy;
   /** Maximum number of groups (not rows) in the response. */
   limit: number;
-}
-
-/**
- * Number of UTC-aligned buckets a `[from, to)` range touches. A range that does not
- * start on a bucket boundary touches one more bucket than `(to - from) / interval`.
- */
-export function countTraceAggregateBuckets(fromMs: number, toMs: number, interval: TraceAggregateInterval): number {
-  const intervalMs = TRACE_AGGREGATE_INTERVAL_MS[interval];
-  return Math.floor((toMs - 1) / intervalMs) - Math.floor(fromMs / intervalMs) + 1;
 }
 
 type IssuePath = Array<string | number>;

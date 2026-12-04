@@ -2,13 +2,13 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
+import { FactorySubmitPlanCard } from '../FactorySubmitPlanCard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
-import type { WorkspaceFile } from '../../../../../api/types';
-import type { FactoryUserSession } from '../../../workspaces/services/user-sessions';
-import { SubmitPlanCard } from '../SubmitPlanCard';
+import type { WorkspaceFile, FactoryUserSession } from '@internal/factory-contract';
 
 const PLAN_PATH = '.artifacts/plans/add-dark-mode.md';
 /** A path an agent can submit from inside a repo checkout: served from that checkout's `.artifacts` root. */
@@ -112,15 +112,23 @@ function stubRenderedList(rootPath: string | Record<string, string>, { hold = fa
   };
 }
 
-function renderCard(props: Partial<Parameters<typeof SubmitPlanCard>[0]> = {}) {
+function renderCard(props: Partial<Parameters<typeof FactorySubmitPlanCard>[0]> = {}) {
   return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/f-1/user/threads/${WORKSPACE}`]}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/user/threads/:threadId"
-          element={<SubmitPlanCard toolCallId="call-1" input={{ toolId: 'submit_plan', path: PLAN_PATH }} {...props} />}
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/user/threads/:threadId"
+            element={
+              <FactorySubmitPlanCard
+                toolCallId="call-1"
+                input={{ toolId: 'submit_plan', path: PLAN_PATH }}
+                {...props}
+              />
+            }
+          />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }
@@ -159,7 +167,7 @@ describe('SubmitPlanCard', () => {
       });
     });
 
-    it('blocks copy and responses while the plan file is loading', async () => {
+    it('offers no copy or responses while the plan file is loading', async () => {
       stubUserSession();
       let releasePlan: (() => void) | undefined;
       server.use(
@@ -175,9 +183,9 @@ describe('SubmitPlanCard', () => {
       renderCard({ onRespond });
 
       expect(await screen.findByLabelText('Loading plan')).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Copy plan' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Approve the plan and build it' })).toBeDisabled();
-      expect(screen.getByRole('button', { name: 'Reject the plan' })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Copy plan' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Approve the plan and build it' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Reject the plan' })).not.toBeInTheDocument();
       expect(onRespond).not.toHaveBeenCalled();
 
       await waitFor(() => expect(releasePlan).toBeTypeOf('function'));
@@ -367,7 +375,7 @@ describe('SubmitPlanCard', () => {
       expect(screen.getByLabelText('Loading plan')).toBeInTheDocument();
       expect(requests).toHaveLength(0);
       expect(screen.queryByRole('note')).not.toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Approve the plan and build it' })).toBeDisabled();
+      expect(screen.queryByRole('button', { name: 'Approve the plan and build it' })).not.toBeInTheDocument();
 
       listing.release();
 

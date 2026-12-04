@@ -24,6 +24,11 @@
     "tinfoil/gpt-oss-120b"
   ],
   "reasoning": {
+    "regolo/qwen3.5-122b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "greenpt/deepseek-v4.1-flash": [
       {
         "type": "effort",
@@ -58,11 +63,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "regolo/qwen3.5-122b": [
-      {
-        "type": "toggle"
       }
     ]
   }

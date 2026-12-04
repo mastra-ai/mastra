@@ -146,6 +146,28 @@ describe('api command registration', () => {
     });
   });
 
+  it('marks word-search help examples as Mastra Platform only, directly above the command', async () => {
+    const renderHelp = async (group: string) => {
+      let help = '';
+      const program = new Command()
+        .exitOverride()
+        .configureOutput({ writeOut: text => (help += text), writeErr: () => {} });
+      registerApiCommand(program);
+      await program.parseAsync(['node', 'mastra', 'api', group, 'query', '--help']).catch(() => {});
+      return help;
+    };
+
+    for (const group of ['trace', 'span']) {
+      const lines = (await renderHelp(group)).split('\n');
+      const searchLine = lines.findIndex(line => line.includes('"op":"hasAllTokens"'));
+      expect(searchLine).toBeGreaterThan(0);
+      expect(lines[searchLine - 1]).toBe(
+        '  # Word search (hasAllTokens) works only on Mastra Platform; self-hosted servers reject it.',
+      );
+      expect(lines.filter(line => line.trimStart().startsWith('#'))).toHaveLength(1);
+    }
+  });
+
   it('exposes score and feedback deletion commands', () => {
     const program = new Command();
     registerApiCommand(program);
@@ -597,27 +619,13 @@ describe('api command executor', () => {
     });
   });
 
-  it('wraps raw tool execution input in data before sending the request body', async () => {
+  it.each([
+    ['wraps raw tool execution input in data before sending the request body', '{"location":"Berlin"}'],
+    ['does not double-wrap explicit tool execution data input', '{"data":{"location":"Berlin"}}'],
+  ] as const)('%s', async (_title, input) => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ temperature: 72 }));
 
-    await executeDescriptor(API_COMMANDS.toolExecute, ['get-weather'], '{"location":"Berlin"}', {
-      url: 'https://example.com',
-      header: [],
-      pretty: false,
-    });
-
-    expect(fetchMock).toHaveBeenCalledWith('https://example.com/api/tools/get-weather/execute', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      signal: expect.any(AbortSignal),
-      body: JSON.stringify({ data: { location: 'Berlin' } }),
-    });
-  });
-
-  it('does not double-wrap explicit tool execution data input', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ temperature: 72 }));
-
-    await executeDescriptor(API_COMMANDS.toolExecute, ['get-weather'], '{"data":{"location":"Berlin"}}', {
+    await executeDescriptor(API_COMMANDS.toolExecute, ['get-weather'], input, {
       url: 'https://example.com',
       header: [],
       pretty: false,

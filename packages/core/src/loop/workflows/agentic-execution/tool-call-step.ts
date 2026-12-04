@@ -4,6 +4,7 @@ import { MemoryMessageRefs } from '../../../agent/message-list/memory-message-re
 import { startRunStep } from '../../../agent/run-lease-fence';
 import { resolveDeclineReason } from '../../../agent/tool-approval';
 import { executeAdoptedBackgroundOperation } from '../../../background-tasks/adoption';
+import { sanitizeToolArguments } from '../../../background-tasks/resolve-config';
 import type { BackgroundTaskProgressChunk, ToolBackgroundConfig } from '../../../background-tasks/types';
 import type { MastraDBMessage } from '../../../memory';
 import { BACKGROUND_WORK_CONTEXT, notifyBackgroundWorkTerminal } from '../../../processors/background-work-signals';
@@ -123,6 +124,7 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
   agentVersionId,
   resolvedScopes,
   returnScorerData,
+  autoResumeSuspendedTools,
   mastra,
   requireToolApproval: requireToolApprovalFromFactory,
   actor,
@@ -559,6 +561,19 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           resumeDataFromArgs = resumeDataFromInput;
         }
 
+        // Drop a `_background` override the resolved policy disallows (#31614, #31612) before the
+        // args reach schema validation, the approval checks, `beforeApproval`, and execute, so a
+        // stray model field cannot fail a strict schema or leak into the tool. An allowed override
+        // is left in place for the background dispatch extraction below.
+        if (typeof args === 'object' && args !== null) {
+          args = sanitizeToolArguments({
+            args,
+            toolName: inputData.toolName,
+            toolConfig: (tool as { backgroundConfig?: ToolBackgroundConfig } | undefined)?.backgroundConfig,
+            agentConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),
+          });
+        }
+
         const resumeData = resumeDataFromArgs ?? workflowResumeData;
 
         // Match the nullish fallback above: null/undefined use framework identity, while other falsy values are valid model payloads.
@@ -748,6 +763,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+                // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
+                ...(autoResumeSuspendedTools !== undefined
+                  ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }
+                  : {}),
                 // Persist the inner suspended run id in the workflow snapshot, partitioned per
                 // tool call (resumeLabel = toolCallId). Persisted message metadata exposes the
                 // same id as delegatedRunId for cold reloads, while the snapshot remains the
@@ -811,6 +830,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
               // whose resume adopts the supplied scopes instead of rejecting them.
               __resolvedScopes: resolvedScopes ?? [],
               ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+              // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
+              ...(autoResumeSuspendedTools !== undefined
+                ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }
+                : {}),
               toolCallId: inputData.toolCallId,
               toolName: inputData.toolName,
               resumeLabel: options?.resumeLabel,
@@ -928,6 +951,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
                 // whose resume adopts the supplied scopes instead of rejecting them.
                 __resolvedScopes: resolvedScopes ?? [],
                 ...(returnScorerData !== undefined ? { __returnScorerData: returnScorerData } : {}),
+                // The run's own setting, so a resume that leaves it out keeps it, in any process. (#30190)
+                ...(autoResumeSuspendedTools !== undefined
+                  ? { __autoResumeSuspendedTools: autoResumeSuspendedTools }
+                  : {}),
               },
               {
                 resumeLabel: inputData.toolCallId,
