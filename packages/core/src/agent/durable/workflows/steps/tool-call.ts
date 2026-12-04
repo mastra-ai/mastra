@@ -916,7 +916,12 @@ export function createDurableToolCallStep() {
       const publishUnrunToolError = async (error: unknown) => {
         if (!pubsub) return;
         await processChunkThroughOutputProcessors(
-          { type: 'tool-error', runId, from: ChunkFrom.AGENT, payload: { toolCallId, toolName, args, error } },
+          {
+            type: 'tool-error',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
+          },
           outputEntry(),
           requestContext,
           pubsub,
@@ -1851,6 +1856,8 @@ export function createDurableToolCallStep() {
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
+        runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
         getMessages: messageList ? () => messageList.get.all.db() : undefined,
         workspace,
@@ -3274,7 +3281,13 @@ export function createDurableToolCallStep() {
                 type: 'tool-error' as const,
                 runId,
                 from: ChunkFrom.AGENT,
-                payload: { toolCallId, toolName, args, error: toolError },
+                payload: {
+                  toolCallId,
+                  toolName,
+                  args,
+                  error: toolError,
+                  providerMetadata: typedInput.providerMetadata,
+                },
               },
               {
                 policy: toolPayloadTransform,

@@ -1,4 +1,6 @@
-import { KpiCard } from '../../../metrics/components/kpi-card';
+import { CardUpdating } from '../../../metrics/components/card-updating';
+import { KpiCard, KpiCardError, KpiCardSkeleton } from '../../../metrics/components/kpi-card';
+import type { KpiCardProps } from '../../../metrics/components/kpi-card';
 import { alertAction } from '../../lib/alert-actions';
 import { FORMATTERS } from '../../lib/format';
 import type { DashboardResult } from '../../lib/requests';
@@ -78,8 +80,9 @@ function KpisView({
         const figures = kpiFigures(item.value, answers);
         const format = FORMATTERS[item.format].value;
         return (
-          <KpiCard
+          <KpiItem
             key={i}
+            used={used}
             label={item.label}
             icon={item.icon && ICONS[item.icon]}
             value={figures.value === undefined ? '—' : format(figures.value)}
@@ -88,12 +91,21 @@ function KpisView({
             detail={item.detail}
             previous={figures.previous === undefined ? undefined : format(figures.previous)}
             comparison={comparisonLabel}
-            isLoading={used.some(r => r.isLoading)}
-            isUpdating={used.some(r => r.isRefetching)}
-            isError={used.some(r => r.isError)}
           />
         );
       })}
     </MetricsCardGroup>
+  );
+}
+
+/** One figure, in the state of the answers it reads (`used`). */
+function KpiItem({ used, ...card }: KpiCardProps & { used: DashboardResult[] }) {
+  const { label, icon } = card;
+  if (used.some(r => r.isError)) return <KpiCardError label={label} icon={icon} />;
+  if (used.some(r => r.isLoading)) return <KpiCardSkeleton label={label} icon={icon} />;
+  return (
+    <CardUpdating updating={used.some(r => r.isRefetching)}>
+      <KpiCard {...card} />
+    </CardUpdating>
   );
 }

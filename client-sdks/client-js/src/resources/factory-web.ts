@@ -3,6 +3,7 @@ import type {
   CustomProviderHeaderBody,
   CustomProviderModelsResult,
   CustomProviderModelTestResult,
+  ChangeRequestProvider,
   CheckCustomProviderBody,
   CustomProviderCheckFailedResponse,
   CustomProviderCheckFailure,
@@ -23,6 +24,7 @@ import type {
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
   ProvidersResponse,
+  PullRequestSubscription,
   SaveProviderKeyResponse,
   SessionModelCatalog,
   SessionModelResponse,
@@ -96,6 +98,31 @@ export type ModelCatalogTarget = { scope: CredentialWriteScope } | { factoryProj
 
 interface Read {
   signal?: AbortSignal;
+}
+
+/** The thread whose followed pull or merge requests to read; the provider picks the route. */
+export interface PullRequestSubscriptionsTarget {
+  sessionId: string;
+  threadId: string;
+  provider: ChangeRequestProvider;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPullRequestSubscription(value: unknown): value is PullRequestSubscription {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.repoFullName === 'string' &&
+    typeof value.pullRequestNumber === 'number' &&
+    Number.isInteger(value.pullRequestNumber) &&
+    value.pullRequestNumber > 0 &&
+    (value.status === 'open' || value.status === 'closed' || value.status === 'merged') &&
+    (value.updatedAt === undefined || typeof value.updatedAt === 'string') &&
+    typeof value.url === 'string'
+  );
 }
 
 const provider = (id: string) => `/config/providers/${encodeURIComponent(id)}`;
@@ -329,5 +356,25 @@ export class FactoryWeb extends BaseResource {
       `/workspace/changes/patches?${new URLSearchParams({ workspacePath, scope })}`,
       { signal },
     );
+  }
+
+  // Change requests
+
+  /**
+   * The pull or merge requests a session's thread follows. GitHub and GitLab serve the same shape
+   * from their own routes. A row this client can't read is dropped, so one bad row hides no other.
+   */
+  async pullRequestSubscriptions(
+    { sessionId, threadId, provider }: PullRequestSubscriptionsTarget,
+    { signal }: Read = {},
+  ): Promise<PullRequestSubscription[]> {
+    const body = await this.request<unknown>(
+      `/${provider}/subscriptions?${new URLSearchParams({ sessionId, threadId })}`,
+      { signal },
+    );
+    if (!isRecord(body) || !Array.isArray(body.subscriptions)) {
+      throw new Error('Pull request subscriptions returned an invalid response.');
+    }
+    return body.subscriptions.filter(isPullRequestSubscription);
   }
 }

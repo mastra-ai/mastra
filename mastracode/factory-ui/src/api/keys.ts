@@ -95,19 +95,6 @@ export const queryKeys = {
   intakeNotRouted: (factoryProjectId: string | undefined) =>
     ['intake', 'not-routed', factoryProjectId ?? null] as const,
   channelAccounts: () => ['channel-accounts'] as const,
-  // Not under the board's key: card rewrites there expect a board snapshot.
-  workItemSessionRepository: (
-    factoryProjectId: string | undefined,
-    workItemId: string | undefined,
-    cardUpdatedAt: string | undefined,
-  ) =>
-    [
-      'factory',
-      'work-item-session-repository',
-      factoryProjectId ?? null,
-      workItemId ?? null,
-      cardUpdatedAt ?? null,
-    ] as const,
   workItems: factoryKeys.workItems,
   // Under the board's key: whatever refreshes or rewrites the board's cards reaches these too.
   sessionWorkItems: factoryKeys.sessionWorkItems,

@@ -11,16 +11,25 @@ import type { DashboardScope, OnDashboardDrilldown } from '../lib/definition';
 import { describeIssue, prepareWidget } from '../lib/prepare-widget';
 import type { PreparedWidget, StoredWidget } from '../lib/prepare-widget';
 import type { AnyWidgetKind, DashboardAlert, DashboardExpand } from '../widget-kind';
-import { ConnectedWidget } from './connected-widget';
 import { DashboardGrid, DashboardGridCell, DashboardGridRow } from './dashboard-grid';
 import type { DashboardSpan } from './dashboard-grid';
+import { DashboardWidgetSlot } from './dashboard-widget-slot';
+import type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
 import { WidgetError } from './widget-error';
 import { ErrorBoundary } from '@/ds/components/ErrorBoundary';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import type { MetricsCardDragHandleProps } from '@/ds/components/MetricsCard';
 
+export type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
+
 export type DashboardRendererProps = {
   definition: DashboardDefinition;
+  /**
+   * Draws one widget that parsed and shows at the page's scope. The host holds the widget's picks,
+   * plans its requests with `planWidget`, sends them (`useDashboardResults` from
+   * `@mastra/react/hooks/dashboards`), and renders `StatelessWidget` with the answers.
+   */
+  renderWidget: (widget: DashboardWidgetSlotProps) => ReactNode;
   /** Which widgets, views and columns show: `org` spans several projects, `project` is one. */
   scope: DashboardScope;
   /** Opens a drilldown; each host routes to its own Traces or Logs page. */
@@ -61,11 +70,13 @@ const spanOf = (widget: StoredWidget) => (isDashboardSpan(widget.span) ? widget.
 
 /**
  * Lays a dashboard definition out on a 12-column grid inside the page's `MetricsProvider`, which
- * owns the range and filters. Each widget is checked and rendered on its own: one that fails to
- * parse, query or render shows its own error, and the rest of the dashboard still renders.
+ * owns the range and filters. Each widget is checked on its own and drawn by the host's
+ * `renderWidget`: one that fails to parse, query or render shows its own error, and the rest of the
+ * dashboard still renders.
  */
 export function DashboardRenderer({
   definition,
+  renderWidget,
   scope,
   onDrilldown,
   expand,
@@ -116,7 +127,8 @@ export function DashboardRenderer({
                   )}
                 >
                   {prepared.ok ? (
-                    <ConnectedWidget
+                    <DashboardWidgetSlot
+                      renderWidget={renderWidget}
                       prepared={prepared}
                       scope={scope}
                       onDrilldown={onDrilldown}

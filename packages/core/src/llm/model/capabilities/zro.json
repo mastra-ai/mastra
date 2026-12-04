@@ -15,13 +15,13 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "dolly2-security": [
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3-flash": [
+    "dolly2-security": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

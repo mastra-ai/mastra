@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { keyFromName, keyProblem, starterBoard } from '../rules/board-draft';
-import type { NewBoardStart } from './use-new-board';
+import type { BoardDraft } from '../rules/board-draft';
 import { Button } from '@/ds/components/Button';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
@@ -13,6 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@/ds/component
 import type { LinkComponent } from '@/ds/types/link-component';
 
 const STARTER = '__starter__';
+
+/** What a new board starts with besides its name and key. */
+export type NewBoardStart = Pick<BoardDraft, 'description' | 'phases'>;
 
 export interface NewBoardFormProps {
   /** The boards a new one can copy, in the order they are offered. */

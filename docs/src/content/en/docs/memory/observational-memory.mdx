@@ -25,7 +25,7 @@ Install `@mastra/memory` and a [storage adapter](/docs/storage#supported-provide
 npm install @mastra/memory@latest @mastra/libsql@latest
 ```
 
-OM needs storage that supports it (`@mastra/libsql`, `@mastra/pg`, `@mastra/mysql`, `@mastra/mongodb`, `@mastra/convex`, `@mastra/oracledb` or `@mastra/mssql`), a thread for every call, and `observationalMemory: true`. This script stores memory in a local LibSQL file and calls the agent twice on one thread:
+OM needs storage that supports it (`@mastra/libsql`, `@mastra/pg`, `@mastra/mysql`, `@mastra/mongodb`, `@mastra/convex`, `@mastra/oracledb` or `@mastra/mssql`), a thread for every call, and `observationalMemory: true`. On any other adapter, the agent call fails before the model runs. See [Memory overview](/docs/memory/overview#observational-memory) for the error you get and how to fix it. An `ObservationalMemoryProcessor` you add to the agent's `inputProcessors` or `outputProcessors`, directly or inside a processor workflow, replaces the one from `observationalMemory: true` in that phase only and needs its own storage to support OM. If you add it to only one phase, the other phase still uses the Memory's storage, and the call fails when that adapter doesn't support OM. This script stores memory in a local LibSQL file and calls the agent twice on one thread:
 
 ```typescript title="src/observational-memory.ts"
 import { Agent } from '@mastra/core/agent'
