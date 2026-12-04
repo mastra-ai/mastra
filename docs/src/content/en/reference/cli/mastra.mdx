@@ -1189,17 +1189,6 @@ Skip the Mastra Observability prompt.
 
 Set the platform project name to use when Mastra Observability is enabled.
 
-#### `--knowledge`
-
-Add local [Knowledge](/docs/knowledge/overview) to the project.
-
-- In a new project, `mastra init --knowledge` sets up Knowledge in the files it generates. They're new, so it doesn't ask first.
-- In a project that's already initialized, the CLI works out what `src/mastra/index.ts` is missing (a Knowledge instance, its Studio routes, or both), shows the lines it will add there and to the starter agent, and asks before changing anything. Once you agree, it installs `@mastra/server` if the project needs it and adds the lines. It edits the config automatically when it's close to what `mastra create` and `mastra init` generate: LibSQL or no storage, and at most a plain `server` block. Otherwise, the CLI leaves that part unchanged and prints the code to add. If `@mastra/core`, `@mastra/server`, or your storage adapter is older than the first release with Knowledge, the CLI changes nothing and prints the command to upgrade them.
-
-#### `--yes`
-
-Apply the `--knowledge` changes to an existing project without asking. Without a terminal to answer in, such as in CI or when an AI agent runs the command, the CLI prints the changes instead of applying them unless you pass `--yes`.
-
 ## `mastra migrate`
 
 Runs database migrations to update your storage schema. This command is useful when upgrading Mastra versions that include storage schema changes.

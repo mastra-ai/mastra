@@ -1,11 +1,5 @@
 ---
-'mastra': minor
+'mastra': patch
 ---
 
-Added `mastra init --knowledge`, which sets up local Knowledge (alpha) so your agent can save and search notes across chats.
-
-In an existing project, it shows the lines it will add and asks before changing your files. Pass `--yes` to apply them without asking. Projects that have moved past the `mastra create` setup, such as ones on other storage, get the code to add printed instead. Studio's Knowledge page now shows this command when Knowledge isn't set up yet.
-
-```bash
-npx mastra init --knowledge
-```
+Added a setup guide and a copyable coding-agent prompt to Studio's Knowledge page when Knowledge isn't configured. The guide explains how to enable Knowledge in an existing project while preserving its storage, agents, and routes.

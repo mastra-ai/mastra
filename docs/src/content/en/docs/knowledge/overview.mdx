@@ -105,6 +105,87 @@ On Dana's run, the agent calls `knowledge_page` to save a page in the `org:acme`
 
 To see the page, run `mastra dev`, open Studio and select **Knowledge**. The `org:acme` scope shows the page the agent wrote.
 
+## Enable in an existing project
+
+Add Knowledge to your current configuration without replacing your agents, storage, or server settings. You can give this section's URL to a coding agent, or select **Copy agent prompt** on Studio's Knowledge page.
+
+### Check packages and storage
+
+Use `@mastra/core` and `@mastra/server` 1.82.0 or later. If `@mastra/server` isn't a direct dependency, install the version that matches your `@mastra/core` version with your project's package manager. When upgrading, check the peer dependencies of your installed Mastra packages, including Memory and your storage adapter.
+
+Knowledge needs a storage provider with a Knowledge domain. LibSQL, PostgreSQL, MySQL, MongoDB, and the in-memory store support it. LibSQL needs `@mastra/libsql` 1.29.0 or later. Reuse your existing provider when it supports Knowledge. For a composite store, check which provider handles its `knowledge` domain.
+
+Registered Knowledge inherits Mastra's storage when you omit its `storage` option. Mastra defaults to an in-memory store, so notes persist across restarts only when you configure a database-backed provider. If your application uses a provider without Knowledge support, supply a separate supported provider in the Knowledge instance's `storage` option without replacing your application's storage.
+
+### Create the Knowledge instance
+
+If your project already has a Knowledge instance, reuse it. Otherwise, create one with tools enabled so agents can save and search notes:
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+
+export const knowledge = new Knowledge({
+  id: 'knowledge',
+  scopes: knowledgeMemoryScopes(),
+  tools: true,
+})
+```
+
+This instance inherits Mastra's storage after registration. Each Knowledge instance must use a separate storage backend, so reuse the existing instance when one is already registered.
+
+### Register Knowledge and its Studio routes
+
+In the file that creates your `Mastra` instance, add these imports:
+
+```typescript title="src/mastra/index.ts"
+import { knowledge } from './knowledge'
+import { KNOWLEDGE_ROUTES } from '@mastra/server/server-adapter'
+```
+
+Merge the Knowledge registry and routes into the existing `new Mastra({ ... })` configuration. Keep the current registry entries, server options, and routes. Add `...KNOWLEDGE_ROUTES` only once:
+
+```typescript
+new Mastra({
+  // Keep existing options, including agents and storage.
+  knowledge: {
+    // Keep any existing entries.
+    knowledge,
+  },
+  server: {
+    // Keep existing server options.
+    apiRoutes: [
+      // Keep existing routes here.
+      ...KNOWLEDGE_ROUTES,
+    ],
+  },
+})
+```
+
+If the project has no server configuration, add `server: { apiRoutes: [...KNOWLEDGE_ROUTES] }` to the `Mastra` options. If it uses a separate `server.ts` with a default export, add the import and routes there. Edit the configuration the project already uses. An inline `server` option takes precedence over `server.ts`.
+
+### Attach Knowledge to an agent
+
+In the agent that should save and search notes, add this option to its existing `new Agent({ ... })` configuration:
+
+```typescript
+new Agent({
+  // Keep the agent's existing options.
+  knowledge: 'knowledge',
+})
+```
+
+The string must match the key in the Mastra Knowledge registry. Keep the agent's current model, instructions, memory, and tools. If it already has Knowledge attached, use that instance and its registered key instead.
+
+For programmatic calls, pass the scopes the run holds, as shown in the [quickstart](#quickstart). Derive scopes from authenticated server context as described in [Set a run's scopes](/docs/knowledge/scopes-and-access#set-a-runs-scopes).
+
+### Verify the setup
+
+If your project uses server or Studio authentication, configure the Knowledge principal mapping described in [Control who sees what](/docs/studio/knowledge#control-who-sees-what). Studio needs this mapping to authorize browsing, even when programmatic agent calls already pass scopes.
+
+Run your project's typecheck and relevant tests, then restart `mastra dev`. Open **Knowledge** in Studio. The setup message should be replaced by the Knowledge explorer, with **No pages yet** for a new instance.
+
+Run the configured agent with an authorized scope and ask it to save a note, then search for it in a second run with access to that scope. The [quickstart](#quickstart) shows both calls. This checks the agent's tools and storage as well as the Studio routes. If Studio still shows setup instructions, check that the connected server registers the instance and mounts `KNOWLEDGE_ROUTES`.
+
 ## Next steps
 
 - [Scopes and access](/docs/knowledge/scopes-and-access): declare scopes, set a run's scopes, and test what it can access.

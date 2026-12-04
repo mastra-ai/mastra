@@ -4,7 +4,6 @@ import color from 'picocolors';
 import { DepsService } from '../../services/service.deps';
 
 import { gitInit } from '../utils';
-import { enableKnowledge } from './knowledge';
 import { installMastraDocsMCPServer } from './mcp-docs-server-install';
 import type { Editor } from './mcp-docs-server-install';
 import { provisionObservabilityProject } from './observability-provision';
@@ -41,7 +40,6 @@ export const init = async ({
   observabilityToken,
   observabilityOrgId,
   observabilityOrgName,
-  knowledge,
 }: {
   directory?: string;
   components: Component[];
@@ -63,7 +61,6 @@ export const init = async ({
    * shows the existing-or-new project picker (used by `mastra init`).
    */
   observabilityMode?: 'create' | 'pick';
-  knowledge?: boolean;
 }) => {
   s.start('Initializing Mastra');
   const packageVersionTag = versionTag ? `@${versionTag}` : '';
@@ -133,17 +130,6 @@ export const init = async ({
     const key = await getAPIKey(llmProvider || 'openai');
 
     s.stop('Mastra initialized');
-    if (knowledge) {
-      const { outcome } = await enableKnowledge({
-        dirPath,
-        versionTag,
-        // init just wrote these files, so there's nothing of the user's to confirm.
-        yes: true,
-        agentFile: addExample && components.includes('agents') ? 'weather-agent.ts' : undefined,
-      });
-      // The rest of the project is set up; rerunning `mastra init --knowledge` after upgrading adds Knowledge.
-      if (outcome === 'outdated') process.exitCode = 1;
-    }
 
     // Install skills if selected
     if (skills && skills.length > 0) {

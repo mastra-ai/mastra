@@ -99,8 +99,6 @@ program
   )
   .option('--observability', 'Enable Mastra Observability (writes MASTRA_PLATFORM_ACCESS_TOKEN placeholder to .env)')
   .option('--no-observability', 'Do not enable Mastra Observability')
-  .option('--knowledge', 'Add Knowledge (alpha) to this project, including one that is already initialized')
-  .option('-y, --yes', 'Apply the --knowledge changes without asking')
   .option(
     '--observability-project <name>',
     'Existing platform project name/slug to attach Observability to, or a name to create. Skips the interactive picker.',

@@ -99,25 +99,47 @@ function withChangeStream() {
 }
 
 describe('Knowledge page', () => {
-  describe('when the server has no Knowledge instances', () => {
-    it('explains how to register one', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ instances: [] })));
-      renderPage();
-      expect(await screen.findByText('No Knowledge instances')).toBeTruthy();
-    });
-  });
+  describe.each([
+    ['does not register the Knowledge routes', 404],
+    ['has no Knowledge instances', 200],
+  ])('when the server %s', (_condition, status) => {
+    const withoutKnowledge = () => server.use(http.get(api, () => HttpResponse.json({ instances: [] }, { status })));
 
-  describe('when the server does not register the Knowledge routes', () => {
-    it('shows the command that adds Knowledge to the project', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
+    it('links to setup instructions for the existing project', async () => {
+      withoutKnowledge();
       renderPage();
       expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
-      expect(screen.getByText('pnpm mastra init --knowledge')).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: 'npm' }));
-      expect(screen.getByText('npx mastra init --knowledge')).toBeTruthy();
-      expect(screen.getByRole('link', { name: /Manual setup guide/ }).getAttribute('href')).toBe(
-        'https://mastra.ai/docs/knowledge/overview',
+      expect(screen.getByRole('link', { name: /Setup guide/ }).getAttribute('href')).toBe(
+        'https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project',
       );
+      expect(screen.queryByText(/mastra init --knowledge/)).toBeNull();
+    });
+
+    it('copies a prompt an agent can use to adapt the setup safely', async () => {
+      withoutKnowledge();
+      const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      let copiedText = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copiedText = text;
+          },
+        },
+      });
+      try {
+        renderPage();
+        fireEvent.click(await screen.findByRole('button', { name: 'Copy agent prompt' }));
+        expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
+        expect(copiedText).toContain('https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project');
+        expect(copiedText).toContain('Preserve existing storage, agents, routes');
+        expect(copiedText).toContain('package versions');
+        expect(copiedText).toContain('verify');
+        expect(copiedText).not.toContain('init --knowledge');
+      } finally {
+        if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      }
     });
   });
 

@@ -1,9 +1,6 @@
-import { existsSync } from 'node:fs';
-import path from 'node:path';
 import { analytics } from '../..';
 import type { CLI_ORIGIN } from '../../analytics';
 import { init } from '../init/init';
-import { enableKnowledge } from '../init/knowledge';
 import type { Editor } from '../init/mcp-docs-server-install';
 import { checkAndInstallCoreDeps, checkForPkgJson, interactivePrompt } from '../init/utils';
 import type { Component, LLMProvider } from '../init/utils';
@@ -21,14 +18,9 @@ interface InitArgs {
   mcp?: Editor;
   observability?: boolean;
   observabilityProject?: string;
-  knowledge?: boolean;
-  yes?: boolean;
 }
 
 export const initProject = async (args: InitArgs) => {
-  if (args.knowledge) {
-    analytics.trackEvent('cli_knowledge_selected', { command: 'init', enabled: true, selection_method: 'cli_args' });
-  }
   if (args.observability !== undefined) {
     analytics.trackEvent('cli_observability_selected', {
       command: 'init',
@@ -53,24 +45,11 @@ export const initProject = async (args: InitArgs) => {
 
       // Detect the version tag (e.g., 'beta', 'latest') from the running CLI
       const versionTag = await getVersionTag();
-
-      // In a project that's already initialized, --knowledge only adds Knowledge.
-      const mastraDir = path.join(process.cwd(), args.dir ?? 'src', 'mastra');
-      if (args.knowledge && existsSync(mastraDir)) {
-        // Projects from `mastra create` have agents/agent.ts; ones from `mastra init` have agents/weather-agent.ts.
-        const agentFile = existsSync(path.join(mastraDir, 'agents', 'agent.ts')) ? 'agent.ts' : 'weather-agent.ts';
-        const { outcome } = await enableKnowledge({ dirPath: mastraDir, versionTag, agentFile, yes: args.yes });
-        analytics.trackEvent('cli_knowledge_outcome', { command: 'init', outcome });
-        if (outcome === 'outdated') process.exitCode = 1;
-        return;
-      }
-
       const skipGitInit = await isGitInitialized({ cwd: process.cwd() });
 
       await checkAndInstallCoreDeps(Boolean(args?.example || args?.default), versionTag);
 
-      // --yes only answers the --knowledge question, so on its own it still means an interactive init.
-      if (!Object.keys(args).some(key => key !== 'yes')) {
+      if (!Object.keys(args).length) {
         const result = await interactivePrompt({
           options: {
             command: 'init',
@@ -104,7 +83,6 @@ export const initProject = async (args: InitArgs) => {
           versionTag,
           observability: args.observability,
           observabilityProject: args.observabilityProject,
-          knowledge: args.knowledge,
         });
         return;
       }
@@ -119,7 +97,6 @@ export const initProject = async (args: InitArgs) => {
         versionTag,
         observability: args.observability,
         observabilityProject: args.observabilityProject,
-        knowledge: args.knowledge,
       });
     },
     origin,
