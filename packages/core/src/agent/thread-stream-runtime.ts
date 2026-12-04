@@ -295,6 +295,8 @@ function isStaleRequest(expiresAt: number | undefined): boolean {
 /** Thread lease TTL and renew interval; shared with the durable execution lease. */
 const AGENT_THREAD_LEASE_TTL_MS = AGENT_LEASE_TTL_MS;
 const AGENT_THREAD_LEASE_RENEW_INTERVAL_MS = AGENT_LEASE_RENEW_INTERVAL_MS;
+/** How long a resume waits for the lease backend to move a parked run's lease before it gives up. */
+const PARKED_LEASE_MOVE_WAIT_MS = 2 * AGENT_THREAD_LEASE_TTL_MS;
 const DURABLE_THREAD_CLAIM_WAIT_MS = 5_000;
 const DURABLE_THREAD_CLAIM_POLL_MS = 100;
 /**
@@ -615,6 +617,11 @@ type AgentThreadRunRecord<OUTPUT = unknown> = {
    * Kept on the record, not on the run id: a later execution reusing the id owns its own lease again.
    */
   lateRetakeHandoff?: boolean;
+  /**
+   * The parked record of the run this registration replaced, kept for a registration that passed
+   * `discardIfUnregistered`. If the registration fails, the run stays parked, so this record takes its place again.
+   */
+  replacedParkedRecord?: AgentThreadRunRecord<any>;
   /** The owner this record took the thread lease under. Ending releases only this owner. */
   leaseOwner?: string;
   /** Registration did not get the thread lease, so ending must not release whichever owner holds it. */
@@ -912,6 +919,11 @@ type AgentThreadRuntimeState = {
   leaseFences: Map<string, () => Promise<void>>;
   /** A run's in-flight attempt to take back a lease that lapsed, so the renewal, deadline and fence share one. */
   leaseRetakes: Map<string, Promise<boolean>>;
+  /**
+   * Resumes of a parked run moving its lease in this process, by run id. A hand-back that lands late restarts the
+   * parked renewal only while none is in flight, since such a resume stopped that renewal on purpose.
+   */
+  parkedLeaseMoves: Map<string, number>;
   /** Runs this runtime stopped because another run holds their thread lease, until their abort is broadcast. */
   leaseLostRunIds: Set<string>;
   /**
@@ -920,6 +932,12 @@ type AgentThreadRuntimeState = {
    * shutdown published its terminal event and released its lease: nothing more goes out for it.
    */
   shutdownStreams: Map<string, 'ending' | 'ended'>;
+  /**
+   * Streams registered with `discardIfUnregistered` whose `run-registered` publish failed. Followers never learned of
+   * them, so their parts stay off the thread, and their end is announced as `run-discarded`: a `run-completed` would
+   * end the run for followers, although a resume whose registration failed leaves the run parked.
+   */
+  unregisteredStreamIds: Set<string>;
   threadEventListeners: Set<ThreadEventListenerRegistration>;
   threadControlSubscriptions: Map<string, ThreadControlSubscription>;
   /**
@@ -997,9 +1015,21 @@ type AgentThreadStreamRegistrationOptions = AgentThreadRunClaim & {
    * resume claims a later generation but follows a cleanly suspended half.
    */
   generation?: number;
+  /**
+   * When the `run-registered` publish fails, keep the stream off the thread: none of its parts go out, and its end is
+   * announced as `run-discarded`. Only for a caller that runs nothing without the registration, such as a durable
+   * resume, whose run stays parked: any other run executes anyway, and followers show it from its first part.
+   */
+  discardIfUnregistered?: boolean;
 };
 
-export type AgentThreadRunRegistration = {
+/** What a non-strict registration resolves with once its `run-registered` event is published. */
+export type AgentThreadRunRegistered = {
+  /** The thread stream this registration opened, which a durable execution records on its claim. */
+  streamId: string;
+};
+
+export type AgentThreadRunRegistration = AgentThreadRunRegistered & {
   /**
    * Remove this exact registration. Callers that lost an external ownership
    * claim can preserve the same-run thread lease for its successor.
@@ -1213,8 +1243,10 @@ function createRuntimeState(): AgentThreadRuntimeState {
     leaseDeadlines: new Map(),
     leaseFences: new Map(),
     leaseRetakes: new Map(),
+    parkedLeaseMoves: new Map(),
     leaseLostRunIds: new Set(),
     shutdownStreams: new Map(),
+    unregisteredStreamIds: new Set(),
     threadEventListeners: new Set(),
     threadControlSubscriptions: new Map(),
     runStreamReaders: new Map(),
@@ -4329,6 +4361,19 @@ export class AgentThreadStreamRuntime {
 
     let needsStart = resumed;
     const emitPart = async (rawPart: unknown): Promise<void> => {
+      // A stream whose registration failed is unknown to followers, and the run it would have resumed is still parked:
+      // none of its parts go out, nor to sessions in this process that attached while the registration was pending.
+      // Only the end of the broadcast is kept, so the stream's end can still be announced.
+      if (runtime.#getState(pubsub).unregisteredStreamIds.has(streamId)) {
+        if ((rawPart as { type?: string } | null | undefined)?.type === 'error') {
+          failed = true;
+          resolveBroadcastFinished();
+          // A session that attached while the registration was pending learns the stream failed now, not only once the
+          // source stream ends.
+          wake();
+        }
+        return;
+      }
       startSaveListener();
       if (needsStart) {
         needsStart = false;
@@ -6319,6 +6364,19 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /**
+   * @internal The thread stream this process holds for `runId`. A stream continued with `continueRun` keeps the id
+   * it was registered with, which `continueRun` does not return because its callers only need to know whether it
+   * continued. Read it right after `continueRun` returns `true`: a later registration of the run replaces it.
+   */
+  getThreadRunStreamId(runId: string, pubsub?: PubSub): string | undefined {
+    return this.#getState(pubsub).threadRunsById.get(runId)?.streamId;
+  }
+
+  /**
+   * Keep the run's open thread stream for a resume in the process that registered it, instead of registering a new
+   * one. Returns `false` when the stream cannot continue, so the caller registers a new stream.
+   */
   continueRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
@@ -6392,19 +6450,177 @@ export class AgentThreadStreamRuntime {
    * since its renewals use that owner. It is a no-op when this process has no parked record of the run
    * for the thread, or the parked run still holds (and renews) its lease.
    *
+   * A durable resume passes its claim's `generation`. The lease then moves to that generation's owner, whether the
+   * parked run still renews it or it lapsed, the way a resume registered in another process takes it. The lease is
+   * then under the owner a worker carrying the resume's claim renews it as, before the resume is dispatched. When the
+   * owner does not change (no generation, or a pubsub whose owners carry none), this keeps the behavior above.
+   *
    * @throws AgentThreadLeaseConflictError when another run now holds the thread, so the resume is
    * refused and the run stays parked.
    */
-  async reacquireParkedRunLease(runId: string, pubsub?: PubSub): Promise<void> {
+  async reacquireParkedRunLease(runId: string, pubsub?: PubSub, generation?: number): Promise<void> {
+    let settle!: (refused: boolean) => void;
+    const refused = new Promise<boolean>(resolve => (settle = resolve));
+    const moves = this.#getState(pubsub).parkedLeaseMoves;
+    moves.set(runId, (moves.get(runId) ?? 0) + 1);
+    try {
+      await this.#reacquireParkedRunLease(runId, pubsub, generation, refused);
+      settle(false);
+    } catch (error) {
+      settle(true);
+      throw error;
+    } finally {
+      const left = (moves.get(runId) ?? 1) - 1;
+      if (left > 0) moves.set(runId, left);
+      else moves.delete(runId);
+    }
+  }
+
+  /**
+   * The work of `reacquireParkedRunLease`. `refused` settles once that call ended: `true` when it refused the resume,
+   * `false` when the resume went on. A lease request that answers after this gave up on it waits for that before it
+   * hands a late commit back, since the resume may still go on with the lease.
+   */
+  async #reacquireParkedRunLease(
+    runId: string,
+    pubsub: PubSub | undefined,
+    generation: number | undefined,
+    refused: Promise<boolean>,
+  ): Promise<void> {
     const state = this.#getState(pubsub);
     const record = state.threadRunsById.get(runId);
-    if (record?.lifecycle !== 'suspended' || state.leaseRenewalTimers.has(runId)) return;
+    if (record?.lifecycle !== 'suspended') return;
     const key = this.#threadKey(record.resourceId, record.threadId);
     if (state.activeThreadRunIds.get(key) !== runId) return;
     const resolvedPubSub = this.#getPubSub(pubsub);
-    const owner = record.leaseOwner ?? this.#threadLeaseOwner(resolvedPubSub, runId, record.generation);
-    const lease = await this.#acquireThreadLease(resolvedPubSub, key, runId, owner);
-    if (!lease.acquired) throw new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner');
+    const renewing = state.leaseRenewalTimers.has(runId);
+    const heldOwner = state.leaseOwners.get(runId) ?? record.leaseOwner;
+    const owner =
+      generation === undefined
+        ? (record.leaseOwner ?? this.#threadLeaseOwner(resolvedPubSub, runId, record.generation))
+        : this.#threadLeaseOwner(resolvedPubSub, runId, generation);
+    if (renewing && (generation === undefined || owner === heldOwner)) return;
+    // Stop the parked renewal before the transfer. Renewals under the old owner are refused once the lease is under
+    // the new one. While the old timer is still the run's, a refusal counts: for the parked record it drops the
+    // continuation, so the resume registers a second stream instead of continuing the parked one, and once the resume
+    // marks the record running (continueRun is synchronous) it would abort the run as having lost its lease. After the
+    // stop, an answer to a renewal already in flight is ignored, because the renewal checks that its timer is still
+    // the run's before acting on it.
+    const confirmedSentAt = renewing ? state.leaseDeadlines.get(runId)?.confirmedSentAt : undefined;
+    if (renewing) this.#stopLeaseRenewal(resolvedPubSub, runId);
+    // A move that fails leaves the run parked under the owner it had, renewing again from its last confirmed
+    // renewal, or checking the lease at once when none is known, so a failed resume costs the parked run nothing.
+    const restoreParkedRenewal = () => {
+      if (
+        !renewing ||
+        !heldOwner ||
+        state.threadRunsById.get(runId) !== record ||
+        record.lifecycle !== 'suspended' ||
+        state.leaseRenewalTimers.has(runId)
+      ) {
+        return;
+      }
+      this.#startLeaseRenewal(
+        resolvedPubSub,
+        key,
+        runId,
+        heldOwner,
+        false,
+        confirmedSentAt ?? Date.now() - AGENT_THREAD_LEASE_TTL_MS,
+      );
+    };
+    // A hand-back that commits after the refusal stopped waiting for it puts the lease under the parked owner when the
+    // renewal restored meanwhile may already have stopped: it found the lease under the refused resume's owner. Without
+    // this, nothing renews the handed-back lease. A resume of the run in flight stopped the renewal itself and is left
+    // to settle the lease; so is a run that went on or a renewal that is running.
+    const renewLateHandBack = (handBackSentAt: number): void => {
+      // The restored renewal may be retaking the lease right now. A retake the backend answered before the hand-back
+      // committed reports a refusal after it, and its handler then stops that renewal. So decide only once the retake
+      // settled: its handlers were attached first and have run by then, and the renewal still running means it kept
+      // the lease.
+      const retake = state.leaseRetakes.get(runId);
+      if (retake) {
+        void retake.catch(() => false).then(() => renewLateHandBack(handBackSentAt));
+        return;
+      }
+      if (
+        !renewing ||
+        !heldOwner ||
+        state.threadRunsById.get(runId) !== record ||
+        record.lifecycle !== 'suspended' ||
+        state.activeThreadRunIds.get(key) !== runId ||
+        state.leaseRenewalTimers.has(runId) ||
+        state.parkedLeaseMoves.has(runId)
+      ) {
+        return;
+      }
+      this.#startLeaseRenewal(resolvedPubSub, key, runId, heldOwner, false, handBackSentAt);
+    };
+    let lease: { acquired: boolean; owner?: string };
+    let askedAt = Date.now();
+    try {
+      // A retake of a lapsed lease may still hold it under its temporary token, which the transfer below would read
+      // as another holder and refuse. With its renewal stopped the retake gives up within one renewal interval and
+      // gives the token back, so wait for that first.
+      await state.leaseRetakes.get(runId)?.catch(() => false);
+      // The backend may commit the lease at any point of the call, so its TTL counts from when it was asked for. Renewal
+      // is timed from then: a slow call that answers after the lease ran out is noticed at once and the lease taken
+      // back, instead of the first renewal finding it gone and aborting the resumed run.
+      askedAt = Date.now();
+      // Same run, newer generation: the lease is transferred from the parked owner without the key going empty.
+      const answered = await this.#acquireParkedLeaseInTime(
+        resolvedPubSub,
+        key,
+        runId,
+        owner,
+        heldOwner,
+        refused,
+        renewLateHandBack,
+      );
+      if (!answered) {
+        throw new Error(
+          `The thread lease backend did not answer within ${PARKED_LEASE_MOVE_WAIT_MS} ms while resuming run ${runId}`,
+        );
+      }
+      lease = answered;
+    } catch (error) {
+      lease = await this.#settleFailedParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        owner,
+        heldOwner,
+        error,
+        restoreParkedRenewal,
+      );
+    }
+    if (!lease.acquired) {
+      // The owner a refused move reports can predate the refusal (a transfer reports the owner its acquire found), so
+      // it is read again and settled like a failed call: the parked renewal comes back only for a lease the parked run
+      // can still hold.
+      lease = await this.#settleFailedParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        owner,
+        heldOwner,
+        new AgentThreadLeaseConflictError(runId, lease.owner ?? 'another owner'),
+        restoreParkedRenewal,
+      );
+    }
+    // A move that answered only after the lease it took could have run out may have lost the thread meanwhile, and
+    // the resume must not dispatch beside a run that took it. Such a lease is not trusted; it is settled before this
+    // returns.
+    if (Date.now() >= askedAt + AGENT_THREAD_LEASE_TTL_MS) {
+      askedAt = await this.#confirmLateParkedLeaseMove(
+        resolvedPubSub,
+        key,
+        runId,
+        owner,
+        heldOwner,
+        restoreParkedRenewal,
+        refused,
+        renewLateHandBack,
+      );
+    }
     // The run may have been aborted (and its record dropped) while the lease was being taken. Give back
     // only this lease; a newer registration of the run owns and renews its own.
     if (
@@ -6419,8 +6635,153 @@ export class AgentThreadStreamRuntime {
       }
       return;
     }
-    this.#startLeaseRenewal(resolvedPubSub, key, runId, owner);
+    this.#startLeaseRenewal(resolvedPubSub, key, runId, owner, false, askedAt);
     record.leaseOwner = owner;
+  }
+
+  /**
+   * Decide a parked lease move whose success reply arrived one TTL or more after it was asked for. A lease counts as
+   * held only when its reply arrived within one TTL of its request by this process's clock: a later one may describe
+   * a lease that had already expired and been taken by another run. Checking the owner after such a reply only moves
+   * the doubt to that read, so the lease is asked for again under the same rule instead. Returns the time the
+   * resume's renewal counts from.
+   * - The owner is read once. Under another run: that lease is left alone and the resume is refused. The read decides
+   *   nothing the next step would not: an acquire under another run's lease is refused too, with the same outcome. It
+   *   only saves that acquire attempt.
+   * - Otherwise the lease is asked for once more; a reply within one TTL of that request counts, and renewal counts
+   *   from it.
+   * - When that attempt fails or answers late too: the resume is refused and the run stays parked. A lease still under
+   *   this resume's owner, or one the read cannot name, is handed back to the parked owner (or released). The parked
+   *   renewal then comes back unless another run holds the lease.
+   */
+  async #confirmLateParkedLeaseMove(
+    pubsub: PubSub,
+    key: string,
+    runId: string,
+    owner: string,
+    heldOwner: string | undefined,
+    restoreParkedRenewal: () => void,
+    refused: Promise<boolean>,
+    renewLateHandBack: (handBackSentAt: number) => void,
+  ): Promise<number> {
+    const provider = this.#getLeaseProvider(pubsub);
+    const current = await this.#readLeaseOwnerInTime(provider, key).catch(() => undefined);
+    if (current !== undefined && threadLeaseRunId(current) !== runId) {
+      throw new AgentThreadLeaseConflictError(runId, current);
+    }
+    const askedAt = Date.now();
+    const lease = await this.#acquireParkedLeaseInTime(
+      pubsub,
+      key,
+      runId,
+      owner,
+      heldOwner,
+      refused,
+      renewLateHandBack,
+    ).catch(() => undefined);
+    if (lease?.acquired && Date.now() < askedAt + AGENT_THREAD_LEASE_TTL_MS) return askedAt;
+    const after = await this.#readLeaseOwnerInTime(provider, key).catch(() => null);
+    // The lease may still be live under this resume's owner, which nothing renews once the resume is refused. An
+    // unanswered read is handled the same way: the hand-back acts only on a lease under this owner.
+    if (after === owner || after === null) {
+      await this.#handParkedLeaseBack(pubsub, key, owner, heldOwner, renewLateHandBack);
+    }
+    if (after === owner || after === null || after === heldOwner || after === undefined) restoreParkedRenewal();
+    throw new AgentThreadLeaseConflictError(runId, typeof after === 'string' ? after : 'another owner');
+  }
+
+  /**
+   * Ask for the parked run's lease under the resume's `owner`, waiting at most two lease TTLs. The parked renewal is
+   * stopped while this runs, so a backend that never answers would leave the resume pending while the parked lease
+   * expires. A reply later than one TTL is not trusted anyway (see `#confirmLateParkedLeaseMove`); the second TTL
+   * leaves a late reply that does arrive to that rule. Resolves `undefined` when the call did not answer in time;
+   * rejects when it failed in time.
+   * A call that answers after giving up may still have committed the lease. Giving up does not end the resume: a later
+   * read can find the lease under `owner` and go on with it. So a late commit is handed back to the parked owner only
+   * once the resume's lease move ended in a refusal (`refused`), and never while a resume that went on holds it.
+   */
+  async #acquireParkedLeaseInTime(
+    pubsub: PubSub,
+    key: string,
+    runId: string,
+    owner: string,
+    heldOwner: string | undefined,
+    refused: Promise<boolean>,
+    renewLateHandBack: (handBackSentAt: number) => void,
+  ): Promise<{ acquired: boolean; owner?: string } | undefined> {
+    const attempt = this.#acquireThreadLease(pubsub, key, runId, owner);
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const gaveUp = new Promise<undefined>(resolve => {
+      giveUp = setTimeout(() => resolve(undefined), PARKED_LEASE_MOVE_WAIT_MS);
+    });
+    const lease = await Promise.race([attempt, gaveUp]).finally(() => clearTimeout(giveUp));
+    if (lease === undefined) {
+      void attempt.then(
+        async late => {
+          if (late.acquired && (await refused)) {
+            void this.#handParkedLeaseBack(pubsub, key, owner, heldOwner, renewLateHandBack);
+          }
+        },
+        () => {},
+      );
+    }
+    return lease;
+  }
+
+  /**
+   * Give a lease held under a refused resume's `owner` back to the parked run: transferred straight to the parked
+   * `heldOwner`, or released when that is not possible. The owner names the resume's own claim generation, and both
+   * calls act only on a lease under it, so another run's lease is never touched, however late they land. The caller
+   * waits at most one renewal interval: a backend that never answers must not keep the refusal, and the parked
+   * renewal restored after it, waiting. The calls go on in the background. A transfer that commits is reported to
+   * `renewLateHandBack` with the time it was asked for, which counts as the lease's last confirmation: the parked
+   * renewal restored before it landed may already have stopped, and nothing else renews the lease it hands back.
+   */
+  async #handParkedLeaseBack(
+    pubsub: PubSub,
+    key: string,
+    owner: string,
+    heldOwner: string | undefined,
+    renewLateHandBack: (handBackSentAt: number) => void,
+  ): Promise<void> {
+    const provider = this.#getLeaseProvider(pubsub);
+    const handBack = (async () => {
+      const sentAt = Date.now();
+      const handedBack =
+        heldOwner !== undefined &&
+        (await provider.transferLease(key, owner, heldOwner, AGENT_THREAD_LEASE_TTL_MS).catch(() => false));
+      if (handedBack) renewLateHandBack(sentAt);
+      else await provider.releaseLease(key, owner).catch(() => {});
+    })();
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      handBack,
+      new Promise<void>(resolve => (giveUp = setTimeout(resolve, AGENT_THREAD_LEASE_RENEW_INTERVAL_MS))),
+    ]).finally(() => clearTimeout(giveUp));
+  }
+
+  /**
+   * Decide what a lease move that failed or was refused did. The backend may have committed the transfer and lost only
+   * its reply, and a refusal may report an owner that has since changed, so the lease owner is read before anything is
+   * restored: renewing the parked owner after a committed move would be refused on every tick and leave the lease to
+   * expire, and renewing it against another holder's lease would be refused too.
+   * - Under the resume's `owner`: the move happened, and the resume goes on with the lease.
+   * - Under the parked `heldOwner`, free, or unreadable: the parked renewal is restored and `error` is thrown.
+   * - Under anyone else: that holder's lease is left alone and `error` is thrown.
+   */
+  async #settleFailedParkedLeaseMove(
+    pubsub: PubSub,
+    key: string,
+    owner: string,
+    heldOwner: string | undefined,
+    error: unknown,
+    restoreParkedRenewal: () => void,
+  ): Promise<{ acquired: boolean; owner?: string }> {
+    const unreadable = Symbol('unreadable');
+    const current = await this.#readLeaseOwnerInTime(this.#getLeaseProvider(pubsub), key).catch(() => unreadable);
+    if (current === owner) return { acquired: true, owner };
+    if (current === heldOwner || current === undefined || current === unreadable) restoreParkedRenewal();
+    throw error;
   }
 
   closeRunContinuation<OUTPUT>(ownerOutput: MastraModelOutput<OUTPUT>, pubsub?: PubSub): boolean {
@@ -6433,6 +6794,46 @@ export class AgentThreadStreamRuntime {
     }
     record.continuation = undefined;
     return true;
+  }
+
+  /**
+   * End a stream whose registration failed after it replaced the run's parked record in this process. The run is still
+   * parked (the resume dispatched nothing), so only the failed stream goes: the parked record takes its place again
+   * with the run's suspension, which the registration left alone, and the lease renewal goes on under the owner the
+   * resume moved the lease to. Followers get `run-discarded` for the failed stream, which leaves the parked one alone.
+   * A newer registration of the run that replaced this one meanwhile keeps its place.
+   */
+  #restoreParkedRecord(
+    state: AgentThreadRuntimeState,
+    pubsub: PubSub | undefined,
+    key: string,
+    record: AgentThreadRunRecord<any>,
+    parked: AgentThreadRunRecord<any>,
+    forgetUnregistered: () => void,
+  ) {
+    state.watchedThreadStreamIds.delete(record.streamId);
+    if (state.threadRunsByStreamId.get(record.streamId) === record) state.threadRunsByStreamId.delete(record.streamId);
+    if (state.threadRunsById.get(record.runId) === record) {
+      state.threadRunsById.set(record.runId, parked);
+      parked.leaseOwner = state.leaseOwners.get(record.runId) ?? parked.leaseOwner;
+      if (state.activeThreadStreamIds.get(key) === record.streamId)
+        state.activeThreadStreamIds.set(key, parked.streamId);
+    }
+    void Promise.resolve(record.broadcastFinished).then(() => {
+      forgetUnregistered();
+      void this.#publishAndWait(pubsub, key, {
+        type: 'run-discarded',
+        runId: record.runId,
+        streamId: record.streamId,
+      }).catch(() => {});
+    });
+  }
+
+  /** Clear the suspension a resume answers: the tool call it names, or the whole run's. */
+  #clearResumedSuspension(state: AgentThreadRuntimeState, runId: string, streamOptions: AgentExecutionOptions<any>) {
+    const resumedToolCallId = (streamOptions as AgentExecutionOptions<any> & { toolCallId?: string }).toolCallId;
+    if (resumedToolCallId) this.#clearSuspendedToolCall(state, runId, resumedToolCallId);
+    else this.#clearSuspendedRun(state, runId);
   }
 
   #attachInvocationOutput<OUTPUT>(
@@ -6449,10 +6850,10 @@ export class AgentThreadStreamRuntime {
     const key = this.#threadKey(resourceId, threadId);
     const { streamId, streamSeq } = this.#nextStreamIdentity(state, output.runId);
     const broadcast = this.#withBroadcastStream(output, pubsub, key, streamId, streamSeq > 1, () => record.generation);
-    if (!registrationOptions?.strict) {
-      const resumedToolCallId = (streamOptions as AgentExecutionOptions<OUTPUT> & { toolCallId?: string }).toolCallId;
-      if (resumedToolCallId) this.#clearSuspendedToolCall(state, output.runId, resumedToolCallId);
-      else this.#clearSuspendedRun(state, output.runId);
+    // A registration that may be discarded leaves the run's suspension until it succeeds: if it fails, the run is
+    // still parked on it.
+    if (!registrationOptions?.strict && !registrationOptions?.discardIfUnregistered) {
+      this.#clearResumedSuspension(state, output.runId, streamOptions);
     }
     const record: AgentThreadRunRecord<OUTPUT> = {
       agent,
@@ -6489,6 +6890,11 @@ export class AgentThreadStreamRuntime {
     return { record, streamId, streamSeq, ...broadcast };
   }
 
+  /**
+   * Open a new thread stream for `output` on the thread its options name. Resolves once `run-registered` is
+   * published, with the new stream's id so a durable execution can record it on its claim. `undefined` when the
+   * options name no thread.
+   */
   registerRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
@@ -6502,14 +6908,14 @@ export class AgentThreadStreamRuntime {
     streamOptions: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     registrationOptions?: AgentThreadStreamRegistrationOptions,
-  ): Promise<void> | undefined;
+  ): Promise<AgentThreadRunRegistered> | undefined;
   registerRun<OUTPUT>(
     agent: Agent<any, any, any, any>,
     output: MastraModelOutput<OUTPUT>,
     streamOptions: AgentExecutionOptions<OUTPUT>,
     pubsub?: PubSub,
     registrationOptions?: AgentThreadStrictRegistrationOptions | AgentThreadStreamRegistrationOptions,
-  ): Promise<void | AgentThreadRunRegistration> | undefined {
+  ): Promise<AgentThreadRunRegistered | AgentThreadRunRegistration> | undefined {
     const { threadId, resourceId } = this.#getThreadTarget(streamOptions);
     const preparedRun = streamOptions.abortSignal
       ? this.#preparedRunsByAbortSignal.get(streamOptions.abortSignal)
@@ -6564,6 +6970,10 @@ export class AgentThreadStreamRuntime {
       this.#isParkedRun(state, activeRunId)
         ? activeRunId
         : undefined;
+    const replaced = state.threadRunsById.get(output.runId);
+    if (registrationOptions?.discardIfUnregistered && replaced?.lifecycle === 'suspended') {
+      record.replacedParkedRecord = replaced;
+    }
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
     state.threadKeysByRunId.set(output.runId, key);
@@ -6617,7 +7027,16 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
       });
-    })();
+      // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
+      if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
+      record.replacedParkedRecord = undefined;
+      return { streamId };
+    })().catch(error => {
+      // Any failure of the registration counts, the thread subscription's as much as the publish's. Marked before the
+      // broadcast starts (it starts once this settles), so none of the stream's parts go out.
+      if (registrationOptions?.discardIfUnregistered) state.unregisteredStreamIds.add(streamId);
+      throw error;
+    });
     // Always drive the run's stream to completion, even when no caller consumes
     // the returned output (e.g. a fire-and-forget schedule wake). The broadcast
     // tee buffers every part, so a later/external subscriber still replays the
@@ -6780,7 +7199,7 @@ export class AgentThreadStreamRuntime {
     }
     this.#watchThreadRunCompletion(state, pubsub, key, record, undefined, () => completionWatcherDisabled);
     startBroadcast();
-    return { rollback };
+    return { rollback, streamId };
   }
 
   async #publishRunSuspended(
@@ -6840,9 +7259,16 @@ export class AgentThreadStreamRuntime {
     // which subscribers cannot reconcile (and would release a lease that is
     // still being acquired).
     const finished = record.output._waitUntilFinished();
+    // A stream kept off the thread is forgotten on every way out of this watcher, not only where its discard goes out.
+    const forgetUnregistered = () => state.unregisteredStreamIds.delete(record.streamId);
     void Promise.allSettled(registered ? [finished, registered] : [finished]).then(async () => {
       if (isDisabled?.()) {
         state.watchedThreadStreamIds.delete(record.streamId);
+        forgetUnregistered();
+        return;
+      }
+      if (record.replacedParkedRecord && state.unregisteredStreamIds.has(record.streamId)) {
+        this.#restoreParkedRecord(state, pubsub, key, record, record.replacedParkedRecord, forgetUnregistered);
         return;
       }
       this.#cleanupPreparedRun(state, record.runId);
@@ -6859,9 +7285,13 @@ export class AgentThreadStreamRuntime {
         await Promise.resolve(record.broadcastFinished);
       }
       state.watchedThreadStreamIds.delete(record.streamId);
-      if (isDisabled?.()) return;
+      if (isDisabled?.()) {
+        forgetUnregistered();
+        return;
+      }
 
       if (record.output.status === 'suspended' && this.#isSuspendedRun(state, record.runId)) {
+        forgetUnregistered();
         void this.#publishRunSuspended(pubsub, key, record).catch(() => {});
         return;
       }
@@ -6907,30 +7337,44 @@ export class AgentThreadStreamRuntime {
       // cleanup above stays immediate.
       void Promise.resolve(record.broadcastFinished).then(() => {
         // A run shutdown hands back gets its terminal event and lease release from shutdown.
-        if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) return;
-        // Suspended runs save their messages too, so their parts are backed by
-        // storage; only a successful run leaves nothing actionable to trim.
-        const persisted = record.output.status === 'success' || record.output.status === 'suspended';
-        void this.#publishAndWait(pubsub, key, {
-          type: 'run-completed',
-          runId: record.runId,
-          streamId: record.streamId,
-          // Origin-side truth for replay filtering: only a successful run flushed
-          // its messages to storage, so only its retained chunks are backed by a
-          // persisted message and safe to replay to fresh subscribers.
-          persisted,
-          status: record.output.status,
-          superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
-          ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
-        })
-          .then(() =>
-            record.output.status === 'success'
-              ? this.#trimSavedRun(pubsub, key, record)
-              : record.output.status !== 'suspended'
-                ? this.#trimRunLater(pubsub, key, record.runId)
-                : undefined,
-          )
-          .catch(() => {});
+        if (isDisabled?.() || state.shutdownStreams.has(record.streamId)) {
+          forgetUnregistered();
+          return;
+        }
+        if (forgetUnregistered()) {
+          // Followers never saw this stream start, and the run it belongs to may still be parked for another
+          // resume. `run-discarded` ends the stream as one that never ran, and leaves the run's other streams alone.
+          // Nothing of it was published, so there is nothing to trim.
+          void this.#publishAndWait(pubsub, key, {
+            type: 'run-discarded',
+            runId: record.runId,
+            streamId: record.streamId,
+          }).catch(() => {});
+        } else {
+          // Suspended runs save their messages too, so their parts are backed by
+          // storage; only a successful run leaves nothing actionable to trim.
+          const persisted = record.output.status === 'success' || record.output.status === 'suspended';
+          void this.#publishAndWait(pubsub, key, {
+            type: 'run-completed',
+            runId: record.runId,
+            streamId: record.streamId,
+            // Origin-side truth for replay filtering: only a successful run flushed
+            // its messages to storage, so only its retained chunks are backed by a
+            // persisted message and safe to replay to fresh subscribers.
+            persisted,
+            status: record.output.status,
+            superseded: record.ownershipLost?.() || record.lateRetakeHandoff,
+            ...(record.output.status === 'failed' && record.failurePart?.() ? { failure: record.failurePart() } : {}),
+          })
+            .then(() =>
+              record.output.status === 'success'
+                ? this.#trimSavedRun(pubsub, key, record)
+                : record.output.status !== 'suspended'
+                  ? this.#trimRunLater(pubsub, key, record.runId)
+                  : undefined,
+            )
+            .catch(() => {});
+        }
         if (record.ownershipLost?.()) {
           // The execution that took the run over holds its lease under the same
           // runId, so neither release it nor hand it to queued work here. Queued
@@ -8884,6 +9328,22 @@ export class AgentThreadStreamRuntime {
       }
       if (data.type === 'run-discarded') {
         discardStream(data.runId, data.streamId);
+        // A session that subscribed here while a resume's registration was pending was seeded with that resume's
+        // stream, not the parked one it replaced. The failed registration restored the parked record before announcing
+        // the discard, so read that record now: it carries the run's suspension and pending approval.
+        const parked = state.threadRunsById.get(data.runId);
+        if (
+          parked &&
+          parked.streamId !== data.streamId &&
+          parked.lifecycle === 'suspended' &&
+          state.activeThreadStreamIds.get(key) === parked.streamId
+        ) {
+          // The discarded stream never answered the parked one's prompt, so it no longer counts as a later half.
+          registeredSeqsByRunId.get(data.runId)?.delete(data.streamId);
+          answeredStreamIds.delete(parked.streamId);
+          localStreamIds.add(parked.streamId);
+          enqueueRun(parked);
+        }
         // The control-channel drain ran before discardStream released the run, so it found the thread busy.
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
         return;

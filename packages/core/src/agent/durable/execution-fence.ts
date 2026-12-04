@@ -272,8 +272,18 @@ export interface DurableExecutionClaim {
   /** The existing thread lease to renew with this run's claim. */
   threadId?: string;
   resourceId?: string;
+  /**
+   * The thread stream the process that took this claim registered for its output. It travels with the claim for
+   * processes that handle the run's deliveries but hold no record of the stream, which only the registering process
+   * has.
+   */
+  threadStream?: { streamId: string };
 }
 
+/**
+ * The claim `requestContext` carries for `runId`, keeping only well-formed fields: the context may have crossed a
+ * process boundary as JSON, so a field of the wrong shape is dropped rather than trusted.
+ */
 export function getExecutionClaim(
   requestContext: RequestContext | undefined,
   runId: string,
@@ -282,7 +292,7 @@ export function getExecutionClaim(
   if (!executions || typeof executions !== 'object') return undefined;
   const claim = (executions as Record<string, unknown>)[runId];
   if (!claim || typeof claim !== 'object') return undefined;
-  const { executionId, generation, memoryFenced, agentId, threadId, resourceId } =
+  const { executionId, generation, memoryFenced, agentId, threadId, resourceId, threadStream } =
     claim as Partial<DurableExecutionClaim>;
   if (typeof executionId !== 'string') return undefined;
   return {
@@ -290,6 +300,9 @@ export function getExecutionClaim(
     ...(typeof agentId === 'string' ? { agentId } : {}),
     ...(typeof threadId === 'string' ? { threadId } : {}),
     ...(typeof resourceId === 'string' ? { resourceId } : {}),
+    ...(threadStream && typeof threadStream === 'object' && typeof threadStream.streamId === 'string'
+      ? { threadStream: { streamId: threadStream.streamId } }
+      : {}),
     ...(typeof generation === 'number' ? { generation } : {}),
     ...(memoryFenced === true ? { memoryFenced } : {}),
   };
