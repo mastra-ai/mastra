@@ -1,11 +1,21 @@
 import { useEffect, useState } from 'react';
 
-function readStored<T>(key: string, isValue: (stored: unknown) => stored is T): T | undefined {
+/** Checks what storage returned: a type guard, or a schema with `safeParse` (zod). */
+export type LastKnownCheck<T> =
+  | ((stored: unknown) => stored is T)
+  | { safeParse: (stored: unknown) => { success: true; data: T } | { success: false } };
+
+function check<T>(isValue: LastKnownCheck<T>, stored: unknown): T | undefined {
+  if (typeof isValue === 'function') return isValue(stored) ? stored : undefined;
+  const parsed = isValue.safeParse(stored);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function readStored<T>(key: string, isValue: LastKnownCheck<T>): T | undefined {
   try {
     const stored = localStorage.getItem(key);
     if (stored === null) return undefined;
-    const parsed: unknown = JSON.parse(stored);
-    return isValue(parsed) ? parsed : undefined;
+    return check(isValue, JSON.parse(stored));
   } catch {
     return undefined;
   }
@@ -20,11 +30,7 @@ function readStored<T>(key: string, isValue: (stored: unknown) => stored is T): 
  * Scope `key` to what the value belongs to (a server, an org, a project). `isValue` checks what storage returns, so a
  * stale or hand-edited entry is ignored.
  */
-export function useLastKnown<T>(
-  key: string,
-  value: T | undefined,
-  isValue: (stored: unknown) => stored is T,
-): T | undefined {
+export function useLastKnown<T>(key: string, value: T | undefined, isValue: LastKnownCheck<T>): T | undefined {
   const [stored, setStored] = useState(() => ({ key, value: readStored(key, isValue) }));
   const lastKnown = stored.key === key ? stored.value : readStored(key, isValue);
 

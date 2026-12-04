@@ -2,6 +2,8 @@
 import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { z } from 'zod/v4';
+
 import { useLastKnown } from './use-last-known';
 
 const schema = (stored: unknown): stored is boolean => typeof stored === 'boolean';
@@ -30,6 +32,12 @@ describe('useLastKnown', () => {
     localStorage.setItem('mcp:hasServers', 'true');
     const { result } = renderHook(() => useLastKnown('mcp:hasServers', false, schema));
     expect(result.current).toBe(false);
+  });
+
+  it('checks the stored value with a zod schema too', () => {
+    localStorage.setItem('mcp:hasServers', 'true');
+    const { result } = renderHook(() => useLastKnown('mcp:hasServers', undefined, z.boolean()));
+    expect(result.current).toBe(true);
   });
 
   it('ignores a stored value that no longer fits the schema', () => {
