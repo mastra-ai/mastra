@@ -5,7 +5,13 @@ AWS Lambda MicroVMs sandbox provider for Mastra workspaces. Each sandbox runs in
 ## Installation
 
 ```bash
-npm install @mastra/lambda-microvms @mastra/libsql
+npm install @mastra/lambda-microvms
+```
+
+The example below keeps the sandbox's VM record in LibSQL, so it also needs `@mastra/libsql`:
+
+```bash
+npm install @mastra/libsql
 ```
 
 ## Usage
@@ -37,7 +43,7 @@ export const agent = new Agent({
 
 Register the agent with your `Mastra` instance and the same storage, for example `new Mastra({ agents: { agent }, storage })`. `image` is the ARN of a MicroVM image that runs `sandboxd`, and `workingDirectory` must exist in it. The agent's commands run in `workingDirectory`, and its file tools resolve relative paths there.
 
-## How it fits together
+### How it fits together
 
 ```mermaid
 flowchart LR
@@ -56,10 +62,10 @@ flowchart LR
 ```
 
 - **The sandbox** calls the Lambda MicroVMs API with the AWS SDK's default credential chain, and reaches the VM through its endpoint with a short-lived `CreateMicrovmAuthToken` token.
-- **`sandboxd`** is a small dependency-free Node server that ships in this package as `@mastra/lambda-microvms/sandboxd`. Your image runs it. It answers the lifecycle hooks and serves commands, processes and files.
+- **`sandboxd`** is a small dependency-free Node server that ships in this package as `server/sandboxd.mjs`. Your image runs it. It answers the lifecycle hooks and serves commands, processes and files.
 - **Mastra storage** records which VM belongs to each sandbox `id`, in its `threadState` domain, so every process on the same database finds the same VM (LibSQL and Postgres keep that domain). Without `storage`, VMs are found within one process only. For a store Mastra's storage can't reach, pass a `registry`.
 
-## Lifecycle
+### Lifecycle
 
 ```mermaid
 stateDiagram-v2
@@ -73,7 +79,7 @@ stateDiagram-v2
 
 A VM lives at most 8 hours, suspended time included. When AWS ends it, its processes and local disk are gone, and the sandbox starts a new VM on its next call. Keep files that must outlast a VM on `volumes` ([Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html)) or workspace `mounts` (S3, Google Cloud Storage, Azure Blob), which are mounted again at every start and resume.
 
-## Options
+### Options
 
 | Option             | Default                                                        | Description                                                                              |
 | ------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |

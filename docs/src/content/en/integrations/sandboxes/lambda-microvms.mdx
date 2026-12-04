@@ -107,7 +107,7 @@ Lambda needs two things before it builds: an S3 bucket in the image's Region for
 
 Give it `s3:GetObject` on the zip and `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents` on the build log group, which is `/aws/lambda-microvms/<image name>` unless you set `logging`.
 
-Copy `sandboxd` from the installed package into a directory next to a `Dockerfile`. It's a single file with no dependencies, exported as `@mastra/lambda-microvms/sandboxd`:
+Copy `sandboxd` from the installed package into a directory next to a `Dockerfile`. It's a single file with no dependencies:
 
 ```bash
 mkdir sandbox-image

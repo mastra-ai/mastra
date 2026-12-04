@@ -16,7 +16,6 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./sandboxd": "./server/sandboxd.mjs",
     "./package.json": "./package.json"
   },
   "scripts": {
