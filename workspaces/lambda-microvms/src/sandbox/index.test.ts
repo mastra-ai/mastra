@@ -46,7 +46,7 @@ let tmp: string;
 const sandboxes: LambdaMicrovmSandbox[] = [];
 
 const setup = (options: FakeLambdaMicrovmsOptions = {}) => {
-  void aws?.close();
+  void aws?.close().catch(() => {});
   aws = createFakeLambdaMicrovms(options);
 };
 const make = (o: Partial<LambdaMicrovmSandboxOptions> = {}) => {

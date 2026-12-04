@@ -108,10 +108,18 @@ export async function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'S
   } catch {
     // sandboxd already gone, or not answering: only it is stopped below.
   }
-  if (d.child.exitCode !== null || d.child.signalCode !== null) return;
-  const exited = new Promise<void>(resolve => d.child.once('exit', () => resolve()));
+  const gone = () => d.child.exitCode !== null || d.child.signalCode !== null;
+  if (gone()) return;
+  const exited = new Promise<boolean>(resolve => d.child.once('exit', () => resolve(true)));
+  const within = (ms: number) =>
+    Promise.race([exited, new Promise<boolean>(resolve => setTimeout(resolve, ms, false))]);
   d.child.kill(signal);
-  await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2_000))]);
+  if (await within(2_000)) return;
+  // Still there: SIGKILL, and fail the teardown if even that is not confirmed, rather than leave it running unseen.
+  d.child.kill('SIGKILL');
+  if (!(await within(2_000)) && !gone()) {
+    throw new Error(`sandboxd (pid ${d.child.pid}) did not exit after SIGKILL`);
+  }
 }
 
 export const hookUrl = (port: number, hook: string) => `http://127.0.0.1:${port}${HOOKS}${hook}`;
@@ -221,7 +229,7 @@ export interface FakeLambdaMicrovms {
   rewriteStatus?: (status: Record<string, unknown>) => Record<string, unknown>;
   /** Answer /v1/status in sandboxd's place whenever this returns an answer (to play a sandboxd that refuses the caller). */
   replaceStatus?: () => { status: number; body: unknown } | undefined;
-  /** Ends every VM: its command sessions, then its sandboxd. */
+  /** Ends every VM: its command sessions, then its sandboxd. Rejects when a sandboxd could not be confirmed gone. */
   close(): Promise<void>;
 }
 
@@ -411,7 +419,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
           v.state = 'TERMINATED';
           cut(v);
           // Returns at once, as TerminateMicrovm does; close() waits for the teardown at the end of a test.
-          void stopSandboxd(v);
+          void stopSandboxd(v).catch(() => {});
           closeServers(v);
           return {};
         }
@@ -432,7 +440,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       const v = vm(id);
       v.state = 'TERMINATED';
       cut(v);
-      void stopSandboxd(v, 'SIGKILL');
+      void stopSandboxd(v, 'SIGKILL').catch(() => {});
     },
     stopAnswering(id: string) {
       const v = vm(id);
