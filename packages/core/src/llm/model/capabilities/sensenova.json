@@ -25,10 +25,10 @@
         "values": ["high", "max"]
       }
     ],
-    "glm-5.2": [
+    "sensenova-6.8-flash-lite": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["none", "low", "medium", "high"]
       }
     ],
     "deepseek-flash": [
@@ -37,16 +37,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
+    "glm-5.2": [
       {
         "type": "effort",
         "values": ["none", "high"]
       }
     ],
-    "sensenova-6.8-flash-lite": [
+    "deepseek-v4-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["none", "high"]
       }
     ]
   }
