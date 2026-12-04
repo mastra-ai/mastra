@@ -1317,6 +1317,33 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await ids()).toEqual(['x', 'c', 'a', 'b']);
       });
 
+      it('re-places a version-checked edit against where its anchor is now', async () => {
+        const { put, ids } = await positioned();
+        await put('a');
+        await put('b');
+        const placed = await put('x', { after: 'a', editedAt: at(1) });
+        const version = placed.status === 'created' ? placed.item.version : -1;
+        await put('a', { after: 'b', editedAt: at(1) });
+        expect(await ids()).toEqual(['x', 'b', 'a']);
+        // Same request, same edit time: an unversioned replay keeps its key.
+        expect(await put('x', { after: 'a', editedAt: at(1) })).toMatchObject({ status: 'unchanged' });
+        expect(await ids()).toEqual(['x', 'b', 'a']);
+        // A writer that read the current version asked for "after a", so it lands after a.
+        expect(await put('x', { after: 'a', editedAt: at(1), expectedVersion: version })).toMatchObject({
+          status: 'updated',
+          item: { version: version + 1 },
+        });
+        expect(await ids()).toEqual(['b', 'a', 'x']);
+        // Already beside its anchor: the same version-checked request leaves the key alone.
+        expect(await put('x', { after: 'a', editedAt: at(1), expectedVersion: version + 1 })).toMatchObject({
+          status: 'unchanged',
+        });
+        // A stale retry is still refused by its version.
+        await expect(put('x', { after: 'a', editedAt: at(1), expectedVersion: version })).rejects.toMatchObject({
+          currentVersion: version + 1,
+        });
+      });
+
       it('treats a changed placement kind as a move, and keeps the last placement across content-only edits', async () => {
         const { put, ids } = await positioned();
         await put('a', { position: 'm' });
