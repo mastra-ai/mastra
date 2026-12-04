@@ -2597,7 +2597,12 @@ export class MemoryPG extends MemoryStorage {
    * pending rows, then read every taken row the run has not consumed. The read has no row-count
    * check, so it can sit in a commit flight.
    */
-  #sendPendingSignalsClaim(t: Queryable, messagesTable: string, threadId: string, consumedIds: string[]) {
+  #sendPendingSignalsClaim(
+    t: Queryable,
+    messagesTable: string,
+    threadId: string,
+    consumedIds: string[],
+  ): readonly [Promise<null>, Promise<MessageRowFromDB[]>] {
     const takenThreadId = takenQueueThreadId(threadId);
     return [
       t.none(

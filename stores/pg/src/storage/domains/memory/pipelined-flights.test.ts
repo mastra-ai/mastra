@@ -380,6 +380,24 @@ describe.each([
       expect(await messageIdsOf(thread.id)).toEqual([]);
     });
 
+    it("reports a stale writer's conflict once, even when the lock behind it fails", async () => {
+      const { stale } = await takenOver();
+      const thread = await storedThread();
+      const messages = [message(thread)];
+      failing.next = /FOR NO KEY UPDATE/;
+      sent.length = 0;
+
+      const { error, conflicts } = await inFenceScope(stale, () => memory.saveMessages({ messages }));
+
+      expect(isRunFenceConflictError(error)).toBe(true);
+      expect(conflicts).toEqual([stale]);
+      // On a plain pool the check runs alone and the lock is never sent, as without flights.
+      expect(kinds(roundTrips(sent))).toEqual(
+        expectedKinds([['BEGIN', 'fence', 'lock'], ['ROLLBACK']], ['BEGIN', 'fence', 'ROLLBACK']),
+      );
+      expect(await messageIdsOf(thread.id)).toEqual([]);
+    });
+
     it('throws not found for a thread deleted after its read, and saves nothing', async () => {
       const thread = await storedThread();
       const messages = [message(thread)];
@@ -568,6 +586,34 @@ describe.each([
         ]),
       );
       expect(await signalRunOf(thread.id)).toBe(runId);
+    });
+
+    // The settle is first in the commit flight, so the statements behind it fail with 25P02 on a
+    // pipelined pool; the method must throw the settle's own error.
+    it('throws the error of a failing settle, not 25P02, and changes nothing', async () => {
+      const thread = await storedThread();
+      const runId = `run-${randomUUID()}`;
+      await memory.setSignalRun({ threadId: thread.id, runId });
+      const consumed = await pendingSignal(thread);
+      await memory.claimPendingSignals({ threadId: thread.id, runId, consumedIds: [] });
+      failing.next = /^WITH/;
+
+      const { trips, error } = await tripsOf(() =>
+        memory.closeSignalRun({ threadId: thread.id, runId, consumedIds: [consumed.id] }),
+      );
+
+      expect(codesOf(error)).toContain('22012');
+      expect(codesOf(error)).not.toContain('25P02');
+      expect(trips).toEqual(
+        pipeline
+          ? [
+              ['BEGIN', 'lock'],
+              ['settle', 'move', 'update', 'COMMIT'],
+            ]
+          : [['BEGIN'], ['lock'], ['settle'], ['ROLLBACK']],
+      );
+      expect(await signalRunOf(thread.id)).toBe(runId);
+      expect(await messageIdsOf(`mastra-queue:taken:${thread.id}`)).toEqual([consumed.id]);
     });
 
     it('throws the error of a failing clear and keeps the signal run', async () => {
