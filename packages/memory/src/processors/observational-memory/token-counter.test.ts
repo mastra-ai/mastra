@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomBytes } from 'node:crypto';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
 import probeImageSize from 'probe-image-size';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+import { buildPdf } from './__tests__/pdf-fixture';
 import { TokenCounter } from './token-counter';
 
 vi.mock('probe-image-size', () => ({
@@ -22,6 +24,20 @@ function getCachedEstimateByKind(part: any, kind: string) {
   const cache = part.providerMetadata.mastra.tokenEstimate;
   const entries = cache.key ? [cache] : Object.values(cache);
   return entries.filter((entry: any) => entry.key.includes(kind)).at(-1);
+}
+
+function pdfMessage(pdf: Buffer) {
+  return createMessage({
+    format: 2,
+    parts: [
+      {
+        type: 'file',
+        data: `data:application/pdf;base64,${pdf.toString('base64')}`,
+        mimeType: 'application/pdf',
+        filename: 'drawing.pdf',
+      },
+    ],
+  });
 }
 
 const TOOL_NAME = 'findUserTool';
@@ -461,14 +477,148 @@ describe('TokenCounter', () => {
       expect(pdfUrlTokens).toBeLessThan(50);
     });
 
+    describe('PDF page-based estimates', () => {
+      const MB = 1024 * 1024;
+      const providers = [
+        { name: 'OpenAI', model: { provider: 'openai', modelId: 'gpt-5' } },
+        { name: 'an unknown provider', model: undefined },
+      ] as const;
+
+      for (const { name, model } of providers) {
+        it(`estimates a 1-page 1 MB PDF under 5,000 tokens for ${name}`, () => {
+          const tokens = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+          );
+
+          expect(tokens).toBeLessThan(5_000);
+        });
+
+        it(`estimates a 30-page PDF at least 10x a 1-page PDF of the same size for ${name}`, () => {
+          const onePage = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+          );
+          const thirtyPages = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 30, sizeBytes: MB })),
+          );
+
+          expect(thirtyPages).toBeGreaterThanOrEqual(onePage * 10);
+        });
+      }
+
+      it('does not grow with file size for a single page', () => {
+        const small = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 1, sizeBytes: 200 * 1024 })));
+        const large = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 1, sizeBytes: 6 * MB })));
+
+        expect(large - small).toBeLessThan(100);
+      });
+
+      it('reads the page count from compressed object streams', () => {
+        const plain = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 30, sizeBytes: MB })));
+        const compressed = new TokenCounter().countMessage(
+          pdfMessage(buildPdf({ pages: 30, sizeBytes: MB, objectStreams: true })),
+        );
+
+        expect(compressed).toBe(plain);
+      });
+
+      it('orders providers by their per-page cost for the same PDF', () => {
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const count = (provider: string, modelId: string) =>
+          new TokenCounter({ model: { provider, modelId } }).countMessage(pdfMessage(pdf));
+
+        const google = count('google', 'gemini-2.5-flash');
+        const openai = count('openai', 'gpt-5');
+        const anthropic = count('anthropic', 'claude-sonnet-4-5');
+
+        expect(google).toBeLessThan(openai);
+        expect(openai).toBeLessThanOrEqual(anthropic);
+        // Ten pages at 258 tokens each, plus the message overhead.
+        expect(google).toBeGreaterThanOrEqual(2_580);
+        expect(google).toBeLessThan(2_580 + 100);
+      });
+
+      it('falls back to a bounded size-based page guess when the PDF cannot be read', () => {
+        const unreadable = createMessage({
+          format: 2,
+          parts: [
+            {
+              type: 'file',
+              data: `data:application/pdf;base64,${randomBytes(MB).toString('base64')}`,
+              mimeType: 'application/pdf',
+              filename: 'broken.pdf',
+            },
+          ],
+        });
+
+        const tokens = new TokenCounter().countMessage(unreadable);
+
+        // ~10 assumed pages, far below the old bytes/4 count of ~262K.
+        expect(tokens).toBeGreaterThan(5_000);
+        expect(tokens).toBeLessThan(20_000);
+      });
+
+      it('persists the PDF page count on the part so later counts skip parsing', () => {
+        const part: Record<string, any> = {
+          type: 'file',
+          data: `data:application/pdf;base64,${buildPdf({ pages: 3, sizeBytes: 50_000 }).toString('base64')}`,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        };
+        const message = createMessage({ format: 2, parts: [part] });
+        const first = new TokenCounter().countMessage(message);
+
+        expect(part.providerMetadata.mastra.pdfPageCount).toBe(3);
+
+        // A persisted count wins over the bytes, so the stored value is what gets used.
+        part.providerMetadata.mastra.pdfPageCount = 6;
+        delete part.providerMetadata.mastra.tokenEstimate;
+        const second = new TokenCounter().countMessage(message);
+
+        expect(second - first).toBe(3 * 1300);
+      });
+
+      it('recomputes PDF estimates that were cached by the old bytes-based estimator', () => {
+        const pdf = buildPdf({ pages: 1, sizeBytes: MB });
+        const part: Record<string, any> = {
+          type: 'file',
+          data: `data:application/pdf;base64,${pdf.toString('base64')}`,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        };
+        const message = createMessage({ format: 2, parts: [part] });
+        const counter = new TokenCounter();
+        counter.countMessage(message);
+
+        // Rewrite the stored entry to look like one persisted by the bytes/4 estimator.
+        const entry = getCachedEstimateByKind(part, 'non-image-file');
+        const legacyPayload = JSON.stringify({
+          kind: 'non-image-file',
+          provider: 'fallback',
+          modelId: null,
+          estimator: 'bytes',
+          source: 'data-uri',
+          sizeBytes: pdf.length,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        });
+        const legacyKey = entry.key.replace(/[0-9a-f]{64}$/, createHash('sha256').update(legacyPayload).digest('hex'));
+        part.providerMetadata.mastra.tokenEstimate = { ...entry, key: legacyKey, tokens: 262_144 };
+
+        const recount = new TokenCounter().countMessage(message);
+
+        expect(recount).toBeLessThan(5_000);
+      });
+    });
+
     // The local/sync counting path used to count only the descriptor JSON
     // (~8 tokens) for inline file bodies, so the Observational Memory
     // threshold never tripped on large attachments. Local counting now
-    // estimates token cost from the attachment's byte size and mime type
-    // so large inline files are reflected in OM and context budgets.
+    // estimates token cost from the attachment's contents and mime type
+    // (page count for PDFs) so large inline files are reflected in OM and
+    // context budgets.
     // (countMessagesAsync() can still use provider token-count endpoints
     // for supported providers; this only improves the local fallback.)
-    it('counts inline PDF file bytes instead of only the file descriptor', () => {
+    it('counts an inline PDF body instead of only the file descriptor', () => {
       const counter = new TokenCounter();
       const uploadedPdfMessage = createMessage({
         format: 2,
@@ -484,10 +634,10 @@ describe('TokenCounter', () => {
 
       const uploadedPdfTokens = counter.countMessage(uploadedPdfMessage);
 
-      // 200_000 base64 chars decodes to ~150_000 bytes; with the default
-      // PDF heuristic (bytes/4) that's ~37_500 tokens — well above the
+      // 200_000 base64 chars decodes to ~150_000 bytes with no readable page
+      // tree, so two pages are assumed: ~2_600 tokens, well above the
       // ~8-token descriptor estimate that used to be returned.
-      expect(uploadedPdfTokens).toBeGreaterThan(10_000);
+      expect(uploadedPdfTokens).toBeGreaterThan(1_000);
     });
 
     it('scales local non-image file estimates with byte size for text mime types', () => {

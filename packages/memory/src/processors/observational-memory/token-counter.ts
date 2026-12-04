@@ -4,6 +4,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
 import { estimateTokenCount } from 'tokenx';
 
+import { countPdfPages } from './count-pdf-pages';
 import { measureImageBuffer } from './measure-image-buffer';
 import {
   resolveToolResultValue,
@@ -109,6 +110,7 @@ type MastraTokenEstimateMetadata = {
   mastra?: {
     tokenEstimate?: unknown;
     imageDimensions?: { width?: number; height?: number };
+    pdfPageCount?: number | null;
   };
 };
 
@@ -854,43 +856,79 @@ function estimateAnthropicImageTokens(
 }
 
 /**
- * Maps a non-image file part's byte size to a token estimate, using a
- * provider-aware heuristic. This is the non-image-file equivalent of
- * {@link estimateAnthropicImageTokens} / {@link estimateOpenAIHighDetailTiles}:
- * it doesn't try to be exact, just close enough that the Observational Memory
- * threshold check trips on large attachments.
+ * Per-page PDF token costs by provider. Providers bill PDFs per page (rendered page image plus
+ * extracted text), so the byte size says little: a one-page vector drawing can be 6 MB.
  *
- * - Anthropic PDFs: ~1500–3000 tokens/page, ~5KB/page average → `bytes / 3`.
- * - Google PDFs: 258 tokens/page (Gemini docs), ~5KB/page → `bytes / 20`.
- * - OpenAI / unknown provider PDFs: `bytes / 4` (conservative).
- * - Text-ish mime types (`text/*`, JSON, XML, YAML): `bytes / 4`.
- * - Unknown binary: `bytes / 4` — conservative-upward so OM still fires.
- *
- * Floors guarantee a one-page file still produces a meaningful count even when
- * the underlying bytes are heavily compressed.
+ * - OpenAI / unknown: each page is a high-detail image (85 + 170 per 512px tile, up to 2,805)
+ *   plus its text; a typical page lands near 1,300.
+ * - Anthropic: 1,500–3,000 tokens per page; the documented low end.
+ * - Google: 258 tokens per page (Gemini docs).
  */
-function estimateFileTokensFromBytes(provider: string | undefined, mimeType: string, sizeBytes: number): number {
+const PDF_TOKENS_PER_PAGE = { openai: 1300, anthropic: 1500, google: 258 } as const;
+
+/**
+ * Bytes per page to assume when a PDF's page count can't be read. Text pages run ~5–50 KB and
+ * scans or drawings 100 KB to several MB, so this sits between them; it only applies to PDFs
+ * whose page tree is unreadable.
+ */
+const PDF_FALLBACK_BYTES_PER_PAGE = 100_000;
+
+function getPdfTokensPerPage(provider: string | undefined): number {
+  if (provider === 'google') return PDF_TOKENS_PER_PAGE.google;
+  if (provider === 'anthropic') return PDF_TOKENS_PER_PAGE.anthropic;
+  return PDF_TOKENS_PER_PAGE.openai;
+}
+
+function normalizeMimeType(mimeType: string): string {
   // MIME types are case-insensitive (RFC 2045) and may carry parameters like
   // `application/pdf; charset=binary` — normalize before branching.
-  const normalizedMime = (mimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
-  const isPdf = normalizedMime === 'application/pdf';
-  const isTextish =
-    normalizedMime.startsWith('text/') ||
-    ['application/json', 'application/xml', 'application/x-yaml', 'application/yaml'].includes(normalizedMime);
+  return (mimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
+}
 
-  if (isPdf) {
-    if (provider === 'google') return Math.max(258, Math.ceil(sizeBytes / 20));
-    if (provider === 'anthropic') return Math.max(1500, Math.ceil(sizeBytes / 3));
-    return Math.max(500, Math.ceil(sizeBytes / 4));
+/**
+ * Reads a PDF part's page count, persisting it on the part (like image dimensions) so the
+ * bytes are parsed once. Persists `null` when the PDF can't be read, so that isn't retried.
+ */
+function resolvePdfPageCount(part: CacheablePart): number | undefined {
+  const mastraMetadata = getPartMastraMetadata(part);
+  if (mastraMetadata && 'pdfPageCount' in mastraMetadata) {
+    return getFiniteNumber(mastraMetadata.pdfPageCount);
   }
 
-  if (isTextish) return Math.max(1, Math.ceil(sizeBytes / 4));
+  const buffer = decodeImageBuffer(getObjectValue(part, 'data'));
+  if (!buffer) return undefined;
+
+  const pageCount = countPdfPages(buffer);
+  ensurePartMastraMetadata(part).pdfPageCount = pageCount ?? null;
+  return pageCount;
+}
+
+/**
+ * Maps a non-image file part to a token estimate, using a provider-aware heuristic. This is the
+ * non-image-file equivalent of {@link estimateAnthropicImageTokens} /
+ * {@link estimateOpenAIHighDetailTiles}: it doesn't try to be exact, just close enough that the
+ * Observational Memory threshold check trips on large attachments and not on small ones.
+ *
+ * - PDFs: page count × {@link PDF_TOKENS_PER_PAGE}. When the page count can't be read, pages are
+ *   assumed from {@link PDF_FALLBACK_BYTES_PER_PAGE}.
+ * - Text-ish mime types (`text/*`, JSON, XML, YAML) and unknown binary: `bytes / 4`.
+ */
+function estimateFileTokensFromBytes(
+  provider: string | undefined,
+  mimeType: string,
+  sizeBytes: number,
+  pdfPageCount: number | undefined,
+): number {
+  if (normalizeMimeType(mimeType) === 'application/pdf') {
+    const pages = pdfPageCount ?? Math.max(1, Math.ceil(sizeBytes / PDF_FALLBACK_BYTES_PER_PAGE));
+    return pages * getPdfTokensPerPage(provider);
+  }
 
   return Math.max(1, Math.ceil(sizeBytes / 4));
 }
 
 /**
- * Builds a fixed token estimate for a non-image file part from its byte size.
+ * Builds a fixed token estimate for a non-image file part from its contents.
  * Returns `undefined` when the part has no measurable body (e.g. a remote URL
  * with no fetched content) — in that case the caller falls back to the
  * descriptor-only estimate, which preserves prior behavior for URL-only parts.
@@ -912,7 +950,9 @@ function estimateNonImageFileTokens(
   const modelId = modelContext?.modelId ?? null;
   const mimeType = getAttachmentMimeType(part, 'application/octet-stream');
   const filename = getAttachmentFilename(part) ?? null;
-  const tokens = estimateFileTokensFromBytes(provider, mimeType, sourceStats.sizeBytes);
+  const isPdf = normalizeMimeType(mimeType) === 'application/pdf';
+  const pdfPageCount = isPdf ? resolvePdfPageCount(part) : undefined;
+  const tokens = estimateFileTokensFromBytes(provider, mimeType, sourceStats.sizeBytes, pdfPageCount);
 
   return {
     tokens,
@@ -920,7 +960,10 @@ function estimateNonImageFileTokens(
       kind: 'non-image-file',
       provider: provider ?? 'fallback',
       modelId,
-      estimator: 'bytes',
+      // A distinct estimator id for PDFs keys their cache entries apart from the old
+      // bytes-based ones, so counts stored before page-based estimates are recomputed.
+      estimator: isPdf ? 'pdf-pages' : 'bytes',
+      ...(isPdf ? { pdfPageCount: pdfPageCount ?? null } : {}),
       source: sourceStats.source,
       sizeBytes: sourceStats.sizeBytes,
       mimeType,
