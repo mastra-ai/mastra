@@ -1,11 +1,13 @@
+import { mergeRequestNumberFromBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
-import type { VersionControl } from '../capabilities/version-control.js';
+import type { IntegrationConnection } from '../capabilities/connection.js';
+import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
   ensureLocalBranch,
@@ -14,6 +16,7 @@ import {
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
 import { normalizedVerdictLine } from '../review-verdict.js';
+import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -23,9 +26,11 @@ import type {
   SourceControlSession,
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
-import { mergeRequestNumberFromBranch } from '../work-item-branch.js';
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
+import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
+import type { ChangeTarget } from './self-review-gate.js';
 
 type RepositorySessionState = {
   factoryProjectId?: string;
@@ -181,11 +186,11 @@ async function resolveSessionTarget(
  * then describe the default without naming it.
  */
 async function describeSessionRepositories(
-  sessionId: string,
-  providers: readonly SourceControlToolProvider[],
+  match: { provider: SourceControlToolProvider; session: SourceControlSession } | undefined,
 ): Promise<{ slugs: string[]; own: string | undefined } | undefined> {
+  if (!match) return undefined;
+  const { provider, session } = match;
   try {
-    const { provider, session } = await resolveProviderSession(sessionId, providers);
     const repositories = await resolveSessionRepositories({ sourceControl: provider.storage, session });
     const own = repositories.find(candidate => candidate.link.id === session.projectRepositoryId);
     return { slugs: environmentSlugs(repositories), own: own?.repository.slug };
@@ -227,8 +232,9 @@ async function emitAgentAudit(
   }
 }
 
-/** Fixed server-side so an agent cannot publish under, and impersonate, another required check. */
-export const FACTORY_TEST_CHECK_NAME = 'Factory Review / tests';
+function changeTarget(target: SessionTarget): ChangeTarget {
+  return { slug: target.repository.slug, ownRepository: target.ownRepository };
+}
 
 const repositorySchema = z.object({ repository: z.string().trim().min(1).optional() });
 const changeRequestSchema = repositorySchema.extend({
@@ -239,26 +245,34 @@ export async function createSourceControlTools({
   requestContext,
   providers,
   audit,
-  testChecksEnabled,
-  selfReviewApprovedHead,
-  boundChangeRequestId,
+  workItems,
+  workItem,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
-  /** Per-project switch for `source_control_publish_test_check`. The host decides the default; Factory projects default to off. */
-  testChecksEnabled?: (input: { orgId: string; factoryProjectId: string }) => Promise<boolean>;
-  /**
-   * Self-review gate for opening a change request. `undefined` means the session
-   * is not gated (no Work item, or its change request predates Self-review);
-   * `null` means Self-review has not approved; a SHA is the approved head.
-   */
-  selfReviewApprovedHead?: () => Promise<string | null | undefined>;
-  /**
-   * The change request a Review-bound session reviews; test checks may only target it.
-   * When provided, sessions that are not Review-bound (it resolves `undefined`) cannot publish.
-   */
-  boundChangeRequestId?: () => Promise<string | undefined>;
+  workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
+  /** The session's card, when it is bound to one. */
+  workItem?: {
+    /**
+     * Self-review gate for opening a change request in `target`. `undefined` means
+     * it is not gated (no Work item, another repository than the card's, or its
+     * change request predates Self-review); `null` means Self-review has not
+     * approved; a SHA is the approved head.
+     */
+    selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
+    /** Records `target` as the card's repository when the card names none. */
+    recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /**
+     * The connection a brokered review must be authored with, resolved for the
+     * session at call time. Only GitHub consults it: a verdict posted in an
+     * active Review session must come from the configured reviewer credential,
+     * while a missing binding or credential returns `undefined` and the review
+     * goes out as the App. A binding or credential lookup that fails throws, so
+     * a review is never silently published as the wrong identity.
+     */
+    reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
+  };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
   const controller = requestContext.get('controller') as
@@ -267,9 +281,37 @@ export async function createSourceControlTools({
   const identity = authIdentity(requestContext);
   if (!controller?.sessionId || !identity.orgId || !identity.userId || providers.length === 0) return {};
 
-  const repositoryArgument = repositoryArgumentDescription(
-    await describeSessionRepositories(controller.sessionId, providers),
-  );
+  // Resolved once for the tool descriptions and to decide which tools to offer;
+  // execute re-resolves, so a failure here only drops the descriptions' detail.
+  const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
+  const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
+  const creatorUserIds = async (): Promise<string[]> => {
+    if (!workItems) return [];
+    try {
+      const binding = await findSessionRunBinding(requestContext, workItems);
+      if (!binding) return [];
+      const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+      return item?.factoryProjectId === binding.factoryProjectId ? [item.createdBy] : [];
+    } catch {
+      return [];
+    }
+  };
+  const requester = slackPullRequestRequester(requestContext);
+  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(await creatorUserIds())])];
+  const logins =
+    guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
+      ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
+      : [];
+  const assignmentGuidance = logins.length
+    ? ' Verified linked GitHub participants: ' +
+      logins.join(', ') +
+      '. When using gh pr create, include --assignee ' +
+      logins.join(',') +
+      '; for an existing PR add these assignees without removing others. Do not infer other accounts from names.'
+    : '';
+  // Checkout refresh only works in a GitLab merge-request review session.
+  const offersCheckoutRefresh =
+    sessionMatch?.provider.id === 'gitlab' && mergeRequestNumberFromBranch(sessionMatch.session.branch) !== undefined;
   const withTarget = (options?: { repository?: string }) => resolveSessionTarget(requestContext, providers, options);
   const targetFor = (input: { repository?: string }) =>
     withTarget(input.repository !== undefined ? { repository: input.repository } : undefined);
@@ -280,9 +322,9 @@ export async function createSourceControlTools({
     })),
     actingUserId: target.userId,
   });
-
-  return {
-    source_control_refresh_change_request_checkout: createTool({
+  // Gated by `offersCheckoutRefresh`; execute still checks the binding it resolves at call time.
+  const createRefreshCheckoutTool = () =>
+    createTool({
       id: 'source_control_refresh_change_request_checkout',
       description:
         'Refresh the active GitLab review session checkout to its current MR head. The MR, repository, branch, and credential are resolved server-side; no provider credentials enter the agent workspace.',
@@ -307,18 +349,20 @@ export async function createSourceControlTools({
           orgId: target.orgId,
           repositoryId: target.repository.id,
         });
-        const result = await refreshMergeRequestCheckout(sandbox, workdir, {
+        return refreshMergeRequestCheckout(sandbox, workdir, {
           branch: target.session.branch,
           mergeRequestNumber,
           expectedHeadSha: mergeRequest.headSha,
           access,
         });
-        return result;
       },
-    }),
+    });
+
+  return {
+    ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
-      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. ${repositoryArgument}`,
+      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
       inputSchema: repositorySchema,
       execute: async (input, { workspace }) => {
         const target = await targetFor(input);
@@ -338,19 +382,26 @@ export async function createSourceControlTools({
         // Materialize the session branch at the active HEAD without discarding
         // session-only commits, so the push includes the agent's current work.
         await ensureLocalBranch(sandbox, workdir, branch);
-        await pushRepositoryBranch(sandbox, workdir, branch, access, target.repository.slug);
+        const { commit, upToDate } = await pushRepositoryBranch(
+          sandbox,
+          workdir,
+          branch,
+          access,
+          target.repository.slug,
+        );
         await target.provider.storage.sessionRepositories.upsert({
           sessionId: target.session.sessionId,
           projectRepositoryId: target.projectRepository.id,
           branch,
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, { branch });
+        await workItem?.recordRepository(target.provider.storage, changeTarget(target));
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.push',
           targets: [{ type: 'repository', id: target.repository.slug }],
           metadata: { branch, provider: target.provider.id, repository: target.repository.slug },
         });
-        return { pushed: true, branch, repository: target.repository.slug };
+        return { pushed: true, branch, repository: target.repository.slug, commit, upToDate };
       },
     }),
     source_control_get_change_request: createTool({
@@ -380,7 +431,7 @@ export async function createSourceControlTools({
     }),
     source_control_create_change_request: createTool({
       id: 'source_control_create_change_request',
-      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}`,
+      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}${assignmentGuidance}`,
       inputSchema: repositorySchema.extend({
         title: z.string().trim().min(1),
         body: z.string().optional(),
@@ -388,7 +439,7 @@ export async function createSourceControlTools({
       }),
       execute: async (input, execution) => {
         const target = await targetFor(input);
-        const approvedHead = target.ownRepository ? await selfReviewApprovedHead?.() : undefined;
+        const approvedHead = await workItem?.selfReviewApprovedHead(changeTarget(target));
         if (approvedHead === null) {
           throw new Error(
             'Self-review has not approved this branch. Move the work item to Self-review; the change request opens after it approves.',
@@ -397,8 +448,11 @@ export async function createSourceControlTools({
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
+        const additionalAssigneeUserIds = await creatorUserIds();
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
+          assigneeUserId: pullRequestAssigneeUserId(requestContext),
+          ...(additionalAssigneeUserIds.length ? { additionalAssigneeUserIds } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,
@@ -426,6 +480,7 @@ export async function createSourceControlTools({
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
           changeRequestUrl: created.url,
         });
+        await workItem?.recordRepository(target.provider.storage, changeTarget(target));
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.pr_opened',
           targets: [
@@ -633,7 +688,7 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
@@ -679,8 +734,17 @@ export async function createSourceControlTools({
             );
           }
         }
+        // GitHub only: an active Review session signs its verdict with the
+        // configured reviewer credential, resolved after the head check so a
+        // stale review never consults it. A throw here means the binding or
+        // credential could not be resolved, and nothing is posted.
+        const reviewConnection =
+          target.provider.id === 'github' && workItem?.reviewConnection
+            ? await workItem.reviewConnection({ providerId: target.provider.id, orgId: target.orgId })
+            : undefined;
         const base = {
           ...(await reference(target)),
+          ...(reviewConnection ? { connection: reviewConnection } : {}),
           pullRequestId: changeRequestId(input.changeRequestId),
           ...(input.commitId !== undefined
             ? { commitId: input.commitId }
@@ -696,78 +760,6 @@ export async function createSourceControlTools({
           });
         }
         return target.provider.versionControl.createReview({ ...base, event: input.event, body: input.body! });
-      },
-    }),
-    source_control_publish_test_check: createTool({
-      id: 'source_control_publish_test_check',
-      description: `Publish the Factory review test result as a "${FACTORY_TEST_CHECK_NAME}" commit check on the change request's current head. Publish "in-progress" before running the test plan and a final status after. Refused when headSha is not the current head. ${repositoryArgument}`,
-      inputSchema: changeRequestSchema.extend({
-        headSha: z
-          .string()
-          .trim()
-          .regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/i, 'headSha must be a full 40- or 64-character commit SHA.'),
-        status: z.enum(['in-progress', 'success', 'failure', 'neutral', 'cancelled', 'skipped']),
-        title: z.string().trim().min(1),
-        summary: z.string().trim().min(1),
-        details: z.string().optional(),
-      }),
-      execute: async input => {
-        const target = await targetFor(input);
-        if (testChecksEnabled) {
-          const connection = await target.provider.storage.connections.get({
-            orgId: target.orgId,
-            id: target.projectRepository.connectionId,
-          });
-          if (
-            connection?.factoryProjectId &&
-            !(await testChecksEnabled({ orgId: target.orgId, factoryProjectId: connection.factoryProjectId }))
-          ) {
-            throw new Error(
-              'Test check publishing is turned off for this Factory project; nothing was published. Report the test results in the test report comment instead.',
-            );
-          }
-        }
-        const publishCommitCheck = target.provider.versionControl.publishCommitCheck;
-        if (!publishCommitCheck) {
-          throw new Error(`${target.provider.id} does not support publishing commit checks; nothing was published.`);
-        }
-        const bound = boundChangeRequestId ? await boundChangeRequestId() : undefined;
-        if (bound === undefined) {
-          throw new Error(
-            'Only a Review session bound to this change request can publish test checks; nothing was published.',
-          );
-        }
-        if (bound !== changeRequestId(input.changeRequestId)) {
-          throw new Error(
-            `This session reviews change request ${bound}, not ${input.changeRequestId}; nothing was published.`,
-          );
-        }
-        const ref = await reference(target);
-        const pullRequest = await target.provider.versionControl.getPullRequest({
-          ...ref,
-          pullRequestId: changeRequestId(input.changeRequestId),
-        });
-        if (!pullRequest || pullRequest.state !== 'open') {
-          throw new Error(`Change request ${input.changeRequestId} is not open; nothing was published.`);
-        }
-        const headSha = input.headSha.toLowerCase();
-        if (pullRequest.headSha.toLowerCase() !== headSha) {
-          throw new Error(
-            `headSha ${headSha} is not the current change-request head ${pullRequest.headSha}. Nothing was published. Re-run the test plan on the current head.`,
-          );
-        }
-        return publishCommitCheck({
-          connection: ref.connection,
-          sourceId: ref.sourceId,
-          actingUserId: ref.actingUserId,
-          headSha,
-          ref: pullRequest.headBranch,
-          name: FACTORY_TEST_CHECK_NAME,
-          status: input.status,
-          title: input.title,
-          summary: input.summary,
-          ...(input.details !== undefined ? { details: input.details } : {}),
-        });
       },
     }),
     source_control_request_reviewers: createTool({
@@ -806,5 +798,101 @@ export async function createSourceControlTools({
         });
       },
     }),
+  };
+}
+
+/** The change request a Review run reviews, as `MastraFactory.reviewedChangeRequest()` returns it to an app tool. */
+export interface ReviewedChangeRequest {
+  /** Source-control integration id, such as `github` or `gitlab`. */
+  provider: string;
+  /** Repository slug, such as `acme/app`. */
+  repository: string;
+  /** The pull request or merge request number. */
+  changeRequestId: string;
+  /** The change request's head when it was read. */
+  headSha: string;
+  headBranch: string;
+  /**
+   * Publish a commit check on `headSha`. Refused, with nothing published, when
+   * the change request is no longer open, `headSha` is not its current head, or
+   * the provider cannot publish commit checks.
+   */
+  publishCommitCheck(input: PublishReviewedCommitCheckInput): Promise<CommitCheck>;
+}
+
+export interface PublishReviewedCommitCheckInput {
+  /** Full commit SHA you tested. */
+  headSha: string;
+  /** Publishing again with the same name updates the check. */
+  name: string;
+  status: CommitCheckStatus;
+  title: string;
+  summary: string;
+  details?: string;
+}
+
+/**
+ * The change request the session's Review run is bound to, read from its
+ * provider. `undefined` when the session is not a Review run bound to a
+ * change request.
+ */
+export async function resolveReviewedChangeRequest({
+  requestContext,
+  providers,
+  boundChangeRequestId,
+}: {
+  requestContext: RequestContext;
+  providers: readonly SourceControlToolProvider[];
+  boundChangeRequestId: () => Promise<string | undefined>;
+}): Promise<ReviewedChangeRequest | undefined> {
+  const changeRequestId = await boundChangeRequestId();
+  if (changeRequestId === undefined) return undefined;
+  const target = await resolveSessionTarget(requestContext, providers);
+  const ref = {
+    ...(await target.provider.versionControl.getRepositoryTarget({
+      orgId: target.orgId,
+      repositoryId: target.repository.id,
+    })),
+    actingUserId: target.userId,
+  };
+  const read = async () => {
+    const pullRequest = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: changeRequestId });
+    if (!pullRequest || pullRequest.state !== 'open') {
+      throw new Error(`Change request ${changeRequestId} is not open; nothing was published.`);
+    }
+    return pullRequest;
+  };
+  const opened = await read();
+  return {
+    provider: target.provider.id,
+    repository: target.repository.slug,
+    changeRequestId,
+    headSha: opened.headSha.toLowerCase(),
+    headBranch: opened.headBranch,
+    publishCommitCheck: async input => {
+      const publish = target.provider.versionControl.publishCommitCheck;
+      if (!publish) {
+        throw new Error(`${target.provider.id} does not support publishing commit checks; nothing was published.`);
+      }
+      const current = await read();
+      const headSha = input.headSha.toLowerCase();
+      if (current.headSha.toLowerCase() !== headSha) {
+        throw new Error(
+          `headSha ${headSha} is not the current change-request head ${current.headSha}. Nothing was published.`,
+        );
+      }
+      return publish({
+        connection: ref.connection,
+        sourceId: ref.sourceId,
+        actingUserId: ref.actingUserId,
+        headSha,
+        ref: current.headBranch,
+        name: input.name,
+        status: input.status,
+        title: input.title,
+        summary: input.summary,
+        ...(input.details !== undefined ? { details: input.details } : {}),
+      });
+    },
   };
 }

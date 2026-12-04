@@ -1,60 +1,26 @@
-import { useTraceUsage } from '@mastra/react/hooks/traces';
-import { TracesListView } from '../traces-list-view';
-import type { TracesListViewTrace } from '../traces-list-view';
-import {
-  useTraceUsageColumns,
-  useTracesConfig,
-  useTracesFilters,
-  useTracesList,
-  useTracesSelection,
-} from './traces-explorer-context';
-import { useTracesFilterBar } from './use-traces-filter-bar';
+import type { ReactNode } from 'react';
+import { traceListColumns } from '../traces-list/trace-list-column-sets';
+import { TracesListRoot } from '../traces-list/traces-list-root';
+import { useTraceUsageColumns, useTracesConfig, useTracesList } from './traces-explorer-context';
 
-export function TracesExplorerList() {
+export type TracesExplorerListProps = {
+  /**
+   * The list's parts: `TracesExplorer.ListHeader`, `TracesExplorer.ListEmpty`, `TracesExplorer.ListRows`, then
+   * the paging footer (`TracesExplorer.LoadMore` while the host has another page, `TracesExplorer.LoadingMore`
+   * while it loads it).
+   */
+  children: ReactNode;
+};
+
+/** The listed traces, in the explorer's columns. Renders nothing until the host has rows. */
+export function TracesExplorerList({ children }: TracesExplorerListProps) {
   const { listId } = useTracesConfig();
-  const {
-    rows,
-    isLoading,
-    isFetchingNextPage,
-    hasNextPage,
-    setEndOfListElement,
-    autoRefetch,
-    sortDirection,
-    onSortChange,
-  } = useTracesList();
-  const { filtersApplied } = useTracesFilters();
-  const { onFilterByField } = useTracesFilterBar();
-  const { selectedTraceId, selectTrace, closeTrace } = useTracesSelection();
-  const { displayedPreferences, usageEnabled } = useTraceUsageColumns();
-
-  const { data: usageByTraceId } = useTraceUsage({
-    traceIds: rows.map(row => row.traceId),
-    enabled: usageEnabled,
-    autoRefetch,
-  });
-
-  // Clicking the open row closes it; any other row opens.
-  const handleTraceClick = (trace: TracesListViewTrace) => {
-    if (trace.traceId === selectedTraceId) closeTrace();
-    else selectTrace(trace.traceId);
-  };
-
+  const { rows } = useTracesList();
+  const { displayedPreferences } = useTraceUsageColumns();
+  if (!rows) return null;
   return (
-    <TracesListView
-      listId={listId}
-      traces={rows}
-      isLoading={isLoading}
-      isFetchingNextPage={isFetchingNextPage}
-      hasNextPage={hasNextPage}
-      setEndOfListElement={setEndOfListElement}
-      filtersApplied={filtersApplied}
-      featuredTraceId={selectedTraceId}
-      columnPreferences={displayedPreferences}
-      usageByTraceId={usageByTraceId}
-      createdSort={sortDirection}
-      onSortChange={onSortChange}
-      onFilterByField={onFilterByField}
-      onTraceClick={handleTraceClick}
-    />
+    <TracesListRoot rows={rows} columns={traceListColumns(displayedPreferences)} listId={listId}>
+      {children}
+    </TracesListRoot>
   );
 }

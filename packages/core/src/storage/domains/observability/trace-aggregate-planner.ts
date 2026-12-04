@@ -1,4 +1,10 @@
 import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVAL_MS,
+  TRACE_AGGREGATE_MAX_BUCKETS,
+  TRACE_AGGREGATE_MAX_ROWS,
+} from '../../trace-aggregate-limits';
+import {
   TRACE_AGGREGATE_COUNT_DISTINCT_PREFIX,
   TRACE_AGGREGATE_INTERVALS,
   TRACE_AGGREGATE_MAX_TIME_RANGE_DAYS,
@@ -39,17 +45,11 @@ import type {
  * cap. Only allowlisted identifiers and finite numeric literals reach the plan.
  */
 
-export const TRACE_AGGREGATE_MAX_BUCKETS = 1000;
-
-/** Upper bound on `limit × bucket count` when `interval` is present. */
-export const TRACE_AGGREGATE_MAX_ROWS = 10_000;
-
-export const TRACE_AGGREGATE_INTERVAL_MS: Record<TraceAggregateInterval, number> = {
-  '1m': 60_000,
-  '5m': 5 * 60_000,
-  '15m': 15 * 60_000,
-  '1h': 60 * 60_000,
-  '1d': 24 * 60 * 60_000,
+export {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVAL_MS,
+  TRACE_AGGREGATE_MAX_BUCKETS,
+  TRACE_AGGREGATE_MAX_ROWS,
 };
 
 /** A trusted measure whose `countDistinct` target is one of the scope's fields `F`. */
@@ -67,7 +67,7 @@ export type TrustedTraceAggregateMeasureName = TrustedTraceAggregateMeasure['nam
  * (always available); when `count` is not in `measures`, backends compute it for
  * filtering without projecting it into the response.
  *
- * Token and cost measures can be null, so `having` uses SQL three-valued logic: a comparison or
+ * Token, cost and time-to-first measures can be null, so `having` uses SQL three-valued logic: a comparison or
  * membership test against null is UNKNOWN, `not` of UNKNOWN is UNKNOWN, `and` / `or` follow
  * Kleene logic, and a group whose predicate is not TRUE is removed.
  */
@@ -123,6 +123,14 @@ export type TrustedTraceAggregateOrderBy<
  *   backends trust the plan and do not re-check them.
  * - Null measure values (see below) sort last in both directions; a `having` predicate over a
  *   null measure is UNKNOWN and removes the group (see `TrustedTraceAggregateHavingPredicate`).
+ *
+ * Time to first token/chunk semantics:
+ *
+ * - `timeToFirstToken.*` and `timeToFirstChunk.*` read the nullable `timeToFirstTokenMs` /
+ *   `timeToFirstChunkMs` of the root span (`aggregateTraces`) or of each span (`aggregateSpans`).
+ *   Rows without a value are skipped, never read as 0. `avg`, `min`, `max` and the percentiles are
+ *   null when no row in the group has a value; `.count` is the number of rows that have one (0 when
+ *   none does).
  *
  * Token and cost semantics:
  *
@@ -180,15 +188,6 @@ export interface TrustedTraceAggregatePlan {
   limit: number;
 }
 
-/**
- * Number of UTC-aligned buckets a `[from, to)` range touches. A range that does not
- * start on a bucket boundary touches one more bucket than `(to - from) / interval`.
- */
-export function countTraceAggregateBuckets(fromMs: number, toMs: number, interval: TraceAggregateInterval): number {
-  const intervalMs = TRACE_AGGREGATE_INTERVAL_MS[interval];
-  return Math.floor((toMs - 1) / intervalMs) - Math.floor(fromMs / intervalMs) + 1;
-}
-
 type IssuePath = Array<string | number>;
 
 interface HavingState<M extends string> {
@@ -205,15 +204,22 @@ interface HavingState<M extends string> {
  */
 export function planTraceAggregate(
   request: NormalizedTraceAggregateRequest,
-  options: Pick<TraceQueryPlanOptions, 'scope'> = {},
+  options: Pick<TraceQueryPlanOptions, 'scope' | 'allowTokenSearch'> = {},
 ): TrustedTraceAggregatePlan {
   const issues: TraceQueryIssue[] = [];
-  const where = request.where ? planTraceQuerySelectionPredicate(request.where, issues) : undefined;
+  const where = request.where
+    ? planTraceQuerySelectionPredicate(request.where, issues, ['where'], options.allowTokenSearch)
+    : undefined;
   const plan = planAggregateGroups(request, issues, {
     isDimension: isTraceAggregateDimension,
     parseMeasure: parseTraceAggregateMeasure,
   });
-  return { result: 'aggregate', ...plan, where, scope: normalizeTraceQueryTenantScope(options.scope) };
+  return {
+    result: 'aggregate',
+    ...plan,
+    where,
+    scope: normalizeTraceQueryTenantScope(options.scope),
+  };
 }
 
 /** @internal The parts of an aggregate request that trace and span scopes share. */
@@ -437,7 +443,7 @@ function planHaving<M extends string>(
     return { type: 'membership', measure, operator: predicate.op, values: values as number[] };
   }
 
-  if (predicate.op === 'matches' || predicate.op === 'notMatches') {
+  if (predicate.op === 'matches' || predicate.op === 'notMatches' || predicate.op === 'hasAllTokens') {
     state.issues.push({
       code: 'operator_not_allowed',
       path: [...path, 'op'],

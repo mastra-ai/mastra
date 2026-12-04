@@ -13,9 +13,9 @@ import type {
 
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { workItemNumber } from '../work-items/card-number.js';
 import { FACTORY_SESSION_NOTIFICATION_SOURCE } from './deliver.js';
 import type { FactoryDeliveryResult, FactoryDeliveryTarget } from './deliver.js';
-import { workItemNumber } from './read-tools.js';
 
 export type FactoryReportStatus = 'progress' | 'blocked' | 'done' | 'failed';
 
@@ -229,7 +229,15 @@ export async function workItemReportAttributes(
 export type FactoryRunOutcome =
   | { status: 'done' }
   | { status: 'failed'; reason: string; failureCode?: string }
-  | { status: 'blocked'; toolName?: string; approval?: boolean };
+  | {
+      status: 'blocked';
+      toolName?: string;
+      toolCallId?: string;
+      /** The call waits for a person to allow it. */
+      approval?: boolean;
+      /** The tool paused itself, and a yes or no from a follower is all it needs. */
+      decision?: boolean;
+    };
 
 /** `waiting`: the session is waiting for an answer, so a later run owes the final report. */
 export interface FactoryRunEndResult {
@@ -272,7 +280,11 @@ export async function sendRunEndReport(
         ? `${subject} failed${outcome.failureCode ? ` (${outcome.failureCode})` : ''}: ${outcome.reason}`
         : outcome.approval
           ? `${subject} is waiting for someone to approve ${outcome.toolName ?? 'a tool call'} in that session.`
-          : `${subject} is waiting${outcome.toolName ? ` on ${outcome.toolName}` : ''} and needs an answer.`;
+          : `${subject} is waiting${outcome.toolName ? ` on ${outcome.toolName}` : ''} and needs an answer.${
+              outcome.decision && outcome.toolCallId
+                ? ` Approve or decline it with factory_answer_approval (sessionId "${sender.sessionId}", toolCallId "${outcome.toolCallId}").`
+                : ''
+            }`;
   const notification = reportNotification({
     sender,
     status: outcome.status,
@@ -282,7 +294,8 @@ export async function sendRunEndReport(
       backstop: 'true',
       ...(outcome.status === 'failed' && outcome.failureCode ? { 'failure-code': outcome.failureCode } : {}),
       ...(outcome.status === 'blocked' && outcome.toolName ? { 'parked-tool': outcome.toolName } : {}),
-      ...(outcome.status === 'blocked' && outcome.approval ? { 'waiting-for': 'approval' } : {}),
+      ...(outcome.status === 'blocked' && outcome.toolCallId ? { 'tool-call-id': outcome.toolCallId } : {}),
+      ...(outcome.status === 'blocked' && (outcome.approval || outcome.decision) ? { 'waiting-for': 'approval' } : {}),
     },
   });
   const report = (recipient: FactoryDeliveryTarget, reportKinds: string[], agentOnly = false) =>
@@ -344,12 +357,16 @@ export type FactoryRunEndReporter = (input: FactoryRunEndInput) => Promise<Facto
 export function createWorkItemRunEndReporter({
   workItems,
   reporting,
+  onRunEnd,
 }: {
   workItems: Pick<WorkItemsStorage, 'listWorkItemSubscribers' | 'getForProject'>;
   /** Resolved per report: the controller exists only once the mount is up. */
   reporting: () => Promise<FactoryReporting | null>;
+  /** Told of every run end first, e.g. integrations' `afterWorkItemRun`; must not throw. */
+  onRunEnd?: (input: FactoryRunEndInput) => Promise<void>;
 }): FactoryRunEndReporter {
   return async input => {
+    await onRunEnd?.(input);
     try {
       const resolved = await reporting();
       if (!resolved) return { waiting: false };
@@ -381,6 +398,9 @@ export interface FactoryStageChange {
   workItemId: string;
   fromStage: string | undefined;
   toStage: string;
+  /** The boards the move left and entered. Named in the notice when they differ. */
+  fromBoard?: string;
+  toBoard?: string;
 }
 
 /**
@@ -404,9 +424,17 @@ export function createStageChangeNotifier({
     const resolved = await reporting();
     if (!resolved) return;
     const { label, ref } = await workItemReference(workItems, change);
-    const summary = change.fromStage
-      ? `${label} moved from ${change.fromStage} to ${change.toStage}.`
-      : `${label} moved to ${change.toStage}.`;
+    // On another board a phase of the same name is a different phase: a board change names both
+    // boards so the notice never reads as staying put.
+    const movedBoards =
+      change.fromBoard !== undefined && change.toBoard !== undefined && change.fromBoard !== change.toBoard;
+    const summary = movedBoards
+      ? change.fromStage
+        ? `${label} moved from ${change.fromStage} on the ${change.fromBoard} board to ${change.toStage} on the ${change.toBoard} board.`
+        : `${label} moved to ${change.toStage} on the ${change.toBoard} board.`
+      : change.fromStage
+        ? `${label} moved from ${change.fromStage} to ${change.toStage}.`
+        : `${label} moved to ${change.toStage}.`;
     const notification: Omit<SendNotificationSignalInput, 'source'> = {
       kind: 'stage',
       priority: 'low',
@@ -418,6 +446,7 @@ export function createStageChangeNotifier({
         'work-item': ref,
         ...(change.fromStage ? { 'from-stage': change.fromStage } : {}),
         'to-stage': change.toStage,
+        ...(movedBoards ? { 'from-board': change.fromBoard!, 'to-board': change.toBoard! } : {}),
       },
     };
     for (const subscriber of subscribers) {
@@ -428,6 +457,50 @@ export function createStageChangeNotifier({
       } catch (error) {
         console.warn(`[Factory reports] Unable to tell ${subscriber.sessionId} that ${label} moved.`, error);
       }
+    }
+  };
+}
+
+/**
+ * Tells a session whose command was refused for an environment build how the
+ * build ended, on the thread the session is on when the build ends. A session
+ * that isn't live isn't told; its next command gets the build's answer anyway.
+ */
+export function createEnvironmentBuildNotifier({
+  reporting,
+  currentThreadId,
+  logger = console,
+}: {
+  reporting: () => Promise<FactoryReporting | null>;
+  currentThreadId: (sessionId: string) => Promise<string | undefined>;
+  logger?: Pick<Console, 'info'>;
+}): (waiter: { sessionId: string }, message: string) => Promise<void> {
+  return async (waiter, message) => {
+    const resolved = await reporting();
+    const threadId = await currentThreadId(waiter.sessionId);
+    if (!resolved || !threadId) {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        reason: resolved ? 'no-thread' : 'no-reporting',
+      });
+      return;
+    }
+    const result = await resolved.deliver(
+      { sessionId: waiter.sessionId, threadId },
+      {
+        kind: 'environment-build',
+        priority: 'medium',
+        summary: message,
+        payload: { message },
+        sourceId: waiter.sessionId,
+      },
+    );
+    if (result.delivered === 'skipped') {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        threadId,
+        reason: result.reason,
+      });
     }
   };
 }
@@ -458,6 +531,7 @@ interface SessionReportDependencies {
     'findActiveRunBindingForSession' | 'findRunBindingBySession' | 'listWorkItemSubscribers' | 'getForProject'
   >;
   reporting: () => Promise<FactoryReporting | null>;
+  onRunEnd?: (input: FactoryRunEndInput) => Promise<void>;
 }
 
 /** How much of a gated call's arguments an approval notice quotes. */

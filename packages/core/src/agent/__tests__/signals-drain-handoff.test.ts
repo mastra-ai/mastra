@@ -348,7 +348,7 @@ describe('Agent signals: drain and lease handoff', () => {
       await Promise.all([wrongResource.accepted, wrongThread.accepted]);
       const queued = runtime.queueMessage(agent, 'idle only', target, pubsub);
       await queued.accepted;
-      runtime.cancelQueuedMessages(agent, { ...target, signalIds: [queued.signal.id] }, pubsub);
+      await runtime.cancelQueuedMessages(agent, { ...target, signalIds: [queued.signal.id] }, pubsub);
       expect(admitted).toHaveLength(1);
       unsubscribe();
       const next = runtime.sendMessage(agent, 'after unsubscribe', target, pubsub);
@@ -459,52 +459,131 @@ describe('Agent signals: drain and lease handoff', () => {
     expect(restored[1]).toMatchObject({ contents: 'second steer' });
   });
 
-  it('queues a retained signal it queued locally but forwarded during drain when it later owns the run', async () => {
+  it.each(['bare', 'generation', 'execution', 'lookalike'] as const)(
+    'queues a retained signal forwarded to a %s owner during drain when it later owns the run',
+    async kind => {
+      const ownerRunId = kind === 'lookalike' ? 'mastra:thread-lease:["literal","generation",2]' : 'other-owner-run';
+      const owner =
+        kind === 'bare'
+          ? ownerRunId
+          : `mastra:thread-lease:${JSON.stringify([ownerRunId, kind === 'lookalike' ? 'run' : kind, kind === 'generation' ? 2 : kind === 'execution' ? 'successor' : null])}`;
+      const runtime = new AgentThreadStreamRuntime();
+      const pubsub = new ControlledLeasePubSub();
+      const streamMock = vi.fn();
+      const agent = { id: 'drain-forward-agent', stream: streamMock } as unknown as Agent<any, any, any, any>;
+      const threadId = 'drain-forward-thread';
+      const resourceId = 'drain-forward-user';
+      const options = { memory: { thread: threadId, resource: resourceId } } as any;
+      let finishRun!: () => void;
+      const finished = new Promise<void>(resolve => {
+        finishRun = resolve;
+      });
+
+      runtime.registerRun(agent, createFakeThreadRun('drain-forward-run', finished), options, pubsub);
+      const queued = runtime.sendMessage(agent, 'drained notification', { resourceId, threadId }, pubsub);
+      await expect(queued.accepted).resolves.toMatchObject({ action: 'deliver', runId: 'drain-forward-run' });
+      const enqueued = pubsub.publishedData.find(data => data.type === 'signal-enqueued');
+      expect(enqueued).toBeDefined();
+
+      // Another runtime wins the lease at handoff, so the drain forwards the signal instead of running it.
+      vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(async key => {
+        pubsub.owners.set(key, owner);
+        return false;
+      });
+      finishRun();
+      await waitForCondition(() =>
+        pubsub.publishedData.some(data => data.type === 'signal-enqueued' && data.runId === ownerRunId),
+      );
+      expect(streamMock).not.toHaveBeenCalled();
+      const forwarded = pubsub.publishedData.find(data => data.type === 'signal-enqueued' && data.runId === ownerRunId);
+
+      // The other owner dies before consuming it; this runtime takes over its run and retained events replay.
+      pubsub.owners.clear();
+      runtime.registerRun(agent, createFakeThreadRun(ownerRunId, new Promise<void>(() => {})), options, pubsub);
+      const topic = `agent.thread-stream.${encodeURIComponent(`${resourceId}\u0000${threadId}`)}`;
+      // The original local enqueue is still a self-echo and must not be queued again.
+      await pubsub.publish(topic, { type: 'signal-enqueued', data: enqueued });
+      await pubsub.publish(topic, { type: 'signal-enqueued', data: forwarded });
+      await pubsub.flush();
+      await nextTick();
+
+      const restored = runtime.drainPendingSignals(ownerRunId, pubsub);
+      expect(restored).toHaveLength(1);
+      expect(restored[0]).toMatchObject({ contents: 'drained notification' });
+    },
+  );
+
+  it.each([
+    [
+      'an encoded generation owner',
+      'mixed-run',
+      `mastra:thread-lease:${JSON.stringify(['mixed-run', 'generation', 2])}`,
+    ],
+    ['an encoded retake token', 'mixed-run', `mastra:thread-lease:${JSON.stringify(['mixed-run', 'retake', 'token'])}`],
+    ['a legacy retake token', 'mixed-run', 'mixed-run\u0000retake\u0000token'],
+    [
+      'a legacy retake token whose run id contains the marker',
+      'mixed\u0000retake\u0000run',
+      'mixed\u0000retake\u0000run\u0000retake\u0000token',
+    ],
+    ['the bare run id', 'mixed-run', 'mixed-run'],
+  ])('queues a follow-up another process forwarded to %s of a run it owns', async (_label, runId, address) => {
     const runtime = new AgentThreadStreamRuntime();
     const pubsub = new ControlledLeasePubSub();
-    const streamMock = vi.fn();
-    const agent = { id: 'drain-forward-agent', stream: streamMock } as unknown as Agent<any, any, any, any>;
-    const threadId = 'drain-forward-thread';
-    const resourceId = 'drain-forward-user';
+    const agent = { id: 'mixed-agent', stream: vi.fn() } as unknown as Agent<any, any, any, any>;
+    const threadId = 'mixed-thread';
+    const resourceId = 'mixed-user';
     const options = { memory: { thread: threadId, resource: resourceId } } as any;
-    let finishRun!: () => void;
-    const finished = new Promise<void>(resolve => {
-      finishRun = resolve;
-    });
+    runtime.registerRun(agent, createFakeThreadRun(runId, new Promise<void>(() => {})), options, pubsub);
+    await pubsub.flush();
 
-    runtime.registerRun(agent, createFakeThreadRun('drain-forward-run', finished), options, pubsub);
-    const queued = runtime.sendMessage(agent, 'drained notification', { resourceId, threadId }, pubsub);
-    await expect(queued.accepted).resolves.toMatchObject({ action: 'deliver', runId: 'drain-forward-run' });
-    const enqueued = pubsub.publishedData.find(data => data.type === 'signal-enqueued');
-    expect(enqueued).toBeDefined();
-
-    // Another runtime wins the lease at handoff, so the drain forwards the signal instead of running it.
-    vi.spyOn(pubsub, 'transferLease').mockImplementationOnce(async key => {
-      pubsub.owners.set(key, 'other-owner-run');
-      return false;
-    });
-    finishRun();
-    await waitForCondition(() =>
-      pubsub.publishedData.some(data => data.type === 'signal-enqueued' && data.runId === 'other-owner-run'),
-    );
-    expect(streamMock).not.toHaveBeenCalled();
-    const forwarded = pubsub.publishedData.find(
-      data => data.type === 'signal-enqueued' && data.runId === 'other-owner-run',
-    );
-
-    // The other owner dies before consuming it; this runtime takes over its run and retained events replay.
-    pubsub.owners.clear();
-    runtime.registerRun(agent, createFakeThreadRun('other-owner-run', new Promise<void>(() => {})), options, pubsub);
+    // A sender on the other lease-owner format addresses the follow-up with the owner it read verbatim.
+    const signal = createSignal({ type: 'user-message', contents: 'forwarded follow-up' });
     const topic = `agent.thread-stream.${encodeURIComponent(`${resourceId}\u0000${threadId}`)}`;
-    // The original local enqueue is still a self-echo and must not be queued again.
-    await pubsub.publish(topic, { type: 'signal-enqueued', data: enqueued });
-    await pubsub.publish(topic, { type: 'signal-enqueued', data: forwarded });
+    await pubsub.publish(topic, {
+      type: 'signal-enqueued',
+      data: { type: 'signal-enqueued', runId: address, signal, sourceId: 'other-process' },
+    });
     await pubsub.flush();
     await nextTick();
 
-    const restored = runtime.drainPendingSignals('other-owner-run', pubsub);
-    expect(restored).toHaveLength(1);
-    expect(restored[0]).toMatchObject({ contents: 'drained notification' });
+    expect(runtime.drainPendingSignals(runId, pubsub)).toMatchObject([{ contents: 'forwarded follow-up' }]);
+  });
+
+  it('addresses a follow-up to the run a legacy handover token resolves to', async () => {
+    const runtime = new AgentThreadStreamRuntime();
+    const pubsub = new ControlledLeasePubSub();
+    const agent = { id: 'legacy-agent', stream: vi.fn() } as unknown as Agent<any, any, any, any>;
+    const target = { resourceId: 'legacy-user', threadId: 'legacy-thread' };
+    const key = `${target.resourceId}\u0000${target.threadId}`;
+    // A process on the previous release is handing the thread over to old-run.
+    pubsub.owners.set(key, 'old-run\u0000retake\u0000handover');
+    setTimeout(() => pubsub.owners.set(key, 'old-run'), 100);
+
+    const sent = runtime.sendMessage(agent, 'follow-up during handover', target, pubsub);
+    await sent.accepted;
+
+    const forwarded = pubsub.publishedData.filter(data => data?.type === 'signal-enqueued');
+    expect(forwarded.map(data => data.runId)).toEqual(['old-run']);
+    expect(agent.stream).not.toHaveBeenCalled();
+  });
+
+  it('addresses a follow-up to a run whose id contains the legacy marker once a handover resolves to it', async () => {
+    const runtime = new AgentThreadStreamRuntime();
+    const pubsub = new ControlledLeasePubSub();
+    const agent = { id: 'legacy-agent', stream: vi.fn() } as unknown as Agent<any, any, any, any>;
+    const target = { resourceId: 'legacy-user', threadId: 'legacy-thread' };
+    const key = `${target.resourceId}\u0000${target.threadId}`;
+    const runId = 'ctl-run\u0000retake\u0000literal-suffix';
+    pubsub.owners.set(key, `${runId}\u0000retake\u0000handover`);
+    setTimeout(() => pubsub.owners.set(key, runId), 100);
+
+    const sent = runtime.sendMessage(agent, 'follow-up during handover', target, pubsub);
+    await sent.accepted;
+
+    const forwarded = pubsub.publishedData.filter(data => data?.type === 'signal-enqueued');
+    expect(forwarded.map(data => data.runId)).toEqual([runId]);
+    expect(agent.stream).not.toHaveBeenCalled();
   });
 
   it('releases the thread lease with the failed run id when the handoff starts nothing', async () => {
@@ -935,7 +1014,7 @@ describe('Agent signals: drain and lease handoff', () => {
     expect(secondRun.value.runId).toBe(queuedRunId);
     expect(secondRun.value.text).toBe('queued response');
     expect(
-      agent.cancelQueuedMessages({
+      await agent.cancelQueuedMessages({
         resourceId: 'queue-message-user',
         threadId: 'queue-message-thread',
         signalIds: [result.signal.id],
@@ -1080,7 +1159,7 @@ describe('Agent signals: drain and lease handoff', () => {
     await result.accepted;
 
     expect(
-      agent.cancelQueuedMessages({
+      await agent.cancelQueuedMessages({
         resourceId: 'cancel-user',
         threadId: 'cancel-signal-thread',
         signalIds: [result.signal.id],
@@ -1176,20 +1255,22 @@ describe('Agent signals: drain and lease handoff', () => {
 
     expect(counts).toEqual([0, 1]);
     expect(sharedCounts).toEqual([0, 1, 2, 3]);
-    expect(runtime.cancelQueuedMessages(otherAgent, { resourceId, threadId, queueOwnerId: ownerId }, pubsub)).toEqual({
+    expect(
+      await runtime.cancelQueuedMessages(otherAgent, { resourceId, threadId, queueOwnerId: ownerId }, pubsub),
+    ).toEqual({
       cancelledSignalIds: [other.signal.id],
     });
     expect(counts).toEqual([0, 1]);
-    expect(runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId: ownerId }, pubsub)).toEqual({
+    expect(await runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId: ownerId }, pubsub)).toEqual({
       cancelledSignalIds: [owned.signal.id],
     });
     expect(
-      runtime.cancelQueuedMessages(otherAgent, { resourceId, threadId, signalIds: [untagged.signal.id] }, pubsub),
+      await runtime.cancelQueuedMessages(otherAgent, { resourceId, threadId, signalIds: [untagged.signal.id] }, pubsub),
     ).toEqual({
       cancelledSignalIds: [untagged.signal.id],
     });
     expect(
-      runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [untagged.signal.id] }, pubsub),
+      await runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [untagged.signal.id] }, pubsub),
     ).toEqual({
       cancelledSignalIds: [],
     });
@@ -1199,7 +1280,7 @@ describe('Agent signals: drain and lease handoff', () => {
       { type: 'queue-count-changed', count: 1 },
       { type: 'queue-count-changed', count: 0 },
     ]);
-    expect(() => runtime.cancelQueuedMessages(agent, { resourceId, threadId } as any, pubsub)).toThrow(
+    await expect(runtime.cancelQueuedMessages(agent, { resourceId, threadId } as any, pubsub)).rejects.toThrow(
       'exactly one of signalIds or queueOwnerId',
     );
 
@@ -1213,7 +1294,7 @@ describe('Agent signals: drain and lease handoff', () => {
     expect(sharedCounts).toEqual([0, 1, 2, 3, 2, 1, 0]);
   });
 
-  it('isolates listener errors and permits reentrant owner cancellation', () => {
+  it('isolates listener errors and permits reentrant owner cancellation', async () => {
     const runtime = new AgentThreadStreamRuntime();
     const pubsub = new ControlledLeasePubSub();
     const resourceId = 'reentrant-queue-resource';
@@ -1238,7 +1319,7 @@ describe('Agent signals: drain and lease handoff', () => {
         if (event.type === 'queue-count-changed') {
           counts.push(event.count);
           if (event.count > 0) {
-            runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub);
+            void runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub);
           }
         }
       },
@@ -1256,7 +1337,7 @@ describe('Agent signals: drain and lease handoff', () => {
     const queued = runtime.queueMessage(agent, 'cancel from listener', { resourceId, threadId, queueOwnerId }, pubsub);
     expect(counts).toEqual([0, 1, 0]);
     expect(
-      runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [queued.signal.id] }, pubsub),
+      await runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [queued.signal.id] }, pubsub),
     ).toEqual({
       cancelledSignalIds: [],
     });
@@ -1316,70 +1397,85 @@ describe('Agent signals: drain and lease handoff', () => {
     handoff.resolve();
     await waitForCondition(() => (agent.stream as any).mock.calls.length === 1);
     expect(counts).toEqual([0, 1, 0]);
-    expect(runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub)).toEqual({
+    expect(await runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub)).toEqual({
       cancelledSignalIds: [],
     });
     expect(queued.signal.id).toBeDefined();
   });
 
-  it('removes observed messages when a lease loss forwards them or execution fails', async () => {
-    const resourceId = 'queue-terminal-resource';
-    const threadId = 'queue-terminal-thread';
-    const queueOwnerId = 'queue-terminal-owner';
+  it.each(['bare', 'generation', 'execution', 'lookalike'] as const)(
+    'removes observed messages when a lease loss forwards them to a %s owner or execution fails',
+    async kind => {
+      const ownerRunId = kind === 'lookalike' ? 'mastra:thread-lease:["literal","execution","id"]' : 'remote-winner';
+      const owner =
+        kind === 'bare'
+          ? ownerRunId
+          : `mastra:thread-lease:${JSON.stringify([ownerRunId, kind === 'lookalike' ? 'run' : kind, kind === 'generation' ? 2 : kind === 'execution' ? 'successor' : null])}`;
+      const resourceId = 'queue-terminal-resource';
+      const threadId = 'queue-terminal-thread';
+      const queueOwnerId = 'queue-terminal-owner';
 
-    for (const outcome of ['forward', 'fail'] as const) {
-      const runtime = new AgentThreadStreamRuntime();
-      const pubsub = new ControlledLeasePubSub();
-      const activeRunId = `queue-terminal-active-${outcome}`;
-      let finishActiveRun!: () => void;
-      const activeRunFinished = new Promise<void>(resolve => {
-        finishActiveRun = resolve;
-      });
-      const stream = vi.fn().mockRejectedValue(new Error('queued stream failure'));
-      const agent = { id: `queue-terminal-agent-${outcome}`, stream } as unknown as Agent<any, any, any, any>;
-      const counts: number[] = [];
-      pubsub.owners.set(`${resourceId}\u0000${threadId}`, activeRunId);
-      if (outcome === 'forward') {
-        pubsub.transferLeaseWait = new Promise<void>(resolve => {
-          pubsub.onTransferLease = () => {
-            pubsub.owners.set(`${resourceId}\u0000${threadId}`, 'remote-winner');
-            resolve();
-          };
+      for (const outcome of ['forward', 'fail'] as const) {
+        const runtime = new AgentThreadStreamRuntime();
+        const pubsub = new ControlledLeasePubSub();
+        const activeRunId = `queue-terminal-active-${outcome}`;
+        let finishActiveRun!: () => void;
+        const activeRunFinished = new Promise<void>(resolve => {
+          finishActiveRun = resolve;
         });
-      }
+        const stream = vi.fn().mockRejectedValue(new Error('queued stream failure'));
+        const agent = { id: `queue-terminal-agent-${outcome}`, stream } as unknown as Agent<any, any, any, any>;
+        const counts: number[] = [];
+        pubsub.owners.set(`${resourceId}\u0000${threadId}`, activeRunId);
+        if (outcome === 'forward') {
+          pubsub.transferLeaseWait = new Promise<void>(resolve => {
+            pubsub.onTransferLease = () => {
+              pubsub.owners.set(`${resourceId}\u0000${threadId}`, owner);
+              resolve();
+            };
+          });
+        }
 
-      runtime.registerRun(
-        agent,
-        createFakeThreadRun(activeRunId, activeRunFinished),
-        { memory: { resource: resourceId, thread: threadId } } as any,
-        pubsub,
-      );
-      runtime.subscribeThreadEvents(
-        agent,
-        { resourceId, threadId, queueOwnerId },
-        event => {
-          if (event.type === 'queue-count-changed') counts.push(event.count);
-        },
-        pubsub,
-      );
-      const queued = runtime.queueMessage(agent, `queued ${outcome}`, { resourceId, threadId, queueOwnerId }, pubsub);
-      finishActiveRun();
-
-      await waitForCondition(() => counts.at(-1) === 0);
-      expect(counts).toEqual([0, 1, 0]);
-      if (outcome === 'forward') {
-        expect(stream).not.toHaveBeenCalled();
-        expect(pubsub.publishedData).toContainEqual(
-          expect.objectContaining({
-            type: 'signal-enqueued',
-            signal: expect.objectContaining({ id: queued.signal.id }),
-          }),
+        runtime.registerRun(
+          agent,
+          createFakeThreadRun(activeRunId, activeRunFinished),
+          { memory: { resource: resourceId, thread: threadId } } as any,
+          pubsub,
         );
-      } else {
-        expect(stream).toHaveBeenCalledTimes(1);
+        runtime.subscribeThreadEvents(
+          agent,
+          { resourceId, threadId, queueOwnerId },
+          event => {
+            if (event.type === 'queue-count-changed') counts.push(event.count);
+          },
+          pubsub,
+        );
+        const queued = runtime.queueMessage(agent, `queued ${outcome}`, { resourceId, threadId, queueOwnerId }, pubsub);
+        finishActiveRun();
+
+        if (outcome === 'forward') {
+          await waitForCondition(() =>
+            pubsub.publishedData.some(data => data.type === 'signal-enqueued' && data.runId === ownerRunId),
+          );
+          expect(stream).not.toHaveBeenCalled();
+          expect(pubsub.publishedData).toContainEqual(
+            expect.objectContaining({
+              type: 'signal-enqueued',
+              runId: ownerRunId,
+              queued: true,
+              signal: expect.objectContaining({ id: queued.signal.id }),
+            }),
+          );
+          // The forwarded message still counts until the owner accepts it, which this owner never does.
+          expect(counts).toEqual([0, 1]);
+        } else {
+          await waitForCondition(() => counts.at(-1) === 0);
+          expect(counts).toEqual([0, 1, 0]);
+          expect(stream).toHaveBeenCalledTimes(1);
+        }
       }
-    }
-  });
+    },
+  );
 
   it('removes observed messages after lease acquisition failure', async () => {
     const runtime = new AgentThreadStreamRuntime();
@@ -1417,7 +1513,11 @@ describe('Agent signals: drain and lease handoff', () => {
 
     await waitForCondition(() => counts.at(-1) === 0);
     expect(counts).toEqual([0, 1, 0]);
-    expect(stream).not.toHaveBeenCalled();
+    // The handoff fails, so the message is forwarded to the run that still holds the lease, which has already
+    // ended; it was never admitted there, so it runs once that run's lease is released instead of being lost.
+    await waitForCondition(() => stream.mock.calls.length > 0);
+    expect(stream).toHaveBeenCalledTimes(1);
+    expect(stream.mock.calls[0]![0]).toMatchObject({ contents: 'lease failure' });
   });
 
   it('does not forward a cancelled observed message after losing the lease', async () => {
@@ -1468,7 +1568,7 @@ describe('Agent signals: drain and lease handoff', () => {
     finishActiveRun();
     await transferStartedPromise;
 
-    expect(runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub)).toEqual({
+    expect(await runtime.cancelQueuedMessages(agent, { resourceId, threadId, queueOwnerId }, pubsub)).toEqual({
       cancelledSignalIds: [queued.signal.id],
     });
     pubsub.owners.set(`${resourceId}\u0000${threadId}`, 'remote-winner');
@@ -1511,7 +1611,7 @@ describe('Agent signals: drain and lease handoff', () => {
     finishActiveRun();
     await waitForCondition(() => handoffStarted);
     expect(
-      runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [queued.signal.id] }, pubsub),
+      await runtime.cancelQueuedMessages(agent, { resourceId, threadId, signalIds: [queued.signal.id] }, pubsub),
     ).toEqual({
       cancelledSignalIds: [queued.signal.id],
     });

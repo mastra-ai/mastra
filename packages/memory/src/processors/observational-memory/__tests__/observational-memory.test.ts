@@ -409,6 +409,115 @@ describe('ObservationalMemoryProcessor read-only mode', () => {
   });
 });
 
+describe('ObservationalMemoryProcessor continuation hint with retrieval', () => {
+  async function runInputStep({ readOnly, observations }: { readOnly: boolean; observations?: string }) {
+    const { MessageList } = await import('@mastra/core/agent');
+    const { RequestContext } = await import('@mastra/core/di');
+
+    const storage = createInMemoryStorage();
+    const threadId = `retrieval-hint-${readOnly ? 'read-only' : 'live'}-thread`;
+    const resourceId = `retrieval-hint-${readOnly ? 'read-only' : 'live'}-resource`;
+    const mockModel = new MockLanguageModelV2({
+      doGenerate: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        finishReason: 'stop' as const,
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        content: [{ type: 'text' as const, text: 'ok' }],
+        warnings: [],
+      }),
+    });
+
+    const om = new ObservationalMemory({
+      storage,
+      scope: 'thread',
+      retrieval: true,
+      model: mockModel as any,
+      // High thresholds: nothing gets observed during the step.
+      observation: { messageTokens: 100_000, bufferTokens: false },
+      reflection: { observationTokens: 100_000 },
+    });
+
+    const record = await om.getOrCreateRecord(threadId, resourceId);
+    if (observations) {
+      await storage.updateActiveObservations({
+        id: record.id,
+        observations,
+        tokenCount: 8,
+        lastObservedAt: new Date('2025-01-01T08:30:00Z'),
+      });
+    }
+
+    // No explicit continuation message: this is what getContext returns when the turn starts before
+    // the first observation, so the processor's fallback hint is the only source of om-continuation.
+    const memoryProvider: MemoryContextProvider = {
+      getContext: vi.fn(async () => ({
+        systemMessage: undefined,
+        messages: [],
+        hasObservations: !!observations,
+        omRecord: await om.getRecord(threadId, resourceId),
+        continuationMessage: undefined,
+        otherThreadsContext: undefined,
+      })),
+      persistMessages: vi.fn(async () => {}),
+    };
+
+    const processor = new ObservationalMemoryProcessor(om, memoryProvider);
+    const messageList = new MessageList({ threadId, resourceId });
+    messageList.add(createTestMessage('Hello there', 'user', 'fresh-user-1'), 'user');
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', {
+      thread: { id: threadId },
+      resourceId,
+      memoryConfig: readOnly ? { readOnly: true } : {},
+    });
+
+    await processor.processInputStep({
+      messageList,
+      messages: [],
+      requestContext,
+      stepNumber: 0,
+      state: {},
+      steps: [],
+      systemMessages: [],
+      model: mockModel as any,
+      retryCount: 0,
+      abort: (() => {
+        throw new Error('aborted');
+      }) as any,
+    });
+
+    return {
+      messageIds: messageList.get.all.db().map(m => m.id),
+      omSystemText: messageList
+        .getSystemMessages('observational-memory')
+        .map(m => m.content)
+        .join('\n'),
+    };
+  }
+
+  it.each([
+    ['live', false],
+    ['read-only', true],
+  ])('does not add the hint on a thread with no observations (%s path)', async (_path, readOnly) => {
+    const { messageIds, omSystemText } = await runInputStep({ readOnly });
+
+    // Retrieval guidance still applies before the first observation…
+    expect(omSystemText).not.toEqual('');
+    // …but the continuation hint only makes sense once observations replaced messages.
+    expect(messageIds).not.toContain('om-continuation');
+  });
+
+  it('adds the fallback hint on the live path once the record has observations', async () => {
+    const { messageIds, omSystemText } = await runInputStep({
+      readOnly: false,
+      observations: '- 🔴 User prefers concise answers',
+    });
+
+    expect(omSystemText).toContain('User prefers concise answers');
+    expect(messageIds).toContain('om-continuation');
+  });
+});
+
 function createStreamCapableMockModel(config: Record<string, any>) {
   if (config.doGenerate && !config.doStream) {
     const originalDoGenerate = config.doGenerate;
@@ -3104,9 +3213,12 @@ describe('Observer Agent Helpers', () => {
         expect(joined).toContain('[File #1: floorplan.pdf]');
       });
 
-      it('honors a mimeType allowlist with glob patterns', () => {
+      it.each([
+        ['honors a mimeType allowlist with glob patterns', 'image/*', false],
+        ['treats a bare "*" allowlist as allow-all', '*', true],
+      ] as const)('%s', (_title, value, expected) => {
         const historyMessage = buildObserverHistoryMessage([buildMessageWithAttachments()], {
-          attachmentFilter: ['image/*'],
+          attachmentFilter: [value],
         });
         const content = historyMessage.content as any[];
 
@@ -3114,7 +3226,7 @@ describe('Observer Agent Helpers', () => {
           true,
         );
         expect(content.some(part => part.type === 'file' && part.data === 'https://example.com/floorplan.pdf')).toBe(
-          false,
+          expected,
         );
 
         const joined = content
@@ -3132,27 +3244,6 @@ describe('Observer Agent Helpers', () => {
         const content = historyMessage.content as any[];
 
         expect(content.some(part => part.type === 'image' || part.type === 'file')).toBe(false);
-
-        const joined = content
-          .filter(part => part.type === 'text')
-          .map(part => part.text)
-          .join('\n');
-        expect(joined).toContain('[Image #1: diagram.png]');
-        expect(joined).toContain('[File #1: floorplan.pdf]');
-      });
-
-      it('treats a bare "*" allowlist as allow-all', () => {
-        const historyMessage = buildObserverHistoryMessage([buildMessageWithAttachments()], {
-          attachmentFilter: ['*'],
-        });
-        const content = historyMessage.content as any[];
-
-        expect(content.some(part => part.type === 'image' && part.image === 'https://example.com/diagram.png')).toBe(
-          true,
-        );
-        expect(content.some(part => part.type === 'file' && part.data === 'https://example.com/floorplan.pdf')).toBe(
-          true,
-        );
 
         const joined = content
           .filter(part => part.type === 'text')
@@ -3603,6 +3694,196 @@ describe('Observer Agent Helpers', () => {
       }
     });
 
+    it('auto mode drops attachments when any model of a fallback list is text-only', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash' },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode ignores a disabled text-only model in a fallback list', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash', enabled: false },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).not.toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode leaves no unhandled rejection when an async fallback resolver fails', async () => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      const fallbackListFn = () => [
+        { id: 'primary', model: 'openai/gpt-4o' },
+        { id: 'broken', model: async () => Promise.reject(new Error('missing provider key')) },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      let capturedPrompt: any;
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi.spyOn(llmModule, 'modelSupportsAttachments').mockReturnValue(true);
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(unhandled).not.toHaveBeenCalled();
+        // A model it can't identify still counts as taking attachments.
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
     it('should keep skip-continuation task guidance separate from resolved output sections', async () => {
       let capturedPrompt: any;
 
@@ -3715,13 +3996,20 @@ describe('Observer Agent Helpers', () => {
       ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
     });
 
-    it('preserves the exact actor model for unknown and custom providers', async () => {
+    it.each([
+      ['preserves the exact actor model for unknown and custom providers', 'custom-gateway', 'custom-model'],
+      [
+        'preserves a built-in actor model instance whose sibling route is not known to be usable',
+        'anthropic',
+        'claude-opus-4-6',
+      ],
+    ] as const)('%s', async (_title, provider, modelId) => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const actorModel = new MockLanguageModelV2({ provider: 'custom-gateway', modelId: 'custom-model' });
+      const actorModel = new MockLanguageModelV2({ provider, modelId });
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto' });
 
       const resolved = await (om as any).resolveObservationModel(1, {
-        currentModel: { provider: 'custom-gateway', modelId: 'custom-model', model: actorModel },
+        currentModel: { provider, modelId, model: actorModel },
       });
 
       expect(resolved.model).toBe(actorModel);
@@ -3737,18 +4025,6 @@ describe('Observer Agent Helpers', () => {
 
       expect(mainAgent.getModel).toHaveBeenCalledOnce();
       expect(resolved.model).toBe(fallbackModel);
-    });
-
-    it('preserves a built-in actor model instance whose sibling route is not known to be usable', async () => {
-      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const actorModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-opus-4-6' });
-      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto' });
-
-      const resolved = await (om as any).resolveObservationModel(1, {
-        currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: actorModel },
-      });
-
-      expect(resolved.model).toBe(actorModel);
     });
 
     it('maps a plain string-backed router captured by the processor path to its provider low-cost model', async () => {
@@ -4447,6 +4723,40 @@ User asked about </current-task> parsing and how it works
         expect(result.currentTask).toContain('User asked about </current-task> parsing');
         expect(result.observations).not.toContain('User asked about </current-task> parsing');
       });
+
+      it('should NOT be truncated by a content line that ends with a closing tag', () => {
+        const output = `<observations>
+- 🔴 User asked how to close a block with </observations>
+- 🔴 Important: preserve all content
+</observations>
+
+<current-task>
+Explain the closing tag </current-task>
+Then review the parser
+</current-task>
+
+<suggested-response>
+Mention </suggested-response>
+Then continue
+</suggested-response>`;
+
+        const result = parseObserverOutput(output);
+        expect(result.observations).toContain('User asked how to close a block with </observations>');
+        expect(result.observations).toContain('Important: preserve all content');
+        expect(result.currentTask).toContain('Then review the parser');
+        expect(result.suggestedContinuation).toContain('Then continue');
+      });
+
+      it('should parse sections written on one line', () => {
+        const output = `<observations>- 🔴 One-line note</observations>
+<current-task>One-line task</current-task>
+<suggested-response>One-line reply</suggested-response>`;
+
+        const result = parseObserverOutput(output);
+        expect(result.observations).toContain('One-line note');
+        expect(result.currentTask).toBe('One-line task');
+        expect(result.suggestedContinuation).toBe('One-line reply');
+      });
     });
   });
 
@@ -4964,15 +5274,17 @@ _range: \`ignored-by-reconciler\`_
       expect(result.observations).not.toContain('[O1-N1]');
     });
 
-    it('should reconcile reflected markdown groups back to canonical grouped observations', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+    it.each([
+      [
+        'should reconcile reflected markdown groups back to canonical grouped observations',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
 </observation-group>
 
 <observation-group id="group-b" range="m3:m4">
 - 🟡 Needs help with auth flow
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`merged-project\`
 _range: \`ignored-by-reconciler\`_
@@ -4980,45 +5292,39 @@ _range: \`ignored-by-reconciler\`_
 [O1] - 🔴 User is building a React app
 [O2] - 🟡 Needs help with auth flow
 </observations>
-      `;
-
-      const result = parseReflectorOutput(output, sourceObservations);
-
-      expect(result.observations).toBe(`<observation-group id="merged-project" range="m1:m4" kind="reflection">
+      `,
+        `<observation-group id="merged-project" range="m1:m4" kind="reflection">
 - 🔴 User is building a React app
 - 🟡 Needs help with auth flow
-</observation-group>`);
-    });
-
-    it('should keep original group ids for unchanged reflected sections', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+</observation-group>`,
+      ],
+      [
+        'should keep original group ids for unchanged reflected sections',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`group-a\`
 _range: \`ignored-by-reconciler\`_
 
 [O1] - 🔴 User is building a React app
 </observations>
-      `;
-
-      const result = parseReflectorOutput(output, sourceObservations);
-
-      expect(result.observations).toBe(`<observation-group id="group-a" range="m1:m2" kind="reflection">
+      `,
+        `<observation-group id="group-a" range="m1:m2" kind="reflection">
 - 🔴 User is building a React app
-</observation-group>`);
-    });
-
-    it('should compact merged ranges across already-merged source groups', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+</observation-group>`,
+      ],
+      [
+        'should compact merged ranges across already-merged source groups',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
 </observation-group>
 
 <observation-group id="group-c" range="m3:m4" kind="reflection">
 - 🟡 Needs help with auth flow
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`merged-project\`
 _range: \`ignored-by-reconciler\`_
@@ -5026,14 +5332,19 @@ _range: \`ignored-by-reconciler\`_
 [O1] - 🔴 User is building a React app
 [O2] - 🟡 Needs help with auth flow
 </observations>
-      `;
+      `,
+        `<observation-group id="merged-project" range="m1:m4" kind="reflection">
+- 🔴 User is building a React app
+- 🟡 Needs help with auth flow
+</observation-group>`,
+      ],
+    ] as const)('%s', (_title, sourceObservationsValue, outputValue, expected) => {
+      const sourceObservations = sourceObservationsValue;
+      const output = outputValue;
 
       const result = parseReflectorOutput(output, sourceObservations);
 
-      expect(result.observations).toBe(`<observation-group id="merged-project" range="m1:m4" kind="reflection">
-- 🔴 User is building a React app
-- 🟡 Needs help with auth flow
-</observation-group>`);
+      expect(result.observations).toBe(expected);
     });
 
     it('should compact a real reflected group with bloated legacy reflection metadata', () => {
@@ -5668,6 +5979,8 @@ describe('ObservationalMemory Integration', () => {
       expect(text).toContain('## Recall — looking up source messages');
       expect(text).toContain('mode: "threads"');
       expect(text).toContain('Avoid historical tool calls.');
+      expect(text).not.toContain('<observations>');
+      expect(text).not.toContain('</observations>');
     });
 
     it('returns recall guidance without observations for thread-scoped retrieval', async () => {
@@ -6642,33 +6955,37 @@ describe('Scenario: Reflection Creates New Generation', () => {
 
 describe('Current Task Validation', () => {
   describe('hasCurrentTaskSection', () => {
-    it('should detect <current-task> XML tag', () => {
-      const observations = `<observations>
+    it.each([
+      [
+        'should detect <current-task> XML tag',
+        `<observations>
 - 🔴 User preference
 - 🟡 Some task
 </observations>
 
 <current-task>
 Implement the login feature
-</current-task>`;
-
-      expect(hasCurrentTaskSection(observations)).toBe(true);
-    });
-
-    it('should detect <current-task> tag case-insensitively', () => {
-      const observations = `<Current-Task>
+</current-task>`,
+        true,
+      ],
+      [
+        'should detect <current-task> tag case-insensitively',
+        `<Current-Task>
 The user wants to refactor the API
-</Current-Task>`;
-
-      expect(hasCurrentTaskSection(observations)).toBe(true);
-    });
-
-    it('should return false when missing', () => {
-      const observations = `- 🔴 User preference
+</Current-Task>`,
+        true,
+      ],
+      [
+        'should return false when missing',
+        `- 🔴 User preference
 - 🟡 Some observation
-- ������ Minor note`;
+- ������ Minor note`,
+        false,
+      ],
+    ] as const)('%s', (_title, observationsValue, expected) => {
+      const observations = observationsValue;
 
-      expect(hasCurrentTaskSection(observations)).toBe(false);
+      expect(hasCurrentTaskSection(observations)).toBe(expected);
     });
   });
 
@@ -7180,7 +7497,12 @@ describe('Scenario: Cross-session memory (resource scope)', () => {
           rawCall: { rawPrompt: null, rawSettings: {} },
           finishReason: 'stop' as const,
           usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
-          content: [{ type: 'text' as const, text: '<observations>\n- Resource input recovered\n</observations>' }],
+          content: [
+            {
+              type: 'text' as const,
+              text: '<observations>\n<thread id="thread-a">\n- Resource input recovered\n</thread>\n</observations>',
+            },
+          ],
           warnings: [],
         };
       },
@@ -7219,6 +7541,7 @@ describe('Scenario: Cross-session memory (resource scope)', () => {
     expect(recoveredRecord?.observedMessageIds).toEqual(['resource-msg-1', 'resource-msg-2']);
     expect((om as any).getUnobservedMessages(messages, recoveredRecord)).toHaveLength(0);
     expect(recoveredRecord?.activeObservations).toContain('<thread id="thread-a">');
+    expect(recoveredRecord?.activeObservations).toContain('Resource input recovered');
   });
 });
 
@@ -9602,12 +9925,13 @@ describe('Resource Scope: other-conversation blocks after observation', () => {
     const omContent = omContents.join('\n\n');
 
     expect(omContents[0]).toContain(
-      'The following observations block contains your memory of past conversations with this user.',
+      'The following observations blocks contain your memory of past conversations with this user.',
     );
-    expect(omContents).toContain('<observations>');
-    expect(omContents).toContain(`<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>`);
     expect(omContents).toContain(
-      `<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>`,
+      `<observations>\n<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>\n</observations>`,
+    );
+    expect(omContents).toContain(
+      `<observations>\n<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>\n</observations>`,
     );
 
     // KEY ASSERTION: Thread A's already-observed messages (≤ lastObservedAt) should NOT
@@ -10587,6 +10911,62 @@ describe('Async Buffering Config Validation', () => {
     expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
   });
 
+  describe('tiny messageTokens with fractional bufferTokens', () => {
+    const createOM = (observation: Record<string, unknown>) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'thread',
+        model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
+        observation: observation as any,
+      });
+
+    it('allows messageTokens: 2 with default buffering', () => {
+      const om = createOM({ messageTokens: 2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
+    });
+
+    it('allows messageTokens: 3 with default buffering', () => {
+      const om = createOM({ messageTokens: 3 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('allows messageTokens: 2 with explicit bufferTokens: 0.2', () => {
+      const om = createOM({ messageTokens: 2, bufferTokens: 0.2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('names messageTokens and its minimum for messageTokens: 1 with default buffering', () => {
+      let error: Error | undefined;
+      try {
+        createOM({ messageTokens: 1 });
+      } catch (e) {
+        error = e as Error;
+      }
+      expect(error?.message).toContain('observation.messageTokens must be at least 2');
+      expect(error?.message).toContain('bufferTokens: false');
+      expect(error?.message).not.toContain('bufferTokens must be > 0');
+    });
+
+    it('allows messageTokens: 1 when buffering is disabled', () => {
+      const om = createOM({ messageTokens: 1, bufferTokens: false });
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
+    });
+
+    it('resolves memory.omEngine for messageTokens: 2', async () => {
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }) as any,
+            observation: { messageTokens: 2 },
+          },
+        },
+      });
+      await expect(memory.omEngine).resolves.toBeInstanceOf(ObservationalMemory);
+    });
+  });
+
   it('should throw if bufferActivation is zero', () => {
     expect(
       () =>
@@ -10754,17 +11134,20 @@ describe('Async Buffering Config Validation', () => {
 // =============================================================================
 
 describe('Async Buffering Defaults & Disabling', () => {
-  it('should enable async buffering by default (no explicit config)', () => {
+  it.each([
+    ['should enable async buffering by default (no explicit config)', 'thread', true],
+    ['should disable async buffering by default for resource scope', 'resource', false],
+  ] as const)('%s', (_title, scope, expected) => {
     const om = new ObservationalMemory({
       storage: createInMemoryStorage(),
-      scope: 'thread',
+      scope,
       model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
       observation: { messageTokens: 50000 },
       reflection: { observationTokens: 20000 },
     });
 
-    expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
-    expect(om.buffering.isAsyncReflectionEnabled()).toBe(true);
+    expect(om.buffering.isAsyncObservationEnabled()).toBe(expected);
+    expect(om.buffering.isAsyncReflectionEnabled()).toBe(expected);
   });
 
   it('should apply correct default values for async buffering', () => {
@@ -10811,19 +11194,6 @@ describe('Async Buffering Defaults & Disabling', () => {
     expect(obsConfig.blockAfter).toBeUndefined();
     expect(reflConfig.bufferActivation).toBeUndefined();
     expect(reflConfig.blockAfter).toBeUndefined();
-  });
-
-  it('should disable async buffering by default for resource scope', () => {
-    const om = new ObservationalMemory({
-      storage: createInMemoryStorage(),
-      scope: 'resource',
-      model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
-      observation: { messageTokens: 50000 },
-      reflection: { observationTokens: 20000 },
-    });
-
-    expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
-    expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
   });
 
   it('should throw when resource scope has explicit async config', () => {

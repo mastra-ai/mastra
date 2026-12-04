@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Mastra } from '../../mastra';
 import {
   __resetRunRegistryActivityForTests,
   abandonDurableAgentExecutions,
@@ -105,15 +106,15 @@ describe('globalRunRegistry shutdown helpers', () => {
     globalRunRegistry.clear();
   });
 
-  // `get()` on a missing runId refreshes the TTL of a key with no value, so
-  // iterating the cache yields `undefined` until that key expires.
-  it('skip keys that were read but never set', async () => {
-    const mastra = {} as any;
+  // `get()` on a missing key of a TTL cache with `updateAgeOnGet` schedules an
+  // expiration for a key with no value; the registry must not yield it.
+  it('skip runs that were read but never set', async () => {
+    const mastra = new Mastra({ logger: false });
     const execution = Promise.resolve();
     const abandon = vi.fn(async () => {});
     globalRunRegistry.set('run-live', { mastra, workflowExecution: execution, executionFence: { abandon } } as any);
     globalRunRegistry.get('run-never-registered');
-    expect([...globalRunRegistry.values()]).toContain(undefined);
+    expect([...globalRunRegistry.values()]).not.toContain(undefined);
 
     expect(getActiveDurableAgentWorkflowExecutions(mastra)).toEqual([execution]);
     await abandonDurableAgentExecutions(mastra);

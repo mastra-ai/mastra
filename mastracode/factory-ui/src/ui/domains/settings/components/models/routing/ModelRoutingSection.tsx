@@ -1,49 +1,66 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { MODEL_DEFAULTS_ANCHORS, ModelRoutingView, ProviderList } from '@mastra/playground-ui/domains/factory';
+import { useState } from 'react';
+import { useLocation } from 'react-router';
 
 import {
   useFactoryProjectQuery,
+  usePendingFactoryModelScope,
   useSetFactoryModelScopeMutation,
 } from '../../../../../../hooks/useFactoryDefaultModel';
-import { SkeletonRows } from '../../../../../ui/SkeletonRows';
+import { FactoryModelPacks } from '../packs/FactoryModelPacks';
+import { PersonalModelPacks } from '../packs/PersonalModelPacks';
+import { ProviderList as FactoryProviderList } from '../providers/ProviderList';
 import type { FactoryModelScope } from '../../../../workspaces/services/github';
-import { SettingsSubsection } from '../../SettingsSubsection';
 import { savedModelScope } from './model-routes';
-import { ModelRoutingMap } from './ModelRoutingMap';
-import { ModelRoutingSwitch } from './ModelRoutingSwitch';
+import { ModelRoutingChangeDialog } from './ModelRoutingChangeDialog';
 
+// Keyed by Factory so a pending request is dropped on a Factory switch and never saves or reopens elsewhere.
 export function ModelRoutingSection({ factoryId }: { factoryId: string }) {
-  const projectQuery = useFactoryProjectQuery(factoryId);
-  const setModelScope = useSetFactoryModelScopeMutation(factoryId);
-  const pendingScope = setModelScope.isPending ? setModelScope.variables : undefined;
-  const savedScope = projectQuery.data && savedModelScope(projectQuery.data);
-  const modelScope = pendingScope ?? savedScope;
-  const error = setModelScope.error ?? projectQuery.error;
+  return <FactoryModelRouting key={factoryId} factoryId={factoryId} />;
+}
 
-  const pickScope = (scope: FactoryModelScope) => {
-    if (scope === modelScope || setModelScope.isPending) return;
-    setModelScope.mutate(scope);
+/** The Factory's model routing: the shared view over the Factory's saved routing, its packs and its providers. */
+function FactoryModelRouting({ factoryId }: { factoryId: string }) {
+  const projectQuery = useFactoryProjectQuery(factoryId);
+  const { mutateAsync: setModelScope } = useSetFactoryModelScopeMutation(factoryId);
+  // A save started before the page left this Factory and came back: show where it goes, and take no other change.
+  // This view's own save keeps the switch enabled (the view marks it busy), so focus stays on it.
+  const pendingScope = usePendingFactoryModelScope(factoryId);
+  const [savingHere, setSavingHere] = useState(false);
+  const changeScope = (next: FactoryModelScope) => {
+    setSavingHere(true);
+    return setModelScope(next).finally(() => setSavingHere(false));
   };
+  const hash = useLocation().hash.slice(1);
+  const openedDefaults = (['personal', 'factory'] as const).find(d => MODEL_DEFAULTS_ANCHORS[d] === hash);
+
+  if (projectQuery.isPending) return <ModelRoutingView.Skeleton providers={<ProviderList.Skeleton />} />;
+  if (!projectQuery.data) {
+    return <ModelRoutingView.Error error={projectQuery.error} onRetry={() => void projectQuery.refetch()} />;
+  }
 
   return (
-    <SettingsSubsection
-      scope="factory"
-      title="Model routing"
-      description="Which defaults chats and work-item runs use. Running threads keep the model they already picked."
-      action={
-        modelScope && (
-          <ModelRoutingSwitch value={modelScope} pending={setModelScope.isPending} onValueChange={pickScope} />
-        )
-      }
-    >
-      <div className="flex flex-col gap-6">
-        {error && (
-          <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
-            {error.message}
-          </Txt>
+    <>
+      {/* A failed refresh keeps the routing on screen, with any drawer or dialog open in it. */}
+      {projectQuery.error && (
+        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+          {projectQuery.error.message}
+        </Txt>
+      )}
+      <ModelRoutingView
+        scope={pendingScope ?? savedModelScope(projectQuery.data)}
+        onChangeScope={pendingScope && !savingHere ? undefined : changeScope}
+        confirmChange={({ from, to, onConfirm, onCancel }) => (
+          <ModelRoutingChangeDialog from={from} to={to} onConfirm={onConfirm} onCancel={onCancel} />
         )}
-        {projectQuery.isPending && <SkeletonRows label="Loading model routing" rows={2} rowClassName="h-36 w-full" />}
-        {modelScope && <ModelRoutingMap factoryId={factoryId} modelScope={modelScope} />}
-      </div>
-    </SettingsSubsection>
+        openedDefaults={openedDefaults}
+        personal={{ packs: <PersonalModelPacks />, providers: <FactoryProviderList credentialScope="user" /> }}
+        factory={{
+          packs: <FactoryModelPacks factoryId={factoryId} />,
+          providers: <FactoryProviderList credentialScope="org" />,
+        }}
+      />
+    </>
   );
 }

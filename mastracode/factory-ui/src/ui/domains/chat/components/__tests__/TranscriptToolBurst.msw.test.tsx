@@ -1,11 +1,12 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { act, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
-import type { TimelineEntry } from '../../services/transcript';
-import { TranscriptEntries } from '../Transcript';
+import type { TimelineEntry } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 
 function runningTool(toolCallId: string): MastraDBMessage['content']['parts'][number] {
   return {
@@ -31,23 +32,24 @@ afterEach(() => {
 });
 
 describe('parallel tool calls landing at once', () => {
-  it('cascades the rows in one beat at a time, then folds them once the third lands', () => {
+  it('opens one busy line at once, reading the latest call, and keeps it as the rows land', () => {
     vi.useFakeTimers();
     renderWithProviders(
       <MemoryRouter>
-        <TranscriptEntries entries={[burst]} onApprove={() => {}} onRespond={() => {}} />
+        <RouterSessionHost>
+          <TranscriptEntries entries={[burst]} running onApprove={() => {}} onRespond={() => {}} />
+        </RouterSessionHost>
       </MemoryRouter>,
     );
 
+    const line = screen.getByRole('group', { name: 'Reading src/call-3.ts' });
+    expect(line).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryAllByRole('group', { name: 'Tool: view' })).toHaveLength(0);
 
-    act(() => void vi.advanceTimersByTime(600));
+    act(() => void vi.advanceTimersByTime(4600));
 
-    expect(screen.getAllByRole('group', { name: 'Tool: view' })).toHaveLength(1);
-
-    act(() => void vi.advanceTimersByTime(4000));
-
-    expect(screen.getByRole('group', { name: 'Tool group: 3 steps' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('group', { name: 'Reading src/call-3.ts' })).toBe(line);
+    expect(line).toHaveAttribute('aria-busy', 'true');
     expect(screen.queryAllByRole('group', { name: 'Tool: view' })).toHaveLength(0);
   });
 });

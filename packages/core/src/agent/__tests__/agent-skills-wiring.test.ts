@@ -6,14 +6,18 @@
  *   1. Inline-only agents (no workspace)
  *   2. Agents with both inline skills and workspace skills (merge path)
  */
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { executeWithContext, initContextStorage } from '../../observability/context-storage';
 import { RequestContext } from '../../request-context';
 import { createSkill } from '../../skills/create-skill';
+import { LocalFilesystem } from '../../workspace/filesystem';
 import type { Skill, SkillMetadata, WorkspaceSkills } from '../../workspace/skills';
-import type { Workspace } from '../../workspace/workspace';
+import { Workspace } from '../../workspace/workspace';
 import { Agent } from '../index';
 
 // =============================================================================
@@ -177,6 +181,80 @@ describe('Agent-level skills wiring', () => {
       const systemMsgs = getSystemMessages(capturedPrompt);
       const allSystem = systemMsgs.join('\n');
       expect(allSystem).toContain('testing');
+    });
+
+    it('lets the model read bundled references, scripts, and assets of a code-defined skill', async () => {
+      // 1x1 transparent PNG
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const reads = [
+        { skillName: 'release', path: 'references/checks/preflight.md' },
+        { skillName: 'release', path: 'scripts/publish.sh' },
+        { skillName: 'release', path: 'assets/logo.png' },
+      ];
+      const prompts: any[] = [];
+      const model = new MockLanguageModelV2({
+        doGenerate: async ({ prompt }) => {
+          prompts.push(prompt);
+          const first = prompts.length === 1;
+          return {
+            content: first
+              ? [
+                  { type: 'tool-call', toolCallId: 'activate', toolName: 'skill', input: '{"name":"release"}' },
+                  ...reads.map((input, i) => ({
+                    type: 'tool-call' as const,
+                    toolCallId: `read-${i}`,
+                    toolName: 'skill_read',
+                    input: JSON.stringify(input),
+                  })),
+                ]
+              : [{ type: 'text', text: 'done' }],
+            finishReason: first ? 'tool-calls' : 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            rawCall: { rawPrompt: prompt, rawSettings: {} },
+            warnings: [],
+          };
+        },
+      });
+
+      const agent = new Agent({
+        id: 'inline-skill-files',
+        instructions: 'You release packages.',
+        model,
+        skills: [
+          createSkill({
+            name: 'release',
+            description: 'Publishes a release.',
+            instructions: 'Run the preflight checks, then publish.',
+            references: { 'checks/preflight.md': '# Preflight\n- changelog updated' },
+            scripts: { 'publish.sh': '#!/bin/sh\npnpm publish -r' },
+            assets: { 'logo.png': png },
+          }),
+        ],
+      });
+
+      await agent.generate('Ship it', { maxSteps: 2 });
+
+      const toolResults = new Map<string, any>(
+        prompts[1]
+          .filter((m: any) => m.role === 'tool')
+          .flatMap((m: any) => m.content)
+          .map((part: any) => [part.toolCallId, part.output]),
+      );
+      const activation = JSON.stringify(toolResults.get('activate'));
+      expect(activation).toContain('references/checks/preflight.md');
+      expect(activation).toContain('scripts/publish.sh');
+      expect(activation).toContain('assets/logo.png');
+      expect(JSON.stringify(toolResults.get('read-0'))).toContain('- changelog updated');
+      expect(JSON.stringify(toolResults.get('read-1'))).toContain('pnpm publish -r');
+      expect(toolResults.get('read-2')).toMatchObject({
+        type: 'content',
+        value: expect.arrayContaining([
+          expect.objectContaining({ type: 'media', mediaType: 'image/png', data: png.toString('base64') }),
+        ]),
+      });
     });
   });
 
@@ -453,6 +531,39 @@ describe('Agent-level skills wiring', () => {
       await agent.listSkills();
 
       expect(seen).toHaveProperty('currentSpan', undefined);
+    });
+  });
+  describe('workspace skills from a filesystem resolver', () => {
+    let dir: string;
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'resolver-skills-'));
+      await mkdir(join(dir, 'skills', 'greet'), { recursive: true });
+      await writeFile(
+        join(dir, 'skills', 'greet', 'SKILL.md'),
+        '---\nname: greet\ndescription: Greets people.\n---\n\nSay hello.\n',
+      );
+    });
+
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    function createAgent(filesystemResolver: () => LocalFilesystem) {
+      return new Agent({
+        id: 'resolver-skills',
+        instructions: 'You have workspace skills.',
+        model: mockModel,
+        workspace: new Workspace({ id: 'resolver-ws', filesystem: filesystemResolver, skills: ['skills'] }),
+      });
+    }
+
+    it('exposes resolver-backed skills to the model during generate', async () => {
+      const agent = createAgent(() => new LocalFilesystem({ basePath: dir }));
+
+      await agent.generate('Hello');
+
+      expect(getSystemMessages(capturedPrompt).join('\n')).toContain('greet');
     });
   });
 });

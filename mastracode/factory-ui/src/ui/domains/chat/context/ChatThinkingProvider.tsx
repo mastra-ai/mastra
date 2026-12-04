@@ -1,64 +1,87 @@
-import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
-import { useChatModelScope } from './useChatModelScope';
 
-import { useDefaultModelQuery } from '../../../../hooks/use-default-model';
+import { useDefaultModelQuery } from '@mastra/react/hooks/factory';
 import { useAgentControllerSettings } from '../../../../hooks/useAgentControllerSettings';
 import { useUpdateAgentControllerSettingsMutation } from '../../../../hooks/useUpdateAgentControllerSettingsMutation';
+import { useChatModelScope } from '../hooks/useChatModelScope';
 import { useEffectiveThinkingLevel } from '../hooks/useEffectiveThinkingLevel';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
-import { routedPersonalThinkingLevel } from './chatDefaultModel';
-import { ChatThinkingContext } from './ChatThinkingContext';
-import type { ChatThinkingApi } from './ChatThinkingContext';
-import { useChatModels } from './useChatModels';
-import { useChatSessionContext } from './useChatSessionContext';
+import { ChatThinkingContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThinkingContext';
+import type {
+  ChatSessionThinkingLevel,
+  ChatThinkingApi,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatThinkingContext';
+import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
 
-interface ChatThinkingProviderProps {
-  children: ReactNode;
-}
-
-export function ChatThinkingProvider({ children }: ChatThinkingProviderProps) {
+/** One provider for a draft and its thread, so a Start keeps the thinking control mounted. */
+export function ChatThinkingProvider({ children }: { children: ReactNode }) {
   const { draftSessionId } = useChatSessionContext();
-  return draftSessionId ? (
-    <DraftChatThinkingProvider>{children}</DraftChatThinkingProvider>
-  ) : (
-    <LiveChatThinkingProvider>{children}</LiveChatThinkingProvider>
+  const sessionLevel = useSessionThinkingLevel();
+  const draft = useDraftThinking();
+  const live = useLiveThinking();
+  return (
+    <ChatThinkingContext.Provider value={{ ...(draftSessionId ? draft : live), sessionLevel }}>
+      {children}
+    </ChatThinkingContext.Provider>
   );
 }
 
-function DraftChatThinkingProvider({ children }: ChatThinkingProviderProps) {
+function useSessionThinkingLevel(): ChatSessionThinkingLevel {
+  const { sessionId, baseUrl, sessionEnabled } = useChatSessionContext();
+  const settingsQuery = useAgentControllerSettings({
+    agentControllerId: AGENT_CONTROLLER_ID,
+    sessionId,
+    baseUrl,
+    enabled: sessionEnabled,
+  });
+  const { data, refetch } = settingsQuery;
+  return useMemo(
+    () => ({
+      loaded: data !== undefined,
+      level: data?.thinkingLevel,
+      load: async () => {
+        if (data) return data.thinkingLevel;
+        const result = await refetch();
+        if (!result.data) throw new Error('Session settings are unavailable');
+        return result.data.thinkingLevel;
+      },
+    }),
+    [data, refetch],
+  );
+}
+
+function useDraftThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
   const { catalogTarget, modelScope } = useChatModelScope();
-  const { activeModelId } = useChatModels();
+  const { activeModelId, selectedThinkingLevel, select } = useChatModels();
   const defaultModelQuery = useDefaultModelQuery();
-  const [override, setOverride] = useState<ThinkingLevelSetting>();
   const { level, thinkingDefault, loadError } = useEffectiveThinkingLevel({
     modelId: activeModelId,
-    override,
+    modelScope,
+    override: selectedThinkingLevel,
     catalogTarget,
-    personalDefault: routedPersonalThinkingLevel(modelScope, defaultModelQuery.data),
+    personalDefault: defaultModelQuery.data?.thinkingLevel,
     personalDefaultError: defaultModelQuery.error,
   });
-  const value: ChatThinkingApi = {
+  return {
     level,
     thinkingDefault,
     loadError,
-    override,
+    override: selectedThinkingLevel,
     setLevel: async next => {
-      setOverride(next);
+      if (activeModelId) await select?.({ kind: 'model', modelId: activeModelId, thinkingLevel: next });
     },
     resetLevel: async () => {
-      setOverride(undefined);
+      if (activeModelId) await select?.({ kind: 'model', modelId: activeModelId });
     },
   };
-
-  return <ChatThinkingContext.Provider value={value}>{children}</ChatThinkingContext.Provider>;
 }
 
-function LiveChatThinkingProvider({ children }: ChatThinkingProviderProps) {
+function useLiveThinking(): Omit<ChatThinkingApi, 'sessionLevel'> {
   const { sessionId, baseUrl, sessionEnabled } = useChatSessionContext();
-  const { catalogTarget, sessionModelsQuery } = useChatModelScope();
-  const { activeModelId } = useChatModels();
+  const { catalogTarget, modelScope, sessionModelsQuery } = useChatModelScope();
+  const { activeModelId, selectedPack, selectedThinkingLevel, switching, select } = useChatModels();
   const sessionArgs = {
     agentControllerId: AGENT_CONTROLLER_ID,
     sessionId,
@@ -67,28 +90,47 @@ function LiveChatThinkingProvider({ children }: ChatThinkingProviderProps) {
   };
   const settingsQuery = useAgentControllerSettings(sessionArgs);
   const { mutateAsync: updateSettings } = useUpdateAgentControllerSettingsMutation(sessionArgs);
-  const override = settingsQuery.data?.thinkingLevel;
+  const selection = sessionModelsQuery.data?.modelSelection;
+  // A pack or the phase's model carries its own level; otherwise the session's setting does.
+  const followsPhaseModel = selection?.kind === 'model' && selection.thinkingLevel !== undefined;
+  const override = selectedPack || followsPhaseModel ? selectedThinkingLevel : settingsQuery.data?.thinkingLevel;
   const effective = useEffectiveThinkingLevel({
     modelId: activeModelId,
+    modelScope,
     override,
     catalogTarget,
     personalDefault: sessionModelsQuery.isSuccess ? (sessionModelsQuery.data.personalThinkingLevel ?? null) : undefined,
     personalDefaultError: sessionModelsQuery.error,
   });
   const settingsLoaded = settingsQuery.data !== undefined;
-  const settingsLoadError = settingsQuery.error ?? undefined;
-  const value: ChatThinkingApi = {
+  // The card may have moved phase since the selection was read: a level saved on that stale model would pin it.
+  const currentModel = async () => {
+    if (switching) return { modelId: activeModelId, carriesLevel: Boolean(selectedPack || followsPhaseModel) };
+    const { data, error } = await sessionModelsQuery.refetch();
+    // A failed read still returns the cached selection, which may name the phase the card left.
+    if (error) throw error;
+    const fresh = data?.modelSelection;
+    if (fresh?.kind === 'pack') {
+      const pack = data?.modelPacks?.find(candidate => candidate.id === fresh.packId);
+      return { modelId: pack?.models[0]?.modelId ?? activeModelId, carriesLevel: true };
+    }
+    if (fresh?.kind === 'model' && fresh.modelId) return { modelId: fresh.modelId, carriesLevel: true };
+    return { modelId: activeModelId, carriesLevel: false };
+  };
+  return {
     level: settingsLoaded ? effective.level : undefined,
     thinkingDefault: effective.thinkingDefault,
-    loadError: settingsLoaded ? effective.loadError : settingsLoadError,
+    loadError: settingsLoaded ? effective.loadError : (settingsQuery.error ?? undefined),
     override,
     setLevel: async next => {
-      await updateSettings({ thinkingLevel: next });
+      const { modelId } = await currentModel();
+      if (modelId) await select?.({ kind: 'model', modelId, thinkingLevel: next });
     },
     resetLevel: async () => {
+      // A pack's or the phase's level is detached by running its model with no level of its own.
+      const { modelId, carriesLevel } = await currentModel();
+      if (carriesLevel && modelId) await select?.({ kind: 'model', modelId });
       await updateSettings({ thinkingLevel: null });
     },
   };
-
-  return <ChatThinkingContext.Provider value={value}>{children}</ChatThinkingContext.Provider>;
 }

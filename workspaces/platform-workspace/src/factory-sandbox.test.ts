@@ -59,7 +59,7 @@ describe('PlatformFactorySandbox', () => {
   beforeEach(() => vi.stubEnv('SANDBOX_PROVIDER', 'e2b'));
   afterEach(() => vi.unstubAllEnvs());
 
-  it('is a branded FactorySandbox describing cpu, memory and idle timeout', () => {
+  it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {
     const sandbox = new PlatformFactorySandbox({ accessToken: 'sk_test', projectId: 'proj_1' });
     expect(isFactorySandbox(sandbox)).toBe(true);
     const description = describeFactorySandbox(sandbox);
@@ -67,7 +67,9 @@ describe('PlatformFactorySandbox', () => {
     expect(Object.keys(description.settingsSchema.properties ?? {})).toEqual([
       'cpuCount',
       'memoryMb',
+      'docker',
       'idleTimeoutMinutes',
+      'publicPorts',
     ]);
     expect(description.capabilities).toEqual({ template: true, builds: { available: true, history: false } });
   });
@@ -88,6 +90,19 @@ describe('PlatformFactorySandbox', () => {
     expect((await schema['~standard'].validate({ memoryMb: 16384 })).issues).toBeDefined();
   });
 
+  it('offers one vCPU or an even count up to 8 and rejects an odd count above one', async () => {
+    const sandbox = new PlatformFactorySandbox();
+    const cpu = describeFactorySandbox(sandbox).settingsSchema.properties?.cpuCount as { oneOf?: unknown };
+    expect(cpu.oneOf).toEqual([{ const: 1 }, { const: 2 }, { const: 4 }, { const: 6 }, { const: 8 }]);
+    const schema = normalizeFactorySandboxSettings(sandbox);
+    for (const cpuCount of [1, 2, 8]) {
+      expect((await schema['~standard'].validate({ cpuCount })).issues).toBeUndefined();
+    }
+    for (const cpuCount of [0, 3, 7, 10]) {
+      expect((await schema['~standard'].validate({ cpuCount })).issues).toBeDefined();
+    }
+  });
+
   it('advertises the effective defaults: built-in values overridden by the defaults option', () => {
     const defaults = (sandbox: PlatformFactorySandbox) =>
       Object.fromEntries(
@@ -96,11 +111,19 @@ describe('PlatformFactorySandbox', () => {
           (schema as { default?: unknown }).default,
         ]),
       );
-    expect(defaults(new PlatformFactorySandbox())).toEqual({ cpuCount: 2, memoryMb: 1024, idleTimeoutMinutes: 5 });
+    expect(defaults(new PlatformFactorySandbox())).toEqual({
+      cpuCount: 2,
+      memoryMb: 1024,
+      docker: false,
+      idleTimeoutMinutes: 5,
+      publicPorts: false,
+    });
     expect(defaults(new PlatformFactorySandbox({ defaults: { cpuCount: 4 } }))).toEqual({
       cpuCount: 4,
       memoryMb: 1024,
+      docker: false,
       idleTimeoutMinutes: 5,
+      publicPorts: false,
     });
   });
 
@@ -128,6 +151,35 @@ describe('PlatformFactorySandbox', () => {
     expect(viaClass.buildEnvs).toMatchObject(buildEnv);
   });
 
+  describe('Factory build env from the context', () => {
+    const host = { TURBO_TOKEN: 'host-tok', SHARED: 'host' };
+
+    it('merges ctx.buildEnv over the host buildEnv as transient build envs only', async () => {
+      const ctx = { ...singleContext(), buildEnv: { SHARED: 'sentinel-factory', NPM_TOKEN: 'sentinel-npm' } };
+      const result = await identity(new PlatformFactorySandbox({ template: { buildEnv: host } }).template(ctx, {}));
+      expect(result.buildEnvs).toMatchObject({
+        TURBO_TOKEN: 'host-tok',
+        SHARED: 'sentinel-factory',
+        NPM_TOKEN: 'sentinel-npm',
+      });
+      expect(JSON.stringify(result.definition)).not.toContain('sentinel-');
+    });
+
+    it('template identity follows the revision, never the values', async () => {
+      const sandbox = new PlatformFactorySandbox({ template: { buildEnv: host } });
+      const of = (buildEnv: Record<string, string> | undefined, buildEnvRevision: string | undefined) =>
+        identity(sandbox.template({ ...singleContext(), buildEnv, buildEnvRevision }, {}));
+      const plain = await of(undefined, undefined);
+      const a = await of({ NPM_TOKEN: 'one' }, 'rev-a');
+      const aOtherValue = await of({ NPM_TOKEN: 'two' }, 'rev-a');
+      const b = await of({ NPM_TOKEN: 'one' }, 'rev-b');
+      expect(aOtherValue.definition).toEqual(a.definition);
+      expect(b.definition).not.toEqual(a.definition);
+      expect(a.definition).not.toEqual(plain.definition);
+      expect((await of({ NPM_TOKEN: 'one' }, undefined)).definition).toEqual(plain.definition);
+    });
+  });
+
   it('a setting wins over the provider default and changes the template', async () => {
     const ctx = listContext();
     const sandbox = new PlatformFactorySandbox({ defaults: { cpuCount: 4, memoryMb: 8192 } });
@@ -136,6 +188,63 @@ describe('PlatformFactorySandbox', () => {
     const explicit = await identity(createRepoTemplate({ ...ctx, cpuCount: 2, memoryMB: 8192 }));
     expect(withSetting.definition).toEqual(explicit.definition);
     expect(withSetting.definition).not.toEqual(withDefaults.definition);
+  });
+
+  it('advertises the CPU default it will use when the configured default is not offered', () => {
+    const cpu = describeFactorySandbox(new PlatformFactorySandbox({ defaults: { cpuCount: 3 } })).settingsSchema
+      .properties?.cpuCount as { default: number };
+    expect(cpu.default).toBe(2);
+  });
+
+  it('advertises the built-in CPU default when the configured default is undefined', () => {
+    const cpu = describeFactorySandbox(new PlatformFactorySandbox({ defaults: { cpuCount: undefined } })).settingsSchema
+      .properties?.cpuCount as { default: number };
+    expect(cpu.default).toBe(2);
+  });
+
+  it.each([
+    [3, 2],
+    [7, 2],
+    [12, 2],
+    [64, 2],
+  ])('builds a saved CPU count of %i, which is not offered, with the default %i', async (saved, used) => {
+    const ctx = listContext();
+    const sandbox = new PlatformFactorySandbox();
+    const fromSetting = await identity(sandbox.template(ctx, { cpuCount: saved }));
+    const fromDefault = await identity(new PlatformFactorySandbox({ defaults: { cpuCount: saved } }).template(ctx, {}));
+    const explicit = await identity(createRepoTemplate({ ...ctx, cpuCount: used, memoryMB: 1024 }));
+    expect(fromSetting.definition).toEqual(explicit.definition);
+    expect(fromDefault.definition).toEqual(explicit.definition);
+  });
+
+  it('builds a saved CPU count that is not offered with the configured default, as once Factory drops it', async () => {
+    const ctx = listContext();
+    const sandbox = new PlatformFactorySandbox({ defaults: { cpuCount: 4 } });
+    const saved = await identity(sandbox.template(ctx, { cpuCount: 7 }));
+    const dropped = await identity(sandbox.template(ctx, {}));
+    expect(saved.definition).toEqual(dropped.definition);
+    expect(dropped.definition).toEqual(
+      (await identity(createRepoTemplate({ ...ctx, cpuCount: 4, memoryMB: 1024 }))).definition,
+    );
+  });
+
+  it('adds a docker operation only when the docker setting is on', async () => {
+    const sandbox = new PlatformFactorySandbox({});
+    for (const ctx of [listContext(), singleContext(), { sessionId: 's', getRepositoryAccess: undefined }]) {
+      const off = await identity(sandbox.template(ctx, {}));
+      const explicitOff = await identity(sandbox.template(ctx, { docker: false }));
+      const on = await identity(sandbox.template(ctx, { docker: true }));
+      expect(explicitOff.definition).toEqual(off.definition);
+      expect(off.definition.operations.map(operation => operation.method)).not.toContain('docker');
+      expect(on.definition.operations).toContainEqual({ method: 'docker', args: [true] });
+      expect(on.definition.operations.filter(operation => operation.method !== 'docker')).toEqual(
+        off.definition.operations,
+      );
+    }
+    const viaDefault = await identity(
+      new PlatformFactorySandbox({ defaults: { docker: true } }).template(listContext(), {}),
+    );
+    expect(viaDefault.definition.operations).toContainEqual({ method: 'docker', args: [true] });
   });
 
   it('returns a resources-only template for a session without repositories', async () => {
@@ -171,6 +280,17 @@ describe('PlatformFactorySandbox', () => {
     expect((bare as any)._idleTimeoutMinutes).toBe(5);
   });
 
+  it('resolves an env function per session so a credential reaches one factory only', () => {
+    const sandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_1',
+      env: ctx => (ctx.factoryId === 'fac-platform' ? { TOKEN: 't' } : {}),
+    });
+    expect((sandbox.create({ ...listContext(), factoryId: 'fac-platform' }, {}) as any)._env).toEqual({ TOKEN: 't' });
+    expect((sandbox.create({ ...listContext(), factoryId: 'fac-mastra' }, {}) as any)._env).toEqual({});
+    expect((sandbox.create(listContext(), {}) as any)._env).toEqual({});
+  });
+
   it('resolves the idle timeout as setting, then provider default, then host option, then built-in', () => {
     const ctx = listContext();
     const client = { accessToken: 'sk_test', projectId: 'proj_1' };
@@ -193,6 +313,54 @@ describe('PlatformFactorySandbox', () => {
     expect(idle(hostAndDefaults, { idleTimeoutMinutes: 10 })).toBe(10);
 
     expect(idle(new PlatformFactorySandbox(client))).toBe(5);
+  });
+
+  it('keeps ports private unless the setting, provider default or host option opens them', () => {
+    const ctx = listContext();
+    const client = { accessToken: 'sk_test', projectId: 'proj_1' };
+    const open = (sandbox: PlatformFactorySandbox, settings = {}) =>
+      (sandbox.create(ctx, settings) as any)._publicPorts;
+    const advertised = (sandbox: PlatformFactorySandbox) =>
+      (describeFactorySandbox(sandbox).settingsSchema.properties?.publicPorts as { default?: unknown }).default;
+
+    const bare = new PlatformFactorySandbox(client);
+    expect(open(bare)).toBe(false);
+    expect(advertised(bare)).toBe(false);
+    expect(open(bare, { publicPorts: true })).toBe(true);
+
+    const host = new PlatformFactorySandbox({ ...client, publicPorts: true });
+    expect(open(host)).toBe(true);
+    expect(advertised(host)).toBe(true);
+    expect(open(host, { publicPorts: false })).toBe(false);
+
+    const hostAndDefaults = new PlatformFactorySandbox({
+      ...client,
+      publicPorts: true,
+      defaults: { publicPorts: false },
+    });
+    expect(open(hostAndDefaults)).toBe(false);
+    expect(advertised(hostAndDefaults)).toBe(false);
+  });
+
+  it('sends the public ports setting when the session sandbox is created', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const sandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_1',
+      environmentId: 'env_1',
+      fetch: fetchMock,
+    });
+    const created = sandbox.create({ sessionId: 'sess_3', getRepositoryAccess: undefined }, { publicPorts: true });
+    await created._start();
+
+    const create = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')!;
+    expect(JSON.parse(create[1].body as string).publicPorts).toBe(true);
   });
 
   describe('builds', () => {
@@ -218,58 +386,78 @@ describe('PlatformFactorySandbox', () => {
       });
     }
 
-    it('starts the current template build and polls it through the cached builder', async () => {
-      const { fetchMock, bodies } = buildFetch([
-        { status: 'pending', templateId: 'tpl_1' },
-        { status: 'ready', templateId: 'tpl_1' },
+    function statusFetch(
+      started: { status: 'ready' | 'pending' | 'failed'; templateId: string },
+      listed: Array<{ templateId: string; status: 'pending' | 'building' | 'ready' | 'failed'; error?: string }>,
+    ) {
+      const calls: Array<{ url: string; method: string }> = [];
+      const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ url: String(url), method });
+        if (method === 'POST') return new Response(JSON.stringify(started), { status: 200 });
+        const id = decodeURIComponent(new URL(String(url)).pathname.split('/').pop()!);
+        const build = listed.find(entry => entry.templateId === id);
+        return build
+          ? new Response(JSON.stringify({ ...build, updatedAt: '2026-11-30T00:00:00.000Z' }), { status: 200 })
+          : new Response(JSON.stringify({ error: { message: 'not found', type: 'not_found' } }), { status: 404 });
+      });
+      return { fetchMock, calls };
+    }
+
+    it('starts the current template build, then reads its status without submitting a definition', async () => {
+      const { fetchMock, calls } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'ready' },
       ]);
-      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+      const { bodies, fetchMock: startFetch } = buildFetch([{ status: 'pending', templateId: 'tpl_1' }]);
+      const starter = buildSandbox(startFetch as unknown as typeof fetch);
       const ctx = listContext();
 
-      const started = await sandbox.builds!.start(ctx, { cpuCount: 4 });
+      const started = await starter.builds!.start(ctx, { cpuCount: 4 });
       expect(started).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'pending' });
-      expect(String(fetchMock.mock.calls[0]![0])).toContain('/projects/proj_1/sandbox/templates/builds');
+      expect(String(startFetch.mock.calls[0]![0])).toContain('/projects/proj_1/sandbox/templates/builds');
       const sent = JSON.parse(bodies[0]!);
       expect(sent.environmentId).toBe('env_1');
       expect(JSON.stringify(sent.templateDefinition)).toContain('"cpuCount"');
       expect(JSON.stringify(sent)).not.toContain('RUNTIME_ONLY');
 
-      const resolveCalls = (ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length;
-      const polled = await sandbox.builds!.get(ctx, { cpuCount: 4 }, 'tpl_1');
+      const polled = await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(
+        ctx,
+        { cpuCount: 4 },
+        'tpl_1',
+      );
       expect(polled).toEqual({ buildId: 'tpl_1', templateId: 'tpl_1', status: 'ready' });
-      // The cached builder is reused: no second head resolution.
-      expect((ctx.resolveHead as ReturnType<typeof vi.fn>).mock.calls.length).toBe(resolveCalls);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.method).toBe('GET');
+      expect(calls[0]!.url).toContain('/projects/proj_1/sandbox/templates/builds/tpl_1?environmentId=env_1');
     });
 
-    it('reports a build this process did not start as unknown without submitting a build', async () => {
-      const { fetchMock } = buildFetch([{ status: 'ready', templateId: 'tpl_1' }]);
-      const fresh = buildSandbox(fetchMock as unknown as typeof fetch);
-      const ctx = listContext();
-
-      const read = await fresh.builds!.get(ctx, {}, 'tpl_old_head');
-      expect(read.buildId).toBe('tpl_old_head');
-      expect(read.status).toBe('unknown');
-      expect(read.error).toContain('tpl_old_head');
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(ctx.resolveHead).not.toHaveBeenCalled();
+    it('keeps no build history, since template builds are shared by the whole environment', () => {
+      expect(new PlatformFactorySandbox().builds.list).toBeUndefined();
     });
 
-    it('reports a failed build through the builder that started it', async () => {
-      const { fetchMock } = buildFetch([
-        { status: 'pending', templateId: 'tpl_1' },
-        { status: 'failed', templateId: 'tpl_1', error: 'pnpm install exited 1' },
+    it('reports a failed build with the reason Platform gives', async () => {
+      const { fetchMock } = statusFetch({ status: 'pending', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'failed', error: 'apt-get exited 100' },
       ]);
-      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
-      const ctx = listContext();
-
-      await sandbox.builds!.start(ctx, {});
-      expect(await sandbox.builds!.get(ctx, {}, 'tpl_1')).toEqual({
+      expect(await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(listContext(), {}, 'tpl_1')).toEqual({
         buildId: 'tpl_1',
         templateId: 'tpl_1',
         status: 'failed',
-        error: 'pnpm install exited 1',
+        error: 'apt-get exited 100',
       });
+    });
+
+    it('reports a build Platform does not have as unknown', async () => {
+      const { fetchMock } = statusFetch({ status: 'ready', templateId: 'tpl_1' }, [
+        { templateId: 'tpl_1', status: 'ready' },
+      ]);
+      const read = await buildSandbox(fetchMock as unknown as typeof fetch).builds!.get(
+        listContext(),
+        {},
+        'tpl_old_head',
+      );
+      expect(read.status).toBe('unknown');
+      expect(read.error).toContain('tpl_old_head');
     });
 
     it('builds the resources-only template for a session without repositories', async () => {

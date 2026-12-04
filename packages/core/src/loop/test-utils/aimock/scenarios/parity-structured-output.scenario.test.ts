@@ -19,7 +19,7 @@
  * `strict` — bad JSON with `errorStrategy: 'strict'`. Driven directly rather than through the helper,
  * because the helper's own `KNOWN_CHUNK_DIFFERENCES` entry for the `error` chunk
  * ("plain forwards the live `Error` under `type: 'error'`; durable and evented forward the serialised
- * error alone", COR-1390) stops reproducing for this scenario: the failure here is a structured-output
+ * error alone") stops reproducing for this scenario: the failure here is a structured-output
  * validation failure, so no engine carries a `type` key on the error payload and every engine forwards
  * the serialised error. `checkEngine` runs the stale check before any scenario declaration
  * (`parity.ts`, `staleKnownDifferences` returning early), so no per-scenario `differences`
@@ -30,14 +30,11 @@
  * The unconditional part of the harness checks is the F15 regression guard — the model request must
  * carry `responseFormat: { type: 'json' }` with a plain JSON schema, never the raw Zod schema.
  *
- * Chunk order and content on the object-emitting variants (COR-1390, declared below): `fallback`,
- * `json-schema` and `nested` emit an `object-result` chunk before `step-finish`/`finish` on plain and
- * after them on durable/evented, and plain's `step-finish` payload carries the parsed object at
- * `output.object` where the wrapped engines omit it. `strict` has the same split one chunk over: plain
- * emits `error` before `step-finish`/`finish`, durable and evented emit it after `finish` (identical
- * payload). That ordering is recorded per engine in the harness but is not one of its checks; the
- * `strict` test below pins each engine's own order (COR-1390), so the wrapped engines go red when the
- * error chunk moves back before `step-finish`.
+ * Structured results and strict validation errors precede `step-finish` on every engine: the durable
+ * LLM step builds them where the text is produced (COR-1547), and a strict failure ends the step with
+ * reason `error`, as on plain. Plain's `step-finish` still carries the parsed object at `output.object`
+ * where the wrapped engines omit it. The shared `step-finish` entry in `parity.ts`
+ * (`KNOWN_CHUNK_DIFFERENCES`) already declares that path, so this file declares nothing of its own.
  */
 
 import type { JSONSchema7 } from 'json-schema';
@@ -46,7 +43,7 @@ import { z } from 'zod';
 import { Agent } from '../../../../agent';
 import type { PublicStructuredOutputOptions } from '../../../../agent/types';
 import { MockMemory } from '../../../../memory/mock';
-import type { EngineDifference, EngineTurnOptions, ParityEngine, ParitySnapshot, ParityTarget } from '../parity';
+import type { EngineTurnOptions, ParityEngine, ParitySnapshot, ParityTarget } from '../parity';
 import { chunksOfType, describeParity, expectParity, textOnlyTape } from '../parity';
 
 const THREAD = 't47-thread';
@@ -94,58 +91,6 @@ const STRUCTURED: Record<Variant, PublicStructuredOutputOptions<any>> = {
   nested: { schema: NESTED },
 };
 
-/**
- * COR-1390 (chunk order/content) — two `output`-envelope differences on the object-emitting variants:
- *
- * 1. Order: plain emits the `object-result` chunk before `step-finish`/`finish`; durable and evented
- *    emit it after. The harness records the chunk `types` but pairs only the contract, so it never
- *    sees this; the helper's ordered `chunkTypes` comparison does.
- * 2. Content: plain's `step-finish` payload carries the parsed object at `output.object`; durable and
- *    evented omit it. That is the same "slim `output`" structuring the helper already declares for the
- *    `step-finish` chunk (`KNOWN_CHUNK_DIFFERENCES`), which lists `output.text`/`output.steps`/
- *    `output.toolCalls` but not `output.object`. The helper is frozen for this branch, so the path is
- *    stripped here rather than added to the shared list.
- *
- * Move `object-result` to the tail of plain's chunk arrays and drop `output.object` from its chunk
- * payloads so plain matches what the wrapped engines emit. Both edits are the difference, so the
- * declaration fails once either is fixed.
- */
-function toWrappedChunkShape(turn: ParitySnapshot): ParitySnapshot {
-  const index = turn.chunkTypes.indexOf('object-result');
-
-  const stripObject = (payload: unknown): unknown => {
-    if (typeof payload !== 'object' || payload === null) return payload;
-    const record = payload as Record<string, unknown>;
-    const output = record.output;
-    if (typeof output !== 'object' || output === null || !('object' in (output as object))) return payload;
-    const { object: _object, ...rest } = output as Record<string, unknown>;
-    return { ...record, output: rest };
-  };
-
-  const chunkPayloads = turn.chunkPayloads.map(stripObject);
-  if (index < 0) return { ...turn, chunkPayloads };
-
-  const move = <T>(items: T[]): T[] => {
-    const copy = items.slice();
-    const [item] = copy.splice(index, 1);
-    copy.push(item as T);
-    return copy;
-  };
-  return {
-    ...turn,
-    chunks: move(turn.chunks),
-    chunkTypes: move(turn.chunkTypes),
-    chunkPayloads: move(chunkPayloads),
-  };
-}
-
-/** Only the object-emitting variants need the reshape; `warn` streams no `object-result`. */
-const OBJECT_RESULT_ORDER: EngineDifference = {
-  reason:
-    'COR-1390: plain emits the object-result chunk before step-finish/finish and carries the parsed object in the step-finish output; durable and evented emit object-result after and omit the object.',
-  expect: plain => ({ ...plain, turns: plain.turns.map(toWrappedChunkShape) }),
-};
-
 /** Harness `errorChunks`: `error`, `abort` and `tripwire` chunks all count as a surfaced failure. */
 function errorChunks(turn: ParitySnapshot): number {
   return ['error', 'abort', 'tripwire'].reduce((total, type) => total + chunksOfType(turn, type), 0);
@@ -190,7 +135,6 @@ async function runT47(target: ParityTarget, variant: Variant) {
     },
     input: 'go',
     options,
-    differences: variant === 'warn' ? undefined : { durable: OBJECT_RESULT_ORDER, evented: OBJECT_RESULT_ORDER },
   });
 
   return { results, memories };
@@ -247,49 +191,15 @@ const PLAIN_CONTRACTS: Record<Variant, Record<string, unknown>> = {
 const STRICT_ERROR_MESSAGE = 'Structured output validation failed';
 
 /**
- * Chunk order per engine for `strict`, pinned from the recording (…/plain-strict-none-post and the
- * wrapped cells). The wrappers emit the `error` chunk after `finish`; plain emits it before
- * `step-finish` (COR-1390), so pinning each engine's own order makes the wrappers go red when that is
- * fixed.
+ * Every engine fails the step on a strict validation failure: the error precedes `step-finish`,
+ * which ends the step with reason `error` (COR-1547).
  */
-const STRICT_CHUNK_TYPES: Record<ParityEngine, string[]> = {
-  plain: ['start', 'step-start', 'text-start', 'text-delta', 'text-end', 'error', 'step-finish', 'finish'],
-  durable: ['start', 'step-start', 'text-start', 'text-delta', 'text-end', 'step-finish', 'finish', 'error'],
-  evented: ['start', 'step-start', 'text-start', 'text-delta', 'text-end', 'step-finish', 'finish', 'error'],
-};
-
-function moveErrorLast(turn: ParitySnapshot): ParitySnapshot {
-  const index = turn.chunkTypes.indexOf('error');
-  if (index < 0) return turn;
-  const move = <T>(values: T[]): T[] => {
-    const copy = [...values];
-    const [value] = copy.splice(index, 1);
-    copy.push(value!);
-    return copy;
-  };
-  const chunkTypes = move(turn.chunkTypes);
-  const chunkPayloads = move(turn.chunkPayloads);
-  const stepFinishIndex = chunkTypes.indexOf('step-finish');
-  const stepFinishPayload = chunkPayloads[stepFinishIndex] as { stepResult?: { reason?: string } } | undefined;
-  if (stepFinishPayload?.stepResult) stepFinishPayload.stepResult.reason = 'stop';
-  return {
-    ...turn,
-    chunks: move(turn.chunks),
-    chunkTypes,
-    chunkPayloads,
-    finishReason: 'stop',
-    finishChunk: { ...turn.finishChunk, reason: 'stop' },
-  };
-}
-
-const STRICT_ORDER: EngineDifference = {
-  reason: 'COR-1390: wrapped engines emit the structured-output error chunk after step-finish and finish.',
-  expect: plain => ({ ...plain, turns: plain.turns.map(moveErrorLast) }),
-};
+const STRICT_CHUNKS = ['start', 'step-start', 'text-start', 'text-delta', 'text-end', 'error', 'step-finish', 'finish'];
+const STRICT_USAGE = { inputTokens: 10, outputTokens: 20, totalTokens: 30 };
 
 async function runStrict(target: ParityTarget) {
   return expectParity(target, {
-    model: { tapes: [textOnlyTape(BAD)] },
+    model: { tapes: [textOnlyTape(BAD, STRICT_USAGE)] },
     buildAgent: ({ model }) =>
       new Agent({
         id: AGENT_ID,
@@ -305,7 +215,6 @@ async function runStrict(target: ParityTarget) {
       memory: { thread: THREAD, resource: RESOURCE },
       structuredOutput: { schema: FLAT, errorStrategy: 'strict' },
     } as EngineTurnOptions & { structuredOutput: PublicStructuredOutputOptions<any> },
-    differences: { durable: STRICT_ORDER, evented: STRICT_ORDER },
   });
 }
 
@@ -375,7 +284,8 @@ describeParity('structured-output parity', target => {
       const request = observation.requests[0];
       if (!request) throw new Error(`T47 strict: ${engine} sent no model request`);
 
-      expect(turn.chunkTypes, `${engine}: chunk types in order`).toEqual(STRICT_CHUNK_TYPES[engine]);
+      expect(turn.chunkTypes, `${engine}: chunk types in order`).toEqual(STRICT_CHUNKS);
+      expect(turn.finishReason, `${engine}: finish reason`).toBe('error');
       expect(chunksOfType(turn, 'error'), `${engine}: error chunks`).toBe(1);
       expect(turn.chunkPayloads[errorIndex], `${engine}: error payload`).toEqual(plainError);
       expect(turn.error?.message, `${engine}: full output error`).toContain(STRICT_ERROR_MESSAGE);

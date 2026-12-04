@@ -8,6 +8,14 @@ on:
       - 'templates/**' # Only trigger when templates change
   workflow_dispatch: # Allow manual triggers
 
+# Queue instead of cancelling: a cancelled run could stop partway through pushing to the template repos.
+# One queue per ref, so a manual run from another branch can't replace a waiting main sync.
+concurrency:
+  # Only push runs share a group (pushes only fire for fixed branch names). Manual runs get their own,
+  # since group names are compared case-insensitively and a dispatch from e.g. `MAIN` would collide with `main`.
+  group: ${{ github.event_name == 'push' && format('{0}-{1}', github.workflow, github.ref) || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   sync-templates:
     name: Sync Template Repositories
@@ -39,6 +47,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
+        # The branch tip, not the event's commit: whichever queued run survives syncs the newest templates.
+        with:
+          ref: ${{ github.ref }}
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node

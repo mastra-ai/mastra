@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useSpanFilterSuggestions } from '@mastra/react/hooks/traces';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
-import { TRACE_TIME_RANGE_FIELD_ID, TRACE_TIME_RANGE_ITEM } from '../../../traces/components/trace-time-range-chip';
 import type { TraceFilterGroup, TraceFilterToken } from '../../../traces/trace-query-filters';
 import {
   emptyEntityNames,
@@ -16,8 +17,19 @@ import {
 } from '../../__tests__/fixtures/spans';
 import { SPAN_CONTEXT_FILTER_FIELD_IDS, SPAN_CORE_FILTER_FIELD_IDS } from '../../span-filters';
 import { useSpansFilterBar, useSpansFilterBarFields } from '../index';
+import {
+  FILTER_BAR_TIME_RANGE_FIELD_ID,
+  FILTER_BAR_TIME_RANGE_ITEM,
+} from '@/ds/components/FilterBar/filter-bar-time-range';
 import { server } from '@/test/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '@/test/render';
+
+/** The host's fields: the store's capabilities and the bar's suggestions, loaded through the Mastra client. */
+function useHostSpanFields() {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const suggestions = useSpanFilterSuggestions({ timeRange: spanTimeRange });
+  return useSpansFilterBarFields({ capabilities, suggestions });
+}
 
 const setDiscoveryHandlers = (capabilities: GetObservabilityCapabilitiesResponse) =>
   server.use(
@@ -27,7 +39,7 @@ const setDiscoveryHandlers = (capabilities: GetObservabilityCapabilitiesResponse
   );
 
 const renderFields = async () => {
-  const result = renderHookWithProviders(() => useSpansFilterBarFields({ timeRange: spanTimeRange }));
+  const result = renderHookWithProviders(() => useHostSpanFields());
   await waitFor(() => expect(result.queryClient.isFetching()).toBe(0));
   return result;
 };
@@ -43,7 +55,7 @@ describe('useSpansFilterBarFields', () => {
       await waitFor(() =>
         expect(fieldIds(result.current)).toEqual(
           expect.arrayContaining([
-            TRACE_TIME_RANGE_FIELD_ID,
+            FILTER_BAR_TIME_RANGE_FIELD_ID,
             ...SPAN_CORE_FILTER_FIELD_IDS,
             ...SPAN_CONTEXT_FILTER_FIELD_IDS,
           ]),
@@ -68,7 +80,7 @@ describe('useSpansFilterBarFields', () => {
       const { result } = await renderFields();
 
       expect(fieldIds(result.current)).toEqual(
-        expect.arrayContaining([TRACE_TIME_RANGE_FIELD_ID, ...SPAN_CORE_FILTER_FIELD_IDS]),
+        expect.arrayContaining([FILTER_BAR_TIME_RANGE_FIELD_ID, ...SPAN_CORE_FILTER_FIELD_IDS]),
       );
     });
 
@@ -93,7 +105,7 @@ describe('useSpansFilterBar', () => {
     it('only holds the time range item', () => {
       const { result } = renderFilterBar([], []);
 
-      expect(result.current.filterBarValue.nodes).toEqual([TRACE_TIME_RANGE_ITEM]);
+      expect(result.current.filterBarValue.nodes).toEqual([FILTER_BAR_TIME_RANGE_ITEM]);
     });
 
     it('writes back no filters when the bar keeps only the time range', () => {
@@ -109,7 +121,7 @@ describe('useSpansFilterBar', () => {
     it('puts the time range item first', () => {
       const { result } = renderFilterBar(statusAndTraceTokens, [spanTypeGroup]);
 
-      expect(result.current.filterBarValue.nodes[0]).toBe(TRACE_TIME_RANGE_ITEM);
+      expect(result.current.filterBarValue.nodes[0]).toBe(FILTER_BAR_TIME_RANGE_ITEM);
     });
 
     it('writes the same tokens and groups back, without the time range', () => {
@@ -118,15 +130,6 @@ describe('useSpansFilterBar', () => {
       act(() => result.current.onFilterBarChange(result.current.filterBarValue));
 
       expect(onFiltersChange).toHaveBeenCalledWith(statusAndTraceTokens, [spanTypeGroup]);
-    });
-
-    it('never hands the time range to the filters', () => {
-      const { result, onFiltersChange } = renderFilterBar(statusAndTraceTokens, [spanTypeGroup]);
-
-      act(() => result.current.onFilterBarChange(result.current.filterBarValue));
-
-      const [tokens] = onFiltersChange.mock.calls[0] ?? [[]];
-      expect(tokens.map(token => token.fieldId)).not.toContain(TRACE_TIME_RANGE_FIELD_ID);
     });
   });
 

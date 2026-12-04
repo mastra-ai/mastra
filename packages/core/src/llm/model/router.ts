@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible-v6';
-import { createOpenAI } from '@ai-sdk/openai-v6';
+import { createOpenAI } from '@ai-sdk/openai-v7';
 import type { LanguageModelV2, LanguageModelV2CallOptions, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import type { LanguageModelV3 } from '@ai-sdk/provider-v6';
 import type { LanguageModelV4 } from '@ai-sdk/provider-v7';
@@ -19,6 +19,9 @@ import type {
 } from './gateways/base.js';
 import { defaultGateways } from './gateways/defaults.js';
 import { GatewayManager } from './gateways/index.js';
+import { gatewayServesObservationalMemory } from './gateways/mastra.js';
+import { ModelsDevGateway } from './gateways/models-dev.js';
+import { applyOpencodeCallTimeSessionHeader, applyOpencodeSessionHeader } from './gateways/opencode-session-header.js';
 
 import { createOpenAIWebSocketFetch } from './openai-websocket-fetch.js';
 import type { OpenAIWebSocketFetch } from './openai-websocket-fetch.js';
@@ -104,6 +107,21 @@ function mergeHeaders(
 ): Record<string, string> | undefined {
   if (!baseHeaders && !authHeaders) return undefined;
   return { ...baseHeaders, ...authHeaders };
+}
+
+/**
+ * Applies the OpenCode Go call-time session mapping to sanitized call options,
+ * returning a shallow copy only when the headers actually change. The derived
+ * session is only used on the options handed to the provider delegate - it is
+ * never fed back into model resolution or the model cache key.
+ */
+function withOpencodeCallTimeSessionHeaders(
+  providerId: string,
+  modelHeaders: Record<string, string> | undefined,
+  options: LanguageModelV2CallOptions,
+): LanguageModelV2CallOptions {
+  const headers = applyOpencodeCallTimeSessionHeader(providerId, modelHeaders, options.headers);
+  return headers === options.headers ? options : { ...options, headers };
 }
 
 type StreamResult = Awaited<ReturnType<LanguageModelV2['doStream']>>;
@@ -301,6 +319,30 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     }
   }
 
+  /**
+   * Whether the Mastra gateway serves Observational Memory for this model's resolved credential.
+   *
+   * Gateway models do not all get memory from the gateway: only a Gateway project key routes
+   * through the memory-aware gateway, while organization keys (`msk-gateway-…`, `mskv2_…`) are
+   * served by a gateway without the memory API. Callers that would otherwise skip local memory
+   * processing for gateway models (the Observational Memory processor) use this to tell the two
+   * apart.
+   *
+   * Returns `false` for a model that isn't on the Mastra gateway. A credential that cannot be
+   * resolved is thrown rather than reported as local memory: the model call resolves its
+   * credential through this same path, so answering "local" when the lookup failed is how the
+   * gateway and the local store both end up saving the same conversation. That includes a missing
+   * credential (`MASTRA_GATEWAY_NO_API_KEY`, an unset environment variable) — the gateway may
+   * serve memory as soon as the credential resolves, so the ownership check stops the run instead
+   * of guessing.
+   */
+  async isGatewayMemoryManaged(): Promise<boolean> {
+    if (this.gatewayId !== 'mastra') return false;
+    const resolved = this.#manager.resolveModelId(this.config.routerId);
+    const auth = await this.resolveAuth(resolved.providerId, resolved.modelId);
+    return gatewayServesObservationalMemory(auth.apiKey);
+  }
+
   /** @internal */
   _getStreamTransport(): StreamTransport | undefined {
     return this.#lastStreamTransport;
@@ -437,24 +479,29 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
 
     const sanitizedOptions = this.stripUnsupportedSamplingParams(options);
 
+    const modelHeaders = mergeHeaders(this.config.headers, auth.headers);
     const model = await this.resolveLanguageModel({
       apiKey: auth.apiKey ?? '',
       auth,
-      headers: mergeHeaders(this.config.headers, auth.headers),
+      headers: modelHeaders,
       ...resolved,
     });
+
+    // OpenCode Go needs the session header on the request itself: Core memory sends
+    // `x-thread-id` per call, so it is mapped here rather than only at model resolution.
+    const requestOptions = withOpencodeCallTimeSessionHeaders(resolved.providerId, modelHeaders, sanitizedOptions);
 
     // Handle V2, V3, and V4 models
     if (isLanguageModelV4(model)) {
       const aiSDKV7Model = new AISDKV7LanguageModel(model);
-      return aiSDKV7Model.doGenerate(sanitizedOptions as any) as unknown as Promise<StreamResult>;
+      return aiSDKV7Model.doGenerate(requestOptions as any) as unknown as Promise<StreamResult>;
     }
     if (isLanguageModelV3(model)) {
       const aiSDKV6Model = new AISDKV6LanguageModel(model);
-      return aiSDKV6Model.doGenerate(sanitizedOptions as any) as unknown as Promise<StreamResult>;
+      return aiSDKV6Model.doGenerate(requestOptions as any) as unknown as Promise<StreamResult>;
     }
     const aiSDKV5Model = new AISDKV5LanguageModel(model);
-    return aiSDKV5Model.doGenerate(sanitizedOptions);
+    return aiSDKV5Model.doGenerate(requestOptions);
   }
 
   async doStream(options: LanguageModelV2CallOptions): Promise<StreamResult> {
@@ -494,33 +541,38 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
         this.gatewayId === 'azure-openai');
     const resolvedTransport: OpenAITransport = allowWebSocket ? 'websocket' : 'fetch';
 
+    const modelHeaders = mergeHeaders(this.config.headers, auth.headers);
     const model = await this.resolveLanguageModel({
       apiKey: auth.apiKey ?? '',
       auth,
-      headers: mergeHeaders(this.config.headers, auth.headers),
+      headers: modelHeaders,
       transport: resolvedTransport,
       responsesWebSocket: websocket,
       ...resolved,
     });
+
+    // OpenCode Go needs the session header on the request itself: Core memory sends
+    // `x-thread-id` per call, so it is mapped here rather than only at model resolution.
+    const requestOptions = withOpencodeCallTimeSessionHeaders(resolved.providerId, modelHeaders, sanitizedOptions);
 
     // Handle V2, V3, and V4 models
     const streamTransport = this.#lastStreamTransport;
     if (isLanguageModelV4(model)) {
       const aiSDKV7Model = new AISDKV7LanguageModel(model);
       // Cast V4 stream result to V2 format - the stream contents are compatible at runtime
-      const streamResult = (await aiSDKV7Model.doStream(sanitizedOptions as any)) as unknown as StreamResult;
+      const streamResult = (await aiSDKV7Model.doStream(requestOptions as any)) as unknown as StreamResult;
       attachModelStreamTransport(streamResult, streamTransport);
       return streamResult;
     }
     if (isLanguageModelV3(model)) {
       const aiSDKV6Model = new AISDKV6LanguageModel(model);
       // Cast V3 stream result to V2 format - the stream contents are compatible at runtime
-      const streamResult = (await aiSDKV6Model.doStream(sanitizedOptions as any)) as unknown as StreamResult;
+      const streamResult = (await aiSDKV6Model.doStream(requestOptions as any)) as unknown as StreamResult;
       attachModelStreamTransport(streamResult, streamTransport);
       return streamResult;
     }
     const aiSDKV5Model = new AISDKV5LanguageModel(model);
-    const streamResult = await aiSDKV5Model.doStream(sanitizedOptions);
+    const streamResult = await aiSDKV5Model.doStream(requestOptions);
     attachModelStreamTransport(streamResult, streamTransport);
     return streamResult;
   }
@@ -594,12 +646,20 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
         : '';
     const useInstanceCache = this.shouldUseInstanceGatewayCache(auth);
     const cache = useInstanceCache ? this.instanceGatewayCache : this.getGatewayCache();
+    // oxlint-disable-next-line typescript/no-unnecessary-template-expression -- Preserve string coercion at the model-cache key boundary.
     const authScopeKey = useInstanceCache ? `${auth.source ?? ''}` : '';
+    // These models must not outlive the environment-derived endpoint they were built for.
+    const gatewayUrl =
+      !this.config.url &&
+      (providerId === 'cloudflare-ai-gateway' || providerId === 'cohere') &&
+      this.gateway instanceof ModelsDevGateway
+        ? this.gateway.buildUrl(`${providerId}/${modelId}`)
+        : undefined;
     const key = ModelRouterLanguageModel.computeModelCacheKey({
       gatewayId: this.gatewayId,
       modelId,
       providerId,
-      url: this.config.url || '',
+      url: gatewayUrl ? `gateway:${gatewayUrl}` : this.config.url || '',
       apiKey,
       headersKey: stableHeaderKey(headers),
       resolvedTransport,
@@ -612,6 +672,11 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
       return cache.modelInstances.get(key)!;
     }
 
+    // OpenCode Go requires an `x-opencode-session` header on inference requests.
+    // Resolved after the cache lookup so the cache key still reflects the caller's
+    // headers, and a cached model keeps one session header across repeated resolutions.
+    const requestHeaders = applyOpencodeSessionHeader(providerId, headers);
+
     // If custom URL is provided, use it directly.
     if (this.config.url) {
       // The openai-compatible provider only exposes Chat Completions. To reach the
@@ -621,13 +686,13 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
           ? createOpenAI({
               apiKey,
               baseURL: this.config.url,
-              headers,
+              headers: requestHeaders,
             }).responses(modelId)
           : createOpenAICompatible({
               name: providerId,
               apiKey,
               baseURL: this.config.url,
-              headers,
+              headers: requestHeaders,
               supportsStructuredOutputs: true,
             }).chatModel(modelId);
       cache.modelInstances.set(key, modelInstance);
@@ -657,7 +722,7 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
       modelId,
       providerId,
       apiKey,
-      headers,
+      headers: requestHeaders,
       transport: resolvedTransport,
       responsesWebSocket,
     });

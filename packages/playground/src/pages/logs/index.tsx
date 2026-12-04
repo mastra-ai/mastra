@@ -1,47 +1,42 @@
-import type { EntityType } from '@mastra/core/observability';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PropertyFilterCreator } from '@mastra/playground-ui/components/PropertyFilter';
-import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
 import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
+import type { LogsListViewProps } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
 import { LogsToolbar } from '@mastra/playground-ui/domains/logs/components/logs-toolbar';
 import { NoLogsInfo } from '@mastra/playground-ui/domains/logs/components/no-logs-info';
 import { useLogsFilterPersistence } from '@mastra/playground-ui/domains/logs/hooks/use-logs-filter-persistence';
 import { useLogsListNavigation } from '@mastra/playground-ui/domains/logs/hooks/use-logs-list-navigation';
 import { useLogsUrlState } from '@mastra/playground-ui/domains/logs/hooks/use-logs-url-state';
 import {
+  DEFAULT_LOGS_SORT,
+  LOGS_SORT_FIELDS,
   buildLogsListFilters,
   createLogsPropertyFilterFields,
   neutralizeLogsFilterTokens,
 } from '@mastra/playground-ui/domains/logs/log-filters';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { useLogs } from '@mastra/react/hooks/logs';
-import { useEntityNames, useEnvironments, useServiceNames, useTags, useTraceSpans } from '@mastra/react/hooks/traces';
+import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useCallback, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
-import { traceScoreLink } from '@/lib/app-routing';
 
 const crumbs = [navCrumb('/logs')];
 
-const LOGS_SORT_KEYS = ['timestamp'] as const;
-const DEFAULT_LOGS_SORT = { key: 'timestamp', direction: 'desc' } as const;
-
 export default function LogsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
   const url = useLogsUrlState(searchParams, setSearchParams);
-  // Servers without the trace-query API list threads through `listTracesLight` and don't expose feedback.
-  const traceQuery = useTraceQueryAvailable();
   const { sort, onSortChange } = useUrlSort({
     searchParams,
     setSearchParams,
-    allowedKeys: LOGS_SORT_KEYS,
+    allowedKeys: LOGS_SORT_FIELDS,
     defaultSort: DEFAULT_LOGS_SORT,
   });
   const orderBy = useMemo(
@@ -57,7 +52,7 @@ export default function LogsPage() {
 
   const { data: availableTags = [], isPending: isTagsLoading } = useTags();
   const { data: rootEntityNameSuggestions = [], isPending: isEntityNamesLoading } = useEntityNames({
-    entityType: url.selectedEntityOption?.entityType as EntityType | undefined,
+    entityType: url.selectedEntityOption?.entityType,
     rootOnly: true,
   });
   const { data: discoveredEnvironments = [], isPending: isEnvironmentsLoading } = useEnvironments();
@@ -105,7 +100,6 @@ export default function LogsPage() {
     isLoading: isLoadingLogs,
     error: logsError,
     isFetchingNextPage,
-    hasNextPage,
     setEndOfListElement,
   } = useLogs({ filters: logsFilters, orderBy });
 
@@ -115,11 +109,6 @@ export default function LogsPage() {
     url.handleFeaturedChange,
     url.featuredTraceId,
   );
-
-  const { data: traceSpansData, isLoading: isLoadingTraceSpans } = useTraceSpans({
-    traceId: url.featuredTraceId ?? null,
-    queryOptions: { enabled: !!url.featuredTraceId },
-  });
 
   const handleClear = useCallback(
     () => url.applyFilterTokens(neutralizeLogsFilterTokens(filterFields, url.filterTokens)),
@@ -157,12 +146,13 @@ export default function LogsPage() {
             onTokensChange={url.handleFilterTokensChange}
             disabled={isLoadingLogs}
             onStartTextFilter={setAutoFocusFilterFieldId}
+            size="sm"
           />
         </ActionRow.Start>
       </ActionRow>
 
       <LogsToolbar
-        isLoading={isLoadingLogs}
+        disabled={isLoadingLogs}
         filterFields={filterFields}
         filterTokens={url.filterTokens}
         onFilterTokensChange={url.handleFilterTokensChange}
@@ -177,10 +167,15 @@ export default function LogsPage() {
 
   if (logsError) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <div className="flex h-full items-center justify-center">
-          <LogsErrorContent error={logsError} resource="logs" errorTitle="Failed to load logs" />
+          <LogsErrorContent
+            sessionExpired={<SessionExpired />}
+            error={logsError}
+            resource="logs"
+            errorTitle="Failed to load logs"
+          />
         </div>
       </PageLayout>
     );
@@ -190,7 +185,7 @@ export default function LogsPage() {
 
   if (logs.length === 0 && !isLoadingLogs && !contentFiltersApplied) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <NoLogsInfo datePreset={url.datePreset} dateFrom={url.selectedDateFrom} dateTo={url.selectedDateTo} />
       </PageLayout>
@@ -198,14 +193,12 @@ export default function LogsPage() {
   }
 
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+    <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
       <h1 className="sr-only">Logs</h1>
-      <LogsListView
-        logs={logs}
+      <LogsList
         isLoading={isLoadingLogs}
-        isFetchingNextPage={isFetchingNextPage}
-        hasNextPage={hasNextPage}
-        setEndOfListElement={setEndOfListElement}
+        logs={logs}
+        footer={<LogsListFooter isFetchingNextPage={isFetchingNextPage} setEndOfListElement={setEndOfListElement} />}
         logIdMap={logIdMap}
         featuredLogId={url.featuredLogId}
         onLogClick={handleLogClick}
@@ -223,15 +216,25 @@ export default function LogsPage() {
       <TraceSpanPanel
         depth={2}
         traceId={featuredLog ? (url.featuredTraceId ?? undefined) : undefined}
-        spans={traceSpansData?.spans}
-        isLoadingSpans={isLoadingTraceSpans}
         selectedSpanId={url.featuredSpanId ?? null}
         onSpanSelect={handleSpanSelect}
         onClose={handleTraceClose}
-        withQueryTrace={traceQuery.enabled}
-        withFeedback={traceQuery.enabled}
-        onOpenScore={(traceId, scoreId) => navigate(traceScoreLink(traceId, scoreId))}
       />
     </PageLayout>
   );
+}
+
+/** The list, or its skeleton while the first page loads. */
+function LogsList({ isLoading, ...list }: LogsListViewProps & { isLoading: boolean }) {
+  if (isLoading) return <LogsListView.Skeleton />;
+  return <LogsListView {...list} />;
+}
+
+/** The paging footer: a loading line while the next page loads. */
+function LogsListFooter({
+  isFetchingNextPage,
+  setEndOfListElement,
+}: Pick<ReturnType<typeof useLogs>, 'isFetchingNextPage' | 'setEndOfListElement'>) {
+  if (isFetchingNextPage) return <LogsListView.LoadingMore setEndOfListElement={setEndOfListElement} />;
+  return <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />;
 }

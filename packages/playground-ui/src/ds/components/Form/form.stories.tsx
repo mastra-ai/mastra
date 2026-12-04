@@ -7,7 +7,7 @@ import { Textarea } from '../Textarea';
 import { Form } from './form';
 
 const meta: Meta<typeof Form> = {
-  title: 'Elements/Form',
+  title: 'Design System/Elements/Form',
   component: Form,
   decorators: [
     Story => (

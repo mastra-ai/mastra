@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
-import type { FactoryDecisionSummary } from '../domains/factory/services/decisions';
+import type { FactoryDecisionSummary } from '@internal/factory-contract';
 import { createAppRoutes } from '../router';
 
 const FACTORY_ID = 'fp-1';
@@ -47,7 +47,9 @@ function renderRulesPage(onDecisionRequest: (statuses: string | null) => void) {
       HttpResponse.json({ authenticated: true, authEnabled: true, user: { userId: 'user-1' } }),
     ),
     http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
-      HttpResponse.json({ projects: [{ id: FACTORY_ID, name: 'Acme Factory', autoRunEnabled: false }] }),
+      HttpResponse.json({
+        projects: [{ id: FACTORY_ID, name: 'Acme Factory', repositories: [] }],
+      }),
     ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
       HttpResponse.json({ workItems: [] }),

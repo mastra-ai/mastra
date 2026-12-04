@@ -1,6 +1,9 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import { EventEmitter } from 'node:events';
 import { ReadableStream, TransformStream } from 'node:stream/web';
 import type { TransformStreamDefaultController } from 'node:stream/web';
+import type { StepResult } from '@internal/ai-sdk-v5';
 import { convertMessages, coreContentToString } from '../../agent/message-list';
 import type { MessageList, MastraDBMessage } from '../../agent/message-list';
 import { TripWire } from '../../agent/trip-wire';
@@ -8,6 +11,7 @@ import { MastraBase } from '../../base';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import { getErrorFromUnknown } from '../../error/utils.js';
 import type { ScorerRunInputForAgent, ScorerRunOutputForAgent } from '../../evals';
+import { DEADLINE_SAVE_WAIT_MS, isMastraTimeoutError, settledOrElapsed } from '../../loop/timeout';
 import type { ObservabilityContext } from '../../observability';
 import { getRootExportSpan, resolveObservabilityContext } from '../../observability';
 import type { OutputResult } from '../../processors';
@@ -33,12 +37,17 @@ import type {
 } from '../types';
 import { isDataChunk } from '../types';
 import { safeClose, safeEnqueue } from './input';
-import { createJsonTextStreamTransformer, createObjectStreamTransformer } from './output-format-handlers';
+import {
+  createJsonTextStreamTransformer,
+  createObjectStreamTransformer,
+  isStructuredOutputError,
+} from './output-format-handlers';
 import { isChunkOutputProcessed } from './output-processed';
 import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 import { getTransformedSchema } from './schema';
 import { packStepMessageMirrors, unpackStepMessageMirrors } from './step-message-mirrors';
 import { dedupeStepRequests, rehydrateStepRequests } from './step-request-dedupe';
+import { ToolCallRepeats } from './tool-call-repeats';
 
 const primaryUsageCountKeys = ['inputTokens', 'outputTokens', 'totalTokens'] as const satisfies ReadonlyArray<
   keyof LanguageModelUsage
@@ -51,6 +60,10 @@ const detailUsageCountKeys = [
   'cacheCreationInputTokens1h',
 ] as const satisfies ReadonlyArray<keyof LanguageModelUsage>;
 const usageCountKeys = [...primaryUsageCountKeys, ...detailUsageCountKeys] as const;
+
+function hasTokenCounts(usage: Partial<LanguageModelUsage> | undefined) {
+  return primaryUsageCountKeys.some(key => usage?.[key] !== undefined);
+}
 
 function accumulateUsage(
   target: Partial<LanguageModelUsage>,
@@ -120,7 +133,7 @@ export function createDestructurableOutput<OUTPUT = undefined>(
 export function persistProcessorDataChunk(
   messageList: MessageList,
   messageId: string,
-  chunk: { type: string; data?: unknown; transient?: boolean },
+  chunk: { type: string; data?: unknown; id?: string; transient?: boolean },
 ): void {
   if (!isDataChunk(chunk) || chunk.transient) return;
 
@@ -129,7 +142,9 @@ export function persistProcessorDataChunk(
     role: 'assistant',
     content: {
       format: 2,
-      parts: [{ type: chunk.type as `data-${string}`, data: chunk.data }],
+      parts: [
+        { type: chunk.type as `data-${string}`, data: chunk.data, ...(chunk.id !== undefined ? { id: chunk.id } : {}) },
+      ],
     },
     createdAt: new Date(),
   };
@@ -174,7 +189,26 @@ type DelayedPromises<OUTPUT = undefined> = {
 };
 
 /**
- * The complete output returned by `getFullOutput()`.
+ * The complete result of `agent.generate()` (and of `getFullOutput()` on a stream).
+ *
+ * - `text`: final text; `object`: typed structured output when `structuredOutput` was set.
+ * - `toolCalls` / `toolResults`: every tool call and result across all steps, as chunks whose
+ *   data is under `payload` — read `toolCalls[i].payload.toolName` / `.payload.args`
+ *   (`ToolCallPayload`) and `toolResults[i].payload.result` (`ToolResultPayload`).
+ * - `steps[i].toolCalls` / `steps[i].toolResults`: the same chunks, per step.
+ * - `usage` covers the last step; `totalUsage` covers the whole run.
+ * - Goal runs: each continuing goal evaluation clears `text`, `steps`, `toolCalls` and
+ *   `toolResults`, so they cover only the turns after the last such evaluation. `totalUsage`
+ *   stays cumulative.
+ *
+ * @example
+ * ```ts
+ * const result = await agent.generate('What is the weather in Paris?');
+ * for (const call of result.toolCalls) console.log(call.payload.toolName, call.payload.args);
+ * for (const res of result.toolResults) console.log(res.payload.result);
+ * ```
+ *
+ * @see [Agent.generate() response structure](https://mastra.ai/reference/agents/generate#response-structure)
  */
 export type FullOutput<OUTPUT = undefined> = {
   /** The text output from all steps, excluding rejected responses */
@@ -195,9 +229,17 @@ export type FullOutput<OUTPUT = undefined> = {
   reasoning: PromiseResults<OUTPUT>['reasoning'];
   /** Combined reasoning text */
   reasoningText: string | undefined;
-  /** Tool calls made during execution */
+  /**
+   * Every tool call made during the run, across all steps (for goal runs, only after the last
+   * continuing goal evaluation). Each entry is a chunk; the call is under `payload`
+   * (`payload.toolCallId`, `payload.toolName`, `payload.args`).
+   */
   toolCalls: PromiseResults<OUTPUT>['toolCalls'];
-  /** Results from tool executions */
+  /**
+   * Every tool result produced during the run, across all steps (for goal runs, only after the
+   * last continuing goal evaluation). Each entry is a chunk; the tool's return value is
+   * `payload.result`.
+   */
   toolResults: PromiseResults<OUTPUT>['toolResults'];
   /** Sources referenced by model */
   sources: PromiseResults<OUTPUT>['sources'];
@@ -258,11 +300,26 @@ export type FullOutput<OUTPUT = undefined> = {
  * processor deliberately clearing the text to `''`. Never collapse the two with
  * a truthiness check: a redacting processor must be able to produce empty text.
  */
-function resolveOutputMessageSkippingCompletionChecks(messageList: MessageList): MastraDBMessage | undefined {
+export function resolveOutputMessageSkippingCompletionChecks(messageList: MessageList): MastraDBMessage | undefined {
   const responseDbMessages = messageList.get.response.db();
   return responseDbMessages.some(m => m.content?.metadata?.completionResult)
     ? responseDbMessages.findLast(m => !m.content?.metadata?.completionResult)
     : responseDbMessages[responseDbMessages.length - 1];
+}
+
+/**
+ * A failed completion check moves the answer to a new message, but this output keeps the id it
+ * was built with. Resolve at write time so processor data lands on the answer that is returned.
+ */
+export function resolveProcessorWriterMessageId(
+  messageList: MessageList,
+  fallbackMessageId: string,
+  explicitMessageId?: string,
+): string {
+  if (explicitMessageId) return explicitMessageId;
+  const responseDbMessages = messageList.get.response.db();
+  if (!responseDbMessages.some(m => m.content?.metadata?.completionResult)) return fallbackMessageId;
+  return resolveOutputMessageSkippingCompletionChecks(messageList)?.id ?? fallbackMessageId;
 }
 
 function resolveOutputTextSkippingCompletionChecks(messageList: MessageList): string | undefined {
@@ -387,7 +444,21 @@ function partMatches(a: StepMessagePart | undefined, b: StepMessagePart | undefi
   return true;
 }
 
-function findIterationOffsetInParts(parts: StepMessagePart[], stepText: string | undefined): number | undefined {
+/**
+ * @internal
+ * True when the run looped on its own response through a feedback continuation
+ * (`onIterationComplete` feedback). Only then does the response message hold earlier
+ * iterations that output processors must not see again.
+ */
+export function isFeedbackContinuation(messageList: MessageList, steps: readonly unknown[] | undefined): boolean {
+  if (!steps || steps.length < 2) return false;
+  // Only `onIterationComplete` feedback sets this marker; completion-check results can also carry
+  // `suppressFeedback`, and must not separate the response.
+  return messageList.get.response.db().some(message => message.content.metadata?.iterationFeedback === true);
+}
+
+/** @internal */
+export function findIterationOffsetInParts(parts: StepMessagePart[], stepText: string | undefined): number | undefined {
   if (!stepText) return undefined;
 
   let suffixText = '';
@@ -423,7 +494,8 @@ function findIterationPartOffset(
   return undefined;
 }
 
-function resolveMessageText(message: MastraDBMessage): string {
+/** @internal */
+export function resolveMessageText(message: MastraDBMessage): string {
   const converted = convertMessages([message]).to('AIV4.Core');
   const convertedMessage = converted[converted.length - 1];
   return convertedMessage ? coreContentToString(convertedMessage.content) : '';
@@ -440,7 +512,8 @@ type StepPartBoundaries = {
   offsets: number[];
 };
 
-function findStepPartBoundaries<OUTPUT>(
+/** @internal */
+export function findStepPartBoundaries<OUTPUT>(
   message: MastraDBMessage | undefined,
   steps: LLMStepResult<OUTPUT>[],
 ): StepPartBoundaries | undefined {
@@ -473,13 +546,19 @@ function findStepPartBoundaries<OUTPUT>(
   return { offsets };
 }
 
-function clearStepPartIndexes(messages: MastraDBMessage[]): void {
+function joinTextParts(message: MastraDBMessage | undefined): string {
+  return (message?.content.parts ?? []).map(part => (part.type === 'text' ? part.text : '')).join('');
+}
+
+/** @internal */
+export function clearStepPartIndexes(messages: MastraDBMessage[]): void {
   for (const message of messages) {
     for (const part of message.content.parts) delete (part as typeof part & StepIndexedPart)[stepPartIndex];
   }
 }
 
-function reconcileBufferedStepTexts<OUTPUT>(
+/** @internal */
+export function reconcileBufferedStepTexts<OUTPUT>(
   steps: LLMStepResult<OUTPUT>[],
   processedText: string,
   processedMessage?: MastraDBMessage,
@@ -535,7 +614,12 @@ function reconcileBufferedStepTexts<OUTPUT>(
     index++;
   }
 
-  if (index === steps.length) return;
+  if (index === steps.length) {
+    // Every step survived unchanged; text a processor appended belongs to the last step.
+    const appended = processedText.slice(offset);
+    if (appended && steps.length) steps[steps.length - 1]!.text += appended;
+    return;
+  }
 
   steps[index]!.text = processedText.slice(offset);
   for (const step of steps.slice(index + 1)) step.text = '';
@@ -603,15 +687,15 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     details: Record<string, LLMStepResult<OUTPUT>['reasoning'][number]>;
   };
   #bufferedFiles: LLMStepResult<OUTPUT>['files'] = [];
+  /** Run-level sources, files and tool calls as of the last `step-start` that has no `step-finish` yet. */
+  #runOutputAtStepStart?: { sources: number; files: number };
   // Records keyed by provider-supplied tool call IDs have no prototype, so IDs like "__proto__"
   // or "constructor" are plain keys.
   #toolCallArgsDeltas: Record<string, LLMStepResult<OUTPUT>['text'][]> = Object.create(null);
   #toolCallDeltaIdNameMap: Record<string, string> = Object.create(null);
   #toolCallStreamingMeta: Record<string, ToolCallStreamingMeta> = Object.create(null);
-  /** Recorded calls whose input streams again in a retry; the retry's tool-call replaces them. */
-  #replaceableToolCallIds = new Set<string>();
-  /** Calls recorded since the last accepted step; only these can be replaced by a retry. */
-  #attemptToolCallIds = new Set<string>();
+  /** Which tool calls are shown, once per attempt; thread followers apply the same rule to produced streams. */
+  #toolCallRepeats = new ToolCallRepeats();
   /**
    * Tool calls whose input stream ended without any deltas. Their args only arrive with the
    * final `tool-call` chunk, so they wait here instead of being emitted as a synthetic `{}` call.
@@ -665,9 +749,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
    * keep token metrics counted once. Serialized with the run state.
    */
   #generationReportedUsage: LanguageModelUsage | undefined = undefined;
+  /**
+   * How many `#bufferedSteps` entries the MODEL_GENERATION spans of earlier suspended legs
+   * already reported provider cost for. It counts the suspended step, which a resumed leg
+   * replays into `#bufferedSteps`. Serialized with the run state.
+   */
+  #generationReportedStepCount = 0;
   #finishUsageIsTotal = false;
   #tripwire: StepTripwireData | undefined = undefined;
   #wasSuspended = false;
+  #resumedPriorText = '';
   #transportRef: MastraModelOutputOptions<OUTPUT>['transportRef'] | undefined;
   #transportClosed = false;
 
@@ -737,7 +828,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     messageId,
     initialState,
     initialToolCalls,
+    resumedText,
     finishUsageIsTotal,
+    onFinishComplete,
+    getTerminalRequest,
+    onTracingTripwire,
   }: {
     model: {
       modelId: string | undefined;
@@ -750,7 +845,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     messageId: string;
     initialState?: any;
     initialToolCalls?: ToolCallChunk[];
+    /**
+     * Text a resumed stream segment inherits from before its suspension: the run's text so far
+     * and the suspended step's part of it. Used when no serialized `initialState` is available.
+     */
+    resumedText?: { priorText: string; stepText: string };
     finishUsageIsTotal?: boolean;
+    /** @internal Successful loop cleanup, after the agent's awaited final memory save. */
+    onFinishComplete?: () => Promise<void>;
+    /** @internal Caller-local terminal metadata, taking precedence over queued step chunks. */
+    getTerminalRequest?: () => LLMStepResult<OUTPUT>['request'] | undefined;
+    /** Internal tracing state, never serialized into finish chunks. */
+    onTracingTripwire?: import('../../loop/types').LoopOptions['onTracingTripwire'];
   }) {
     super({ component: 'LLM', name: 'MastraModelOutput' });
     if (options.logger) {
@@ -784,6 +890,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
         outputProcessors: options.outputProcessors,
         logger: this.logger,
         agentName: 'MastraModelOutput',
+        agent: options.agent,
         processorStates: options.processorStates,
       });
     }
@@ -837,7 +944,6 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               isChunkOutputProcessed(chunk)
             ) {
               controller.enqueue(chunk);
-              return;
             } else {
               /**
                * Add/update base stream controller to structured output processor state
@@ -875,7 +981,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   data: { type: string; data?: unknown; transient?: boolean },
                   writerOptions?: { messageId?: string },
                 ) => {
-                  persistProcessorDataChunk(self.messageList, writerOptions?.messageId ?? self.messageId, data);
+                  persistProcessorDataChunk(
+                    self.messageList,
+                    resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
+                    data,
+                  );
                   controller.enqueue(data as ChunkType<OUTPUT>);
                 },
               };
@@ -961,7 +1071,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               0,
               {
                 custom: async (data, writerOptions) => {
-                  persistProcessorDataChunk(self.messageList, writerOptions?.messageId ?? self.messageId, data);
+                  persistProcessorDataChunk(
+                    self.messageList,
+                    resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
+                    data,
+                  );
                   controller.enqueue(data as ChunkType<OUTPUT>);
                 },
               },
@@ -1034,7 +1148,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       };
       self.#toolCalls.push(synthetic);
       self.#bufferedByStep.toolCalls.push(synthetic);
-      self.#attemptToolCallIds.add(synthetic.payload.toolCallId);
+      self.#toolCallRepeats.record(synthetic.payload.toolCallId);
       self.#emitChunk(synthetic);
       controller.enqueue(synthetic);
     };
@@ -1059,6 +1173,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       }
     };
 
+    let structuredOutputErrored = false;
+
     this.#baseStream = processedStream.pipeThrough(
       new TransformStream<ChunkType<OUTPUT>, ChunkType<OUTPUT>>({
         transform: async (chunk, controller) => {
@@ -1066,7 +1182,14 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           // still records the call built from the streamed args. Calls with no streamed args
           // stay pending: the error may be retried, and the retry delivers the real tool-call.
           if (chunk.type === 'error') {
-            flushPendingToolCalls(controller, { onlyStreamed: true });
+            // A structured-output error fails the step: its pending calls, streamed or not, must
+            // not be recorded (a half-streamed input would otherwise run as `{}`/partial args).
+            if (isStructuredOutputError(chunk.payload.error)) {
+              structuredOutputErrored = true;
+              self.#pendingToolCalls = Object.create(null);
+            } else {
+              flushPendingToolCalls(controller, { onlyStreamed: true });
+            }
           }
           // A call's outcome must not precede the call itself.
           if (chunk.type === 'tool-result' || chunk.type === 'tool-error') {
@@ -1109,6 +1232,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 self.#bufferedByStep.text = '';
                 self.#bufferedText.length = Math.min(self.#bufferedText.length, self.#bufferedTextAtStepStart);
               }
+              // So does whatever else the unfinished request streamed: it belongs to no step. Its
+              // sources and files leave the run too. Its tool calls stay, since an eager tool may
+              // already have run and been carried into the next request, but a call the next
+              // request makes under the same id replaces the recorded one.
+              if (self.#runOutputAtStepStart) {
+                self.#bufferedSources.length = self.#runOutputAtStepStart.sources;
+                self.#bufferedFiles.length = self.#runOutputAtStepStart.files;
+              }
+              self.#toolCallRepeats.stepStart();
+              self.#runOutputAtStepStart = {
+                sources: self.#bufferedSources.length,
+                files: self.#bufferedFiles.length,
+              };
+              Object.assign(self.#bufferedByStep, { sources: [], files: [], toolCalls: [], toolResults: [] });
               if (self.#reasoningAtStepStart) {
                 self.#bufferedReasoning.length = self.#reasoningAtStepStart.length;
                 self.#bufferedReasoningDetails = self.#reasoningAtStepStart.details;
@@ -1154,9 +1291,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // A call recorded in this step whose input streams again comes from a failed attempt being
               // retried (the failure itself may never reach this stream), so the retry's call replaces it.
               // Ids reused by a later step are separate calls.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                self.#replaceableToolCallIds.add(chunk.payload.toolCallId);
-              }
+              self.#toolCallRepeats.inputStreamingStart(chunk.payload.toolCallId);
               self.#toolCallDeltaIdNameMap[chunk.payload.toolCallId] = chunk.payload.toolName;
               self.#toolCallStreamingMeta[chunk.payload.toolCallId] = {
                 toolName: chunk.payload.toolName,
@@ -1278,21 +1413,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   chunk.payload.observability = meta.observability;
                 }
               }
+              const { show, replaces } = self.#toolCallRepeats.toolCall(chunk.payload.toolCallId);
               // The retry's real call replaces the one recorded from the failed attempt.
-              if (self.#replaceableToolCallIds.delete(chunk.payload.toolCallId)) {
-                self.#attemptToolCallIds.delete(chunk.payload.toolCallId);
+              if (replaces) {
                 for (const calls of [self.#toolCalls, self.#bufferedByStep.toolCalls]) {
                   const index = calls.findLastIndex(tc => tc.payload.toolCallId === chunk.payload.toolCallId);
                   if (index !== -1) calls.splice(index, 1);
                 }
               }
               // A call already recorded under this id in this step (a repeated tool-call) is not emitted twice.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                return;
-              }
+              if (!show) return;
               self.#toolCalls.push(chunk);
               self.#bufferedByStep.toolCalls.push(chunk);
-              self.#attemptToolCallIds.add(chunk.payload.toolCallId);
               const toolCallPayload = chunk.payload;
               // @ts-expect-error TODO: What does this mean??? Why is there a nested output, what is the type supposed to be
               if (toolCallPayload?.output?.from === 'AGENT' && toolCallPayload?.output?.type === 'finish') {
@@ -1305,6 +1437,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               break;
             }
             case 'tool-result':
+              // Partial provider results are streamed only; the final result follows.
+              if (chunk.payload.preliminary) break;
               self.#toolResults.push(chunk);
               self.#bufferedByStep.toolResults.push(chunk);
               break;
@@ -1313,10 +1447,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               const stepReason = chunk.payload.stepResult.reason as string;
               const attemptFailed = stepReason === 'retry' || stepReason === 'error';
               flushPendingToolCalls(controller, { onlyStreamed: attemptFailed });
-              if (!attemptFailed) {
-                self.#attemptToolCallIds.clear();
-                self.#replaceableToolCallIds.clear();
-              }
+              self.#toolCallRepeats.stepFinish(stepReason);
               self.updateUsageCount(chunk.payload.output.usage);
               // A resumed suspended step reaches its step-finish here; its usage is now in #usageCount.
               self.#suspendedStepUsage = undefined;
@@ -1360,7 +1491,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 // A retried attempt was rolled back, so the last response content belongs to an earlier step.
                 content: isRetriedStep
                   ? []
-                  : ((chunk.payload as any)?._durableStepContent ?? messageList.get.response.aiV5.modelContent(-1)),
+                  : ((chunk.payload as any)?._durableStepContent ??
+                    messageList.get.response.aiV5.modelContent(
+                      -1,
+                      self.#bufferedByStep.toolCalls.map(call => call.payload.toolCallId),
+                    )),
                 text: stepText,
                 // Include tripwire data if present
                 tripwire: stepTripwire,
@@ -1454,6 +1589,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               };
               self.#bufferedByStepReasoningDetails = {};
               self.#reasoningAtStepStart = undefined;
+              self.#runOutputAtStepStart = undefined;
               self.#bufferedTextAtStepStart = self.#bufferedText.length;
 
               // A continuing goal evaluation arrived while this step was still
@@ -1475,6 +1611,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 metadata: chunk.payload?.metadata,
                 processorId: chunk.payload?.processorId,
               };
+              // Tracing must not change how the stream settles.
+              try {
+                onTracingTripwire?.(self.#tripwire, self.#usageCount, self.#bufferedText.join(''));
+              } catch (error) {
+                self.logger?.warn('Error recording tripwire tracing', error);
+              }
               self.#finishReason = 'other';
               // The tripwire terminates the stream without a `finish` chunk, so settle the
               // status here; otherwise the run stays 'running' forever.
@@ -1522,6 +1664,14 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               self.#emitChunk(chunk);
               // Pass the tripwire chunk through
               controller.enqueue(chunk);
+
+              // The flush that normally runs onFinish never runs after terminate(), so run it here.
+              // Do it after the tripwire chunk is out: #streamFinished is already set, so a
+              // subscriber that attaches while onFinish is pending only sees buffered chunks.
+              if (!self.#finishCallbackSent) {
+                self.#finishCallbackSent = true;
+                await options?.onFinish?.(self.#createTripwireOnFinishPayload());
+              }
               // Emit finish event for EventEmitter streams (since flush won't be called on terminate)
               self.#emitter.emit('finish');
               // Terminate the stream
@@ -1530,7 +1680,9 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
             case 'finish':
               // A tripwire/abort bail ends the run without the final tool-call; don't record a
               // placeholder no-args call for it.
-              if ((chunk.payload.stepResult.reason as string) === 'tripwire') {
+              // The same holds after a structured-output error: that step is failing, and a
+              // pending call whose input never arrived would run with empty args.
+              if ((chunk.payload.stepResult.reason as string) === 'tripwire' || structuredOutputErrored) {
                 self.#pendingToolCalls = Object.create(null);
               } else {
                 flushPendingToolCalls(controller);
@@ -1605,9 +1757,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   uiMessages: messageList.get.response.aiV5.ui() as LLMStepResult<OUTPUT>['response']['uiMessages'],
                 };
               } else if (self.#bufferedSteps.length > 0) {
-                // Durable finish chunks carry no model metadata; the last step's response
-                // already holds the run's response messages and model id (#26780).
+                // Durable finish chunks carry no model metadata. Keep the last step's metadata,
+                // but prefer the terminal message list, which includes result-processor rewrites.
                 response = { ...self.#bufferedSteps[self.#bufferedSteps.length - 1]!.response };
+                if (chunk.payload.messages?.nonUser) response.messages = chunk.payload.messages.nonUser;
               }
 
               if (self.#finishUsageIsTotal) {
@@ -1657,13 +1810,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   data: { type: string; data?: unknown; transient?: boolean },
                   writerOptions?: { messageId?: string },
                 ) => {
-                  persistProcessorDataChunk(self.messageList, writerOptions?.messageId ?? self.messageId, data);
+                  persistProcessorDataChunk(
+                    self.messageList,
+                    resolveProcessorWriterMessageId(self.messageList, self.messageId, writerOptions?.messageId),
+                    data,
+                  );
                   self.#emitChunk(data as ChunkType<OUTPUT>);
                   controller.enqueue(data as ChunkType<OUTPUT>);
                 },
               };
 
               let outputResultTripwire: StepTripwireData | undefined;
+              let outputResultError: Error | undefined;
               try {
                 if (self.processorRunner && !self.#options.isLLMExecutionStep) {
                   // Run output processors when NOT in LLM execution step context
@@ -1695,9 +1853,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                   const outputTextBeforeProcessing = resolveOutputTextSkippingCompletionChecks(self.messageList);
                   const stepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);
-                  const iterationPartOffset = stepMessage
-                    ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
-                    : undefined;
+                  const iterationPartOffset =
+                    stepMessage && isFeedbackContinuation(self.messageList, self.#bufferedSteps)
+                      ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
+                      : undefined;
                   const separatedIteration =
                     stepMessage && iterationPartOffset !== undefined
                       ? self.messageList.splitResponseMessageAtPartOffset(stepMessage.id, iterationPartOffset)
@@ -1713,6 +1872,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   const earlierTextBeforeProcessing = earlierStepMessage
                     ? resolveMessageText(earlierStepMessage)
                     : undefined;
+                  // When one unsplit response holds every step's text, a processor edit is reconciled across all
+                  // buffered steps. If the response id rotated mid-run (signal, completion retry, resume), earlier
+                  // steps live in an earlier message, so only the last step is updated.
+                  const wholeTextCandidate =
+                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
+                      ? joinTextParts(stepMessage)
+                      : undefined;
+                  const holdsEveryStep =
+                    wholeTextCandidate !== undefined &&
+                    wholeTextCandidate === self.#bufferedSteps.map(step => step.text).join('');
+                  const wholeStepPartBoundaries = holdsEveryStep
+                    ? findStepPartBoundaries(stepMessage!, self.#bufferedSteps)
+                    : undefined;
+                  const wholeTextBeforeProcessing = holdsEveryStep ? wholeTextCandidate : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)
@@ -1781,6 +1954,27 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                         : `${processedEarlierText}${stepText ?? ''}`
                       : processedOutputText;
 
+                    const processedWholeText =
+                      wholeTextBeforeProcessing !== undefined
+                        ? processedStepMessage
+                          ? joinTextParts(processedStepMessage)
+                          : ''
+                        : undefined;
+                    if (
+                      processedWholeText !== undefined &&
+                      self.#status !== 'canceled' &&
+                      processedWholeText !== wholeTextBeforeProcessing
+                    ) {
+                      reconcileBufferedStepTexts(
+                        self.#bufferedSteps,
+                        processedWholeText,
+                        processedStepMessage,
+                        wholeStepPartBoundaries,
+                        wholeTextBeforeProcessing,
+                      );
+                      stepText = lastStep?.text;
+                    }
+
                     if (processedEarlierText !== undefined) {
                       reconcileBufferedStepTexts(
                         self.#bufferedSteps.slice(0, -1),
@@ -1838,8 +2032,27 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   // isLLMExecutionStep is true (single MastraModelOutput for the entire run).
                   // A step rejected by a tripwire keeps its empty text, so durable runs don't
                   // return a rejected reply (#26048).
+                  let rewrittenText: string | undefined;
+                  if (chunk.payload.textRewritten === true && self.#status !== 'canceled') {
+                    // Resumed and late observers can buffer only the suffix of the run's finished steps.
+                    const finalizedSteps = chunk.payload.output?.steps;
+                    if (
+                      finalizedSteps &&
+                      self.#bufferedSteps.length &&
+                      finalizedSteps.length >= self.#bufferedSteps.length
+                    ) {
+                      const offset = finalizedSteps.length - self.#bufferedSteps.length;
+                      for (const [index, step] of self.#bufferedSteps.entries()) {
+                        const text = finalizedSteps[offset + index]?.text;
+                        if (typeof text === 'string') step.text = text;
+                      }
+                      const output = chunk.payload.output;
+                      rewrittenText =
+                        'text' in output && typeof output.text === 'string' ? output.text : finalizedSteps.at(-1)?.text;
+                    }
+                  }
                   this.resolvePromises({
-                    text: self.#producedText(),
+                    text: rewrittenText ?? self.#producedText(),
                     finishReason: self.#finishReason,
                   });
                 }
@@ -1864,6 +2077,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   self.#error = getErrorFromUnknown(error, {
                     fallbackMessage: 'Unknown error in stream',
                   });
+                  outputResultError = self.#error;
                   self.resolvePromises({
                     finishReason: 'error',
                     text: '',
@@ -1887,6 +2101,9 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               ) {
                 baseFinishStep.providerMetadata = finalProviderMetadata;
               }
+
+              // Resolve the private terminal override after all queued step-finish chunks.
+              self.#request = getTerminalRequest?.() ?? self.#request;
 
               // Resolve all delayed promises with final values
               this.resolvePromises({
@@ -1914,17 +2131,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   providerMetadata: baseFinishStep.providerMetadata ?? finalProviderMetadata,
                   text: self.#bufferedText.join(''),
                   warnings: baseFinishStep.warnings ?? [],
-                  finishReason: chunk.payload.stepResult.reason,
+                  finishReason:
+                    outputResultError || self.#status === 'failed' ? 'error' : chunk.payload.stepResult.reason,
                   content: messageList.get.response.aiV5.stepContent(),
-                  request: await self.request,
+                  // A preceding error may have rejected result promises already accessed by callers.
+                  // Finish bookkeeping uses the final buffers, independently of those promises.
+                  request: self.#request || {},
                   error: self.error,
-                  reasoning: await self.reasoning,
-                  reasoningText: await self.reasoningText,
-                  sources: await self.sources,
-                  files: await self.files,
+                  reasoning: Object.values(self.#bufferedReasoningDetails || {}),
+                  reasoningText,
+                  sources: self.#bufferedSources,
+                  files: self.#bufferedFiles,
                   steps: self.#bufferedSteps,
                   response: {
-                    ...(await self.response),
+                    ...response,
                     ...baseFinishStep.response,
                     messages: messageList.get.response.aiV5.model(),
                     dbMessages: self.messageList.get.response.db(),
@@ -1932,16 +2152,17 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   usage: chunk.payload.output.usage,
                   totalUsage: self.#getTotalUsage(),
                   ...(self.#generationReportedUsage && { generationReportedUsage: self.#generationReportedUsage }),
-                  toolCalls: await self.toolCalls,
-                  toolResults: await self.toolResults,
-                  staticToolCalls: (await self.toolCalls).filter(toolCall => toolCall?.payload?.dynamic === false),
-                  staticToolResults: (await self.toolResults).filter(
-                    toolResult => toolResult?.payload?.dynamic === false,
-                  ),
-                  dynamicToolCalls: (await self.toolCalls).filter(toolCall => toolCall?.payload?.dynamic === true),
-                  dynamicToolResults: (await self.toolResults).filter(
-                    toolResult => toolResult?.payload?.dynamic === true,
-                  ),
+                  ...(self.#generationReportedStepCount > 0 && {
+                    generationStepProviderMetadata: self.#bufferedSteps
+                      .slice(self.#generationReportedStepCount)
+                      .map(step => step.providerMetadata),
+                  }),
+                  toolCalls: self.#toolCalls,
+                  toolResults: self.#toolResults,
+                  staticToolCalls: self.#toolCalls.filter(toolCall => toolCall?.payload?.dynamic === false),
+                  staticToolResults: self.#toolResults.filter(toolResult => toolResult?.payload?.dynamic === false),
+                  dynamicToolCalls: self.#toolCalls.filter(toolCall => toolCall?.payload?.dynamic === true),
+                  dynamicToolResults: self.#toolResults.filter(toolResult => toolResult?.payload?.dynamic === true),
                   // Custom properties (not part of standard callback)
                   ...(self.#model.modelId && self.#model.provider && self.#model.version ? { model: self.#model } : {}),
                   usedFallbackValue: self.#usedFallbackValue,
@@ -1972,6 +2193,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 }
               }
 
+              // Output processors may perform the final memory write. A rejected write
+              // must not turn into a clean finish or trigger successful snapshot cleanup.
+              if (outputResultError) throw outputResultError;
+              await onFinishComplete?.();
               self.#closeTransportIfNeeded();
 
               // A `processOutputResult` tripwire rejects the run: end the stream with a
@@ -2029,6 +2254,141 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               });
               self.#error = error;
               self.#status = 'failed';
+              // A total deadline closes the stream without a finish chunk, so the output processors
+              // (and with them memory) get their one pass here, over the steps that completed in time.
+              // The pass writes memory, so it only runs for callers that supply the write check.
+              const beforeDeadlineSave = self.#options.beforeDeadlineSave;
+              if (
+                isMastraTimeoutError(error) &&
+                error.timeoutType === 'total' &&
+                self.processorRunner &&
+                !self.#options.isLLMExecutionStep &&
+                beforeDeadlineSave
+              ) {
+                let streamOpen = true;
+                // Taken before the write check: a slow check must not stamp the cut-off reply with a
+                // time after a retry the deadline error already let the caller start.
+                // Like a cancel, the text the unfinished step already streamed is part of the turn.
+                const { turn, inFlightMessageId } = self.messageList.cloneWithCompletedSteps(self.#bufferedByStep.text);
+                const cutOffStep = self.#bufferedByStep;
+                const deadlinePass = (async () => {
+                  try {
+                    if ((await beforeDeadlineSave()) === false) return;
+                  } catch (authError) {
+                    self.logger?.warn('Memory write denied at the total deadline, the turn is not saved', {
+                      error: authError,
+                    });
+                    return;
+                  }
+                  // Data parts a step processor writes for the cut-off text, whether it names that message or
+                  // not, are held until the message is written back: the write-back replaces it, and would
+                  // drop parts merged into it.
+                  let heldDataChunks:
+                    | { data: { type: string; data?: unknown; transient?: boolean }; messageId?: string }[]
+                    | undefined;
+                  const writer = {
+                    custom: async (
+                      data: { type: string; data?: unknown; transient?: boolean },
+                      writerOptions?: { messageId?: string },
+                    ) => {
+                      if (
+                        heldDataChunks &&
+                        (!writerOptions?.messageId || writerOptions.messageId === inFlightMessageId)
+                      )
+                        heldDataChunks.push({ data, messageId: writerOptions?.messageId });
+                      else
+                        persistProcessorDataChunk(
+                          turn,
+                          resolveProcessorWriterMessageId(turn, self.messageId, writerOptions?.messageId),
+                          data,
+                        );
+                      if (!streamOpen) return;
+                      self.#emitChunk(data as ChunkType<OUTPUT>);
+                      controller.enqueue(data as ChunkType<OUTPUT>);
+                    },
+                  };
+                  let cutOffTextDropped = false;
+                  if (inFlightMessageId) {
+                    heldDataChunks = [];
+                    // The cut-off text never reached the step processors (redaction, refusal handling...).
+                    // Run them over that message alone: the rest of the turn already went through them.
+                    try {
+                      const stepList = turn.clone();
+                      stepList.removeByIds(
+                        stepList.get.all
+                          .db()
+                          .map(message => message.id)
+                          .filter(id => id !== inFlightMessageId),
+                      );
+                      await self.processorRunner!.runProcessOutputStep({
+                        // The loop hands step processors these same step results, typed as AI SDK steps.
+                        steps: [...self.#bufferedSteps] as unknown as StepResult<any>[],
+                        messages: stepList.get.all.db(),
+                        messageList: stepList,
+                        stepNumber: self.#bufferedSteps.length,
+                        finishReason: 'error',
+                        toolCalls: cutOffStep.toolCalls.length
+                          ? cutOffStep.toolCalls.map(({ payload }) => ({
+                              toolName: payload.toolName,
+                              toolCallId: payload.toolCallId,
+                              args: payload.args,
+                            }))
+                          : undefined,
+                        text: cutOffStep.text,
+                        usage: self.#usageCount,
+                        ...resolveObservabilityContext(options),
+                        requestContext: self.#options.requestContext,
+                        writer,
+                      });
+                      turn.removeByIds([inFlightMessageId]);
+                      for (const message of stepList.get.all.db()) turn.add(message, 'response', { merge: false });
+                    } catch (stepError) {
+                      // Fail closed: keep the completed steps rather than save unprocessed text.
+                      turn.removeByIds([inFlightMessageId]);
+                      cutOffTextDropped = true;
+                      self.logger?.warn('Output step processors failed on the text cut off at the total deadline', {
+                        error: stepError,
+                      });
+                    }
+                    for (const { data, messageId } of heldDataChunks) {
+                      // A part aimed at the cut-off message lands on it if it survived the write-back,
+                      // otherwise on the message an untargeted write would reach.
+                      const target =
+                        messageId && turn.get.all.db().some(message => message.id === messageId)
+                          ? messageId
+                          : resolveProcessorWriterMessageId(turn, self.messageId);
+                      persistProcessorDataChunk(turn, target, data);
+                    }
+                    heldDataChunks = undefined;
+                  }
+                  try {
+                    await self.processorRunner!.runOutputProcessors(
+                      turn,
+                      resolveObservabilityContext(options),
+                      self.#options.requestContext,
+                      0,
+                      writer,
+                      {
+                        // Text the step processors blocked must not reach the result processors either.
+                        text: cutOffTextDropped
+                          ? self.#bufferedSteps.map(step => step.text).join('')
+                          : self.#bufferedText.join(''),
+                        usage: self.#usageCount,
+                        finishReason: 'error',
+                        steps: [...self.#bufferedSteps] as LLMStepResult[],
+                      },
+                    );
+                  } catch (processorError) {
+                    if (processorError instanceof TripWire) await self.#options.onDeadlineTripwire?.(turn);
+                    throw processorError;
+                  }
+                })().catch(processorError => {
+                  self.logger?.error('Output processors failed at the total deadline', { error: processorError });
+                });
+                // Saved before the stream ends, unless the store hangs: the deadline must still surface.
+                await settledOrElapsed(deadlinePass, DEADLINE_SAVE_WAIT_MS);
+                streamOpen = false;
+              }
               self.#streamFinished = true; // Mark stream as finished for EventEmitter
 
               Object.values(self.#delayedPromises).forEach(promise => {
@@ -2064,32 +2424,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
           // If stream ends in suspended state (e.g., tool-call-approval), resolve promises with partial results
           // This allows consumers to access data that was produced before the suspension
           if (self.#status === 'suspended') {
-            const reasoningText =
-              self.#bufferedReasoning.length > 0
-                ? self.#bufferedReasoning.map(reasoningPart => reasoningPart.payload.text).join('')
-                : undefined;
-
-            self.resolvePromises({
-              toolResults: self.#toolResults,
-              toolCalls: self.#toolCalls,
-              text: self.#bufferedText.join(''),
-              reasoning: Object.values(self.#bufferedReasoningDetails || {}),
-              reasoningText,
-              sources: self.#bufferedSources,
-              files: self.#bufferedFiles,
-              steps: self.#bufferedSteps,
-              usage: self.#getUsageCountWithSuspendedStep(),
-              totalUsage: self.#getTotalUsage(self.#getUsageCountWithSuspendedStep()),
-              warnings: self.#warnings,
-              finishReason: 'suspended',
-              content: self.messageList.get.response.aiV5.stepContent(),
-              object: undefined,
-              request: self.#request,
-              response: {
-                dbMessages: self.messageList.get.response.db(),
-              },
-              providerMetadata: undefined,
-            });
+            self.#resolveSuspendedPromises();
           }
 
           // If stream ends without proper finish/error chunks, reject unresolved promises
@@ -2113,8 +2448,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     if (initialState) {
       this.deserializeState(initialState);
-    } else if (initialToolCalls) {
-      this.#toolCalls = initialToolCalls;
+    } else {
+      if (initialToolCalls) this.#toolCalls = initialToolCalls;
+      if (resumedText) {
+        const { priorText, stepText } = resumedText;
+        this.#resumedPriorText = priorText;
+        this.#bufferedText = [priorText, stepText].filter(Boolean);
+        this.#bufferedTextAtStepStart = priorText ? 1 : 0;
+        this.#bufferedByStep.text = stepText;
+        this.#wasSuspended = true;
+      }
     }
   }
 
@@ -2420,12 +2763,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
     // Calculate text from steps, which respects tripwire (rejected steps return empty text)
     // This ensures rejected responses are excluded from the final text output
-    const textFromSteps = steps.map((step: any) => step.text || '').join('');
+    // A run that suspends mid-step (e.g. awaiting tool approval) has streamed text the step results
+    // don't hold yet. The per-step buffer is reset on every step-finish, so this text is never in `steps`.
+    const textFromSteps =
+      steps.map((step: any) => step.text || '').join('') +
+      (this.#status === 'suspended' ? this.#bufferedByStep.text : '');
 
     const fullOutput: FullOutput<OUTPUT> = {
       // After a tripwire, `text` already holds the resolved output (and a processOutputStream
       // tripwire can end the run before any step completes), so reuse it to stay in sync.
-      text: this.tripwire || steps.length === 0 ? await this.text : textFromSteps,
+      text: this.tripwire || steps.length === 0 ? await this.text : this.#resumedPriorText + textFromSteps,
       usage: await this.usage,
       steps,
       finishReason: await this.finishReason,
@@ -2725,6 +3072,15 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     };
   }
 
+  #createTripwireOnFinishPayload(): MastraOnFinishCallbackArgs<OUTPUT> {
+    return {
+      ...this.#createAbortedOnFinishPayload(),
+      finishReason: 'other',
+      steps: this.#bufferedSteps,
+      tripwire: this.#tripwire,
+    } as MastraOnFinishCallbackArgs<OUTPUT>;
+  }
+
   #createSuspendedOnFinishPayload(
     chunk: Extract<ChunkType<OUTPUT>, { type: 'tool-call-approval' | 'tool-call-suspended' }>,
   ): MastraOnFinishCallbackArgs<OUTPUT> & {
@@ -2739,6 +3095,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     const totalUsage = this.#getTotalUsage(this.#getUsageCountWithSuspendedStep());
     const generationReportedUsage = this.#generationReportedUsage;
     this.#generationReportedUsage = totalUsage;
+    // A leg that records no token counts leaves them to a later leg. Its provider cost moves
+    // with them.
+    const generationStepProviderMetadata: (ProviderMetadata | undefined)[] = [];
+    if (hasTokenCounts(totalUsage)) {
+      for (const step of this.#bufferedSteps.slice(this.#generationReportedStepCount)) {
+        generationStepProviderMetadata.push(step.providerMetadata);
+      }
+      generationStepProviderMetadata.push(chunk.payload.providerMetadata);
+      this.#generationReportedStepCount = this.#bufferedSteps.length + 1;
+    }
     return {
       finishReason: 'suspended',
       suspendReason: chunk.type,
@@ -2765,8 +3131,39 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       steps: [],
       totalUsage,
       ...(generationReportedUsage && { generationReportedUsage }),
+      generationStepProviderMetadata,
       object: undefined as OUTPUT,
     };
+  }
+
+  /** Resolves the result promises with what the run produced before it suspended. */
+  #resolveSuspendedPromises() {
+    const reasoningText =
+      this.#bufferedReasoning.length > 0
+        ? this.#bufferedReasoning.map(reasoningPart => reasoningPart.payload.text).join('')
+        : undefined;
+
+    this.resolvePromises({
+      toolResults: this.#toolResults,
+      toolCalls: this.#toolCalls,
+      text: this.#bufferedText.join(''),
+      reasoning: Object.values(this.#bufferedReasoningDetails || {}),
+      reasoningText,
+      sources: this.#bufferedSources,
+      files: this.#bufferedFiles,
+      steps: this.#bufferedSteps,
+      usage: this.#getUsageCountWithSuspendedStep(),
+      totalUsage: this.#getTotalUsage(this.#getUsageCountWithSuspendedStep()),
+      warnings: this.#warnings,
+      finishReason: 'suspended',
+      content: this.messageList.get.response.aiV5.stepContent(),
+      object: undefined,
+      request: this.#request,
+      response: {
+        dbMessages: this.messageList.get.response.db(),
+      },
+      providerMetadata: undefined,
+    });
   }
 
   #emitChunk(chunk: ChunkType<OUTPUT>) {
@@ -2809,13 +3206,16 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #truncateRunBuffers() {
     this.#bufferedChunks.length = 0;
     this.#bufferedSteps.length = 0;
+    this.#generationReportedStepCount = 0;
     this.#bufferedText.length = 0;
+    this.#resumedPriorText = '';
     this.#bufferedTextAtStepStart = 0;
     this.#bufferedTextChunks = {};
     this.#bufferedSources.length = 0;
     this.#bufferedReasoning.length = 0;
     this.#bufferedReasoningDetails = {};
     this.#reasoningAtStepStart = undefined;
+    this.#runOutputAtStepStart = undefined;
     this.#bufferedFiles.length = 0;
     this.#toolCalls.length = 0;
     this.#toolResults.length = 0;
@@ -2823,8 +3223,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.create(null);
     this.#toolCallStreamingMeta = Object.create(null);
     this.#pendingToolCalls = Object.create(null);
-    this.#replaceableToolCallIds.clear();
-    this.#attemptToolCallIds.clear();
+    this.#toolCallRepeats.reset();
   }
 
   #createEventedStream() {
@@ -2931,6 +3330,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     const generationReportedUsage = recordSuspension
       ? this.#getTotalUsage(this.#getUsageCountWithSuspendedStep(suspendedStepUsage))
       : this.#generationReportedUsage;
+    const generationReportedStepCount =
+      recordSuspension && hasTokenCounts(generationReportedUsage)
+        ? this.#bufferedSteps.length + 1
+        : this.#generationReportedStepCount;
     return {
       status: recordSuspension ? 'suspended' : this.#status,
       bufferedSteps: steps,
@@ -2948,8 +3351,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       toolCallDeltaIdNameMap: this.#toolCallDeltaIdNameMap,
       toolCallStreamingMeta: this.#toolCallStreamingMeta,
       pendingToolCalls: this.#pendingToolCalls,
-      replaceableToolCallIds: [...this.#replaceableToolCallIds],
-      attemptToolCallIds: [...this.#attemptToolCallIds],
+      ...this.#toolCallRepeats.serialize(),
       toolCalls: this.#toolCalls,
       toolResults: this.#toolResults,
       warnings: this.#warnings,
@@ -2960,6 +3362,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       lastStepUsage: this.#lastStepUsage,
       suspendedStepUsage,
       generationReportedUsage,
+      generationReportedStepCount,
       tripwire: this.#tripwire,
       wasSuspended: this.#wasSuspended || recordSuspension,
       messageList: this.messageList.serialize(),
@@ -2981,8 +3384,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.assign(Object.create(null), state.toolCallDeltaIdNameMap);
     this.#toolCallStreamingMeta = Object.assign(Object.create(null), state.toolCallStreamingMeta);
     this.#pendingToolCalls = Object.assign(Object.create(null), state.pendingToolCalls);
-    this.#replaceableToolCallIds = new Set(state.replaceableToolCallIds ?? []);
-    this.#attemptToolCallIds = new Set(state.attemptToolCallIds ?? []);
+    this.#toolCallRepeats.restore(state);
     this.#toolCalls = state.toolCalls;
     this.#toolResults = state.toolResults;
     this.#warnings = state.warnings;
@@ -3012,6 +3414,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#lastStepUsage = state.lastStepUsage ?? state.bufferedSteps?.at(-1)?.usage;
     this.#suspendedStepUsage = state.suspendedStepUsage;
     this.#generationReportedUsage = state.generationReportedUsage;
+    this.#generationReportedStepCount = state.generationReportedStepCount ?? 0;
     this.#wasSuspended = state.wasSuspended ?? state.status === 'suspended';
     this.messageList = this.messageList.deserialize(state.messageList);
     // Buffered steps hold only the IDs of the response messages they had seen;

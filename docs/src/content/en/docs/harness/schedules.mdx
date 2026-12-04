@@ -1,9 +1,9 @@
 ---
-title: "Schedules | Long-running agents"
-description: "Schedule Mastra agents with cron expressions, recurring prompts, optional thread delivery, lifecycle hooks, and APIs for managing scheduled runs."
+title: 'Schedules | Long-running agents'
+description: 'Schedule Mastra agents with cron expressions, recurring prompts, optional thread delivery, lifecycle hooks, and APIs for managing scheduled runs.'
 packages:
-  - "@mastra/core"
-  - "@mastra/client-js"
+  - '@mastra/core'
+  - '@mastra/client-js'
 ---
 
 # Schedules
@@ -19,6 +19,8 @@ Schedules are persisted, so they survive restarts and redeploys. Manage them at 
 Schedules require a [storage](/docs/storage) adapter that implements the schedules domain. See the [`mastra.schedules` reference](/reference/schedules/overview) for supported adapters and API behavior.
 
 :::
+
+Persisting a schedule doesn't guarantee delivery of each occurrence. Publication is best-effort: the scheduler makes up to three publication attempts, but exhausted attempts or a publisher crash can skip an occurrence. Skipped occurrences aren't replayed, while later recurring fires can continue. See [Schedule delivery guarantees](/reference/schedules/overview#delivery-guarantees) for failure reporting and manual rerun precautions.
 
 ## Quickstart
 
@@ -48,7 +50,7 @@ await mastra.schedules.create({
 })
 ```
 
-Mastra starts the scheduler the first time a schedule is created, then fires the agent on the cron you specify.
+Schedules fire only in a process where Mastra's background [workers](/docs/deployment/workers) are running. The server that `mastra dev` and `mastra build` generate starts them for you. With a [server adapter](/docs/server/server-adapters) or your own script, call `mastra.startWorkers()` yourself, otherwise schedules are saved but never fire. See [Start background workers](/docs/server/server-adapters#start-background-workers).
 
 ## Cadence
 
@@ -170,6 +172,9 @@ The same operations are available from `@mastra/client-js` over the `/api/schedu
 Hooks let you run code at key points in an agent schedule's lifecycle, for example to compute fire-time parameters or react to the outcome. Configure them on the `Mastra` constructor under `schedules`. The hooks are a single flat bundle that runs for every agent's schedules; each hook context carries the firing `agentId`, so branch on it when you need per-agent behavior. Hooks live at the `Mastra` level so they apply to both code-defined and stored agents.
 
 ```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { LibSQLStore } from '@mastra/libsql'
+
 const mastra = new Mastra({
   agents: { pinger },
   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
@@ -199,6 +204,8 @@ The hooks are:
 - `onAbort`: runs when the run of a schedule without a `threadId` was aborted.
 
 For a schedule with a `threadId`, the worker sends the prompt to the thread and doesn't wait for the run. Errors and aborts after the run starts surface on that thread's run, not through `onError` or `onAbort`.
+
+If you need to react to the completed run, use a threadless schedule. For lifecycle state, cleanup, retries, or multiple steps, use a [scheduled workflow](/docs/workflows/scheduled-workflows).
 
 Every hook context includes `agentId` (the agent the schedule fired for) alongside `schedule` and `trigger`.
 
@@ -230,6 +237,40 @@ Things to know:
 ### Agent schedule tools
 
 Turning on **Experimental schedule tools** in `/settings` (restart required) gives the agent tools that manage the same schedules: `schedule_create`, `schedule_list`, `schedule_update` (pause or delete), `schedule_resume`, and `schedule_run`. The tools only see and change schedules on the thread of the run that calls them. Because a schedule can run a script on every fire, `schedule_create`, `schedule_resume`, and `schedule_run` need the same approval as running a shell command unless YOLO mode is on. Schedules the agent creates are marked `created by agent` in the transcript.
+
+## Ticking from outside the process
+
+By default the in-process scheduler polls storage on a timer and fires due schedules. A host that serves many tenants from one database, or that runs without a long-lived process, can instead drive ticks itself, for example from a cron job that calls an HTTP route every minute.
+
+Give each tenant a view of the store with `forTenant()`. A view only reads and writes that tenant's schedules and triggers, so schedule IDs only need to be unique per tenant:
+
+```typescript
+const schedules = await mastra.getStorage()!.getStore('schedules')
+const project = schedules!.forTenant('org_1:project_1')
+
+await project.createSchedule(schedule)
+```
+
+On each tick, call `runScheduleTick()` with the root store. It lists due tenant schedules across every tenant, passes each occurrence to `dispatch`, and only then advances the schedule:
+
+```typescript
+import { runScheduleTick } from '@mastra/core/workflows'
+
+await runScheduleTick({
+  store: schedules!,
+  now: Date.now(),
+  dispatch: fire => queue.enqueue({ name: fire.runId, payload: fire }),
+  onError: (error, schedule) =>
+    logger.error('Schedule dispatch failed', { scheduleId: schedule.id, error }),
+})
+```
+
+- **Dedupe on `runId`.** `runId` is the same for every attempt at one occurrence. If the process dies after `dispatch` but before the schedule advances, the next tick dispatches the same `runId` again, so `dispatch` must be idempotent on it, for example by naming the queue task after it.
+- **Handle `onError`.** A failed dispatch leaves the schedule due, so it's retried on the next tick. A dispatch that keeps failing fails on every tick, and `onError` is the only place it's reported.
+- **Tenant schedules only.** `runScheduleTick()` never fires schedules without a tenant. Those belong to the in-process scheduler, so the two never fire the same occurrence.
+- **Claiming one fire.** To advance a single schedule you already dispatched yourself, call `claimScheduleFire({ store, schedule, now })`. It returns the claimed occurrence, or `undefined` if another tick claimed it first.
+
+Tenant views are supported by the in-memory store, `@mastra/pg` and `@mastra/libsql`. Other stores throw from `forTenant()`. Prune trigger history from the root store. A tenant view refuses `prune()`.
 
 ## Related
 

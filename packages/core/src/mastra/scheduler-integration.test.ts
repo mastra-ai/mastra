@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../events/event-emitter';
+import type { EventCallback, SubscribeOptions } from '../events/types';
 import { NOTIFICATION_DISPATCH_SCHEDULE_ROW_ID } from '../notifications/workflow';
 import { MockStore } from '../storage/mock';
 import { createStep as createDefaultStep, createWorkflow as createDefaultWorkflow } from '../workflows';
@@ -156,22 +157,6 @@ describe('Mastra — workflow scheduler integration', () => {
     await mastra.shutdown();
   });
 
-  it('instantiates the scheduler when explicitly enabled even without declarative schedules', async () => {
-    const mastra = new Mastra({
-      logger: false,
-      ...withoutNotificationDispatch,
-      storage: new MockStore(),
-      scheduler: { enabled: true },
-    });
-
-    await mastra.startWorkers();
-    await waitForScheduler(mastra);
-    expect(mastra.scheduler).toBeDefined();
-    expect(mastra.scheduler!.isRunning).toBe(true);
-
-    await mastra.shutdown();
-  });
-
   describe('scheduled default workflows (#18807)', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
@@ -268,6 +253,127 @@ describe('Mastra — workflow scheduler integration', () => {
         expect(execute.mock.calls[0]![0].inputData).toEqual({ hello: 'world' });
       } finally {
         await mastra.shutdown();
+      }
+    });
+
+    it.each([
+      'colocated',
+      'copied payload',
+      'local fan-out',
+      'unnumbered retry',
+      'unnumbered rejection',
+      'split',
+    ] as const)('runs the scheduled fire once with %s workers', async topology => {
+      vi.stubEnv('MASTRA_WORKERS', undefined);
+      // Exercise the local delivery shape of adapters such as Redis Streams, which fan out
+      // locally even though their broker subscriptions use a consumer group.
+      class LocalFanoutPubSub extends EventEmitterPubSub {
+        override subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+          return super.subscribe(topic, cb, topic === 'workflows' ? { ...options, group: undefined } : options);
+        }
+      }
+      let unnumberedNacks = 0;
+      class UnnumberedPubSub extends EventEmitterPubSub {
+        #wrappers = new WeakMap<EventCallback, EventCallback>();
+
+        override subscribe(topic: string, cb: EventCallback, options?: SubscribeOptions): Promise<void> {
+          if (topic !== 'workflows') return super.subscribe(topic, cb, options);
+          const wrapper: EventCallback = (event, ack, nack, extend) => {
+            if (event.type !== 'workflow.start') return cb(event, ack, nack, extend);
+            return cb(
+              { ...event, deliveryAttempt: undefined },
+              ack,
+              async () => {
+                if (++unnumberedNacks === 1) await nack?.();
+                else await ack?.();
+              },
+              extend,
+            );
+          };
+          this.#wrappers.set(cb, wrapper);
+          return super.subscribe(topic, wrapper, options);
+        }
+
+        override unsubscribe(topic: string, cb: EventCallback): Promise<void> {
+          return super.unsubscribe(topic, this.#wrappers.get(cb) ?? cb);
+        }
+      }
+      const pubsub =
+        topology === 'local fan-out'
+          ? new LocalFanoutPubSub()
+          : topology === 'unnumbered retry' || topology === 'unnumbered rejection'
+            ? new UnnumberedPubSub()
+            : new EventEmitterPubSub();
+      const deliver = pubsub.publish.bind(pubsub);
+      const publish = vi.spyOn(pubsub, 'publish');
+      if (topology === 'copied payload') {
+        publish.mockImplementation((topic, event, options) =>
+          deliver(topic, event.type === 'workflow.start' ? { ...event, data: { ...event.data } } : event, options),
+        );
+      }
+      const storage = new MockStore();
+      const makeInstance = (answer: string) => {
+        const { wf, execute } = buildScheduledDefault(
+          'shared-scheduled-wf',
+          vi.fn(async (_args: any) => ({ hello: answer })),
+        );
+        const mastra = new Mastra({
+          logger: false,
+          ...withoutNotificationDispatch,
+          storage,
+          pubsub,
+          workflows: { wf },
+        });
+        return { wf, execute, mastra };
+      };
+      const sibling = makeInstance('sibling');
+      if (topology === 'split') vi.stubEnv('MASTRA_WORKERS', 'scheduler');
+      const owner = makeInstance('owner');
+      if (topology === 'unnumbered rejection') {
+        const register = owner.mastra.__registerWorkflowEventConsumer.bind(owner.mastra);
+        let rejectNextStart = true;
+        vi.spyOn(owner.mastra, '__registerWorkflowEventConsumer').mockImplementation(consumer =>
+          register(async event => {
+            if (event.type === 'workflow.start' && rejectNextStart) {
+              rejectNextStart = false;
+              throw new Error('Temporary consumer failure');
+            }
+            return consumer(event);
+          }),
+        );
+      }
+      try {
+        await sibling.mastra.startWorkers('orchestration');
+        await owner.mastra.startWorkers();
+        await waitForScheduler(owner.mastra);
+        const { runId } = await makeDue(storage, owner.wf.id);
+        let injectedFailure = false;
+        const workflowsStore = (await storage.getStore('workflows'))!;
+        const load = workflowsStore.loadWorkflowSnapshot.bind(workflowsStore);
+        if (topology === 'unnumbered retry') {
+          vi.spyOn(workflowsStore, 'loadWorkflowSnapshot').mockImplementation(args => {
+            if (args.runId === runId && !injectedFailure) {
+              injectedFailure = true;
+              return Promise.reject(new Error('Temporary snapshot read failure'));
+            }
+            return load(args);
+          });
+        }
+        await owner.mastra.scheduler!.tick();
+
+        const [expected, unexpected] = topology === 'split' ? [sibling, owner] : [owner, sibling];
+        await waitUntil(() => owner.execute.mock.calls.length + sibling.execute.mock.calls.length > 0);
+        expect(unexpected.execute).not.toHaveBeenCalled();
+        await waitUntil(async () => (await expected.wf.getWorkflowRunById(runId))?.status === 'success');
+        expect(expected.execute).toHaveBeenCalledTimes(1);
+        expect(publish).toHaveBeenCalledWith(
+          'workflows',
+          expect.objectContaining({ type: 'workflow.start', runId }),
+          topology === 'split' ? undefined : { localOnly: true },
+        );
+      } finally {
+        await Promise.all([sibling.mastra.stopWorkers(), owner.mastra.stopWorkers()]);
+        await pubsub.close();
       }
     });
 
@@ -537,6 +643,51 @@ describe('Mastra — workflow scheduler integration', () => {
     expect(mastra.scheduler!.isRunning).toBe(false);
   });
 
+  it('keeps one scheduler across repeated startWorkers calls and stops it', async () => {
+    const mastra = new Mastra({
+      logger: false,
+      ...withoutNotificationDispatch,
+      storage: new MockStore(),
+      scheduler: { enabled: true, tickIntervalMs: 20 },
+    });
+
+    let originalScheduler: Mastra['scheduler'];
+    let exposedAfterSecondStart: Mastra['scheduler'];
+    try {
+      await mastra.startWorkers();
+      await waitForScheduler(mastra);
+      originalScheduler = mastra.scheduler;
+      expect(originalScheduler).toBeDefined();
+
+      // A second sequential startup must not replace the active scheduler with
+      // a fresh, unreferenced instance (the #31010 orphan): the replacement is
+      // never started, so `stopWorkers()` can only stop it while the original
+      // object keeps its tick loop alive.
+      await mastra.startWorkers();
+      exposedAfterSecondStart = mastra.scheduler;
+
+      await mastra.stopWorkers();
+
+      expect(exposedAfterSecondStart).toBe(originalScheduler);
+      expect(originalScheduler!.isRunning).toBe(false);
+      expect(mastra.getWorker('scheduler')?.isRunning).toBe(false);
+    } finally {
+      // Direct cleanup is mandatory: on the unfixed baseline the second
+      // startWorkers() orphans the original scheduler, so stopWorkers() only
+      // stops the replacement and the original keeps its timer alive. Without
+      // stopping it here the red regression would leak an active interval.
+      await mastra.stopWorkers().catch(() => {});
+      if (originalScheduler?.isRunning) await originalScheduler.stop().catch(() => {});
+      if (
+        exposedAfterSecondStart &&
+        exposedAfterSecondStart !== originalScheduler &&
+        exposedAfterSecondStart.isRunning
+      ) {
+        await exposedAfterSecondStart.stop().catch(() => {});
+      }
+    }
+  });
+
   describe('upsert on redeploy', () => {
     const buildScheduledWorkflow = (cfg: {
       cron: string;
@@ -672,6 +823,55 @@ describe('Mastra — workflow scheduler integration', () => {
       expect(updateSpy).not.toHaveBeenCalled();
       const after = await schedulesStore.getSchedule('wf_rolling-wf');
       expect(after?.updatedAt).toBe(initial?.updatedAt);
+      await second.shutdown();
+    });
+
+    it('registers a declarative one-off runAt and never resurrects it once completed', async () => {
+      const storage = new MockStore();
+      const runAt = Date.now() + 60 * 60_000;
+
+      const first = await boot(storage, buildScheduledWorkflow({ runAt } as any));
+      const schedulesStore = (await storage.getStore('schedules'))!;
+      const created = await schedulesStore.getSchedule('wf_rolling-wf');
+      expect(created).toMatchObject({ cron: '', runAt, nextFireAt: runAt, status: 'active' });
+      await schedulesStore.updateSchedule('wf_rolling-wf', { status: 'completed' });
+      await first.shutdown();
+
+      const second = await boot(storage, buildScheduledWorkflow({ runAt } as any));
+      expect((await schedulesStore.getSchedule('wf_rolling-wf'))?.status).toBe('completed');
+      await second.shutdown();
+
+      const newRunAt = runAt + 60_000;
+      const third = await boot(storage, buildScheduledWorkflow({ runAt: new Date(newRunAt) } as any));
+      expect(await schedulesStore.getSchedule('wf_rolling-wf')).toMatchObject({
+        runAt: newRunAt,
+        nextFireAt: newRunAt,
+        status: 'active',
+      });
+      await third.shutdown();
+    });
+
+    it('records a declarative one-off whose runAt already passed as completed without firing', async () => {
+      const storage = new MockStore();
+      const mastra = await boot(storage, buildScheduledWorkflow({ runAt: Date.now() - 60_000 } as any));
+      const row = await (await storage.getStore('schedules'))!.getSchedule('wf_rolling-wf');
+      expect(row?.status).toBe('completed');
+      await mastra.shutdown();
+    });
+
+    it('stores a declarative endAt and switches cron to one-off by clearing cron', async () => {
+      const storage = new MockStore();
+      const endAt = Date.now() + 7 * 24 * 60 * 60_000;
+      const first = await boot(storage, buildScheduledWorkflow({ cron: '*/5 * * * *', endAt } as any));
+      const schedulesStore = (await storage.getStore('schedules'))!;
+      expect(await schedulesStore.getSchedule('wf_rolling-wf')).toMatchObject({ endAt, status: 'active' });
+      await first.shutdown();
+
+      const runAt = Date.now() + 60 * 60_000;
+      const second = await boot(storage, buildScheduledWorkflow({ runAt } as any));
+      const row = await schedulesStore.getSchedule('wf_rolling-wf');
+      expect(row).toMatchObject({ cron: '', runAt, nextFireAt: runAt, status: 'active' });
+      expect(row?.endAt).toBeUndefined();
       await second.shutdown();
     });
 
@@ -1241,7 +1441,7 @@ describe('Mastra — workflow scheduler integration', () => {
       const row = await schedulesStore.getSchedule('stored-agent-sched');
       expect(row).not.toBeNull();
       expect(row!.nextFireAt).toBeGreaterThan(past); // the fire was claimed & published
-      expect(editorGetById).toHaveBeenCalledWith('stored-a1');
+      expect(editorGetById).toHaveBeenCalledWith('stored-a1', undefined);
 
       await mastra.shutdown();
     });

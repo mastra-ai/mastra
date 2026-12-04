@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
-import type { TargetType } from './target-selector';
+
+export type TargetType = 'agent' | 'workflow' | 'scorer';
 
 export interface ExperimentTriggerInitialValues {
   initialDatasetId?: string;
@@ -7,6 +8,8 @@ export interface ExperimentTriggerInitialValues {
   initialScorerIds?: string[];
   initialTargetType?: TargetType;
   initialTargetId?: string;
+  /** The agent version a rerun pinned, by id. Absent runs on the agent's latest version. */
+  initialAgentVersion?: string;
   initialName?: string;
   initialDescription?: string;
 }

@@ -1,0 +1,67 @@
+{
+  "attachment": ["c4ai-aya-vision-32b", "command-a-plus-05-2026", "command-a-vision-07-2025"],
+  "temperature": [
+    "c4ai-aya-expanse-32b",
+    "c4ai-aya-vision-32b",
+    "command-a-03-2025",
+    "command-a-plus-05-2026",
+    "command-a-reasoning-08-2025",
+    "command-a-translate-08-2025",
+    "command-a-vision-07-2025",
+    "command-r-08-2024",
+    "command-r-plus-08-2024",
+    "command-r7b-12-2024",
+    "command-r7b-arabic-02-2025",
+    "north-mini-code-1-0",
+    "north-mini-code-1.0",
+    "north-small-translate-09-2026",
+    "north-small-translate-1.0",
+    "tiny-aya-earth",
+    "tiny-aya-fire",
+    "tiny-aya-global",
+    "tiny-aya-water"
+  ],
+  "structuredOutput": [
+    "command-a-03-2025",
+    "command-a-plus-05-2026",
+    "command-a-reasoning-08-2025",
+    "command-a-translate-08-2025",
+    "command-a-vision-07-2025",
+    "command-r-08-2024",
+    "command-r-plus-08-2024",
+    "command-r7b-12-2024",
+    "command-r7b-arabic-02-2025"
+  ],
+  "reasoning": {
+    "north-mini-code-1-0": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "north-mini-code-1.0": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "command-a-reasoning-08-2025": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1
+      }
+    ],
+    "command-a-plus-05-2026": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1
+      }
+    ]
+  }
+}

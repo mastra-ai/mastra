@@ -1,3 +1,4 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import { waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -5,17 +6,33 @@ import { describe, expect, it } from 'vitest';
 import { server } from '../../e2e/ui/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../api/types';
-import { useBoardCatalog } from './useBoardCatalog';
 
 const catalog: BoardCatalogResponse = {
   boards: [
     {
       id: 'release',
+      name: 'Release Preview',
       title: 'Release Preview',
       initialPhase: 'queued',
       phases: [
-        { id: 'queued', title: 'Queued', kind: 'resting', transitions: [{ outcome: null, to: 'shipping' }] },
-        { id: 'shipping', title: 'Shipping', kind: 'working', role: 'publisher', transitions: [] },
+        {
+          id: 'queued',
+          name: 'Queued',
+          title: 'Queued',
+          kind: 'resting',
+          nextPhases: ['shipping'],
+          transitions: [{ outcome: null, to: 'shipping' }],
+        },
+        {
+          id: 'shipping',
+          name: 'Shipping',
+          title: 'Shipping',
+          kind: 'working',
+          nextPhases: [],
+          context: 'publisher',
+          role: 'publisher',
+          transitions: [],
+        },
       ],
     },
   ],

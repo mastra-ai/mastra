@@ -17,6 +17,8 @@ import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { AgentChannels } from '../agent-channels';
+import { ChatChannelGenerativeUIProcessor } from '../generative-ui';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
 import type { ChannelConfig } from '../types';
 
 // Minimal mock adapter satisfying the Chat SDK Adapter interface
@@ -224,6 +226,88 @@ describe('Mastra Channel Integration', () => {
         initSpy.mockRestore();
       }
     });
+  });
+
+  describe('native stop', () => {
+    it.each(['plain', 'durable', 'evented'] as const)(
+      'aborts the %s thread run when the platform stop button is clicked',
+      async engine => {
+        // MockLanguageModelV2 rather than aimock: the test needs a deterministic
+        // never-finishing stream it can abort mid-flight.
+        const aborted = vi.fn();
+        const model = new MockLanguageModelV2({
+          doStream: async ({ abortSignal }) => ({
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: 'stream-start', warnings: [] });
+                controller.enqueue({ type: 'text-start', id: 't-1' });
+                controller.enqueue({ type: 'text-delta', id: 't-1', delta: 'Working' });
+                abortSignal?.addEventListener('abort', () => {
+                  aborted();
+                  controller.error(abortSignal.reason ?? new Error('aborted'));
+                });
+              },
+            }),
+          }),
+        });
+        const adapter = createMockAdapter('discord');
+        const inner = new Agent({
+          id: 'stop-bot',
+          name: 'Stop Bot',
+          instructions: 'You are a test agent',
+          model,
+          memory: new MockMemory(),
+          channels: { adapters: { discord: adapter } },
+        });
+        const agent =
+          engine === 'plain'
+            ? inner
+            : engine === 'durable'
+              ? createDurableAgent({ agent: inner })
+              : createEventedAgent({ agent: inner });
+        const mastra = new Mastra({ logger: false, agents: { 'stop-bot': agent }, storage: new InMemoryStore() });
+        const channels = agent.getChannels()!;
+        await vi.waitFor(() => expect(channels.sdk).not.toBeNull());
+
+        const threadId = 'discord:c1:t1';
+        const post = vi.fn().mockResolvedValue({ id: 'posted-1', text: '' });
+        const chatThread = {
+          id: threadId,
+          channelId: 'discord:c1',
+          isDM: true,
+          adapter,
+          isSubscribed: vi.fn().mockResolvedValue(true),
+          subscribe: vi.fn().mockResolvedValue(undefined),
+          mentionUser: (userId: string) => `<@${userId}>`,
+          messages: (async function* () {})(),
+          post,
+          startTyping: vi.fn().mockResolvedValue(undefined),
+        } as any;
+        // The base path consumes the run stream inline, so this resolves only once the run ends.
+        const handled = (channels as any).processChatMessage(
+          chatThread,
+          { id: 'm-1', text: 'long task', author: { userId: 'u-1', userName: 'u', fullName: 'U' }, attachments: [] },
+          mastra,
+          new RequestContext(),
+        );
+        await vi.waitFor(() => expect(model.doStreamCalls.length).toBeGreaterThan(0), { timeout: 10_000 });
+
+        channels.sdk!.processAgentSessionStopped({
+          adapter,
+          channelId: 'c1',
+          streamingMessageTs: [],
+          threadId,
+          threadTs: 't1',
+          userId: 'u-1',
+        } as any);
+
+        await vi.waitFor(() => expect(aborted).toHaveBeenCalled(), { timeout: 10_000 });
+        await handled;
+      },
+      30_000,
+    );
   });
 });
 
@@ -619,5 +703,280 @@ describe('reaction guidance reaches the model only with the reaction tool', () =
     const system = await systemPromptSent(false);
     expect(system).toContain('You are in a public channel or thread.');
     expect(system).not.toContain('add_reaction');
+  });
+});
+
+describe('generative UI through the agent loop', () => {
+  it('gives the model render_card and posts the card it calls with', async () => {
+    const posted: any[] = [];
+    // A render context as it lives on the request context: it carries the chat drivers, so it is never a JSON husk.
+    const render = {
+      platform: 'slack',
+      generativeUI: true,
+      wrapStream: (stream: unknown) => stream,
+      chatThread: {
+        post: async (card: unknown) => {
+          posted.push(card);
+          return { id: 'card-1' };
+        },
+      },
+    };
+    const toolNames: string[][] = [];
+    let call = 0;
+    const agent = new Agent({
+      id: 'generative-ui-loop',
+      name: 'generative-ui-loop',
+      instructions: 'You are a test agent',
+      inputProcessors: [new ChatChannelGenerativeUIProcessor()],
+      model: new MockLanguageModelV2({
+        doStream: async options => {
+          toolNames.push((options.tools ?? []).map(t => t.name));
+          const first = call++ === 0;
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: 'id-0', modelId: 'mock', timestamp: new Date(0) },
+              ...(first
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: 'call-1',
+                      toolName: 'render_card',
+                      input: JSON.stringify({
+                        spec: {
+                          root: 'card',
+                          elements: {
+                            card: { type: 'Card', props: { title: 'Deploy' }, children: ['f'] },
+                            f: { type: 'Fields', children: ['env'] },
+                            env: { type: 'Field', props: { label: 'Env', value: 'beta' } },
+                          },
+                        },
+                      }),
+                    },
+                    {
+                      type: 'finish' as const,
+                      finishReason: 'tool-calls' as const,
+                      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                    },
+                  ]
+                : [
+                    {
+                      type: 'finish' as const,
+                      finishReason: 'stop' as const,
+                      usage: { inputTokens: 1, outputTokens: 0, totalTokens: 1 },
+                    },
+                  ]),
+            ]),
+          };
+        },
+      }),
+    });
+
+    const requestContext = new RequestContext();
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
+    const result = await agent.stream('show the deploy', { requestContext, maxSteps: 3 });
+    await result.consumeStream();
+
+    expect(toolNames[0]).toContain('render_card');
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ type: 'card', title: 'Deploy' });
+    expect((await result.toolResults)[0]?.payload.result).toEqual({ ok: true, messageId: 'card-1' });
+  });
+});
+
+describe('reply mode through the agent loop', () => {
+  it.each(['slack', 'teams', 'telegram'] as const)(
+    'wakes a persisted %s thread while channel initialization is pending',
+    async platform => {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const threadId = 'woken-thread';
+      const resourceId = 'owner';
+      const externalThreadId = `${platform}:C1:1700000000.000100`;
+      const memoryStore = await storage.getStore('memory');
+      await memoryStore!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: platform, channel_externalThreadId: externalThreadId },
+        },
+      });
+
+      let startInit!: () => void;
+      const initStarted = new Promise<void>(resolve => (startInit = resolve));
+      let releaseInit!: () => void;
+      const initGate = new Promise<void>(resolve => (releaseInit = resolve));
+      const adapter = createMockAdapter(platform);
+      adapter.initialize = async () => {
+        startInit();
+        await initGate;
+      };
+      adapter.postMessage = vi.fn(async () => ({ id: 'reply', text: '' }));
+      const isSlack = platform === 'slack';
+      const model = new MockLanguageModelV2({
+        doStream: async ({ tools }) => {
+          const reply =
+            model.doStreamCalls.length === 1 && isSlack && tools?.some(tool => tool.name === 'reply_in_thread');
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              ...(reply
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: 'reply',
+                      toolName: 'reply_in_thread',
+                      input: JSON.stringify({ text: 'Woke up' }),
+                    },
+                  ]
+                : []),
+              {
+                type: 'finish',
+                finishReason: reply ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              },
+            ]),
+          };
+        },
+      });
+      const agent = new Agent({
+        id: 'channel-wake',
+        name: 'Channel wake',
+        instructions: 'Reply to the thread.',
+        channels: { adapters: { [platform]: { adapter, replyMode: 'tool', streaming: false } } },
+        model,
+        memory,
+      });
+      const channels = agent.getChannels()!;
+      const rebuild = channels.buildChannelContextForThread.bind(channels);
+      if (isSlack) {
+        vi.spyOn(channels, 'buildChannelContextForThread').mockImplementation(id => {
+          const render = rebuild(id);
+          // Let the real lookup read persisted metadata and reach the readiness check first.
+          setImmediate(releaseInit);
+          return render;
+        });
+      }
+      const mastra = new Mastra({ agents: { agent }, storage, logger: false });
+      const initialization = channels.initialize(mastra);
+      try {
+        await initStarted;
+        expect(channels.sdk).toBeNull();
+        const { accepted } = agent.sendSignal(
+          { type: 'user-message', contents: 'Wake up' },
+          { resourceId, threadId, ifIdle: { behavior: 'wake', streamOptions: { untilIdle: false } } },
+        );
+        const wake = await accepted;
+        if (wake.action !== 'wake') throw new Error(`Expected a wake, got ${wake.action}`);
+        await wake.output.consumeStream({
+          onError: error => {
+            throw error;
+          },
+        });
+        expect(model.doStreamCalls.length).toBeGreaterThan(0);
+        const firstTools = model.doStreamCalls[0]?.tools?.map(tool => tool.name) ?? [];
+        if (isSlack) {
+          expect(firstTools).toContain('reply_in_thread');
+          expect(adapter.postMessage).toHaveBeenCalledExactlyOnceWith(externalThreadId, { markdown: 'Woke up' });
+        } else {
+          expect(channels.sdk).toBeNull();
+          expect(firstTools).not.toContain('reply_in_thread');
+          expect(adapter.postMessage).not.toHaveBeenCalled();
+        }
+      } finally {
+        releaseInit();
+        await initialization;
+      }
+    },
+  );
+
+  /** Slack thread with reply text hidden: only `reply_in_thread` reaches it. */
+  async function slackRun(steps: Array<'read' | 'reply' | { text: string }>) {
+    const posted: unknown[] = [];
+    const adapter = createMockAdapter('slack');
+    const channels = new AgentChannels({
+      adapters: { slack: { adapter, replyMode: 'tool', streaming: false } as any },
+    });
+    const chatThread = {
+      id: 'slack:C1:1.0',
+      adapter,
+      post: async (message: unknown) => (posted.push(message), { id: `m-${posted.length}` }),
+      startTyping: async () => {},
+    };
+    const render = (channels as any)._buildRenderContext(chatThread, 'slack', {});
+    let call = 0;
+    const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+    const agent = new Agent({
+      id: 'reply-mode-loop',
+      name: 'reply-mode-loop',
+      instructions: 'You are a test agent',
+      tools: {
+        read_agent_thread: createTool({
+          id: 'read_agent_thread',
+          description: 'Read a teammate thread',
+          inputSchema: z.object({}),
+          execute: async () => ({ status: 'Pablo acked all three tasks' }),
+        }),
+      },
+      model: new MockLanguageModelV2({
+        doStream: async () => {
+          const step = steps[call++] ?? { text: '' };
+          const body =
+            step === 'read'
+              ? [{ type: 'tool-call' as const, toolCallId: `c${call}`, toolName: 'read_agent_thread', input: '{}' }]
+              : step === 'reply'
+                ? [
+                    {
+                      type: 'tool-call' as const,
+                      toolCallId: `c${call}`,
+                      toolName: 'reply_in_thread',
+                      input: JSON.stringify({ text: 'Replied via tool' }),
+                    },
+                  ]
+                : [
+                    { type: 'text-start' as const, id: `t${call}` },
+                    { type: 'text-delta' as const, id: `t${call}`, delta: step.text },
+                    { type: 'text-end' as const, id: `t${call}` },
+                  ];
+          const done = typeof step === 'object';
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: 'id-0', modelId: 'mock', timestamp: new Date(0) },
+              ...body,
+              { type: 'finish', finishReason: done ? 'stop' : 'tool-calls', usage },
+            ]),
+          };
+        },
+      }),
+    });
+    agent.setChannels(channels);
+
+    const requestContext = new RequestContext();
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, render);
+    const result = await agent.stream('HAS HE', { requestContext, maxSteps: 5 });
+    await result.consumeStream();
+    return { posted, text: await result.text };
+  }
+
+  it('reaches the thread when the model answers in plain text after reading a thread', async () => {
+    const { posted, text } = await slackRun(['read', { text: 'Yes — Pablo acked all three tasks.' }]);
+
+    expect(text).toContain('Pablo acked');
+    expect(posted).toEqual([{ markdown: 'Yes — Pablo acked all three tasks.' }]);
+  });
+
+  it('posts once when the model replies with the tool', async () => {
+    const { posted } = await slackRun(['read', 'reply', { text: 'Relayed.' }]);
+
+    expect(posted).toEqual([{ markdown: 'Replied via tool' }]);
   });
 });

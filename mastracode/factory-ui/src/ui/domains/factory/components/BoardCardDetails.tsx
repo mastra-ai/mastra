@@ -1,24 +1,21 @@
-import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
-import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
-
 import { useGitHubIssueDetail, useGitHubPullRequestDetail } from '../../../../hooks/useFactoryData';
 import { useGitLabIssueDetail, useGitLabMergeRequestDetail } from '../../../../hooks/useGitLabData';
 import { useIncidentioIssueDetail } from '../../../../hooks/useIncidentioData';
 import { useJiraIssueDetail } from '../../../../hooks/useJiraData';
 import { useLinearIssueDetail } from '../../../../hooks/useLinearData';
 import {
+  changeRequestNumberForItem,
   githubNumberForItem,
   incidentioIssueRefForItem,
   jiraIdentifierForItem,
   jiraIssueRefForItem,
   linearIdentifierForItem,
   linearIssueIdForItem,
-} from '../boardItems';
-import type { WorkItem } from '../services/workItems';
-import { Txt } from '@mastra/playground-ui/components/Txt';
+} from '@mastra/playground-ui/domains/factory';
+import type { WorkItem } from '@internal/factory-contract';
 
 /** The card's source and metadata — a work item or an unfiled candidate. */
-type SourceItem = Pick<WorkItem, 'source' | 'sourceKey' | 'metadata'>;
+type SourceItem = Pick<WorkItem, 'source' | 'sourceKey' | 'workItem' | 'metadata'>;
 
 function descriptionSource(
   item: SourceItem,
@@ -28,7 +25,7 @@ function descriptionSource(
     if (item.source === 'github-pr') return 'pull';
   }
   if (item.source === 'gitlab-issue' && item.sourceKey) return 'gitlab';
-  if (item.source === 'gitlab-pr' && typeof item.metadata.gitlabMergeRequestIid === 'number') return 'gitlab-pr';
+  if (item.source === 'gitlab-pr' && changeRequestNumberForItem(item) !== undefined) return 'gitlab-pr';
   if (linearIdentifierForItem(item) !== undefined) return 'linear';
   if (jiraIdentifierForItem(item) !== undefined && jiraIssueRefForItem(item) !== undefined) return 'jira';
   if (incidentioIssueRefForItem(item) !== undefined) return 'incidentio';
@@ -64,7 +61,7 @@ export function useSourceDescription(
   const gitlabPull = useGitLabMergeRequestDetail(
     source === 'gitlab-pr' ? factoryProjectId : undefined,
     source === 'gitlab-pr' ? projectRepositoryId : undefined,
-    source === 'gitlab-pr' ? (item.metadata.gitlabMergeRequestIid as number) : undefined,
+    source === 'gitlab-pr' ? changeRequestNumberForItem(item) : undefined,
   );
   const linear = useLinearIssueDetail(
     source === 'linear' ? factoryProjectId : undefined,
@@ -85,39 +82,4 @@ export function useSourceDescription(
     : { issue, pull, gitlab, 'gitlab-pr': gitlabPull, linear, jira, incidentio }[source];
 }
 
-export function CardSourceDescription({
-  item,
-  projectRepositoryId,
-  factoryProjectId,
-}: {
-  item: SourceItem;
-  projectRepositoryId: string | undefined;
-  factoryProjectId: string | undefined;
-}) {
-  const query = useSourceDescription(item, projectRepositoryId, factoryProjectId);
-  if (query === undefined) return null;
-
-  if (query.isPending) {
-    return (
-      <div className="flex flex-col gap-1.5" aria-hidden>
-        <Skeleton className="h-3 w-full" />
-        <Skeleton className="h-3 w-4/5" />
-        <Skeleton className="h-3 w-2/3" />
-      </div>
-    );
-  }
-  if (query.isError) {
-    return (
-      <Txt variant="meta" tone="muted" className="m-0">
-        The description could not be loaded.
-      </Txt>
-    );
-  }
-  const description = query.data?.description ?? null;
-  if (description === null || description.trim() === '') return null;
-  return (
-    <MarkdownRenderer className="text-foreground text-caption max-w-none [&>*:first-child]:mt-0">
-      {description}
-    </MarkdownRenderer>
-  );
-}
+export { SourceDescriptionLines, SourceDescriptionLoading } from '@mastra/playground-ui/domains/factory';

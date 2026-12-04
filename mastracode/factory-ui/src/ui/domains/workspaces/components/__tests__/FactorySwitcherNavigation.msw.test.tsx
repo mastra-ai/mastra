@@ -13,9 +13,6 @@ import { factorySwitcherProjects } from './fixtures/factorySwitcher';
 beforeEach(() => {
   server.use(
     http.get(`${TEST_BASE_URL}/web/factory/projects`, () => HttpResponse.json({ projects: factorySwitcherProjects })),
-    http.get(`${TEST_BASE_URL}/web/factory/projects/:factoryProjectId/source-control-connections`, () =>
-      HttpResponse.json({ connections: [] }),
-    ),
   );
 });
 
@@ -51,6 +48,21 @@ async function switchToNextFactory(expectedLocation: string) {
 }
 
 describe('Factory switch navigation', () => {
+  describe('when only one factory is available', () => {
+    it('shows the factory name without a selector', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+          HttpResponse.json({ projects: [factorySwitcherProjects[0]] }),
+        ),
+      );
+
+      renderFactorySwitcher('/factories/factory-current/work');
+
+      expect(await screen.findByText('Current Factory')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Select factory' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('when switching from a factory board tab', () => {
     it.each([
       {
@@ -58,12 +70,6 @@ describe('Factory switch navigation', () => {
         initialEntry:
           '/factories/factory-current/work?teammate=factory%3Auser-a&author=github%3Aoctocat&label=bug#done',
         expectedLocation: '/factories/factory-next/work#done',
-      },
-      {
-        tab: 'review',
-        initialEntry:
-          '/factories/factory-current/review?teammate=github%3Aoctocat&reviewer=github%3Amonalisa&label=needs-review#queue',
-        expectedLocation: '/factories/factory-next/review#queue',
       },
     ])('keeps the $tab location without the previous Factory filters', async ({ initialEntry, expectedLocation }) => {
       const { currentLocation } = renderFactorySwitcher(initialEntry);

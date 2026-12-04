@@ -1,6 +1,6 @@
 import type { TraceQueryTrace } from '@mastra/core/storage';
 import { displayTraceName } from '../trace-list-columns';
-import type { TracesListViewTrace } from './traces-list-view';
+import type { TracesListViewTrace } from './traces-list/traces-list-types';
 
 export function toTracesListViewTraces(traces: TraceQueryTrace[]): TracesListViewTrace[] {
   return traces.map(trace => ({
@@ -20,7 +20,12 @@ export function toTracesListViewTraces(traces: TraceQueryTrace[]): TracesListVie
     resourceId: trace.resourceId,
     environment: trace.environment,
     status: trace.status,
+    outcome: trace.outcome,
+    stopReason: trace.stopReason,
+    stopReasonContext: trace.stopReasonContext,
     startedAt: trace.startedAt,
     endedAt: trace.endedAt,
+    timeToFirstChunkMs: trace.timeToFirstChunkMs,
+    timeToFirstTokenMs: trace.timeToFirstTokenMs,
   }));
 }

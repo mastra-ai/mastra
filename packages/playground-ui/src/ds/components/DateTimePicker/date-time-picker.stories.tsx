@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { DateTimePicker } from './date-time-picker';
 
 const meta: Meta<typeof DateTimePicker> = {
-  title: 'Composite/DateTimePicker',
+  title: 'Design System/Composite/DateTimePicker',
   component: DateTimePicker,
   parameters: {
     layout: 'centered',
@@ -37,7 +37,7 @@ export const WithPlaceholder: Story = {
     const [value, setValue] = useState<Date | undefined>();
     return (
       <div className="w-70">
-        <DateTimePicker value={value} onValueChange={setValue} placeholder="Select date and time..." />
+        <DateTimePicker value={value} onValueChange={setValue} placeholder="Select date and time" />
       </div>
     );
   },

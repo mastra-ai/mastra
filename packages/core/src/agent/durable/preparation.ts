@@ -1,15 +1,21 @@
+import type { ToolSet } from '@internal/ai-sdk-v5';
 import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { MastraFGAPermissionInput } from '../../auth/ee';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import { validateModelTimeoutSettings } from '../../llm/model/model-settings';
+import { mergeProviderOptions } from '../../llm/model/provider-options';
 import type { MastraLanguageModel, MastraModelConfig } from '../../llm/model/shared.types';
 import type { IMastraLogger } from '../../logger';
+import { executionFailureTermination } from '../../loop/shared/execution-outcome';
+import { withDefaultToolCallConcurrencyLimit } from '../../loop/workflows/agentic-execution/tool-call-concurrency';
 import type { Mastra } from '../../mastra';
 import type { MastraMemory } from '../../memory/memory';
+import { isObservationalMemoryEnabled } from '../../memory/types';
 import type { MemoryConfig, MemoryConfig as _MemoryConfig, StorageThreadType } from '../../memory/types';
 import { EntityType, SpanType, createObservabilityContext, getOrCreateSpan } from '../../observability';
+import type { AIModelGenerationSpan, ExportedSpan, Span, TracingContext } from '../../observability';
 import type {
   InputProcessorOrWorkflow,
   LLMRequestProcessorOrWorkflow,
@@ -17,32 +23,33 @@ import type {
   ErrorProcessorOrWorkflow,
 } from '../../processors';
 import type { ProcessorState } from '../../processors/runner';
-import {
-  RequestContext,
-  MASTRA_AUTH_TOKEN_KEY,
-  MASTRA_INHERITED_MEMORY_KEY,
-  MASTRA_SCOPES_KEY,
-  MASTRA_VERSIONS_KEY,
-  mergeVersionOverrides,
-} from '../../request-context';
+import { RequestContext, MASTRA_SCOPES_KEY, MASTRA_VERSIONS_KEY, mergeVersionOverrides } from '../../request-context';
 import type { VersionOverrides } from '../../request-context';
 import { getRequestContextInputValues } from '../../request-context/input-source';
-import { toStandardSchema } from '../../schema';
+import { getToolDefinitionsForTracing } from '../../stream/aisdk/v5/compat/prepare-tools';
+import { sendsNativeResponseFormat } from '../../stream/aisdk/v5/execute';
 import { asJsonSchema } from '../../stream/base/schema';
 import { normalizeToolPayloadTransformPolicy } from '../../tools/payload-transform';
 import type { CoreTool, ToolHooks, ToolPayloadTransformPolicy } from '../../tools/types';
 import type { DynamicArgument } from '../../types';
 import { boundedStringify, deepMerge } from '../../utils';
+import { warnUnsharedAgentSignals } from '../../workflows/evented/setup-warning';
 import type { Workspace } from '../../workspace';
 import type { Agent } from '../agent';
-import type { AgentExecutionOptions, DelegationConfig } from '../agent.types';
+import type { AgentExecutionOptions, AgentExecutionOptionsBase, DelegationConfig } from '../agent.types';
+import { convertInstructionsToString, getInitialSignalEchoes, resolveVersionContext } from '../helpers';
 import { assertThreadOwnedByResource } from '../memory-thread-ownership';
 import { MessageList } from '../message-list';
 import type { MessageListInput } from '../message-list';
+import { modelSpanAttributes } from '../model-span-attributes';
+import { snapshotRequestContextEntries } from '../request-context-snapshot';
+import { throwAgentRequestContextValidationError } from '../request-context-validation';
 import { SaveQueueManager } from '../save-queue';
-import { applyResolvedAgentScopes, resolveAgentScopes } from '../scopes';
-import type { AgentSignalInput, CreatedAgentSignal } from '../signals';
-import { mastraDBMessageToSignal, signalSpanAttributes } from '../signals';
+import { applyResolvedAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
+import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
+import { signalSpanAttributes } from '../signals';
+import { pendingSignalsStoreOf } from '../stored-signals';
+import type { ThreadSignalsStore } from '../stored-signals';
 import { TripWire } from '../trip-wire';
 import type {
   AgentInstructions,
@@ -57,97 +64,33 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
-import { MASTRA_DURABLE_EXECUTIONS_KEY } from './execution-fence';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
-import type { DurableAgenticWorkflowInput, RunRegistryEntry, SerializableStructuredOutput } from './types';
+import { needsNullToUndefined, toLiveStructuredOutputSchema } from './structured-output-null-transform';
+import type {
+  DurableAgentStreamOptions,
+  DurableAgenticWorkflowInput,
+  RunRegistryEntry,
+  SerializableStructuredOutput,
+} from './types';
 import {
   createWorkflowInput,
   serializeClientTools,
   serializeModelConfig,
+  serializeModelSettings,
   serializeToolsetToolNames,
 } from './utils/serialize-state';
 import { generateDurableThreadTitle } from './workflows/finalize-run';
+import { clearRunEnded } from './workflows/shared/background-results';
 import { isJsonSafe } from './workflows/shared/schemas';
 
-/**
- * JSON-safe snapshot of `requestContext.entries()` so durable steps (e.g.
- * is-task-complete scorers) can see the same `customContext` the non-durable
- * path passes. Best-effort: entries that fail a JSON round-trip are skipped
- * so a single non-serializable value can't break the workflow input.
- */
-function snapshotRequestContextEntries(
-  requestContext: RequestContext | undefined,
-): Record<string, unknown> | undefined {
-  if (!requestContext) return undefined;
-  const out: Record<string, unknown> = {};
-  let any = false;
-  for (const [key, value] of requestContext.entries()) {
-    // Holds a live MastraMemory instance, which stringifies into a large, method-less
-    // husk of the memory and its storage adapter. Persisting that would bloat the
-    // workflow input and hand the resumed run an object whose methods are gone; the
-    // resumed agent resolves memory from its own config instead.
-    if (key === MASTRA_INHERITED_MEMORY_KEY) continue;
-    // Framework-managed per-run memory context is rebuilt from persisted run
-    // state. A caller may carry a parent run's serializable value here.
-    if (key === 'MastraMemory') continue;
-    // Never persist the framework-managed bearer token in durable workflow
-    // input; a resumed authenticated request supplies its own fresh token.
-    if (key === MASTRA_AUTH_TOKEN_KEY) continue;
-    // The merged version overrides (Mastra defaults < requestContext <
-    // call-site) are framework state written during prep (step 3). Persisting
-    // the merged value would freeze the preparing process's defaults over the
-    // executing worker's. The caller's own versions entry is re-added at the
-    // call site.
-    if (key === MASTRA_VERSIONS_KEY) continue;
-    // Execution ids are claimed per execution. A persisted id would be restored
-    // over a later execution's id (e.g. the recovered one) and fence it out.
-    if (key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
-    // Serialize each entry exactly once with a bounded pass: a shared-reference
-    // graph would otherwise make JSON.stringify expand exponentially and wedge
-    // the event loop on every durable step, and reading the value twice (probe
-    // then clone) could disagree if a getter/toJSON is stateful. Entries that
-    // produce no JSON (non-serializable, or too large to serialize within
-    // budget) are skipped — they wouldn't survive the wire on cross-process
-    // engines anyway.
-    const json = boundedStringify(value);
-    if (json === undefined) continue;
-    out[key as string] = JSON.parse(json);
-    any = true;
-  }
-  return any ? out : undefined;
-}
-
-/**
- * Mirror of Agent#convertInstructionsToString — used for the AGENT_RUN span
- * `attributes.instructions` field so durable runs publish the same shape as
- * non-durable runs. Kept local to avoid promoting the private method.
- */
-function convertInstructionsToString(instructions: AgentInstructions | undefined): string {
-  if (!instructions) return '';
-  if (typeof instructions === 'string') return instructions;
-  if (Array.isArray(instructions)) {
-    return instructions
-      .map(msg => (typeof msg === 'string' ? msg : typeof msg.content === 'string' ? msg.content : ''))
-      .filter(Boolean)
-      .join('\n\n');
-  }
-  return typeof instructions.content === 'string' ? instructions.content : '';
-}
-
-/**
- * Extract signal messages already present in the messageList at run start
- * (from persisted history) so they can be echoed as data-signal stream parts
- * on the first LLM step. Mirrors `prepare-memory-step.ts#getInitialSignalEchoes`.
- */
-function getInitialSignalEchoes(messageList: MessageList): CreatedAgentSignal[] {
-  const inputMessageIds = messageList.makeMessageSourceChecker().input;
-  return messageList.get.all
-    .db()
-    .filter(message => message.role === 'signal' && inputMessageIds.has(message.id))
-    .map(mastraDBMessageToSignal);
-}
+/** Marks `prepare()` options whose scopes the caller applies itself (a resume rebuilt from storage). */
+export const SCOPES_ALREADY_APPLIED = Symbol('mastra.durable.scopesAlreadyApplied');
+/** Carries the persisted spans a resume rebuilt from storage reattaches to into `prepare()`. */
+export const RESUMED_SPAN_DATA = Symbol('mastra.durable.resumedSpanData');
+/** Carries where a resume rebuilt from storage keeps its run's signals, as the run decided when it started. */
+export const RESUMED_SIGNALS_STORED = Symbol('mastra.durable.resumedSignalsStored');
 
 /**
  * Interface for the Agent methods needed during durable preparation.
@@ -159,7 +102,7 @@ interface DurablePreparationAgent {
   maxRetries?: number;
   requestContextSchema?: StandardSchemaWithJSON<unknown>;
   getDefaultOptions(opts: { requestContext: RequestContext }): AgentExecutionOptions | Promise<AgentExecutionOptions>;
-  getScopes?(opts: { requestContext: RequestContext }): Promise<string[] | undefined>;
+  getScopes?(opts: { requestContext: RequestContext; scopes?: string[] }): Promise<string[]>;
   getInstructions(opts: { requestContext: RequestContext }): AgentInstructions | Promise<AgentInstructions>;
   __getModelAndModelList(opts: { requestContext: RequestContext; model?: unknown }): Promise<{
     model: MastraLanguageModel;
@@ -186,6 +129,8 @@ interface DurablePreparationAgent {
     backgroundTaskEnabled?: boolean;
     backgroundTaskPolicy?: AgentExecutionOptions<any>['backgroundTaskPolicy'];
     model?: MastraLanguageModel;
+    resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>>;
   listInputProcessors(requestContext?: RequestContext): Promise<InputProcessorOrWorkflow[]>;
   listOutputProcessors(requestContext?: RequestContext): Promise<OutputProcessorOrWorkflow[]>;
@@ -196,7 +141,7 @@ interface DurablePreparationAgent {
   getBackgroundTasksConfig(): AgentBackgroundConfig | undefined;
   getToolPayloadTransform?(): ToolPayloadTransformPolicy | undefined;
   __getDrainPendingSignals(): (runId: string, scope?: 'pending' | 'pre-run') => CreatedAgentSignal[];
-  __getSubscribePendingSignals(): (runId: string, listener: () => void) => () => void;
+  __getSubscribePendingSignals(): (runId: string, listener: PendingSignalListener) => () => void;
   __getEnqueuePendingSignal(): (
     target: { runId: string; resourceId?: string; threadId?: string },
     signalInput: AgentSignalInput,
@@ -209,7 +154,16 @@ interface DurablePreparationAgent {
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]>;
+  /** Lets dynamic resolutions for `requestContext` be reused until the returned function is called. */
+  __openPreparationScope?(requestContext: RequestContext): () => void;
+  /** Turns the open scope's memo off until the returned function turns it back on, empty. */
+  __pausePreparationScope?(requestContext: RequestContext): () => void;
 }
+
+/** The execution options preparation reads, with DurableAgent.stream()'s per-call `model` override. */
+type PreparationExecutionOptions<OUTPUT> = AgentExecutionOptions<OUTPUT> & {
+  model?: DurableAgentStreamOptions<OUTPUT>['model'];
+};
 
 /**
  * Result from the preparation phase
@@ -244,10 +198,21 @@ export interface PreparationOptions<OUTPUT = undefined> {
   /** Whether execution options already include the agent defaults. */
   optionsAreResolved?: boolean;
   /**
+   * The agent defaults `options` were resolved from. Function-based defaults can build new
+   * scorers on every call, so recording whether the completion policy came from the defaults
+   * must compare against this resolution rather than a fresh one.
+   */
+  resolvedDefaultOptions?: AgentExecutionOptions<OUTPUT>;
+  /**
    * Whether agent scopes were already applied to `options` (DurableAgent does this itself).
    * When false, preparation resolves scopes so wrappers that call it directly honor them.
    */
   scopesResolved?: boolean;
+  /**
+   * The AGENT_RUN and MODEL_GENERATION spans a suspended run persisted when it started. A cold
+   * resume passes them so the run keeps its own trace instead of opening a new one.
+   */
+  resumedSpanData?: { agentSpanData?: unknown; modelSpanData?: unknown };
   /**
    * Scopes the caller passed. When the property is absent, `options.scopes`; set it (even to
    * undefined) when `options` already include the agent defaults, so the Agent's own
@@ -258,6 +223,8 @@ export interface PreparationOptions<OUTPUT = undefined> {
   runId?: string;
   /** Request context */
   requestContext?: RequestContext;
+  /** @internal Called when a non-reserved context entry cannot be snapshotted. */
+  onRequestContextEntryOmitted?: () => void;
   /** Logger */
   logger?: IMastraLogger;
   /** Mastra instance (for version overrides, background tasks, etc.) */
@@ -276,6 +243,21 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * Falls back to `agent.name` if not provided.
    */
   durableAgentName?: string;
+  /**
+   * Whether the run may keep signals sent to it in its memory storage: its
+   * agent runs on the evented engine and the run holds its thread. It does
+   * when the run also has memory, a thread and a resource, and that storage
+   * keeps pending signals; the run's input carries the outcome.
+   * @internal
+   */
+  signalsStored?: boolean;
+  /**
+   * For a run rebuilt from storage, the outcome it started with, carried
+   * through `RESUMED_SIGNALS_STORED`. The run keeps it and leaves its thread's
+   * signal run as it is.
+   * @internal
+   */
+  resumedSignalsStored?: boolean;
 }
 
 /**
@@ -296,12 +278,34 @@ export interface PreparationOptions<OUTPUT = undefined> {
 export async function prepareForDurableExecution<OUTPUT = undefined>(
   options: PreparationOptions<OUTPUT>,
 ): Promise<PreparationResult<OUTPUT>> {
+  // While this scope is open, resolver calls below reuse an earlier result while the request
+  // context is unchanged (see `Agent.__openPreparationScope`).
+  let closeScope: (() => void) | undefined;
+  try {
+    return await prepareInScope(options, requestContext => {
+      closeScope = (options.agent as unknown as DurablePreparationAgent).__openPreparationScope?.(requestContext);
+    });
+  } finally {
+    closeScope?.();
+  }
+}
+
+/**
+ * The body of `prepareForDurableExecution`. Calls `openScope` once, as soon as the request
+ * context every resolver receives is final.
+ */
+async function prepareInScope<OUTPUT>(
+  options: PreparationOptions<OUTPUT>,
+  openScope: (requestContext: RequestContext) => void,
+): Promise<PreparationResult<OUTPUT>> {
   const {
     agent,
     messages,
     options: rawExecOptions,
     optionsAreResolved = false,
+    resolvedDefaultOptions,
     scopesResolved = false,
+    resumedSpanData,
     runId: providedRunId,
     requestContext: providedRequestContext,
     logger,
@@ -309,6 +313,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     methodType = 'stream',
     durableAgentId,
     durableAgentName,
+    signalsStored: signalsStoredOption = false,
+    resumedSignalsStored,
   } = options;
 
   // Public-facing identity: use the durable wrapper's ID/name for all
@@ -321,6 +327,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // 1. Generate IDs
   const runId = providedRunId ?? crypto.randomUUID();
+  // A caller may start a new run under the id of one that ended here; that end is not this run's.
+  clearRunEnded(runId, mastra);
   const messageId = crypto.randomUUID();
 
   // 2. Get request context
@@ -332,23 +340,11 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   if (typedAgent.requestContextSchema) {
     const contextValues = getRequestContextInputValues(requestContext);
     const validation = await typedAgent.requestContextSchema['~standard'].validate(contextValues);
-
     if (validation.issues) {
-      const errorMessages = validation.issues
-        .map(e => {
-          const pathStr = e.path?.map((p: any) => (typeof p === 'object' ? p.key : p)).join('.');
-          return `- ${pathStr}: ${e.message}`;
-        })
-        .join('\n');
-      throw new MastraError({
-        id: 'AGENT_REQUEST_CONTEXT_VALIDATION_FAILED',
-        domain: ErrorDomain.AGENT,
-        category: ErrorCategory.USER,
-        text: `Request context validation failed for agent '${publicAgentId}':\n${errorMessages}`,
-        details: {
-          agentId: publicAgentId,
-          agentName: publicAgentName,
-        },
+      throwAgentRequestContextValidationError({
+        issues: validation.issues,
+        agentId: publicAgentId,
+        agentName: publicAgentName,
       });
     }
   }
@@ -357,16 +353,16 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // mirroring the non-durable Agent.stream()/generate() paths. Without this the
   // agent's configured defaults (maxSteps, providerOptions, etc.) are silently
   // dropped and durable runs fall back to DurableAgentDefaults.MAX_STEPS.
-  let defaultOptions: AgentExecutionOptions<OUTPUT> | undefined;
+  let defaultOptions: AgentExecutionOptions<OUTPUT> | undefined = resolvedDefaultOptions;
   const loadDefaultOptions = async () =>
     (defaultOptions ??= ((await typedAgent.getDefaultOptions({ requestContext })) ??
       {}) as AgentExecutionOptions<OUTPUT>);
-  let execOptions: AgentExecutionOptions<OUTPUT> = optionsAreResolved
-    ? (rawExecOptions ?? ({} as AgentExecutionOptions<OUTPUT>))
+  let execOptions: PreparationExecutionOptions<OUTPUT> = optionsAreResolved
+    ? ((rawExecOptions ?? {}) as PreparationExecutionOptions<OUTPUT>)
     : (deepMerge(
-        (await loadDefaultOptions()) as Record<string, unknown>,
+        withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
         (rawExecOptions ?? {}) as Record<string, unknown>,
-      ) as AgentExecutionOptions<OUTPUT>);
+      ) as PreparationExecutionOptions<OUTPUT>);
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -374,13 +370,16 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // 2b. Resolve agent scopes for callers that did not (DurableAgent resolves its own).
   // Durable runs read identity from `memory` only, so nothing changes without scopes.
   if (!scopesResolved) {
-    const configuredScopes = (await typedAgent.getScopes?.({ requestContext })) ?? [];
     const defaultScopes = (await loadDefaultOptions()).scopes ?? [];
-    const agentScopes = [...configuredScopes, ...defaultScopes];
+    const incoming = incomingAgentScopes({ requestContext, callScopes, defaultScopes, mastra });
+    const agentScopes = typedAgent.getScopes
+      ? await typedAgent.getScopes({ requestContext, scopes: incoming })
+      : incoming;
     if (agentScopes.length || callScopes?.length || requestContext.has(MASTRA_SCOPES_KEY)) {
       const resolved = resolveAgentScopes({
         requestContext,
         agentScopes,
+        incomingScopes: incoming,
         callScopes,
         memory: execOptions.memory,
         mastra,
@@ -389,6 +388,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       requestContext = execOptions.requestContext ?? requestContext;
     }
   }
+  openScope(requestContext);
 
   validateModelTimeoutSettings(execOptions.modelSettings?.timeout);
 
@@ -398,26 +398,14 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // 3. Merge version overrides (Mastra defaults < requestContext < call-site)
   const requestVersions = requestContext.get(MASTRA_VERSIONS_KEY) as VersionOverrides | undefined;
-  let mergedVersions = mergeVersionOverrides(mastra?.getVersionOverrides?.(), requestVersions);
-  if ((execOptions as any)?.versions) {
-    mergedVersions = mergeVersionOverrides(mergedVersions, (execOptions as any).versions);
-  }
-  if (mergedVersions) {
-    requestContext.set(MASTRA_VERSIONS_KEY, mergedVersions);
-  }
-
-  // Resolve and validate the complete model selection before durable preparation
-  // can persist a thread or run user-defined processors, tools, or hooks.
-  const { model, modelList, fallbackTimeouts } = await typedAgent.__getModelAndModelList({
+  resolveVersionContext(
     requestContext,
-    model: (execOptions as { model?: DynamicArgument<MastraModelConfig> }).model,
-  });
-  if (!model) {
-    throw new Error('Agent model not available');
-  }
-  for (const timeout of fallbackTimeouts) {
-    validateModelTimeoutSettings(timeout);
-  }
+    requestVersions,
+    mastra?.getVersionOverrides?.(),
+    execOptions,
+    // Durable preparation normalizes sole overrides; plain calls preserve their identity.
+    mergeVersionOverrides,
+  );
 
   // 4. Resolve thread/memory context
   const thread =
@@ -426,6 +414,40 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
   let threadExists = false;
+  const memoryConfig = execOptions?.memory?.options;
+  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
+  const authorizeMemory = (permission: MastraFGAPermissionInput) =>
+    authorizeDurableMemory(memoryAuthorizationChecks, {
+      mastra,
+      user: requestContext.get('user'),
+      threadId: threadId!,
+      resourceId,
+      agentId: publicAgentId,
+      requestContext,
+      permission,
+      actor: execOptions?.actor,
+    });
+
+  // The workspace and the memory wait for the model and the instructions because a request-context
+  // key they write may select them. Nothing is written until the whole group succeeded.
+  const modelResolution = resolveModel(typedAgent, requestContext, execOptions.model);
+  const instructionsResolution = resolveAgentInstructions(typedAgent, requestContext, execOptions?.instructions);
+  const configured = Promise.all([modelResolution, instructionsResolution]);
+  const [{ model, modelList, fallbackTimeouts }, instructions, { workspace, workspaceInstructions }, resolvedMemory] =
+    await settleInOrder([
+      modelResolution,
+      instructionsResolution,
+      resolveWorkspaceAndInstructions(configured, typedAgent, requestContext),
+      resolveMemoryAndThread({
+        after: configured,
+        agent: typedAgent,
+        requestContext,
+        threadId,
+        resourceId,
+        agentName: publicAgentName,
+        authorizeMemory,
+      }),
+    ]);
 
   // 5. Create MessageList
   const messageList = new MessageList({
@@ -433,9 +455,6 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     resourceId,
   });
 
-  // Add agent instructions. Per-call `options.instructions` overrides the
-  // agent's default instructions to mirror non-durable Agent.stream() behavior.
-  const instructions = execOptions?.instructions || (await typedAgent.getInstructions({ requestContext }));
   if (instructions) {
     if (typeof instructions === 'string') {
       messageList.addSystem(instructions);
@@ -447,24 +466,8 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       messageList.addSystem(instructions);
     }
   }
-  const workspace = await typedAgent.getWorkspace({ requestContext });
-
-  // Durable preparation runs processInput processors below, but workspace
-  // instructions are a processInputStep concern in the non-durable path.
-  // Add them here once so durable runs get the same workspace context.
-  if (workspace) {
-    const hasFs =
-      typeof workspace.hasFilesystemConfig === 'function' ? workspace.hasFilesystemConfig() : !!workspace.filesystem;
-    const hasSb = typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
-    if (hasFs || hasSb) {
-      const wsInstructions =
-        typeof workspace.getInstructionsAsync === 'function'
-          ? await workspace.getInstructionsAsync({ requestContext })
-          : workspace.getInstructions({ requestContext });
-      if (wsInstructions) {
-        messageList.addSystem({ role: 'system', content: wsInstructions });
-      }
-    }
+  if (workspaceInstructions) {
+    messageList.addSystem({ role: 'system', content: workspaceInstructions });
   }
 
   // Add context messages if provided
@@ -501,27 +504,19 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // config, and the injector is silently omitted — so stored working memory is
   // saved by the update-working-memory tool but never read back into the prompt.
   // Setting the context first keeps read (inject) and write (tool) in sync.
-  const memory = await typedAgent.getMemory({ requestContext });
-  const memoryConfig = execOptions?.memory?.options;
-  const memoryAuthorizationChecks = new Map<MastraFGAPermissionInput, Promise<void>>();
-  const authorizeMemory = (permission: MastraFGAPermissionInput) =>
-    authorizeDurableMemory(memoryAuthorizationChecks, {
-      mastra,
-      user: requestContext.get('user'),
-      threadId: threadId!,
-      resourceId,
-      agentId: publicAgentId,
-      requestContext,
-      permission,
-      actor: execOptions?.actor,
-    });
+  const { memory } = resolvedMemory;
+  let { existingThread } = resolvedMemory;
+  let signalsStore: ThreadSignalsStore | undefined;
   if (memory && threadId && resourceId) {
-    await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
-    const existingThread = await memory.getThreadById({ threadId });
-    if (existingThread) {
-      assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
-    } else {
-      await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+    if (!existingThread) {
+      // The thread may have been created while the rest of the group resolved, so read it again
+      // right before deciding to create it.
+      existingThread = await memory.getThreadById({ threadId });
+      if (existingThread) {
+        assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName: publicAgentName });
+      } else {
+        await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
+      }
     }
     threadObject =
       existingThread ??
@@ -534,6 +529,17 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
         saveThread: true,
       }));
     threadExists = true;
+    // A read-only run keeps the in-process queues and leaves the thread's signal run to the run that holds the
+    // thread, even when it was started on a thread held for it. A resume keeps what its run decided.
+    if (resumedSignalsStored ?? (signalsStoredOption && !memoryConfig?.readOnly)) {
+      const store = await pendingSignalsStoreOf(memory);
+      if (store) {
+        signalsStore = { store, threadId, resourceId };
+        // Before the workflow starts, so the run's first claim finds itself named. A resume keeps the run named
+        // as it is: another run may have used the thread since.
+        if (resumedSignalsStored === undefined) await store.setSignalRun({ threadId, runId });
+      }
+    }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
   } else {
     // This run has no complete per-request memory context. Clear any
@@ -544,33 +550,38 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     // break the "no per-request memory options means no injection" gate.
     requestContext.delete('MastraMemory');
   }
+  const signalsStored = resumedSignalsStored ?? signalsStore !== undefined;
+  if (
+    signalsStoredOption &&
+    resumedSignalsStored === undefined &&
+    !memoryConfig?.readOnly &&
+    mastra &&
+    !signalsStore?.store.pendingSignalsSharedAcrossProcesses
+  ) {
+    warnUnsharedAgentSignals(
+      mastra,
+      signalsStore
+        ? 'unshared-memory-storage'
+        : memory && threadId && resourceId
+          ? 'unsupported-memory-storage'
+          : 'no-memory-thread',
+    );
+  }
+  if (resumedSignalsStored && !signalsStore) {
+    logger?.error?.('This run keeps its signals in memory storage that this process cannot resolve', { runId });
+  }
 
-  // Resolve input processors now that the memory context is in place.
+  // Resolve the processors now that the memory context is in place.
   const processorStates = new Map<string, ProcessorState>();
-  let inputProcessors: InputProcessorOrWorkflow[] = [];
-  let llmRequestInputProcessors: LLMRequestProcessorOrWorkflow[] = [];
-  let outputProcessors: OutputProcessorOrWorkflow[] = [];
-  let errorProcessors: ErrorProcessorOrWorkflow[] = [];
-  let hasConfiguredErrorProcessors = false;
-
-  inputProcessors = await typedAgent.listInputProcessors(requestContext);
-  // Call-time outputProcessors replace constructor-level ones (parity with
-  // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
-  outputProcessors = execOptions?.outputProcessors
-    ? execOptions.outputProcessors
-    : await typedAgent.listOutputProcessors(requestContext);
-  // Error processors resolve after output processors. They resolve once:
-  // call-time errorProcessors replace the resolved list, including the defaults,
-  // and the request lane below reuses the result. `hasConfiguredErrorProcessors`
-  // excludes framework defaults and gates the implicit retry-cap warning, since
-  // the defaults self-limit.
-  ({ errorProcessors, hasConfiguredErrorProcessors } = await typedAgent.__resolveRunErrorProcessors(
-    requestContext,
-    execOptions?.errorProcessors,
-  ));
-  // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
-  // processors are skipped by ProcessorRunner.runProcessLLMRequest.
-  llmRequestInputProcessors = await typedAgent.__listLLMRequestProcessors(requestContext, errorProcessors);
+  const [
+    inputProcessors,
+    outputProcessors,
+    { errorProcessors, hasConfiguredErrorProcessors, llmRequestInputProcessors },
+  ] = await settleInOrder([
+    resolveInputProcessors(typedAgent, requestContext),
+    resolveOutputProcessors(typedAgent, requestContext, execOptions?.outputProcessors),
+    resolveErrorAndLLMRequestProcessors(typedAgent, requestContext, execOptions?.errorProcessors),
+  ]);
 
   // Open AGENT_RUN here so processor_run spans (and their MEMORY_OPERATION
   // children) parent to it. MODEL_GENERATION is opened later under it.
@@ -584,39 +595,72 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   const agentTracingPolicy =
     typeof (agent as any).getTracingPolicy === 'function' ? (agent as any).getTracingPolicy() : undefined;
   const startingSignal = signalSpanAttributes(messages);
-  const agentSpan = getOrCreateSpan({
-    type: SpanType.AGENT_RUN,
-    name: `agent run: '${publicAgentId}'`,
-    entityType: EntityType.AGENT,
-    entityId: publicAgentId,
-    entityName: publicAgentName,
-    input: messages,
-    attributes: {
-      conversationId: threadId,
-      instructions: convertInstructionsToString(instructions),
-      ...(startingSignal ? { signal: startingSignal } : {}),
-      // @deprecated — use entityVersionId (top-level span context field) instead.
-      // Kept for backward compatibility during migration.
-      ...(resolvedVersionId ? { resolvedVersionId } : {}),
-    },
-    metadata: {
-      runId,
-      resourceId,
-      threadId,
-      ...(resolvedVersionId ? { entityVersionId: resolvedVersionId } : {}),
-    },
-    tracingPolicy: agentTracingPolicy,
-    tracingContext: execOptions?.tracingContext,
-    tracingOptions: execOptions?.tracingOptions,
-    requestContext,
-    mastra,
-  });
+  // A cold resume reattaches to the spans the run opened when it started (ended as `suspended`)
+  // instead of opening a second root in a new trace. The resume then opens its own spans under them.
+  // A run that recorded no span stays unrecorded. An unsampled run saved a no-op span (id `no-op`),
+  // and rebuilding it would record spans the run never sampled.
+  const { agentSpanData, modelSpanData } = resumedSpanData ?? {};
+  const agentSpanId = (agentSpanData as { id?: unknown } | undefined)?.id;
+  const resumedObservability =
+    typeof agentSpanId === 'string' && agentSpanId !== 'no-op'
+      ? mastra?.observability?.getSelectedInstance({ requestContext })
+      : undefined;
+  let resumedSpans: { agentSpan?: Span<SpanType.AGENT_RUN>; modelSpan?: AIModelGenerationSpan } | undefined;
+  if (resumedSpanData) {
+    resumedSpans = {};
+    try {
+      resumedSpans.agentSpan = resumedObservability?.rebuildSpan(agentSpanData as ExportedSpan<SpanType.AGENT_RUN>);
+      if (modelSpanData) {
+        resumedSpans.modelSpan = resumedObservability?.rebuildSpan(
+          modelSpanData as ExportedSpan<SpanType.MODEL_GENERATION>,
+        ) as AIModelGenerationSpan | undefined;
+      }
+    } catch (error) {
+      // Span bookkeeping must never block a resume, so a run whose spans cannot be rebuilt continues unrecorded.
+      resumedSpans = {};
+      (logger ?? mastra?.getLogger?.())?.warn?.(`[DurableAgent] Failed to rebuild the spans of run ${runId}: ${error}`);
+    }
+  }
+  const agentSpan = resumedSpans
+    ? resumedSpans.agentSpan
+    : getOrCreateSpan({
+        type: SpanType.AGENT_RUN,
+        outcome: null,
+        name: `agent run: '${publicAgentId}'`,
+        entityType: EntityType.AGENT,
+        entityId: publicAgentId,
+        entityName: publicAgentName,
+        input: messages,
+        attributes: {
+          conversationId: threadId,
+          instructions: instructions ? convertInstructionsToString(instructions) : '',
+          ...modelSpanAttributes(model),
+          ...(startingSignal ? { signal: startingSignal } : {}),
+          // @deprecated — use entityVersionId (top-level span context field) instead.
+          // Kept for backward compatibility during migration.
+          ...(resolvedVersionId ? { resolvedVersionId } : {}),
+        },
+        metadata: {
+          runId,
+          resourceId,
+          threadId,
+          ...(resolvedVersionId ? { entityVersionId: resolvedVersionId } : {}),
+        },
+        tracingPolicy: agentTracingPolicy,
+        tracingContext: execOptions?.tracingContext,
+        tracingOptions: execOptions?.tracingOptions,
+        requestContext,
+        mastra,
+      });
   // Run processInput (once, before execution) if we have any processors.
   // The MastraMemory context (thread + memoryConfig) was already established
   // above, before processor resolution, so processors that need it (working
   // memory, OM, message history) can access it here.
   let tripwireData: RunRegistryEntry['tripwire'];
   if (inputProcessors.length > 0) {
+    // Input processors may change an object in the context in place, which the memo cannot see,
+    // so it is off while they run and starts empty after them, however they end.
+    const resumeScope = typedAgent.__pausePreparationScope?.(requestContext);
     try {
       const { ProcessorRunner } = await import('../../processors/runner');
       const runner = new ProcessorRunner({
@@ -658,9 +702,17 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
           },
           error,
         );
-        agentSpan?.error({ error: inputProcessorError, endTree: true });
+        // A rebuilt span ended when the run suspended. Ending it again would rewrite that record.
+        if (!resumedSpans)
+          agentSpan?.error({
+            error: inputProcessorError,
+            ...executionFailureTermination(inputProcessorError),
+            endTree: true,
+          });
         throw inputProcessorError;
       }
+    } finally {
+      resumeScope?.();
     }
   }
 
@@ -672,7 +724,10 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // snapshotRequestContextEntries; the versions entry is pinned back to the
   // caller's own value (captured at step 3, before the merge) so persisted
   // input still reflects only caller intent.
-  let requestContextEntriesSnapshot = snapshotRequestContextEntries(requestContext);
+  let requestContextEntriesSnapshot = snapshotRequestContextEntries(
+    requestContext,
+    options.onRequestContextEntryOmitted,
+  );
   // Persist the run's scope set unconditionally — [] included — so a cold resume can tell
   // "held no scopes" (recorded [], re-supplied scopes are rejected) from a pre-upgrade
   // snapshot (key absent, supplied scopes are adopted). The live run context deliberately
@@ -703,6 +758,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   let tools: Record<string, CoreTool> = {};
   try {
     tools = await typedAgent.getToolsForExecution({
+      resolvedDefaultOptions: await loadDefaultOptions(),
       toolsets: execOptions?.toolsets,
       clientTools: execOptions?.clientTools,
       threadId,
@@ -717,9 +773,15 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       backgroundTaskEnabled: Boolean(backgroundTaskManager),
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
       model,
+      // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
+      tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
+  }
+  const toolNames = Object.keys(tools);
+  if (!resumedSpans && toolNames.length > 0) {
+    agentSpan?.update({ attributes: { availableTools: toolNames } });
   }
 
   // Client-executed results fire only after processors accept the request and
@@ -781,8 +843,21 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // 10. Serialize structured output if provided
   let serializedStructuredOutput: SerializableStructuredOutput | undefined;
+  // Same strict-mode null → undefined handling as Agent.#execute, enabled when the main model or
+  // any fallback model uses strict mode (the flag is persisted once per run); skipped when a separate
+  // structuring model runs (its own agent call applies the transform).
+  const nullToUndefined =
+    Boolean(execOptions?.structuredOutput?.schema) &&
+    !(execOptions?.structuredOutput as any)?.model &&
+    // The model list already contains the enabled model, so the bare model is only used without a list.
+    (modelList ?? [{ model, providerOptions: undefined }]).some(candidate =>
+      needsNullToUndefined(
+        candidate.model as any,
+        mergeProviderOptions(execOptions?.providerOptions, candidate.providerOptions),
+      ),
+    );
   const structuredOutputSchema = execOptions?.structuredOutput?.schema
-    ? toStandardSchema(execOptions.structuredOutput.schema)
+    ? toLiveStructuredOutputSchema<{}>(execOptions.structuredOutput.schema, nullToUndefined)
     : undefined;
   if (execOptions?.structuredOutput) {
     const so = execOptions.structuredOutput as any;
@@ -794,6 +869,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
         instructions: so.instructions,
         useAgent: so.useAgent,
         hasStructuringModel: so.model ? true : undefined,
+        nullToUndefined: nullToUndefined ? true : undefined,
         // Workers without the live config (remote/recovered runs) resolve the structuring
         // model from this. Model instances persist as `provider/modelId`, like the main model.
         structuringModelConfig:
@@ -826,32 +902,57 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
 
   // 12. Resolve memory persistence flags
   const savePerStep = execOptions?.savePerStep;
-  const observationalMemory = !!memoryConfig?.observationalMemory;
+  const observationalMemory = isObservationalMemoryEnabled(memoryConfig?.observationalMemory);
+  if (execOptions.isTaskComplete) await loadDefaultOptions();
 
   // 12b. Open MODEL_GENERATION under the AGENT_RUN opened in step 6, and export both
   // into the workflow input so each durable step can rebuild them. No-ops when
   // observability is off.
-  const modelSpan = agentSpan?.createChildSpan({
-    type: SpanType.MODEL_GENERATION,
-    name: `llm: '${model.modelId}'`,
-    attributes: {
-      model: model.modelId,
-      provider: model.provider,
-      streaming: true,
-    },
-    metadata: {
-      runId,
-      threadId,
-      resourceId,
-    },
-    requestContext,
-  });
+  const modelSpan = resumedSpans
+    ? resumedSpans.modelSpan
+    : agentSpan?.createChildSpan({
+        type: SpanType.MODEL_GENERATION,
+        outcome: null,
+        name: `llm: '${model.modelId}'`,
+        input: {
+          messages: [...messageList.getAllSystemMessages(), ...messageList.get.all.aiV5.model()],
+        },
+        attributes: {
+          model: model.modelId,
+          provider: model.provider,
+          streaming: true,
+          parameters: serializeModelSettings(execOptions?.modelSettings),
+          tools: agentSpan?.isValid
+            ? getToolDefinitionsForTracing({
+                tools: tools as unknown as ToolSet,
+                toolChoice: execOptions?.toolChoice,
+                activeTools: execOptions?.activeTools,
+                stripToolsWhenNone: sendsNativeResponseFormat(execOptions?.structuredOutput, model),
+              })
+            : undefined,
+        },
+        metadata: {
+          runId,
+          threadId,
+          resourceId,
+        },
+        tracingPolicy: agentTracingPolicy,
+        requestContext,
+      });
+
+  const modelSnapshot = modelSpan?.snapshot?.() ?? modelSpan?.exportSpan();
+  const modelSnapshotWithoutPromptOrTools = modelSnapshot && {
+    ...modelSnapshot,
+    input: undefined,
+    attributes: { ...modelSnapshot.attributes, tools: undefined },
+  };
 
   // 13. Create serialized workflow input
   const workflowInput = createWorkflowInput({
     runId,
     agentId: publicAgentId,
     agentName: publicAgentName,
+    signalsStored,
     // Pin the exact stored version this run resolved to (if any) so a resume
     // after a newer publish still re-resolves to the started version.
     agentVersionId: resolvedVersionId,
@@ -892,6 +993,9 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       // driven by the resolved list from the run registry).
       hasErrorProcessors: hasConfiguredErrorProcessors,
       emptyErrorProcessorOverride: execOptions?.errorProcessors?.length === 0 ? true : undefined,
+      // Tells a worker that did not prepare the run that the call's output processors still apply
+      // to its text, in the reader, so it must not build structured output from it.
+      callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
@@ -904,6 +1008,19 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       transform: toolPayloadTransform?.targets ? { targets: toolPayloadTransform.targets } : undefined,
       isTaskComplete: execOptions?.isTaskComplete
         ? {
+            fromAgentDefaults: (() => {
+              const configured = defaultOptions?.isTaskComplete;
+              const active = execOptions.isTaskComplete;
+              return (
+                !!configured &&
+                !!active.scorers &&
+                !!configured.scorers &&
+                active.scorers.length === configured.scorers.length &&
+                active.scorers.every((scorer, index) => scorer === configured.scorers?.[index]) &&
+                active.onComplete === configured.onComplete
+              );
+            })(),
+            scorerIds: execOptions.isTaskComplete.scorers?.map(s => s.id),
             scorerNames: execOptions.isTaskComplete.scorers?.map(s => s.name).filter((n): n is string => !!n),
             strategy: execOptions.isTaskComplete.strategy,
             timeout: execOptions.isTaskComplete.timeout,
@@ -923,7 +1040,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     },
     messageId,
     agentSpanData: agentSpan?.snapshot?.() ?? agentSpan?.exportSpan(),
-    modelSpanData: modelSpan?.snapshot?.() ?? modelSpan?.exportSpan(),
+    modelSpanData: modelSnapshotWithoutPromptOrTools,
     requestContextEntries: requestContextEntriesSnapshot,
     inputTripwire: tripwireData,
   });
@@ -933,6 +1050,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     mastra,
     tools,
     requestTools: tools,
+    methodType,
     saveQueueManager,
     memory,
     memoryAuthorizationChecks,
@@ -954,6 +1072,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     outputProcessors,
     errorProcessors,
     processorStates,
+    agent: agent as unknown as Agent<any, any, any, any>,
     backgroundTaskManager,
     backgroundTasksConfig,
     agentSpan,
@@ -972,12 +1091,22 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     // real (toolName, args) on each call. The boolean shadow on the
     // serialized workflow input is the cross-process fallback.
     requireToolApproval: execOptions?.requireToolApproval,
+    // Park the per-call delegation config so a warm resume that rebuilds tools
+    // keeps the original delegation callbacks when the resume supplies none.
+    delegation: execOptions?.delegation,
     // Signal drain — the closure reads from AgentThreadStreamRuntime's queues.
-    // Non-serializable; cross-process engines lose it and signals go undelivered.
-    drainPendingSignals: scope => typedAgent.__getDrainPendingSignals()(runId, scope),
+    // Non-serializable, so a run whose steps can execute in another process
+    // keeps its signals in storage instead, and its steps read them there.
+    ...(signalsStored
+      ? {}
+      : {
+          drainPendingSignals: (scope?: 'pending' | 'pre-run') => typedAgent.__getDrainPendingSignals()(runId, scope),
+          enqueuePendingSignal: (signalInput: AgentSignalInput) =>
+            typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
+        }),
+    ...(signalsStore ? { pendingSignalsStore: signalsStore } : {}),
+    // The in-process interrupt for a run executing where its signals are sent.
     subscribePendingSignals: listener => typedAgent.__getSubscribePendingSignals()(runId, listener),
-    enqueuePendingSignal: signalInput =>
-      typedAgent.__getEnqueuePendingSignal()({ runId, resourceId, threadId }, signalInput),
     // Thread title generation — mirrors the non-durable `#executeOnFinish` branch,
     // which was never ported to the durable finish step (so `generateTitle` never
     // fired for durable/evented agents). Parked here because the agent instance is
@@ -1027,6 +1156,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     // input; parked here too so warm resume()/observe() can rebuild
     // scoringData without re-reading the snapshot.
     returnScorerData: execOptions?.returnScorerData,
+    holdsCallOutputProcessors: execOptions?.outputProcessors ? true : undefined,
     cleanup: () => {},
   };
 
@@ -1039,6 +1169,147 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
     threadId,
     resourceId,
   };
+}
+
+type SettledBranches<T extends readonly Promise<unknown>[]> = { -readonly [K in keyof T]: Awaited<T[K]> };
+
+/**
+ * Waits for every branch, then returns their values in order. On failure it throws the error of the
+ * first failed branch by position, so the error does not depend on which branch settled first.
+ */
+async function settleInOrder<const T extends readonly Promise<unknown>[]>(branches: T): Promise<SettledBranches<T>> {
+  const settled = await Promise.allSettled(branches);
+  const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (rejected) throw rejected.reason;
+  return settled.map(result => (result as PromiseFulfilledResult<unknown>).value) as SettledBranches<T>;
+}
+
+/** Resolves and validates the complete model selection, before anything is persisted or user processors, tools or hooks run. */
+async function resolveModel(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  modelOverride: DynamicArgument<MastraModelConfig> | undefined,
+): Promise<Awaited<ReturnType<DurablePreparationAgent['__getModelAndModelList']>>> {
+  const resolved = await agent.__getModelAndModelList({
+    requestContext,
+    model: modelOverride,
+  });
+  if (!resolved.model) {
+    throw new Error('Agent model not available');
+  }
+  for (const timeout of resolved.fallbackTimeouts) {
+    validateModelTimeoutSettings(timeout);
+  }
+  return resolved;
+}
+
+/** Resolves the agent instructions, unless the call passed its own. */
+async function resolveAgentInstructions(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callInstructions: AgentExecutionOptions['instructions'],
+): Promise<AgentExecutionOptions['instructions'] | AgentInstructions> {
+  // Per-call `options.instructions` overrides the agent's default instructions
+  // to mirror non-durable Agent.stream() behavior.
+  return callInstructions || (await agent.getInstructions({ requestContext }));
+}
+
+/** Once `after` resolved, resolves the workspace, then the instructions it adds to the system prompt. */
+async function resolveWorkspaceAndInstructions(
+  after: Promise<unknown>,
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+): Promise<{ workspace: Workspace | undefined; workspaceInstructions: string | undefined }> {
+  await after;
+  const workspace = await agent.getWorkspace({ requestContext });
+  let workspaceInstructions: string | undefined;
+  // Durable preparation runs processInput processors below, but workspace
+  // instructions are a processInputStep concern in the non-durable path.
+  // Add them here once so durable runs get the same workspace context.
+  if (workspace) {
+    const hasFs =
+      typeof workspace.hasFilesystemConfig === 'function' ? workspace.hasFilesystemConfig() : !!workspace.filesystem;
+    const hasSb = typeof workspace.hasSandboxConfig === 'function' ? workspace.hasSandboxConfig() : !!workspace.sandbox;
+    if (hasFs || hasSb) {
+      workspaceInstructions =
+        typeof workspace.getInstructionsAsync === 'function'
+          ? await workspace.getInstructionsAsync({ requestContext })
+          : workspace.getInstructions({ requestContext });
+    }
+  }
+  return { workspace, workspaceInstructions };
+}
+
+/**
+ * Once `after` resolved, resolves the memory and reads the thread without writing, in a fixed order:
+ * authorization, thread read, ownership check.
+ */
+async function resolveMemoryAndThread({
+  after,
+  agent,
+  requestContext,
+  threadId,
+  resourceId,
+  agentName,
+  authorizeMemory,
+}: {
+  after: Promise<unknown>;
+  agent: DurablePreparationAgent;
+  requestContext: RequestContext;
+  threadId: string | undefined;
+  resourceId: string | undefined;
+  agentName: string;
+  authorizeMemory: (permission: MastraFGAPermissionInput) => Promise<void>;
+}): Promise<{ memory: MastraMemory | undefined; existingThread: StorageThreadType | null | undefined }> {
+  await after;
+  const memory = await agent.getMemory({ requestContext });
+  if (!memory || !threadId || !resourceId) return { memory, existingThread: undefined };
+  await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
+  const existingThread = await memory.getThreadById({ threadId });
+  if (existingThread) {
+    assertThreadOwnedByResource({ thread: existingThread, resourceId, agentName });
+  }
+  return { memory, existingThread };
+}
+
+/** Resolves the input processors, combined into one workflow. */
+async function resolveInputProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+): Promise<InputProcessorOrWorkflow[]> {
+  return agent.listInputProcessors(requestContext);
+}
+
+/** Resolves the output processors, unless the call passed its own. */
+async function resolveOutputProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callOutputProcessors: OutputProcessorOrWorkflow[] | undefined,
+): Promise<OutputProcessorOrWorkflow[]> {
+  // Call-time outputProcessors replace constructor-level ones (parity with
+  // Agent.listResolvedOutputProcessors which uses overrides-first semantics).
+  return callOutputProcessors ? callOutputProcessors : await agent.listOutputProcessors(requestContext);
+}
+
+/** Resolves the error processors, then the LLM-request processors, which take them as input. */
+async function resolveErrorAndLLMRequestProcessors(
+  agent: DurablePreparationAgent,
+  requestContext: RequestContext,
+  callErrorProcessors: ErrorProcessorOrWorkflow[] | undefined,
+): Promise<{
+  errorProcessors: ErrorProcessorOrWorkflow[];
+  hasConfiguredErrorProcessors: boolean;
+  llmRequestInputProcessors: LLMRequestProcessorOrWorkflow[];
+}> {
+  // Error processors resolve once: call-time errorProcessors replace the resolved list, including
+  // the defaults, and the request lane reuses the result, so it waits for them.
+  // `hasConfiguredErrorProcessors` excludes framework defaults and gates the implicit retry-cap
+  // warning, since the defaults self-limit.
+  const resolved = await agent.__resolveRunErrorProcessors(requestContext, callErrorProcessors);
+  // Uncombined processors for processLLMRequest — combined (workflow-wrapped)
+  // processors are skipped by ProcessorRunner.runProcessLLMRequest.
+  const llmRequestInputProcessors = await agent.__listLLMRequestProcessors(requestContext, resolved.errorProcessors);
+  return { ...resolved, llmRequestInputProcessors };
 }
 
 /**

@@ -13,9 +13,11 @@ import {
 import type { AgentController } from '@mastra/core/agent-controller';
 import type { ApiRoute, ContextWithMastra } from '@mastra/core/server';
 import { type ChannelsStorage, type ChannelInstallation } from '@mastra/core/storage';
-import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
+import type { SlackAdapter } from '@chat-adapter/slack';
 
-import { SlackManifestClient } from './client';
+import { createSlackAdapter } from './adapter';
+
+import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
 import { applyManagedManifestFields, buildManifest } from './manifest';
 import {
@@ -63,7 +65,11 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     textFormat,
     textDisplay,
     typingStatus,
+    toolApprovers,
     toolDisplay: topLevelToolDisplay,
+    generativeUI,
+    replyMode,
+    threadLink,
   } = channelConfig;
   const topLevel = {
     cors,
@@ -73,7 +79,11 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
     textFormat,
     textDisplay,
     typingStatus,
+    toolApprovers,
     toolDisplay: topLevelToolDisplay,
+    generativeUI,
+    replyMode,
+    threadLink,
   };
   const filteredTopLevel = Object.fromEntries(Object.entries(topLevel).filter(([, value]) => value !== undefined));
   const filteredAdapterConfig = Object.fromEntries(
@@ -87,8 +97,9 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
   // Keep in sync with the `@default` JSDoc on `SlackAdapterChannelConfig` in ./types.ts.
   const merged = { ...filteredAdapterConfig, ...filteredTopLevel } as Partial<SlackAdapterChannelConfig>;
   const streaming = merged.streaming ?? true;
-  // `'grouped'` requires streaming; fall back to `'cards'` when streaming is off.
-  const toolDisplay = merged.toolDisplay ?? (streaming ? 'grouped' : 'cards');
+  // Reply mode keeps tool calls out of the thread. Otherwise `'grouped'`, which
+  // requires streaming; fall back to `'cards'` when streaming is off.
+  const toolDisplay = merged.toolDisplay ?? (merged.replyMode ? 'hidden' : streaming ? 'grouped' : 'cards');
   return {
     ...merged,
     streaming,
@@ -101,7 +112,7 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
  * Uses the resolved app name (config.name ?? agentName) to detect renames.
  */
 export function hashConfig(
-  opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands'] },
+  opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands']; agentSessions?: boolean },
   baseUrl: string,
   resolvedAppName: string,
   resolvedDescription: string,
@@ -114,6 +125,8 @@ export function hashConfig(
     // Bumped when the generated manifest changes shape, so apps created before
     // the change get the new manifest on their next startup.
     manifestVersion: 2,
+    // Only hashed when on, so apps that never opt in keep their existing hash.
+    ...(opts.agentSessions ? { agentSessions: true } : {}),
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
@@ -788,7 +801,7 @@ export class SlackProvider implements ChannelProvider {
     const resolvedAppName = installation.name ?? agent.name ?? installation.agentId;
     const resolvedDescription = installation.description || agent.getDescription() || 'AI assistant powered by Mastra';
     const currentHash = hashConfig(
-      { slashCommands: installation.slashCommands },
+      { slashCommands: installation.slashCommands, agentSessions: this.#channelConfig.agentSessions },
       baseUrl,
       resolvedAppName,
       resolvedDescription,
@@ -810,6 +823,7 @@ export class SlackProvider implements ChannelProvider {
           description: cmd.description ?? `Run ${cmd.command}`,
           usageHint: cmd.usageHint,
         })),
+        agentSessions: this.#channelConfig.agentSessions,
       });
 
       // Start from the app's live manifest so a `manifest` transform applied at
@@ -849,8 +863,8 @@ export class SlackProvider implements ChannelProvider {
    * applied separately.
    */
   #forwardedAdapterOptions() {
-    const { logger } = this.#channelConfig;
-    return { logger };
+    const { logger, agentSessions } = this.#channelConfig;
+    return { logger, agentView: agentSessions };
   }
 
   /**
@@ -1172,6 +1186,7 @@ export class SlackProvider implements ChannelProvider {
         description: cmd.description ?? `Run ${cmd.command}`,
         usageHint: cmd.usageHint,
       })),
+      agentSessions: this.#channelConfig.agentSessions,
     });
 
     // Apply user's manifest transform if provided
@@ -1185,14 +1200,7 @@ export class SlackProvider implements ChannelProvider {
     // Set app icon if provided
     if (config.iconUrl) {
       try {
-        const iconResponse = await fetch(config.iconUrl, {
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!iconResponse.ok) {
-          throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
-        }
-        const iconData = await iconResponse.arrayBuffer();
-        await client.setAppIcon(appCredentials.appId, iconData);
+        await this.#uploadIcon(client, appCredentials.appId, config.iconUrl);
       } catch (error) {
         // Log but don't fail app creation if icon upload fails
         console.warn(`[Slack] Failed to set app icon for "${agentId}":`, error);
@@ -1206,7 +1214,7 @@ export class SlackProvider implements ChannelProvider {
     const scopes = manifest.oauth_config?.scopes?.bot?.join(',') ?? '';
     const slackBaseUrl =
       appCredentials.oauthAuthorizeUrl ??
-      `https://slack.com/oauth/v2/authorize?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
+      `${new URL('../oauth/v2/authorize', slackApiUrl('')).toString()}?client_id=${appCredentials.clientId}&scope=${encodeURIComponent(scopes)}`;
 
     // Append our redirect_uri and state to the URL
     const authUrl = new URL(slackBaseUrl);
@@ -1217,7 +1225,10 @@ export class SlackProvider implements ChannelProvider {
     // Store pending installation (includes auth URL for UI to fetch later)
     // Hash the same normalized slash commands that are stored, so #checkConfigDrift compares like with like.
     const configHash = hashConfig(
-      { slashCommands: normalizedCommands.length ? normalizedCommands : undefined },
+      {
+        slashCommands: normalizedCommands.length ? normalizedCommands : undefined,
+        agentSessions: this.#channelConfig.agentSessions,
+      },
       baseUrl,
       appName,
       appDescription,
@@ -1296,6 +1307,41 @@ export class SlackProvider implements ChannelProvider {
       // Remove from storage (active, pending, or error)
       await this.#deleteInstallation(record.id);
     }
+  }
+
+  /**
+   * Set the icon of the agent's Slack app, e.g. after the agent's avatar changes.
+   * `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL;
+   * Slack wants a square image between 512x512px and 2000x2000px.
+   * Throws when the agent has no Slack app or Slack rejects the image.
+   */
+  async setIcon(agentId: string, iconUrl: string): Promise<void> {
+    // Inline only, so a caller passing user-supplied avatars can't make the server fetch arbitrary URLs.
+    if (!/^data:image\/(?:png|jpeg);base64,/.test(iconUrl)) {
+      throw new Error('setIcon expects a data:image/png or data:image/jpeg base64 URL');
+    }
+    const client = this.#requireManifestClient();
+    const storage = await this.#getStorage();
+    const record = await storage.getInstallationByAgent(PLATFORM, agentId);
+    // A pending installation's app already exists in Slack, so it takes the icon too.
+    const appId =
+      record?.status === 'active'
+        ? this.#decryptInstallation(this.#parseInstallation(record)).appId
+        : record?.status === 'pending'
+          ? this.#decryptPendingInstallation(this.#parsePendingInstallation(record)).appId
+          : undefined;
+    if (!appId) {
+      throw new Error(`No Slack installation found for agent "${agentId}"`);
+    }
+    await this.#uploadIcon(client, appId, iconUrl);
+  }
+
+  async #uploadIcon(client: SlackManifestClient, appId: string, iconUrl: string): Promise<void> {
+    const iconResponse = await fetch(iconUrl, { signal: AbortSignal.timeout(30_000) });
+    if (!iconResponse.ok) {
+      throw new Error(`Icon fetch failed: ${iconResponse.status} ${iconResponse.statusText}`);
+    }
+    await client.setAppIcon(appId, await iconResponse.arrayBuffer(), { throwOnError: true });
   }
 
   /**
@@ -1460,7 +1506,7 @@ export class SlackProvider implements ChannelProvider {
 
     try {
       // Exchange code for tokens
-      const tokenResponse = await fetch('https://slack.com/api/oauth.v2.access', {
+      const tokenResponse = await fetch(slackApiUrl('oauth.v2.access'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({

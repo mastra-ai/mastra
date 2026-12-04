@@ -496,6 +496,129 @@ describe('prompt-derived authority is scoped to the gate owner', () => {
   });
 });
 
+describe('parked approval policy reconciliation', () => {
+  const suspendedRun = {
+    runs: [
+      {
+        runId: 'run-a',
+        toolCalls: [{ toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true }],
+      },
+    ],
+  } as any;
+
+  it('retries a stored approval when the first policy dispatch fails', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue(suspendedRun);
+    const sendToolApproval = vi
+      .spyOn(agent, 'sendToolApproval')
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValue({ accepted: true, runId: 'run-a' });
+
+    await session.applyToolPolicyToParkedApprovals();
+    await session.applyToolPolicyToParkedApprovals();
+
+    expect(sendToolApproval).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not apply another thread policy after suspended-run discovery', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'deny' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    const discovery = Promise.withResolvers<typeof suspendedRun>();
+    vi.spyOn(agent, 'listSuspendedRuns').mockReturnValue(discovery.promise);
+    const approveToolCall = vi.spyOn(session, 'approveToolCall').mockResolvedValue(undefined);
+
+    const recheck = session.applyToolPolicyToParkedApprovals();
+    await vi.waitFor(() => expect(agent.listSuspendedRuns).toHaveBeenCalled());
+    session.thread.set({ threadId: 'thread-b' });
+    await session.state.set({
+      permissionRules: { categories: {}, tools: { execute_command: 'allow' } },
+    });
+    discovery.resolve(suspendedRun);
+    await recheck;
+
+    expect(approveToolCall).not.toHaveBeenCalled();
+  });
+
+  it('stops processing stored approvals when the thread changes during a dispatch', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue({
+      runs: [
+        {
+          runId: 'run-a',
+          toolCalls: [
+            { toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true },
+            { toolCallId: 'call-b', toolName: 'execute_command', requiresApproval: true },
+          ],
+        },
+      ],
+    } as any);
+    const firstDispatch = Promise.withResolvers<void>();
+    const approveToolCall = vi
+      .spyOn(session, 'approveToolCall')
+      .mockImplementationOnce(() => firstDispatch.promise)
+      .mockResolvedValue(undefined);
+
+    const recheck = session.applyToolPolicyToParkedApprovals();
+    await vi.waitFor(() => expect(approveToolCall).toHaveBeenCalledTimes(1));
+    session.thread.set({ threadId: 'thread-b' });
+    await session.state.set({
+      permissionRules: { categories: {}, tools: { execute_command: 'allow' } },
+    });
+    firstDispatch.resolve();
+    await recheck;
+
+    expect(approveToolCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues reconciling later stored approvals after one dispatch fails', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    session.permissions.setForTool({ toolName: 'execute_command', policy: 'allow' });
+    await session.applyToolPolicyToParkedApprovals();
+
+    vi.spyOn(agent, 'listSuspendedRuns').mockResolvedValue({
+      runs: [
+        {
+          runId: 'run-a',
+          toolCalls: [
+            { toolCallId: 'call-a', toolName: 'execute_command', requiresApproval: true },
+            { toolCallId: 'call-b', toolName: 'execute_command', requiresApproval: true },
+          ],
+        },
+      ],
+    } as any);
+    const sendToolApproval = vi
+      .spyOn(agent, 'sendToolApproval')
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValue({ accepted: true, runId: 'run-a' });
+
+    await session.applyToolPolicyToParkedApprovals();
+    expect(sendToolApproval).toHaveBeenCalledTimes(2);
+
+    await session.applyToolPolicyToParkedApprovals();
+    expect(sendToolApproval).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe('tool approvals keep the run step budget', () => {
   // Regression: approve/decline resumed the run without maxSteps, so it fell back
   // to the agent's default (~5 steps) and ended mid-task as "complete".
@@ -514,5 +637,64 @@ describe('tool approvals keep the run step budget', () => {
     expect(sendToolApproval).toHaveBeenCalledTimes(1);
     expect(sendToolApproval.mock.calls[0]?.[0].streamOptions?.maxSteps).toBe(1000);
     expect(sendToolApproval.mock.calls[0]?.[0].streamOptions?.savePerStep).toBe(false);
+  });
+});
+
+describe('a user message that interrupts a parked approval', () => {
+  // Regression (#28342): a run reattached from storage has no request context of
+  // its own, so the decline continuation that a new user message triggers ran
+  // without the sender's `user`. Tenant credential resolution then failed with
+  // "the request has no authenticated user" on every message.
+  it('declines the gate with the sender request context', async () => {
+    const { controller, agent } = createController();
+    await controller.init();
+    const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
+    session.thread.set({ threadId: 'thread-a' });
+    const resourceId = session.identity.getResourceId();
+
+    vi.spyOn(session, 'resolveToolApproval').mockReturnValue('ask');
+    vi.spyOn(session.thread, 'getById').mockResolvedValue({ id: 'thread-a', resourceId } as any);
+    vi.spyOn(agent, 'sendSignal').mockReturnValue({
+      accepted: Promise.resolve({ action: 'deliver', runId: 'run-a' }),
+      persisted: Promise.resolve(),
+      signal: {},
+    } as any);
+    const sendToolApproval = vi.spyOn(agent, 'sendToolApproval').mockResolvedValue({ accepted: true, runId: 'run-a' });
+
+    const senderContext = new RequestContext();
+    senderContext.set('user', { id: 'user-1', workosId: 'user-1' });
+
+    let sent: Promise<unknown> | undefined;
+    session.subscribe(event => {
+      if (event.type !== 'tool_approval_required' || sent) return;
+      sent = session.sendSignal({ content: 'do something else instead' }, { requestContext: senderContext }).accepted;
+    });
+
+    // A run reattached after a restart or reload: it has no request context.
+    const chunks = [{ type: 'start', runId: 'run-a' }, toolCallApprovalChunk(), finishChunk()];
+    const subscription = {
+      stream: (async function* () {
+        yield* chunks;
+      })(),
+      activeRunId: () => 'run-a',
+      __getCurrentRunRequestContext: () => undefined,
+      abort: () => {},
+      unsubscribe: () => {},
+    };
+    session.stream.attach({
+      subscription: subscription as any,
+      agent,
+      key: `${agent.id}:${resourceId}:thread-a`,
+      resourceId,
+      threadId: 'thread-a',
+    });
+    await session.processSubscribedThreadStream(subscription as any);
+    await sent;
+
+    expect(sendToolApproval).toHaveBeenCalledTimes(1);
+    const call = sendToolApproval.mock.calls[0]?.[0];
+    expect(call?.approved).toBe(false);
+    expect(call?.declineContext?.reason).toBe('interrupted_by_user_message');
+    expect(call?.requestContext?.get('user')).toEqual({ id: 'user-1', workosId: 'user-1' });
   });
 });

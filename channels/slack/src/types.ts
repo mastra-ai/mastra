@@ -61,6 +61,30 @@ interface SlackAdapterChannelConfigBase {
    * @default true
    */
   typingStatus?: ChannelAdapterConfig['typingStatus'];
+
+  /** Who can approve or deny tool calls in a channel. Defaults to the requester; use `'anyone'` for shared channels. */
+  toolApprovers?: ChannelAdapterConfig['toolApprovers'];
+
+  /**
+   * **Experimental.** Give the agent a `render_card` tool that posts
+   * generative UI cards as native Block Kit. Needs `@json-render/chat`
+   * installed. See `ChannelAdapterConfig['generativeUI']`.
+   *
+   * @default false
+   */
+  generativeUI?: boolean;
+
+  /**
+   * Reply through a `reply_in_thread` tool instead of posting reply text and
+   * tool calls. See `ChannelAdapterConfig['replyMode']`.
+   */
+  replyMode?: ChannelAdapterConfig['replyMode'];
+
+  /**
+   * Link the first reply of a new thread to your web UI. See
+   * `ChannelAdapterConfig['threadLink']`.
+   */
+  threadLink?: ChannelAdapterConfig['threadLink'];
 }
 
 /**
@@ -186,6 +210,23 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    * reporting. Defaults to the adapter's `ConsoleLogger`.
    */
   logger?: SlackAdapterConfig['logger'];
+
+  /**
+   * Run each agent turn as a Slack Agent Session, so Slack shows its native
+   * Stop button and clicking it aborts the run. Slack also titles new DM
+   * sessions after the first message.
+   *
+   * While a session is `processing`, Slack shows its own "Working…" in place
+   * of custom typing statuses, so this is off by default. Apps this provider
+   * manages subscribe to the `agent_session_stopped` bot event when it is on:
+   * new apps on creation, existing apps on the next startup.
+   *
+   * Anyone who can see Stop in a shared thread can stop the run. On agent
+   * controller channels, Stop only reaches the process that accepted the
+   * thread's last message; after a restart or on another replica the click
+   * does nothing.
+   */
+  agentSessions?: boolean;
 
   /**
    * Base URL for webhook callbacks.

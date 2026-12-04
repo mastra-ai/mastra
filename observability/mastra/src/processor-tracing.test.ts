@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { APICallError } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { MessageList } from '@mastra/core/agent/message-list';
@@ -973,13 +974,13 @@ describe('Processor Tracing Tests', () => {
       expect(inputStepSpan?.parentSpanId).toBe(modelStepSpan?.id);
       // 4. MODEL_INFERENCE is child of MODEL_STEP
       expect(modelInferenceSpan?.parentSpanId).toBe(modelStepSpan?.id);
-      // 5. Model chunk spans are children of MODEL_INFERENCE (the provider call)
-      const chunkSpansInInference = modelChunkSpans.filter(s => s.parentSpanId === modelInferenceSpan?.id);
-      expect(chunkSpansInInference.length).toBe(1);
+      // 5. Model chunk spans are children of MODEL_STEP (processed content, siblings of MODEL_INFERENCE)
+      const chunkSpansInStep = modelChunkSpans.filter(s => s.parentSpanId === modelStepSpan?.id);
+      expect(chunkSpansInStep.length).toBe(1);
 
       // EXECUTION ORDER within MODEL_STEP: input_step_processor → model_chunks
-      const firstChunkInInference = chunkSpansInInference[0];
-      testExporter.expectStartedBefore(inputStepSpan, firstChunkInInference);
+      const firstChunkInStep = chunkSpansInStep[0];
+      testExporter.expectStartedBefore(inputStepSpan, firstChunkInStep);
 
       await testExporter.finalExpectations();
     });
@@ -1048,13 +1049,87 @@ describe('Processor Tracing Tests', () => {
       expect(outputStepSpan?.parentSpanId).toBe(modelStepSpan?.id);
       // 4. MODEL_INFERENCE is child of MODEL_STEP
       expect(modelInferenceSpan?.parentSpanId).toBe(modelStepSpan?.id);
-      // 5. Model chunk spans are children of MODEL_INFERENCE (the provider call)
-      const chunkSpansInInference = modelChunkSpans.filter(s => s.parentSpanId === modelInferenceSpan?.id);
-      expect(chunkSpansInInference.length).toBe(1);
+      // 5. Model chunk spans are children of MODEL_STEP (processed content, siblings of MODEL_INFERENCE)
+      const chunkSpansInStep = modelChunkSpans.filter(s => s.parentSpanId === modelStepSpan?.id);
+      expect(chunkSpansInStep.length).toBe(1);
 
       // EXECUTION ORDER within MODEL_STEP: model_chunks → output_step_processor
-      const lastChunkInInference = chunkSpansInInference[chunkSpansInInference.length - 1];
-      testExporter.expectStartedBefore(lastChunkInInference, outputStepSpan);
+      const lastChunkInStep = chunkSpansInStep[chunkSpansInStep.length - 1];
+      testExporter.expectStartedBefore(lastChunkInStep, outputStepSpan);
+
+      await testExporter.finalExpectations();
+    });
+
+    /**
+     * Expected span structure:
+     * - test-agent AGENT_RUN (root)
+     *   - MODEL_GENERATION
+     *     - MODEL_STEP (step 0: the rejected call and its retry)
+     *       - request error processor: retry-once PROCESSOR_RUN
+     *
+     * The retry re-attempts the request within the same step (COR-1554).
+     */
+    it('should nest request error processor spans under the model step whose call failed', async () => {
+      let calls = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async () => {
+          calls++;
+          if (calls === 1) {
+            throw new APICallError({
+              message: 'rate limited',
+              url: 'https://example.com/v1/messages',
+              requestBodyValues: {},
+              statusCode: 429,
+              isRetryable: false,
+            });
+          }
+          return {
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: 'id-0', modelId: 'mock-model', timestamp: new Date(0) },
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'Mock response' },
+              { type: 'text-end', id: 't' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } },
+            ]),
+          };
+        },
+      });
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Test',
+        model,
+        maxProcessorRetries: 1,
+        errorProcessors: [
+          {
+            id: 'retry-once',
+            name: 'Retry once',
+            processAPIError: async () => ({ retry: true }),
+          },
+        ],
+      });
+
+      const mastra = new Mastra({
+        ...getBaseMastraConfig(testExporter),
+        agents: { agent },
+      });
+
+      const result = await mastra.getAgent('agent').stream('Hello', { modelSettings: { maxRetries: 0 } });
+      for await (const _chunk of result.fullStream) {
+        // drain
+      }
+
+      const modelStepSpans = testExporter.getModelStepSpans();
+      expect(modelStepSpans.length).toBe(1);
+      const failedStepSpan = modelStepSpans.find(s => (s.attributes as any)?.stepIndex === 0);
+      expect(failedStepSpan).toBeDefined();
+
+      const errorProcessorSpans = testExporter
+        .getProcessorSpans()
+        .filter(s => s.name === 'request error processor: retry-once');
+      expect(errorProcessorSpans.length).toBe(1);
+      expect(errorProcessorSpans[0]?.parentSpanId).toBe(failedStepSpan?.id);
 
       await testExporter.finalExpectations();
     });
@@ -1137,19 +1212,19 @@ describe('Processor Tracing Tests', () => {
       expect(outputStepSpan?.parentSpanId).toBe(modelStepSpan?.id);
       // 5. MODEL_INFERENCE is child of MODEL_STEP
       expect(modelInferenceSpan?.parentSpanId).toBe(modelStepSpan?.id);
-      // 6. Model chunk spans are children of MODEL_INFERENCE (the provider call)
-      const chunkSpansInInference = modelChunkSpans.filter(s => s.parentSpanId === modelInferenceSpan?.id);
-      expect(chunkSpansInInference.length).toBe(1);
+      // 6. Model chunk spans are children of MODEL_STEP (processed content, siblings of MODEL_INFERENCE)
+      const chunkSpansInStep = modelChunkSpans.filter(s => s.parentSpanId === modelStepSpan?.id);
+      expect(chunkSpansInStep.length).toBe(1);
 
       // EXECUTION ORDER: input -> MODEL_GENERATION -> output
       testExporter.expectStartedBefore(inputSpan, modelSpan);
       testExporter.expectStartedBefore(modelSpan, outputSpan);
 
       // EXECUTION ORDER within MODEL_STEP: input_step → model_chunks → output_step
-      const firstChunkInInference = chunkSpansInInference[0];
-      const lastChunkInInference = chunkSpansInInference[chunkSpansInInference.length - 1];
-      testExporter.expectStartedBefore(inputStepSpan, firstChunkInInference);
-      testExporter.expectStartedBefore(lastChunkInInference, outputStepSpan);
+      const firstChunkInStep = chunkSpansInStep[0];
+      const lastChunkInStep = chunkSpansInStep[chunkSpansInStep.length - 1];
+      testExporter.expectStartedBefore(inputStepSpan, firstChunkInStep);
+      testExporter.expectStartedBefore(lastChunkInStep, outputStepSpan);
 
       await testExporter.finalExpectations();
     });
@@ -1487,6 +1562,135 @@ describe('Processor Tracing Tests', () => {
       expect(moderationAgentSpan?.parentSpanId).toBe(processorSpan?.id);
 
       await testExporter.finalExpectations();
+    });
+
+    it("keeps the structuring model's usage on the agent's trace when a data chunk is sent before the first model step", async () => {
+      const structuringModel = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream([
+            { type: 'response-metadata', id: '1' },
+            { type: 'text-delta', id: '1', delta: JSON.stringify({ answer: 'Mock response' }) },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 7, totalTokens: 107 } },
+          ]),
+        }),
+      });
+      // Technical: the data chunk reaches the output processors before any model
+      // step, so their stream state is created with no span to parent it.
+      const dataChunkProcessor: Processor = {
+        id: 'data-chunk',
+        processInputStep: async ({ writer, messageList }) => {
+          await writer?.custom({ type: 'data-note', data: {}, transient: true });
+          return messageList;
+        },
+      };
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Test',
+        model: createMockModel(),
+        errorProcessorDefaults: false,
+        inputProcessors: [dataChunkProcessor],
+      });
+
+      const mastra = new Mastra({
+        ...getBaseMastraConfig(testExporter),
+        agents: { agent },
+      });
+
+      const stream = await mastra.getAgent('agent').stream('Hello', {
+        structuredOutput: { schema: z.object({ answer: z.string() }), model: structuringModel },
+      });
+      expect(await stream.object).toEqual({ answer: 'Mock response' });
+
+      const structuredOutputSpan = testExporter
+        .getProcessorSpans()
+        .find(span => span.name === 'output stream processor: Structured Output');
+      expect(structuredOutputSpan?.attributes?.internalUsage).toMatchObject({ inputTokens: 100, outputTokens: 7 });
+
+      // Also fails if the structuring agent starts a trace of its own.
+      await testExporter.finalExpectations();
+    });
+
+    it("keeps the structuring model's usage on an exported processor span in a run with a tool call", async () => {
+      const structuringModel = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream([
+            { type: 'response-metadata', id: '1' },
+            { type: 'text-delta', id: '1', delta: JSON.stringify({ answer: 'Mock response' }) },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 100, outputTokens: 7, totalTokens: 107 } },
+          ]),
+        }),
+      });
+      let calls = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          stream: convertArrayToReadableStream(
+            calls++ === 0
+              ? [
+                  { type: 'response-metadata', id: '1' },
+                  { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                  {
+                    type: 'finish',
+                    finishReason: 'tool-calls',
+                    usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                  },
+                ]
+              : [
+                  { type: 'response-metadata', id: '2' },
+                  { type: 'text-delta', id: '2', delta: 'Mock response' },
+                  {
+                    type: 'finish',
+                    finishReason: 'stop',
+                    usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                  },
+                ],
+          ),
+        }),
+      });
+      const lookup = createTool({
+        id: 'lookup',
+        description: 'Look something up',
+        inputSchema: z.object({}),
+        execute: async () => ({ found: true }),
+      });
+      // Technical: exporters send a span when it ends, so read it as it was then.
+      const endedProcessorSpans: AnyExportedSpan[] = [];
+      const endSnapshotExporter = {
+        name: 'end-snapshot',
+        async exportTracingEvent(event: TracingEvent) {
+          if (event.type === TracingEventType.SPAN_ENDED && event.exportedSpan.type === SpanType.PROCESSOR_RUN) {
+            endedProcessorSpans.push(structuredClone(event.exportedSpan));
+          }
+        },
+        async flush() {},
+        async shutdown() {},
+      } as ObservabilityExporter;
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Test',
+        model,
+        tools: { lookup },
+        errorProcessorDefaults: false,
+      });
+      const mastra = new Mastra({
+        ...getBaseMastraConfig(testExporter, { exporters: [testExporter, endSnapshotExporter] }),
+        agents: { agent },
+      });
+
+      const stream = await mastra.getAgent('agent').stream('Hello', {
+        structuredOutput: { schema: z.object({ answer: z.string() }), model: structuringModel },
+      });
+      expect(await stream.object).toEqual({ answer: 'Mock response' });
+      await testExporter.finalExpectations();
+
+      const structuredOutputSpans = endedProcessorSpans.filter(
+        span => span.name === 'output stream processor: Structured Output',
+      );
+      const usage = structuredOutputSpans.map(span => span.attributes?.internalUsage).filter(Boolean);
+      expect(usage).toEqual([expect.objectContaining({ inputTokens: 100, outputTokens: 7 })]);
+      // Each step's span counts only that step's chunks.
+      expect(structuredOutputSpans.map(span => (span.output as { totalChunks: number }).totalChunks)).toEqual([3, 6]);
     });
   });
 

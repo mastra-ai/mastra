@@ -4,7 +4,7 @@ import { Txt } from '../Txt/Txt';
 import { InlineCode } from './inline-code';
 
 const meta: Meta<typeof InlineCode> = {
-  title: 'Elements/InlineCode',
+  title: 'Design System/Elements/InlineCode',
   component: InlineCode,
   parameters: {
     layout: 'centered',

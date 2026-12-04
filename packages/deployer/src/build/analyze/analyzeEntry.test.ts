@@ -9,6 +9,7 @@ import type * as RollupModule from 'rollup';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WorkspacePackageInfo } from '../../bundler/workspaceDependencies';
 import { analyzeEntry } from './analyzeEntry';
+import type { AnalyzeEntryResult } from './analyzeEntry';
 
 vi.spyOn(process, 'cwd').mockReturnValue(join(import.meta.dirname, '__fixtures__', 'default'));
 vi.mock('rollup', async () => {
@@ -26,6 +27,43 @@ vi.mock('local-pkg', async importOriginal => {
     resolveModule: vi.fn(actual.resolveModule),
   };
 });
+
+/**
+ * Runs `fn` while recording, for every Rollup build it triggers, the `cache` option the build
+ * received and the `cache` the build produced. This is how the tests prove a run threads each
+ * pass's completed transform cache into the next pass.
+ */
+async function captureRollupCaches<T>(fn: () => Promise<T>): Promise<{
+  result: T;
+  inputCaches: (RollupModule.RollupCache | undefined)[];
+  producedCaches: (RollupModule.RollupCache | undefined)[];
+}> {
+  const actual = await vi.importActual<typeof RollupModule>('rollup');
+  const inputCaches: (RollupModule.RollupCache | undefined)[] = [];
+  const producedCaches: (RollupModule.RollupCache | undefined)[] = [];
+  vi.mocked(rollup).mockImplementation(async options => {
+    const cache = (options as RollupModule.RollupOptions | undefined)?.cache;
+    inputCaches.push(typeof cache === 'object' ? cache : undefined);
+    const bundle = await actual.rollup(options as RollupModule.RollupOptions);
+    producedCaches.push(bundle.cache);
+    return bundle;
+  });
+
+  try {
+    const result = await fn();
+    return { result, inputCaches, producedCaches };
+  } finally {
+    vi.mocked(rollup).mockImplementation(actual.rollup);
+  }
+}
+
+/**
+ * The modules a Rollup cache carries, as `<id, originalCode>` pairs. Rollup hands back a fresh
+ * snapshot object on each `bundle.cache` read, so tests compare this stable content instead of
+ * object identity.
+ */
+const cacheFingerprint = (cache: RollupModule.RollupCache | undefined) =>
+  (cache?.modules ?? []).map(module => `${module.id}\u0000${module.originalCode}`);
 
 describe('analyzeEntry', () => {
   beforeEach(() => {
@@ -351,6 +389,155 @@ describe('analyzeEntry', () => {
     expect(lodashDep?.exports).toEqual(['*']);
   });
 
+  it('should leave out dynamic imports of uninstalled optional peers of the importing package', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mastra-analyze-optional-peer-'));
+    // Outside node_modules, like a linked package whose code the analysis follows into.
+    const hostDir = join(root, 'linked', 'host-pkg');
+    const installedPeerDir = join(root, 'node_modules', 'installed-peer');
+    const entryFilePath = join(root, 'entry.ts');
+
+    try {
+      await mkdir(join(hostDir, 'dist'), { recursive: true });
+      await mkdir(installedPeerDir, { recursive: true });
+      await Promise.all([
+        writeFile(
+          join(hostDir, 'package.json'),
+          JSON.stringify({
+            name: 'host-pkg',
+            version: '1.0.0',
+            type: 'module',
+            exports: { '.': './dist/index.js' },
+            peerDependencies: { 'missing-peer': '^1.0.0', 'installed-peer': '^2.0.0' },
+            peerDependenciesMeta: { 'missing-peer': { optional: true }, 'installed-peer': { optional: true } },
+          }),
+        ),
+        // A nested manifest without a name must not hide the package's own manifest.
+        writeFile(join(hostDir, 'dist', 'package.json'), JSON.stringify({ type: 'module' })),
+        writeFile(
+          join(hostDir, 'dist', 'index.js'),
+          `export const loadMissing = () => import('missing-peer');
+export const loadInstalled = () => import('installed-peer');
+export const loadUndeclared = () => import('missing-undeclared');
+`,
+        ),
+        writeFile(
+          join(installedPeerDir, 'package.json'),
+          JSON.stringify({ name: 'installed-peer', version: '2.3.4', type: 'module', main: 'index.js' }),
+        ),
+        writeFile(join(installedPeerDir, 'index.js'), 'export const value = 1;'),
+        writeFile(entryFilePath, `export * from './linked/host-pkg/dist/index.js';\n`),
+      ]);
+
+      const result = await analyzeEntry({ entry: entryFilePath, isVirtualFile: false }, '', {
+        logger: noopLogger,
+        sourcemapEnabled: false,
+        workspaceMap: new Map(),
+        projectRoot: root,
+      });
+
+      expect(result.dependencies.has('missing-peer')).toBe(false);
+      expect(result.dependencies.get('installed-peer')?.version).toBe('2.3.4');
+      // Not declared as an optional peer: unchanged behavior, kept without version info.
+      expect(result.dependencies.has('missing-undeclared')).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should keep an optional peer that resolves only from the importing package', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mastra-analyze-optional-peer-nested-'));
+    const hostDir = join(root, 'linked', 'host-pkg');
+    // Not resolvable from the project root, but the bundler resolves it from the importer, e.g. a pnpm-linked peer.
+    const nestedPeerDir = join(hostDir, 'node_modules', 'nested-peer');
+    const entryFilePath = join(root, 'entry.ts');
+
+    try {
+      await mkdir(join(hostDir, 'dist'), { recursive: true });
+      await mkdir(nestedPeerDir, { recursive: true });
+      await Promise.all([
+        writeFile(
+          join(hostDir, 'package.json'),
+          JSON.stringify({
+            name: 'host-pkg',
+            version: '1.0.0',
+            type: 'module',
+            exports: { '.': './dist/index.js' },
+            peerDependencies: { 'nested-peer': '^3.0.0' },
+            peerDependenciesMeta: { 'nested-peer': { optional: true } },
+          }),
+        ),
+        writeFile(join(hostDir, 'dist', 'index.js'), `export const loadNested = () => import('nested-peer');\n`),
+        writeFile(
+          join(nestedPeerDir, 'package.json'),
+          JSON.stringify({ name: 'nested-peer', version: '3.1.0', type: 'module', main: 'index.js' }),
+        ),
+        writeFile(join(nestedPeerDir, 'index.js'), 'export const value = 1;'),
+        writeFile(entryFilePath, `export * from './linked/host-pkg/dist/index.js';\n`),
+      ]);
+
+      const result = await analyzeEntry({ entry: entryFilePath, isVirtualFile: false }, '', {
+        logger: noopLogger,
+        sourcemapEnabled: false,
+        workspaceMap: new Map(),
+        projectRoot: root,
+      });
+
+      const nestedPeer = result.dependencies.get('nested-peer');
+      expect(nestedPeer?.version).toBe('3.1.0');
+      expect(nestedPeer?.rootPath).toMatch(/linked\/host-pkg\/node_modules\/nested-peer$/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should keep an uninstalled optional peer that the user externalizes or that another importer needs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mastra-analyze-optional-peer-kept-'));
+    const hostDir = join(root, 'linked', 'host-pkg');
+    const entryFilePath = join(root, 'entry.ts');
+
+    try {
+      await mkdir(join(hostDir, 'dist'), { recursive: true });
+      await Promise.all([
+        writeFile(join(root, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0', type: 'module' })),
+        writeFile(
+          join(hostDir, 'package.json'),
+          JSON.stringify({
+            name: 'host-pkg',
+            version: '1.0.0',
+            type: 'module',
+            exports: { '.': './dist/index.js' },
+            peerDependencies: { 'listed-peer': '*', 'shared-peer': '*' },
+            peerDependenciesMeta: { 'listed-peer': { optional: true }, 'shared-peer': { optional: true } },
+          }),
+        ),
+        writeFile(
+          join(hostDir, 'dist', 'index.js'),
+          `export const loadListed = () => import('listed-peer');
+export const loadShared = () => import('shared-peer');
+`,
+        ),
+        // The app imports `shared-peer` itself without declaring it optional.
+        writeFile(
+          entryFilePath,
+          `export * from './linked/host-pkg/dist/index.js';\nexport const loadSharedToo = () => import('shared-peer');\n`,
+        ),
+      ]);
+
+      const result = await analyzeEntry({ entry: entryFilePath, isVirtualFile: false }, '', {
+        logger: noopLogger,
+        sourcemapEnabled: false,
+        workspaceMap: new Map(),
+        projectRoot: root,
+        externals: ['listed-peer'],
+      });
+
+      expect(result.dependencies.has('listed-peer')).toBe(true);
+      expect(result.dependencies.has('shared-peer')).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('should ignore protocol imports like cloudflare:workers and node builtins', async () => {
     const entryWithProtocolImport = `
       import { env } from 'cloudflare:workers';
@@ -455,21 +642,23 @@ describe('analyzeEntry', () => {
 
     try {
       const analyzeCache = new Map();
-      const result = await analyzeEntry(
-        {
-          entry: join(process.cwd(), 'src', 'index.ts'),
-          isVirtualFile: false,
-        },
-        '',
-        {
-          shouldCheckTransitiveDependencies: true,
-          logger: noopLogger,
-          sourcemapEnabled: false,
-          workspaceMap,
-          projectRoot: root,
-          analyzeCache,
-          externals: ['@internal/a'],
-        },
+      const { result, inputCaches, producedCaches } = await captureRollupCaches(() =>
+        analyzeEntry(
+          {
+            entry: join(process.cwd(), 'src', 'index.ts'),
+            isVirtualFile: false,
+          },
+          '',
+          {
+            shouldCheckTransitiveDependencies: true,
+            logger: noopLogger,
+            sourcemapEnabled: false,
+            workspaceMap,
+            projectRoot: root,
+            analyzeCache,
+            externals: ['@internal/a'],
+          },
+        ),
       );
 
       expect(rollup).toHaveBeenCalledTimes(3);
@@ -477,6 +666,12 @@ describe('analyzeEntry', () => {
       expect(result.dependencies.get('@internal/a')?.exports).toEqual(['a']);
       expect(result.dependencies.get('@internal/shared')?.exports).toEqual(['shared', 'shared2']);
       expect(analyzeCache.size).toBe(3);
+
+      // Recursive calls share the run's Rollup cache chain: the parent build threads its cache
+      // into each transitive build, all in the same sourcemap mode.
+      expect(inputCaches[0]).toBeUndefined();
+      expect(cacheFingerprint(inputCaches[1])).toEqual(cacheFingerprint(producedCaches[0]));
+      expect(cacheFingerprint(inputCaches[2])).toEqual(cacheFingerprint(producedCaches[1]));
     } finally {
       vi.mocked(resolveModule).mockImplementation(actualLocalPkg.resolveModule);
     }
@@ -807,5 +1002,125 @@ describe('analyzeEntry', () => {
     // Virtual files have no stable path — each call creates a new Rollup instance
     expect(rollup).toHaveBeenCalledTimes(2);
     expect(analyzeCache.size).toBe(0);
+  });
+
+  it('should reuse the Rollup transform cache across virtual entries through the shared analyzeCache', async () => {
+    const dir = await mkdtemp(join(import.meta.dirname, '__fixtures__', 'rollup-cache-'));
+    const dependencyPath = join(dir, 'dependency.ts');
+    const program = (marker: string) =>
+      `import { shared } from ${JSON.stringify(dependencyPath)};\nexport const marker = ${JSON.stringify(marker)};\nexport const value = shared;\n`;
+
+    try {
+      await writeFile(dependencyPath, 'export const shared = 1;\n');
+      const analyzeCache = new Map();
+      const opts = {
+        logger: noopLogger,
+        sourcemapEnabled: false,
+        workspaceMap: new Map(),
+        projectRoot: process.cwd(),
+        analyzeCache,
+      };
+
+      const { inputCaches, producedCaches } = await captureRollupCaches(async () => {
+        await analyzeEntry({ entry: program('MARKER_ONE'), isVirtualFile: true }, '', opts);
+        await analyzeEntry({ entry: program('MARKER_TWO'), isVirtualFile: true }, '', opts);
+        await analyzeEntry({ entry: program('MARKER_THREE'), isVirtualFile: true }, '', opts);
+      });
+
+      // Distinct virtual programs have no stable path, so every pass builds a fresh entry.
+      expect(rollup).toHaveBeenCalledTimes(3);
+      // Pass one starts cold; each later pass is handed the previous pass's completed cache,
+      // which already carries the shared dependency's loaded source.
+      expect(inputCaches[0]).toBeUndefined();
+      expect(cacheFingerprint(inputCaches[1])).toEqual(cacheFingerprint(producedCaches[0]));
+      expect(cacheFingerprint(inputCaches[1])).toContain(`${dependencyPath}\u0000export const shared = 1;\n`);
+      expect(cacheFingerprint(inputCaches[2])).toEqual(cacheFingerprint(producedCaches[1]));
+      // Virtual entries are still not memoized as whole-entry results.
+      expect(analyzeCache.size).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('should rebuild a changed virtual entry even when it reuses the Rollup cache', async () => {
+    const program = (marker: string) => `export const marker = ${JSON.stringify(marker)};\n`;
+    const analyzeCache = new Map();
+    const opts = {
+      logger: noopLogger,
+      sourcemapEnabled: false,
+      workspaceMap: new Map(),
+      projectRoot: process.cwd(),
+      analyzeCache,
+    };
+
+    // Both entries are virtual, so they share the same `#entry` id.
+    const { result, inputCaches, producedCaches } = await captureRollupCaches(async () => {
+      await analyzeEntry({ entry: program('MARKER_ONE'), isVirtualFile: true }, '', opts);
+      return analyzeEntry({ entry: program('MARKER_TWO'), isVirtualFile: true }, '', opts);
+    });
+
+    expect(rollup).toHaveBeenCalledTimes(2);
+    // The second build reuses the first build's cache...
+    expect(inputCaches[1]).toBeDefined();
+    expect(cacheFingerprint(inputCaches[1])).toEqual(cacheFingerprint(producedCaches[0]));
+    // ...but Rollup invalidates the changed `#entry` module, so only the new marker survives.
+    expect(result.output.code).toContain('MARKER_TWO');
+    expect(result.output.code).not.toContain('MARKER_ONE');
+    expect(analyzeCache.size).toBe(0);
+  });
+
+  it('should keep sourcemap and non-sourcemap Rollup caches apart', async () => {
+    const program = (marker: string) => `export const marker = ${JSON.stringify(marker)};\n`;
+    const analyzeCache = new Map();
+    const baseOpts = {
+      logger: noopLogger,
+      workspaceMap: new Map(),
+      projectRoot: process.cwd(),
+      analyzeCache,
+    };
+
+    const { inputCaches, producedCaches } = await captureRollupCaches(async () => {
+      await analyzeEntry({ entry: program('NO_SOURCEMAP_ONE'), isVirtualFile: true }, '', {
+        ...baseOpts,
+        sourcemapEnabled: false,
+      });
+      await analyzeEntry({ entry: program('WITH_SOURCEMAP'), isVirtualFile: true }, '', {
+        ...baseOpts,
+        sourcemapEnabled: true,
+      });
+      await analyzeEntry({ entry: program('NO_SOURCEMAP_TWO'), isVirtualFile: true }, '', {
+        ...baseOpts,
+        sourcemapEnabled: false,
+      });
+    });
+
+    expect(rollup).toHaveBeenCalledTimes(3);
+    expect(inputCaches[0]).toBeUndefined();
+    // The sourcemap pass must not inherit non-sourcemap output.
+    expect(inputCaches[1]).toBeUndefined();
+    // The later non-sourcemap pass reuses the earlier non-sourcemap build's cache (only
+    // `NO_SOURCEMAP_ONE` modules), not the sourcemap pass's cache.
+    expect(cacheFingerprint(inputCaches[2])).toEqual(cacheFingerprint(producedCaches[0]));
+  });
+
+  it('should not leak the Rollup cache between independent analyzeCache runs', async () => {
+    const program = (marker: string) => `export const marker = ${JSON.stringify(marker)};\n`;
+    const optsFor = (analyzeCache: Map<string, AnalyzeEntryResult>) => ({
+      logger: noopLogger,
+      sourcemapEnabled: false,
+      workspaceMap: new Map(),
+      projectRoot: process.cwd(),
+      analyzeCache,
+    });
+
+    const { inputCaches } = await captureRollupCaches(async () => {
+      await analyzeEntry({ entry: program('RUN_ONE'), isVirtualFile: true }, '', optsFor(new Map()));
+      await analyzeEntry({ entry: program('RUN_TWO'), isVirtualFile: true }, '', optsFor(new Map()));
+    });
+
+    expect(rollup).toHaveBeenCalledTimes(2);
+    // A fresh analyzeCache is a fresh run: it must not inherit a previous run's cache.
+    expect(inputCaches[0]).toBeUndefined();
+    expect(inputCaches[1]).toBeUndefined();
   });
 });

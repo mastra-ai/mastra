@@ -307,7 +307,7 @@ function parseActivationTTLConfig(
   return parsed;
 }
 
-import { addRelativeTimeToObservations } from './date-utils';
+import { addObservationDateGaps, buildObservationDateHints } from './date-utils';
 import { omDebug, omError } from './debug';
 import {
   buildExtractedValueContextSections,
@@ -368,6 +368,7 @@ import type {
   ParsedActivationTTLMap,
   ResolvedActivationTTL,
 } from './types';
+import { waitWithAbort } from './wait-with-abort';
 
 let hasWarnedResourceScopeDeprecation = false;
 
@@ -422,6 +423,7 @@ type InvocationModelResolution<TModel> = {
 export class ObservationalMemory {
   private storage: MemoryStorage;
   private tokenCounter: TokenCounter;
+  private readonly liveDateHints: boolean;
   readonly scope: 'resource' | 'thread';
   /** Whether retrieval-mode observation groups are enabled. */
   readonly retrieval: boolean;
@@ -564,13 +566,14 @@ export class ObservationalMemory {
    * Acquire a lock for the given key, execute the callback, then release.
    * If a lock is already held, waits for it to be released before acquiring.
    */
-  private async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  private async withLock<T>(key: string, fn: () => Promise<T>, abortSignal?: AbortSignal): Promise<T> {
     // Wait for any existing lock to be released
     const existingLock = this.locks.get(key);
     if (existingLock) {
-      await existingLock;
+      await waitWithAbort(existingLock, abortSignal);
     }
 
+    abortSignal?.throwIfAborted();
     // Create a new lock
     let releaseLock: () => void;
     const lockPromise = new Promise<void>(resolve => {
@@ -611,6 +614,7 @@ export class ObservationalMemory {
 
     this.shouldObscureThreadIds = config.obscureThreadIds || false;
     this.storage = config.storage;
+    this.liveDateHints = config.liveDateHints ?? true;
     this.scope = config.scope ?? 'thread';
     this.retrieval = Boolean(config.retrieval);
     this.retrievalScope = typeof config.retrieval === 'object' ? (config.retrieval.scope ?? 'resource') : 'resource';
@@ -866,13 +870,12 @@ export class ObservationalMemory {
       scope: this.scope,
       buffering: this.buffering,
       emitDebugEvent: e => this.emitDebugEvent(e),
-      persistMarkerToStorage: (m, t, r) => this.persistMarkerToStorage(m, t, r),
-      persistMarkerToMessage: (m, ml, t, r) => this.persistMarkerToMessage(m, ml, t, r),
+      persistMarkerToStorage: (m, t, r, signal) => this.persistMarkerToStorage(m, t, r, { abortSignal: signal }),
+      persistMarkerToMessage: (m, ml, t, r, signal) => this.persistMarkerToMessage(m, ml, t, r, signal),
       getCompressionStartLevel: rc => this.getCompressionStartLevel(rc),
       resolveModel: (inputTokens, options) => this.resolveReflectionModel(inputTokens, options),
       mastra: config.mastra,
       memory: this.memory,
-      onReflectionCommitted: config.onReflectionCommitted,
       hooks: this.hooks,
       trackBackgroundWork: (work, lockKey) => this.trackBackgroundWork(work, lockKey),
     });
@@ -945,8 +948,9 @@ export class ObservationalMemory {
     threadId: string | null | undefined,
     resourceId: string | null | undefined,
     timeoutMs = 30000,
+    abortSignal?: AbortSignal,
   ): Promise<void> {
-    return BufferingCoordinator.awaitBuffering(threadId, resourceId, this.scope, timeoutMs);
+    return BufferingCoordinator.awaitBuffering(threadId, resourceId, this.scope, timeoutMs, abortSignal);
   }
 
   private getConcreteModel(
@@ -1306,6 +1310,12 @@ export class ObservationalMemory {
         throw new Error(`observation.bufferTokens must be > 0, got ${this.observationConfig.bufferTokens}`);
       }
       if (this.observationConfig.bufferTokens >= observationThreshold) {
+        if (observationThreshold < 2) {
+          throw new Error(
+            `observation.messageTokens must be at least 2 when async buffering is enabled, got ${observationThreshold}. ` +
+              `Set observation: { bufferTokens: false } to use a smaller messageTokens.`,
+          );
+        }
         throw new Error(
           `observation.bufferTokens (${this.observationConfig.bufferTokens}) must be less than messageTokens (${observationThreshold})`,
         );
@@ -1568,7 +1578,9 @@ export class ObservationalMemory {
     messageList: MessageList | undefined,
     threadId: string,
     resourceId?: string,
+    abortSignal?: AbortSignal,
   ): Promise<boolean> {
+    if (abortSignal?.aborted) return false;
     if (!messageList) return false;
     const allMsgs = messageList.get.all.db();
     const markerData = marker.data as { cycleId?: string; operationType?: string } | undefined;
@@ -1622,6 +1634,7 @@ export class ObservationalMemory {
        * continuation stamped 1ms after it, which a time cutoff alone cannot tell apart from it.
        */
       preferMessages?: MastraDBMessage[];
+      abortSignal?: AbortSignal;
     },
   ): Promise<void> {
     try {
@@ -1641,6 +1654,7 @@ export class ObservationalMemory {
             orderBy: { field: 'createdAt', direction: 'DESC' },
             ...(opts?.notAfter ? { filter: { dateRange: { end: opts.notAfter } } } : {}),
           });
+      if (opts?.abortSignal?.aborted) return;
       const messages = result?.messages ?? [];
       for (const msg of messages) {
         if (msg?.role === targetRole && msg.content?.parts && Array.isArray(msg.content.parts)) {
@@ -2089,15 +2103,15 @@ export class ObservationalMemory {
     timeZone?: string,
   ): string[] {
     // Optimize observations to save tokens unless retrieval mode needs durable group metadata preserved.
-    let optimized = retrieval
+    const optimized = retrieval
       ? (renderObservationGroupsForReflection(observations, { includeReflectionKind: true }) ??
         optimizeObservationsForContext(observations))
       : optimizeObservationsForContext(observations);
 
-    // Add relative time annotations to date headers if currentDate is provided
-    if (currentDate) {
-      optimized = addRelativeTimeToObservations(optimized, currentDate, timeZone);
-    }
+    // Relative dates change at record-local midnight; keep them outside the stable observation chunks.
+    const dateHints =
+      this.liveDateHints && currentDate ? buildObservationDateHints(optimized, currentDate, timeZone) : undefined;
+    const stableObservations = currentDate ? addObservationDateGaps(optimized) : optimized;
 
     const messages = [
       `${getObservationContextPrompt(this.scope)}\n\n${OBSERVATION_CONTEXT_INSTRUCTIONS}${retrieval ? `\n\n${getRetrievalInstructions(this.retrievalScope, this.retrievalInstructions, this.retrievalSearch, this.storage.supportsObservationalMemoryHistorySearch === true)}` : ''}`,
@@ -2110,9 +2124,14 @@ export class ObservationalMemory {
       );
     }
 
-    const observationChunks = this.splitObservationContextChunks(optimized);
-    if (observationChunks.length > 0) {
-      messages.push('<observations>', ...observationChunks);
+    // Each chunk is a closed block of its own, so the log ends on its newest chunk rather than a shared closing
+    // tag. An append then only adds messages after it, and a prompt-cache prefix ending there is still valid.
+    const observationChunks = this.splitObservationContextChunks(stableObservations);
+    for (const chunk of observationChunks) {
+      messages.push(`<observations>\n${chunk}\n</observations>`);
+    }
+    if (observationChunks.length > 0 && dateHints) {
+      messages.push(dateHints);
     }
 
     // Dynamically inject current-task from thread metadata (not stored in observations)
@@ -2207,22 +2226,27 @@ export class ObservationalMemory {
    * to detect already-persisted messages, avoiding redundant DB operations.
    *
    * Messages with observation markers are always saved (upserted) even if sealed,
-   * because the markers need to be persisted to storage.
+   * because the markers need to be persisted to storage. A stored message in `resaveIds` gained token
+   * counts after it was stored, whether or not it is sealed: only those counts are copied onto the stored
+   * copy, see {@link persistTokenEstimatesOntoStored}; one with no stored row was deleted during the turn and stays deleted. Ids in `resaveIds` must not be this turn's own
+   * input or output, which are saved whole.
    */
   async persistMessages(
     messagesToSave: MastraDBMessage[],
     threadId: string,
     resourceId: string | undefined,
+    resaveIds?: ReadonlySet<string>,
   ): Promise<void> {
     const filteredMessages: MastraDBMessage[] = [];
+    const storedWithNewCounts: MastraDBMessage[] = [];
     for (const msg of messagesToSave) {
       const isSealed = !!(msg.content?.metadata as { mastra?: { sealed?: boolean } })?.mastra?.sealed;
-      if (isSealed) {
-        // Sealed messages were already persisted by buffer(). Only re-save if they
-        // now have observation markers (need to upsert the markers to storage).
-        if (findLastCompletedObservationBoundary(msg) !== -1) {
-          filteredMessages.push(msg);
-        }
+      if (isSealed && findLastCompletedObservationBoundary(msg) === -1 && !resaveIds?.has(msg.id)) continue;
+      // Markers are parts that may exist only in this copy, so a message holding a completed boundary is
+      // saved whole, counts included. Otherwise a stored message that only gained counts is patched, sealed
+      // or not: its stored copy can hold markers written after this copy was loaded.
+      if (resaveIds?.has(msg.id) && findLastCompletedObservationBoundary(msg) === -1) {
+        storedWithNewCounts.push(msg);
       } else {
         filteredMessages.push(msg);
       }
@@ -2235,6 +2259,56 @@ export class ObservationalMemory {
         resourceId,
       });
     }
+
+    // A missed count write only costs a recount on the next request, so it must never fail the save.
+    try {
+      await this.persistTokenEstimatesOntoStored(storedWithNewCounts);
+    } catch (error) {
+      omError('[OM] Failed to save token counts for stored messages', error);
+    }
+  }
+
+  /**
+   * Copy the token counts of `messages` onto their stored copies. A stored copy can hold
+   * parts the in-memory one lacks (markers written straight to storage), so it is patched
+   * instead of saved whole. Each count goes to the first stored part whose content matches the counted
+   * part, so a part that changed in storage keeps no count and is counted again on read.
+   */
+  private async persistTokenEstimatesOntoStored(messages: MastraDBMessage[]): Promise<void> {
+    if (messages.length === 0) return;
+    type Part = MastraDBMessage['content']['parts'][number] & { providerMetadata?: Record<string, any> };
+    // Everything but the count itself is compared: `providerMetadata.mastra.modelOutput` changes what the model
+    // sees, so two parts with the same raw result but different model outputs must not share a count.
+    const contentOf = (part: Part) => {
+      const { tokenEstimate: _tokenEstimate, ...mastra } = part.providerMetadata?.mastra ?? {};
+      return JSON.stringify({ ...part, providerMetadata: { ...part.providerMetadata, mastra } });
+    };
+    const live = new Map(messages.map(message => [message.id, message]));
+    const { messages: stored } = await this.storage.listMessagesById({ messageIds: [...live.keys()] });
+    const updates: { id: string; content: MastraDBMessage['content'] }[] = [];
+    for (const row of stored) {
+      const counts = new Map<string, unknown[]>();
+      for (const part of (live.get(row.id)?.content.parts ?? []) as Part[]) {
+        const tokenEstimate = part.providerMetadata?.mastra?.tokenEstimate;
+        if (!tokenEstimate) continue;
+        const key = contentOf(part);
+        counts.set(key, [...(counts.get(key) ?? []), tokenEstimate]);
+      }
+      if (counts.size === 0) continue;
+      let changed = false;
+      const parts = (row.content.parts as Part[]).map(part => {
+        const tokenEstimate = counts.get(contentOf(part))?.shift();
+        if (!tokenEstimate) return part;
+        changed = true;
+        const providerMetadata = part.providerMetadata ?? {};
+        return {
+          ...part,
+          providerMetadata: { ...providerMetadata, mastra: { ...providerMetadata.mastra, tokenEstimate } },
+        };
+      });
+      if (changed) updates.push({ id: row.id, content: { ...row.content, parts } as MastraDBMessage['content'] });
+    }
+    if (updates.length > 0) await this.storage.updateMessages({ messages: updates });
   }
 
   /**
@@ -2819,6 +2893,22 @@ ${formattedMessages}
     let backoffTriggered = false;
     const retentionCounter = typeof retentionFloor === 'number' ? new TokenCounter() : null;
 
+    // A transcript's token count is the sum of its per-message counts plus a fixed
+    // overhead (zero when empty), so the retention check tracks the remaining
+    // count incrementally instead of re-counting every message for each candidate.
+    const tokensById = new Map<string, number>();
+    let remainingTokens = 0;
+    let remainingIds = 0;
+    if (retentionCounter) {
+      const countable = messages.filter(m => m?.id && m.id !== 'om-continuation');
+      remainingTokens = retentionCounter.countMessages(countable);
+      for (const m of countable) {
+        tokensById.set(m.id, (tokensById.get(m.id) ?? 0) + retentionCounter.countMessage(m));
+      }
+      remainingIds = tokensById.size;
+    }
+    const remainingCount = (tokens: number, ids: number) => (ids === 0 ? 0 : tokens);
+
     for (const msg of messages) {
       if (!msg?.id || msg.id === 'om-continuation' || !observedSet.has(msg.id)) continue;
       if (preserveSet?.has(msg.id)) {
@@ -2830,37 +2920,48 @@ ${formattedMessages}
       const totalParts = msg.content?.parts?.length ?? 0;
 
       if (unobservedParts.length > 0 && unobservedParts.length < totalParts) {
+        const tokensBefore = retentionCounter ? retentionCounter.countMessage(msg) : 0;
         msg.content.parts = unobservedParts;
+        if (retentionCounter) {
+          const delta = retentionCounter.countMessage(msg) - tokensBefore;
+          tokensById.set(msg.id, (tokensById.get(msg.id) ?? 0) + delta);
+          if (!idsToRemove.has(msg.id)) {
+            remainingTokens += delta;
+          }
+        }
         continue;
       }
 
+      const alreadyRemoved = idsToRemove.has(msg.id);
+      const msgTokens = tokensById.get(msg.id) ?? 0;
+
       if (retentionCounter && typeof retentionFloor === 'number') {
-        const nextRemainingMessages = messages.filter(
-          m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id) && m.id !== msg.id,
-        );
-        const remainingIfRemoved = retentionCounter.countMessages(nextRemainingMessages);
-        if (remainingIfRemoved < retentionFloor) {
+        const idsIfRemoved = alreadyRemoved ? remainingIds : remainingIds - 1;
+        const tokensIfRemoved = alreadyRemoved ? remainingTokens : remainingTokens - msgTokens;
+        if (remainingCount(tokensIfRemoved, idsIfRemoved) < retentionFloor) {
           skipped += 1;
           backoffTriggered = true;
           break;
         }
       }
 
+      if (!alreadyRemoved) {
+        remainingTokens -= msgTokens;
+        remainingIds -= 1;
+      }
       idsToRemove.add(msg.id);
       removalOrder.push(msg.id);
     }
 
     if (retentionCounter && typeof retentionFloor === 'number' && idsToRemove.size > 0) {
-      let remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-      let remainingTokens = retentionCounter.countMessages(remainingMessages);
-
-      while (remainingTokens < retentionFloor && removalOrder.length > 0) {
+      while (remainingCount(remainingTokens, remainingIds) < retentionFloor && removalOrder.length > 0) {
         const restoreId = removalOrder.pop()!;
-        idsToRemove.delete(restoreId);
+        if (idsToRemove.delete(restoreId)) {
+          remainingTokens += tokensById.get(restoreId) ?? 0;
+          remainingIds += 1;
+        }
         skipped += 1;
         backoffTriggered = true;
-        remainingMessages = messages.filter(m => m?.id && m.id !== 'om-continuation' && !idsToRemove.has(m.id));
-        remainingTokens = retentionCounter.countMessages(remainingMessages);
       }
     }
 
@@ -3020,16 +3121,25 @@ ${formattedMessages}
     resourceId?: string;
     recordId: string;
     activatedMessageIds?: string[];
+    abortSignal?: AbortSignal;
   }): Promise<void> {
-    const { threadId, resourceId, recordId, activatedMessageIds } = opts;
+    const { threadId, resourceId, recordId, activatedMessageIds, abortSignal } = opts;
     const lockKey = this.buffering.getLockKey(threadId, resourceId);
     const bufKey = this.buffering.getObservationBufferKey(lockKey);
 
     BufferingCoordinator.setObservationBoundary(bufKey, 0);
-    await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {});
-
-    if (activatedMessageIds && activatedMessageIds.length > 0) {
-      this.buffering.cleanupStaticMaps(threadId, resourceId, activatedMessageIds);
+    try {
+      // The activation or observation already committed, so the reset still runs if the owner
+      // cancels while it waits for the commit queue.
+      const reset = this.trackBackgroundWork(
+        runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(recordId, false, 0)).catch(() => {}),
+        lockKey,
+      );
+      await waitWithAbort(reset, abortSignal);
+    } finally {
+      if (activatedMessageIds && activatedMessageIds.length > 0) {
+        this.buffering.cleanupStaticMaps(threadId, resourceId, activatedMessageIds);
+      }
     }
   }
 
@@ -3732,18 +3842,19 @@ ${formattedMessages}
       // before any await, so an activation reset can't slip between them, and its queued
       // storage reset lands after this op's queued write.
       let chunkRecorded = false;
+      const bufferedBoundary = Math.max(currentTokens, newTokens);
       const recordBufferedChunk = async () => {
         if (chunkRecorded) return;
         chunkRecorded = true;
         const ownsBoundary = BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, newTokens, boundaryOwner);
+        if (ownsBoundary) BufferingCoordinator.setObservationBoundary(bufferKey, bufferedBoundary, boundaryOwner);
         await runOMCommit(lockKey, () =>
-          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? newTokens : undefined),
+          this.storage.setBufferingObservationFlag(record.id, false, ownsBoundary ? bufferedBoundary : undefined),
         ).catch(() => {});
         flagCleared = true;
         const stillOwnsBoundary =
           ownsBoundary && BufferingCoordinator.ownsObservationBoundary(bufferKey, boundaryOwner);
-        setBufferingState(false, stillOwnsBoundary ? newTokens : undefined);
+        setBufferingState(false, stillOwnsBoundary ? bufferedBoundary : undefined);
 
         // Update lastBufferedAtTime in-memory cache so subsequent buffer() calls filter correctly
         const maxTimestamp = this.getMaxMessageTimestamp(candidateMessages);
@@ -3842,6 +3953,7 @@ ${formattedMessages}
    */
   /** @internal Used by ObservationStep. */
   async activate(opts: {
+    abortSignal?: AbortSignal;
     threadId: string;
     resourceId?: string;
     /** When true, skip activation if pending tokens are below the observation threshold. */
@@ -3867,6 +3979,7 @@ ${formattedMessages}
     record: ObservationalMemoryRecord;
     activatedMessageIds?: string[];
   }> {
+    opts.abortSignal?.throwIfAborted();
     const { threadId, resourceId } = opts;
 
     const record = opts.record ?? (await this.getOrCreateRecord(threadId, resourceId));
@@ -3886,9 +3999,10 @@ ${formattedMessages}
             `[OM:activate] resetting stale lastBufferedBoundary: dbBoundary=${dbBoundary}, currentContextTokens=${currentContextTokens}`,
           );
           BufferingCoordinator.setObservationBoundary(bufKey, 0);
-          await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0)).catch(
-            () => {},
-          );
+          await runOMCommit(lockKey, () => this.storage.setBufferingObservationFlag(record.id, false, 0), {
+            abortSignal: opts.abortSignal,
+          }).catch(() => {});
+          opts.abortSignal?.throwIfAborted();
         }
       }
     }
@@ -3971,11 +4085,14 @@ ${formattedMessages}
         livePendingTokens < blockAfter;
       if (activationTriggeredBy === 'threshold' && !inBand) {
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          pendingChunkWrite,
-          new Promise<void>(resolve => (timeoutId = setTimeout(resolve, 60_000))),
-        ]);
-        clearTimeout(timeoutId);
+        try {
+          await waitWithAbort(
+            Promise.race([pendingChunkWrite, new Promise<void>(resolve => (timeoutId = setTimeout(resolve, 60_000)))]),
+            opts.abortSignal,
+          );
+        } finally {
+          clearTimeout(timeoutId);
+        }
       }
     }
 
@@ -3989,43 +4106,49 @@ ${formattedMessages}
     let freshChunks: BufferedObservationChunk[] = [];
     let activationResult: SwapBufferedToActiveResult | undefined;
     for (let attempt = 0; attempt <= MAX_ACTIVATION_RETIRED_RETRIES; attempt++) {
-      const swapped = await runOMCommit(commitKey, async () => {
-        const head = await this.storage.getObservationalMemory(record.threadId, record.resourceId);
-        if (!head) return null;
-        const chunks = getBufferedChunks(head);
-        if (!chunks.length) return null;
+      const swapped = await runOMCommit(
+        commitKey,
+        async () => {
+          const head = await this.storage.getObservationalMemory(record.threadId, record.resourceId);
+          if (!head) return null;
+          const chunks = getBufferedChunks(head);
+          if (!chunks.length) return null;
 
-        // Calculate activation parameters (use per-record override if set)
-        const messageTokensThreshold = getMaxThreshold(this.getEffectiveMessageTokens(head));
-        const bufferActivation = this.observationConfig.bufferActivation ?? 0.7;
-        const activationRatio = resolveActivationRatio(bufferActivation, messageTokensThreshold);
+          // Calculate activation parameters (use per-record override if set)
+          const messageTokensThreshold = getMaxThreshold(this.getEffectiveMessageTokens(head));
+          const bufferActivation = this.observationConfig.bufferActivation ?? 0.7;
+          const activationRatio = resolveActivationRatio(bufferActivation, messageTokensThreshold);
 
-        // Prefer the live pending count; the persisted one is written at the end of the
-        // previous step and misses anything added since (e.g. a large tool-result batch).
-        const totalChunkMessageTokens = chunks.reduce((sum, c) => sum + (c.messageTokens ?? 0), 0);
-        const currentPendingTokens = livePendingTokens ?? (head.pendingMessageTokens || totalChunkMessageTokens);
+          // Prefer the live pending count; the persisted one is written at the end of the
+          // previous step and misses anything added since (e.g. a large tool-result batch).
+          const totalChunkMessageTokens = chunks.reduce((sum, c) => sum + (c.messageTokens ?? 0), 0);
+          const currentPendingTokens = livePendingTokens ?? (head.pendingMessageTokens || totalChunkMessageTokens);
 
-        const blockAfter = this.getEffectiveObservationBlockAfter(head);
-        const forceMaxActivation = !!(blockAfter && currentPendingTokens >= blockAfter);
+          const blockAfter = this.getEffectiveObservationBlockAfter(head);
+          const forceMaxActivation = !!(blockAfter && currentPendingTokens >= blockAfter);
 
-        // Storage adapters decrement the persisted pending count during the swap. Keep
-        // that base aligned with the live count used to select chunks so the returned
-        // record reflects the unactivated tail rather than the previous step's count.
-        if (head.pendingMessageTokens !== currentPendingTokens) {
-          await this.storage.setPendingMessageTokens(head.id, currentPendingTokens);
-        }
+          opts.abortSignal?.throwIfAborted();
+          // Storage adapters decrement the persisted pending count during the swap. Keep
+          // that base aligned with the live count used to select chunks so the returned
+          // record reflects the unactivated tail rather than the previous step's count.
+          if (head.pendingMessageTokens !== currentPendingTokens) {
+            await this.storage.setPendingMessageTokens(head.id, currentPendingTokens);
+          }
 
-        // Perform the swap
-        const result = await this.storage.swapBufferedToActive({
-          id: head.id,
-          activationRatio,
-          messageTokensThreshold,
-          currentPendingTokens,
-          forceMaxActivation,
-          bufferedChunks: chunks,
-        });
-        return { head, chunks, result };
-      });
+          // Perform the swap
+          opts.abortSignal?.throwIfAborted();
+          const result = await this.storage.swapBufferedToActive({
+            id: head.id,
+            activationRatio,
+            messageTokensThreshold,
+            currentPendingTokens,
+            forceMaxActivation,
+            bufferedChunks: chunks,
+          });
+          return { head, chunks, result };
+        },
+        { abortSignal: opts.abortSignal },
+      );
       if (!swapped) {
         return { activated: false, record };
       }
@@ -4041,14 +4164,17 @@ ${formattedMessages}
 
     // Clear buffering flag
     const swappedRecordId = freshRecord.id;
-    await runOMCommit(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(
-      () => {},
+    const flagCleanup = this.trackBackgroundWork(
+      runOMCommit(commitKey, () => this.storage.setBufferingObservationFlag(swappedRecordId, false)).catch(() => {}),
+      commitKey,
     );
+    await waitWithAbort(flagCleanup, opts.abortSignal).catch(() => {});
     unregisterOp(freshRecord.id, 'bufferingObservation');
 
     // Fetch updated record for marker emission
     const postSwapRecord = await this.storage.getObservationalMemory(record.threadId, record.resourceId);
 
+    opts.abortSignal?.throwIfAborted();
     // Emit activation markers for UI feedback — one per activated cycleId
     if (opts.writer && postSwapRecord && activationResult.activatedCycleIds.length > 0) {
       const perChunkMap = new Map(activationResult.perChunk?.map(c => [c.cycleId, c]));
@@ -4083,12 +4209,14 @@ ${formattedMessages}
           opts.messageList,
           record.threadId ?? '',
           record.resourceId ?? undefined,
+          opts.abortSignal,
         );
       }
     }
 
     // Update thread metadata with continuation hints from activated chunks
     const thread = await this.storage.getThreadById({ threadId });
+    opts.abortSignal?.throwIfAborted();
     if (thread) {
       // Get hints from the most recent activated chunk
       const activatedChunks = freshChunks.filter(c => activationResult.activatedCycleIds.includes(c.cycleId));
@@ -4228,6 +4356,7 @@ ${formattedMessages}
    * along with the updated record.
    */
   async observe(opts: {
+    abortSignal?: AbortSignal;
     threadId: string;
     resourceId?: string;
     messages?: MastraDBMessage[];
@@ -4272,55 +4401,61 @@ ${formattedMessages}
     let recordInsideLock!: ObservationalMemoryRecord;
 
     try {
-      await this.withLock(lockKey, async () => {
-        const freshRecord = await this.getOrCreateRecord(threadId, resourceId);
-        recordInsideLock = freshRecord;
-        generationBefore = freshRecord.generationCount;
+      await this.withLock(
+        lockKey,
+        async () => {
+          opts.abortSignal?.throwIfAborted();
+          const freshRecord = await this.getOrCreateRecord(threadId, resourceId);
+          recordInsideLock = freshRecord;
+          generationBefore = freshRecord.generationCount;
 
-        const unobservedMessages = messages
-          ? this.getUnobservedMessages(messages, freshRecord)
-          : await this.loadMessagesFromStorage(
-              threadId,
-              resourceId,
-              freshRecord.lastObservedAt ? new Date(freshRecord.lastObservedAt) : undefined,
-            );
+          const unobservedMessages = messages
+            ? this.getUnobservedMessages(messages, freshRecord)
+            : await this.loadMessagesFromStorage(
+                threadId,
+                resourceId,
+                freshRecord.lastObservedAt ? new Date(freshRecord.lastObservedAt) : undefined,
+              );
 
-        if (opts.force) {
-          if (unobservedMessages.length === 0) return;
-        } else if (
-          !this.meetsObservationThreshold({
+          if (opts.force) {
+            if (unobservedMessages.length === 0) return;
+          } else if (
+            !this.meetsObservationThreshold({
+              record: freshRecord,
+              unobservedTokens: await this.tokenCounter.countMessagesAsync(unobservedMessages),
+            })
+          ) {
+            return;
+          }
+
+          observationStarted = true;
+          await hooks?.onObservationStart?.();
+          const result = await ObservationStrategy.create(this, {
             record: freshRecord,
-            unobservedTokens: await this.tokenCounter.countMessagesAsync(unobservedMessages),
-          })
-        ) {
-          return;
-        }
-
-        observationStarted = true;
-        await hooks?.onObservationStart?.();
-        const result = await ObservationStrategy.create(this, {
-          record: freshRecord,
-          threadId,
-          resourceId,
-          messages: unobservedMessages,
-          messageList: opts.messageList,
-          reflectionHooks,
-          trigger,
-          agent: opts.agent,
-          sendSignal: opts.sendSignal,
-          sendStateSignal: opts.sendStateSignal,
-          requestContext,
-          currentModel: opts.currentModel,
-          writer: opts.writer,
-          observabilityContext: opts.observabilityContext,
-        }).run();
-        observed = result.observed;
-        observationUsage = result.usage;
-        observationProviderMetadata = result.providerMetadata;
-        // Strategies that swallow a failure under `failurePolicy: 'continue'`
-        // return the error instead of throwing; hooks still need to see it.
-        observationError = result.error;
-      });
+            threadId,
+            resourceId,
+            messages: unobservedMessages,
+            messageList: opts.messageList,
+            abortSignal: opts.abortSignal,
+            reflectionHooks,
+            trigger,
+            agent: opts.agent,
+            sendSignal: opts.sendSignal,
+            sendStateSignal: opts.sendStateSignal,
+            requestContext,
+            currentModel: opts.currentModel,
+            writer: opts.writer,
+            observabilityContext: opts.observabilityContext,
+          }).run();
+          observed = result.observed;
+          observationUsage = result.usage;
+          observationProviderMetadata = result.providerMetadata;
+          // Strategies that swallow a failure under `failurePolicy: 'continue'`
+          // return the error instead of throwing; hooks still need to see it.
+          observationError = result.error;
+        },
+        opts.abortSignal,
+      );
     } catch (error) {
       lifecycleError = error;
       observationError = error instanceof Error ? error : new Error(String(error));
@@ -4658,6 +4793,7 @@ ${formattedMessages}
    * ```
    */
   beginTurn(opts: {
+    abortSignal?: AbortSignal;
     threadId: string;
     resourceId?: string;
     messageList: MessageList;
@@ -4669,6 +4805,7 @@ ${formattedMessages}
   }): ObservationTurn {
     return new ObservationTurn({
       om: this,
+      abortSignal: opts.abortSignal,
       threadId: opts.threadId,
       resourceId: opts.resourceId,
       messageList: opts.messageList,

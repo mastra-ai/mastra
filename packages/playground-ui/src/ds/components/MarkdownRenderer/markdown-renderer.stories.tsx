@@ -4,7 +4,7 @@ import { TooltipProvider } from '../Tooltip';
 import { MarkdownRenderer } from './markdown-renderer';
 
 const meta: Meta<typeof MarkdownRenderer> = {
-  title: 'Composite/MarkdownRenderer',
+  title: 'Design System/Composite/MarkdownRenderer',
   component: MarkdownRenderer,
   decorators: [
     Story => (
@@ -105,6 +105,42 @@ export const Tables: Story = {
 | Support | GPT-4 | 0.7 | 4096 |
 | Sales | GPT-4-Turbo | 0.5 | 2048 |
 | Research | Claude-3 | 0.9 | 8192 |`,
+  },
+};
+
+const FACTORY_TABLE = `One factory, **Acme Platform**, with 19 cards.
+
+| Board | Stage | Cards |
+| --- | --- | --- |
+| Work | Intake | 4 (one is linked to a GitHub issue) |
+| Work | Triage | 2 |
+| Work | Planning | 2 |
+| Work | Building | 2 |
+| Work | Review | 2 |
+| Work | PR review | 1 (linked to a PR) |
+| Work | Done / Canceled | 2 / 1 |
+| Review | Intake / Reviewing / Done | 1 / 1 / 1 (all linked to PRs) |`;
+
+export const ChatTable: Story = {
+  args: {
+    children: FACTORY_TABLE,
+  },
+};
+
+export const ChatTableWithActions: Story = {
+  args: {
+    ...ChatTable.args,
+    tableActions: true,
+  },
+};
+
+export const SingleColumnTable: Story = {
+  args: {
+    children: `| Stage |
+| --- |
+| Intake |
+| Planning |
+| Building |`,
   },
 };
 

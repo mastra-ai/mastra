@@ -13,12 +13,11 @@ describe('AgentController Resource', () => {
   const clientOptions = { baseUrl: 'http://localhost:4111' };
 
   const mockJson = (data: any) => {
-    const response = new Response(undefined, {
+    const response = new Response(JSON.stringify(data), {
       status: 200,
       statusText: 'OK',
       headers: new Headers({ 'Content-Type': 'application/json' }),
     });
-    response.json = () => Promise.resolve(data);
     (global.fetch as any).mockResolvedValueOnce(response);
   };
 
@@ -167,6 +166,17 @@ describe('AgentController Resource', () => {
       resumeData: 'answer',
       requestContext,
     });
+  });
+
+  it.each([
+    ['an object a resume schema describes', { size: 'L', quantity: 2 }],
+    ['a number', 3],
+    ['null', null],
+  ])('resumes a suspended tool with %s, sent as is', async (_name, resumeData) => {
+    const session = client.getAgentController('code').session('user-1');
+    mockJson({ ok: true });
+    await session.respondToToolSuspension('call-9', resumeData);
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ toolCallId: 'call-9', resumeData });
   });
 
   it('serializes a RequestContext instance passed to sendMessage', async () => {
@@ -420,6 +430,21 @@ describe('AgentController Resource', () => {
       fromOwnerId: 'owner-a',
       toOwnerId: 'owner-b',
     });
+  });
+
+  it('passes displayState=false to the session stream', async () => {
+    mockSse([]);
+    const sub = await client
+      .getAgentController('code')
+      .session('user-1')
+      .subscribe({
+        displayState: false,
+        onEvent: () => {},
+      });
+    expect(lastCall()[0]).toBe(
+      'http://localhost:4111/api/agent-controller/code/sessions/user-1/stream?displayState=false',
+    );
+    sub.unsubscribe();
   });
 
   it('hydrates message-start timestamps while preserving compact SSE lifecycle payloads', async () => {

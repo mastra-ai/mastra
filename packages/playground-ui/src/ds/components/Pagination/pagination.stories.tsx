@@ -12,14 +12,14 @@ import {
 import { getPaginationRange } from './pagination-range';
 
 const meta: Meta<typeof Pagination> = {
-  title: 'Navigation/Pagination',
+  title: 'Design System/Navigation/Pagination',
   component: Pagination,
   parameters: {
     layout: 'centered',
     docs: {
       description: {
         component:
-          'Page navigation built from parts: Previous, page numbers, ellipses, and Next. The current page wears a raised pill that slides between pages, and a fluid highlight follows the pointer. The caller owns the page. Import from `@mastra/playground-ui/components/Pagination`.',
+          'Page navigation built from parts: Prev, page numbers, ellipses, and Next. The current page wears a raised pill. The caller owns the page. Import from `@mastra/playground-ui/components/Pagination`.',
       },
     },
   },
@@ -121,7 +121,7 @@ export const PreviousAndNext: Story = {
   parameters: {
     docs: {
       description: {
-        story: 'For cursor-based APIs without a total, render only Previous and Next.',
+        story: 'For cursor-based APIs without a total, render only Prev and Next.',
       },
     },
   },

@@ -3,6 +3,7 @@ import type { Command } from 'commander';
 import { InvalidArgumentError } from 'commander';
 
 export const CREATE_LLM_PROVIDERS = [
+  { value: 'mastra', label: 'Mastra Gateway', hint: 'every model with one key, sign in to get it' },
   { value: 'openai', label: 'OpenAI' },
   { value: 'anthropic', label: 'Anthropic' },
   { value: 'google', label: 'Gemini' },
@@ -74,7 +75,7 @@ export function configureCreateCommand(command: Command) {
     .option('--no-install', 'Skip installing dependencies')
     .option(
       '-t, --template [template]',
-      'Create from a template slug or public GitHub URL, or select interactively when omitted; cannot be used with --empty, --llm, or --llm-api-key',
+      'Create from a template slug, public GitHub URL, or GitHub source (owner/repo[/path][#ref]), or select interactively when omitted; cannot be used with --empty, --llm, or --llm-api-key',
     )
     .option('--timeout <milliseconds>', 'Package installation timeout in milliseconds', parseCreateTimeout, 60_000);
 }
