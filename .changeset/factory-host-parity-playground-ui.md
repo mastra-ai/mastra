@@ -16,3 +16,4 @@ import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 - **Tab title.** `SessionHost` takes an `appTitle` that ends the tab title (`"Notes | Mastra Platform"`), and leaving the session gives the page its previous title back.
 - **Keyboard shortcuts.** `?` opens the shortcuts dialog wherever `OverlaysProvider` is mounted. Pass `globalSearch` to list the search shortcut, only on hosts that mount global search.
 - **Session state.** `/settings` no longer prints `Factory: (none)` for a session that has no factory.
+- **Tailwind 4.3 or later.** The `tailwindcss` peer is now `^4.3.0`. Components use the `scrollbar-thumb-*` and `scrollbar-track-*` utilities that Tailwind added in 4.3.0, and a host on an older Tailwind silently drops those styles.
