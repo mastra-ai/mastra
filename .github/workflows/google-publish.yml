@@ -253,14 +253,18 @@ jobs:
           {
             echo "### Published to Google Artifact Registry under \`$TAG\`"
             echo
-            echo 'Add to .npmrc:'
+            echo 'Add to .npmrc. The first line covers `@mastra/*`; the second covers unscoped packages such as `mastra` and `create-mastra` (the registry proxies npmjs.org for everything else):'
             echo '```'
             echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+            echo 'registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo '```'
             echo "Then: \`pnpm add @mastra/core@$TAG\`"
-            echo
-            echo 'Or start a new project from it (the project keeps the registry in its .npmrc):'
-            echo '```'
-            echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
-            echo '```'
+            # Playground snapshots don't publish create-mastra.
+            if [[ "$PUBLISH_TYPE" == 'snapshot' ]]; then
+              echo
+              echo 'Or start a new project from it, then add the same .npmrc to the project before installing more snapshot packages:'
+              echo '```'
+              echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
