@@ -36,12 +36,13 @@ export const shellBoxStreamingScrollbackScenario: McE2eScenario = {
     runtime.startLiveOutput(terminal);
     await runtime.waitForScreenText(/Project:/i, terminal);
 
-    terminal.submit('Run the shell steps.');
-    // 30 calls share one box, so its top is in the scrollback by the time the last command streams.
+    // In a 12-row terminal the shell box is taller than the screen, so its top is in the scrollback.
+    terminal.resize(120, 12);
+    terminal.submit('Run the streaming command.');
     await waitForHistoryText(terminal, /streaming line 5\b/i, 60_000);
     const clearsBefore = terminal.scrollbackClears?.() ?? 0;
     const aboveBefore = rowsAboveRunningCall(terminal.serializeHistory?.().output ?? '');
-    if (!aboveBefore.some(row => row.includes('Printing step 1 '))) {
+    if (!aboveBefore.some(row => row.includes('╭'))) {
       throw new Error(`Expected the box's first rows in the scrollback\n\n${aboveBefore.join('\n')}`);
     }
 
@@ -55,7 +56,7 @@ export const shellBoxStreamingScrollbackScenario: McE2eScenario = {
       throw new Error('Expected the rows above the running call to stay the same while output streamed');
     }
 
-    await runtime.waitForScreenText(/Shell steps complete\./i, terminal, 20_000);
+    await waitForHistoryText(terminal, /Streaming complete\./i, 20_000);
     runtime.printScreen('tall shell box after streaming', terminal);
     terminal.keyCtrlC();
   },
