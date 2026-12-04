@@ -1,7 +1,7 @@
-const MINIMUM_NODE_MAJOR = 24;
+const MINIMUM_NODE_MAJOR = 22;
 
 /**
- * psychoscript needs Node 24 built-ins (`Promise.withResolvers`, `Uint8Array` base64, `RegExp.escape`).
+ * psychoscript needs Node 22 built-ins (`Promise.withResolvers`, iterator helpers, set methods).
  * Fail with a clear message instead of an obscure error deep inside a run.
  */
 export function assertSupportedNode(): void {

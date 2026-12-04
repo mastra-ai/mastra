@@ -2,7 +2,7 @@
 
 Code Mode for Mastra agents on [psychoscript](https://psychoscript.com), a confined JavaScript interpreter that runs in the agent's process. The agent gets an `execute` tool: the model writes one program that calls the agent's tools. Programs are checkpointed, so nested tools can ask for approval or call `suspend()`, and a durable agent resumes a program after a restart.
 
-Requires Node.js 24 or later.
+Requires Node.js 22.13 or later.
 
 ## Installation
 
