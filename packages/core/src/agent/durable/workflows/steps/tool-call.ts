@@ -119,7 +119,12 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { hasRunEndedInStorage, pipelineRequestContext, resolveOutputPipeline } from '../../utils/output-pipeline';
+import {
+  hasRunEndedInStorage,
+  isRunParkedInStorage,
+  pipelineRequestContext,
+  resolveOutputPipeline,
+} from '../../utils/output-pipeline';
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
@@ -199,6 +204,8 @@ const serializedErrorSchema = z.object({
 
 const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   result: z.any().optional(),
+  // This call wrote a tripwire part to the run's produced thread stream (set by withExecutionFence)
+  threadTripwire: z.boolean().optional(),
   modelOutputComputed: z.boolean().optional(),
   mappingError: serializedErrorSchema.optional(),
   // Set when execution was interrupted by request abort (not a tool error); no result/error
@@ -2104,11 +2111,13 @@ export function createDurableToolCallStep() {
       /**
        * Publishes a marked tool-error for the call with a fixed message and nothing from the tool, so
        * readers learn the call ended without seeing a result its processors did not clear.
+       * @param marks - `notForThread` when the run already parked or ended, as for the completion it replaces
        */
       const publishFixedToolError = async (
         bgRunId: string,
         task: { taskId: string; status: 'completed' | 'failed' },
         message: string,
+        marks?: { notForThread: true },
       ) => {
         if (!pubsub) return;
         try {
@@ -2127,6 +2136,7 @@ export function createDurableToolCallStep() {
               },
             } as ChunkType,
             true,
+            marks,
           );
         } catch (emitError) {
           logger?.error?.('[DurableAgent] Failed to publish a background task result', {
@@ -2176,13 +2186,35 @@ export function createDurableToolCallStep() {
             toolCallId,
             error,
           });
+          // It replaces the completion, so it reaches a produced thread only when the completion would have.
+          const marks = (await isAfterRun()) ? ({ notForThread: true } as const) : undefined;
           await completion.publish({ type: 'tool-error' }, () =>
-            publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE),
+            publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE, marks),
           );
         };
         let pipeline: DurableOutputPipeline = { final: false };
+        // A completion that arrives once the run parked or ended is one plain drops, since its stream is closed. It
+        // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it. Whether
+        // it is processed is decided apart, below.
+        let afterRun = true;
+        /**
+         * Whether the run parked or ended, read again until it did: output processors can run while the run parks, so
+         * a chunk they release is checked when it goes out. Only a positive signal counts, as for the processing
+         * below: a missing status says nothing.
+         */
+        const isAfterRun = async () => {
+          if (!afterRun) {
+            afterRun =
+              hasRunEnded(runId, mastra as Mastra | undefined) ||
+              (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
+              (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
+          }
+          return afterRun;
+        };
         if (bgRunId === runId && !leavesOutputToCaller) {
           const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          afterRun = false;
+          await isAfterRun();
           if (entry?.outputProcessors?.length === 0) {
             // No output processors here: the chunks are final as they are, whatever the run's status.
             pipeline = { final: true };
@@ -2215,7 +2247,10 @@ export function createDurableToolCallStep() {
         const publish = (chunk: ChunkType, final?: true) =>
           completion.publish(chunk, async () => {
             try {
-              await emitChunkEvent(pubsub, bgRunId, chunk, final);
+              // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
+              // never a produced thread stream, which no reader processes; nor does one that arrived after the run.
+              const forThread = final && !(await isAfterRun());
+              await emitChunkEvent(pubsub, bgRunId, chunk, final, forThread ? undefined : { notForThread: true });
             } catch (error) {
               throw new DurableChunkPublishError(error);
             }

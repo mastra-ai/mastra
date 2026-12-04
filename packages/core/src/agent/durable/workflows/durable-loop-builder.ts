@@ -371,6 +371,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           agentId,
           mastra,
           claim: getExecutionClaim(predicateParams.requestContext, runId),
+          // The iteration that wrote a tripwire part keeps its deferred step-finish off the thread.
+          threadState: { closed: state.threadTripwire === true },
         }),
     };
   }
@@ -1244,6 +1246,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 agentId: state.agentId,
                 mastra,
                 claim: getExecutionClaim(requestContext, state.runId),
+                // After a tripwire part, the finish chunks and FINISH stay off the thread, including after this
+                // step's own tripwire, which closes the state as it is written.
+                threadState: { closed: state.threadTripwire === true },
               });
             const logger = mastra?.getLogger?.();
 

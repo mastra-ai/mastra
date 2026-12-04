@@ -1938,6 +1938,8 @@ describe('the result of a background task that finishes during the run', () => {
     expect(published[0]!.data.type).toBe('tool-error');
     expect(published[0]!.outputProcessed).toBe(true);
     expect(published[0]!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
+    // The run was still going, so a produced thread takes it as it would the completion.
+    expect(published[0]!.notForThread).toBeUndefined();
     // No tool result or error carries the raw value, on the run stream or to the caller.
     const toolOutcome = (chunk: any) => chunk?.type === 'tool-result' || chunk?.type === 'tool-error';
     expect(JSON.stringify(chunkEvents(events, toolOutcome))).not.toContain('Paris');
@@ -2143,8 +2145,72 @@ describe('the result of a background task that finishes during the run', () => {
     }
   }, 30_000);
 
-  // With no output processors the chunks are final as they are, so the run's status is not read.
-  it('is published marked after the run finished for an agent without output processors', async () => {
+  // The fixed error replaces the completion, so it stays off a produced thread as the completion would.
+  it('is reported as a fixed tool error kept off the thread when a processor fails on it while its run is parked', async () => {
+    let openGate!: () => void;
+    const gate = new Promise<void>(resolve => (openGate = resolve));
+    let modelCalls = 0;
+    const model = new MockLanguageModelV2({
+      doStream: async () =>
+        ++modelCalls === 1
+          ? modelStream(
+              [
+                { type: 'tool-call', toolCallId: 'call-1', toolName: 'lookup', input: '{}' },
+                { type: 'tool-call', toolCallId: 'call-2', toolName: 'approve', input: '{}' },
+              ],
+              'tool-calls',
+            )
+          : modelStream(text('Done.')),
+    }) as LanguageModelV2;
+    const { events, agent, runId, storage } = await runInProcess(
+      ({ pubsub, runId: id }) => ({
+        model,
+        tools: {
+          lookup: backgroundLookup(pubsub, id, { until: gate }),
+          approve: createTool({
+            id: 'approve',
+            description: 'Needs approval.',
+            inputSchema: z.object({}),
+            requireApproval: true,
+            execute: async () => ({ approved: true }),
+          }),
+        },
+        backgroundTasks: { tools: { lookup: true } },
+        outputProcessors: [
+          {
+            id: 'fails',
+            processOutputStream: async ({ part }) => {
+              if (isBackgroundCompletion(part)) throw new Error('redaction service unreachable');
+              return part;
+            },
+          } satisfies OutputProcessor,
+        ],
+      }),
+      {},
+      { read: false },
+    );
+    await vi.waitFor(() => expect(events.some(event => event.type === AgentStreamEventTypes.SUSPENDED)).toBe(true));
+    const workflows = await storage.getStore('workflows');
+    await vi.waitFor(async () =>
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('suspended'),
+    );
+    openGate();
+    await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
+
+    const [published] = chunkEvents(events, isBackgroundCompletion);
+    expect(published!.data.type).toBe('tool-error');
+    expect(published!.data.payload.error.message).toBe(BACKGROUND_RESULT_PROCESSOR_FAILURE);
+    expect(published!.notForThread).toBe(true);
+
+    const resumed: any = await vi.waitFor(() => (agent as any).approveToolCall({ runId, toolCallId: 'call-2' }));
+    for await (const _chunk of (resumed.output ?? resumed).fullStream) {
+      // drain
+    }
+  }, 30_000);
+
+  // With no output processors the chunks are final as they are. A produced thread stream still takes none of them once
+  // the run ended: plain drops a completion after its stream closed, and no reader closes a thread stream for it.
+  it('is published marked after the run finished for an agent without output processors, off the thread', async () => {
     let release!: () => void;
     const finished = new Promise<void>(resolve => (release = resolve));
     const { events, full, runId, storage } = await runInProcess(
@@ -2166,6 +2232,7 @@ describe('the result of a background task that finishes during the run', () => {
     release();
     await vi.waitFor(() => expect(chunkEvents(events, isBackgroundCompletion)).toHaveLength(1), { timeout: 10_000 });
     expect(chunkEvents(events, isBackgroundCompletion)[0]!.outputProcessed).toBe(true);
+    expect(chunkEvents(events, isBackgroundCompletion)[0]!.notForThread).toBe(true);
   }, 30_000);
 
   // An entry evicted (the registry's cap or TTL) while the task runs says nothing about the run: only

@@ -159,6 +159,19 @@ const ENDED_RUN_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire',
  * missing row or any other status says nothing about a live run.
  * @returns False without storage, without a row, or when the status cannot be read
  */
+/**
+ * Whether the run's stored status says it is parked. A produced thread stream takes nothing of a parked run until it
+ * resumes, so a background result that lands meanwhile stays off the thread. A missing status says nothing.
+ */
+export async function isRunParkedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
+  try {
+    const store = await mastra?.getStorage()?.getStore('workflows');
+    return (await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })) === 'suspended';
+  } catch {
+    return false;
+  }
+}
+
 export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');

@@ -429,7 +429,7 @@ describe('execution publisher transport boundaries (COR-1560)', () => {
 });
 
 // A claim reaches a worker inside a request context that crossed the broker as JSON, so its thread stream may arrive
-// in any shape. Only a stream id that is a string is kept, and only the stream id.
+// in any shape. Only a stream id that is a string is kept, with the produced mode and its thread when well formed.
 describe('getExecutionClaim thread stream', () => {
   /** The claim a worker reads for `run-1` after the request context carrying `claim` crossed the broker. */
   const crossed = (claim: Record<string, unknown>) => {
@@ -453,6 +453,22 @@ describe('getExecutionClaim thread stream', () => {
   it('keeps only the stream id of a thread stream', () => {
     expect(
       crossed({ executionId: 'execution-1', threadStream: { streamId: 'stream-1', extra: 1 } })?.threadStream,
+    ).toEqual({ streamId: 'stream-1' });
+  });
+
+  // A worker that reads no mode writes nothing to the thread, and the relay of the starting process is silent for a
+  // produced stream, so a mode lost on the way would leave followers without the run.
+  it('keeps the produced mode and the thread it writes to', () => {
+    const threadStream = { streamId: 'stream-1', mode: 'produced', threadId: 'thread-1', resourceId: 'user-1' };
+    expect(crossed({ executionId: 'execution-1', threadStream })?.threadStream).toEqual(threadStream);
+  });
+
+  it('drops a mode it does not know and thread fields of the wrong shape', () => {
+    expect(
+      crossed({
+        executionId: 'execution-1',
+        threadStream: { streamId: 'stream-1', mode: 'relayed', threadId: 7, resourceId: null },
+      })?.threadStream,
     ).toEqual({ streamId: 'stream-1' });
   });
 });
