@@ -165,18 +165,17 @@ describe('approval prompts on screen', () => {
     expect(rowWith(app.screen(), 'Request changes')).toBeGreaterThan(choices);
     expect(rowWith(app.screen(), 'Ship it')).toBeLessThan(choices);
     const above = app.screen().slice(0, choices);
+    const status = rowWith(above, 'Approve the plan or request changes below');
+    expect(status).toBeGreaterThanOrEqual(0);
 
     app.send('\r');
     await app.render();
     expect(rowWith(app.screen(), 'Request changes')).toBe(-1);
-    expect(rowWith(app.screen(), 'Approved')).toBeLessThan(choices);
     expect(inputRow()).toBe(choices);
-    expect(
-      app
-        .screen()
-        .slice(0, choices)
-        .filter(row => !row.includes('Approve')),
-    ).toEqual(above.filter(row => !row.includes('Approve')));
+    // The status row turns into the answer in place; every other row above stays as it was.
+    const after = app.screen().slice(0, choices);
+    expect(after[status]).toContain('✓ Approved');
+    expect(after.filter((_, row) => row !== status)).toEqual(above.filter((_, row) => row !== status));
   });
 });
 

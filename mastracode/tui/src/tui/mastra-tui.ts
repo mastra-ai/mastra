@@ -1444,10 +1444,14 @@ export class MastraTUI {
         return;
       }
 
-      // A question waiting for free text takes what was typed as its answer.
+      // A question waiting for free text takes what was typed as its answer. Answers are text only, so images
+      // pasted into one are dropped with it instead of carrying over to the next message.
       const question = this.state.activeInlineQuestion;
       if (question?.takesTypedAnswer) {
-        if (question.submitTypedAnswer(text)) this.state.editor.setText('');
+        if (question.submitTypedAnswer(text)) {
+          this.state.editor.setText('');
+          this.state.pendingImages = [];
+        }
         flushRender(this.state);
         return;
       }

@@ -1,7 +1,9 @@
 import type { McE2eScenario } from './types.js';
 
 const BACKSPACE = '\x7f';
-const shellCommand = `node -e "for (let i = 0; i < 60; i++) console.log('mc-fill-line-' + String(i).padStart(2, '0'))"`;
+/** Prints 60 lines tagged with `run`, so waiting for its last line can't match an earlier run's output. */
+const shellCommand = (run: number) =>
+  `node -e "for (let i = 0; i < 60; i++) console.log('mc-fill-${run}-line-' + String(i).padStart(2, '0'))"`;
 
 type Terminal = Parameters<McE2eScenario['run']>[0]['terminal'];
 
@@ -12,6 +14,21 @@ function promptRow(terminal: Terminal): number {
     if (rows[index]!.startsWith('▄▄▄▄▄▄▄▄')) return index;
   }
   throw new Error(`No prompt panel on screen\n\n${terminal.serialize().view}`);
+}
+
+/** Waits until the screen stops changing (the last command finished and its row settled). */
+async function waitForStillScreen(
+  terminal: Terminal,
+  runtime: Parameters<McE2eScenario['run']>[0]['runtime'],
+): Promise<void> {
+  let last = '';
+  for (let tries = 0; tries < 50; tries++) {
+    const view = terminal.serialize().view;
+    if (view === last) return;
+    last = view;
+    await runtime.sleep(200);
+  }
+  throw new Error(`The screen kept changing\n\n${last}`);
 }
 
 export const slashSuggestionsPromptRowScenario: McE2eScenario = {
@@ -25,10 +42,10 @@ export const slashSuggestionsPromptRowScenario: McE2eScenario = {
 
     // A conversation taller than the screen, so the input sits at the bottom.
     for (let run = 0; run < 6; run++) {
-      terminal.submit(`!${shellCommand}`);
-      await runtime.waitForScreenText(/mc-fill-line-59/i, terminal, 10_000);
-      await runtime.sleep(300);
+      terminal.submit(`!${shellCommand(run)}`);
+      await runtime.waitForScreenText(new RegExp(`mc-fill-${run}-line-59`), terminal, 10_000);
     }
+    await waitForStillScreen(terminal, runtime);
     runtime.printScreen('conversation taller than the screen', terminal);
     const bottom = promptRow(terminal);
 
