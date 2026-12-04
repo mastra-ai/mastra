@@ -1,8 +1,8 @@
 import { Slider as SliderPrimitive } from '@base-ui/react/slider';
 import { useRef } from 'react';
-import type { PointerEvent, ReactNode } from 'react';
+import type { MouseEvent, PointerEvent, ReactNode } from 'react';
 
-import { VideoPlayerTimelineContext } from './video-player-timeline-context';
+import { VideoPlayerDurationContext } from './video-player-duration-context';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { heightTransition } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -40,6 +40,12 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
     bubble.style.left = `${Math.min(Math.max(half, offset), bounds.width - half)}px`;
   }
 
+  function seekToClickedMarker(event: MouseEvent<HTMLDivElement>) {
+    if (!(event.target instanceof Element)) return;
+    const marker = event.target.closest<HTMLElement>('[data-slot="video-player-marker"]');
+    if (marker) onSeek(Number(marker.dataset.time));
+  }
+
   return (
     <SliderPrimitive.Root
       value={[Math.min(time, duration ?? 0)]}
@@ -54,6 +60,7 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
     >
       <SliderPrimitive.Control
         onPointerMove={followPointer}
+        onClick={seekToClickedMarker}
         className="relative flex h-6 w-full cursor-pointer touch-none items-center select-none data-[disabled]:cursor-default"
       >
         <SliderPrimitive.Track
@@ -70,9 +77,7 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
           />
           <SliderPrimitive.Indicator className="bg-foreground select-none" />
         </SliderPrimitive.Track>
-        {duration !== undefined && (
-          <VideoPlayerTimelineContext value={{ duration, seek: onSeek }}>{children}</VideoPlayerTimelineContext>
-        )}
+        <VideoPlayerDurationContext value={duration}>{children}</VideoPlayerDurationContext>
         <SliderPrimitive.Thumb
           aria-label="Seek"
           getAriaValueText={(_, value) =>

@@ -1,7 +1,7 @@
 import { use } from 'react';
 import type { PointerEvent, ReactNode } from 'react';
 
-import { VideoPlayerTimelineContext } from './video-player-timeline-context';
+import { VideoPlayerDurationContext } from './video-player-duration-context';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip/tooltip';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { cn } from '@/lib/utils';
@@ -28,10 +28,10 @@ function stopScrubberDrag(event: PointerEvent) {
 }
 
 export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPlayerMarkerProps) {
-  const timeline = use(VideoPlayerTimelineContext);
-  if (!timeline) return null;
+  const duration = use(VideoPlayerDurationContext);
+  if (duration === undefined) return null;
 
-  const position = Math.min(Math.max(0, time / timeline.duration), 1) * 100;
+  const position = Math.min(Math.max(0, time / duration), 1) * 100;
   const timecode = formatTimecode(time * 1_000);
 
   return (
@@ -51,7 +51,6 @@ export function VideoPlayerMarker({ time, tone = 'neutral', children }: VideoPla
               toneClasses[tone],
             )}
             onPointerDown={stopScrubberDrag}
-            onClick={() => timeline.seek(time)}
           />
         }
       >

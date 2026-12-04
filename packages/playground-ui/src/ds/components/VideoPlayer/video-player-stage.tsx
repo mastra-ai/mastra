@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 
 import { getVideoFailure } from './video-failure';
@@ -70,6 +70,7 @@ export function VideoPlayerStage({
   onFailure,
   children,
 }: VideoPlayerStageProps) {
+  const stageId = useId();
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [loading, setLoading] = useState(true);
@@ -82,7 +83,7 @@ export function VideoPlayerStage({
   const [fullscreenEnabled] = useState(isFullscreenEnabled);
   const fullscreen = useSyncExternalStore(
     subscribeToFullscreen,
-    () => Boolean(document.fullscreenElement) && document.fullscreenElement === stageRef.current,
+    () => document.fullscreenElement?.id === stageId,
     () => false,
   );
 
@@ -165,6 +166,7 @@ export function VideoPlayerStage({
   return (
     <div
       ref={stageRef}
+      id={stageId}
       role="group"
       aria-label={ariaLabel}
       tabIndex={0}
