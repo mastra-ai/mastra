@@ -735,7 +735,7 @@ For tools whose configuration depends on the request, pass `createWorkspaceTools
 
 The agent runtime enforces `requireApproval`. When you invoke `execute()` directly, enforce any required approvals in your application before calling the tool.
 
-This example runs `pwd` in a local sandbox and prints the sandbox's working directory.
+This example runs `node -p "process.cwd()"` in a local sandbox and prints the sandbox's working directory. The command works on macOS, Linux, and Windows.
 
 ```typescript
 import {
@@ -751,7 +751,7 @@ const workspace = new Workspace({
 
 const tools = await createWorkspaceTools(workspace)
 const result = await tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].execute({
-  command: 'pwd',
+  command: 'node -p "process.cwd()"',
 })
 console.log(result)
 
