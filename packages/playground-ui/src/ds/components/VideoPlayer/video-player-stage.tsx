@@ -39,7 +39,12 @@ function subscribeToFullscreen(onChange: () => void) {
 }
 
 function isFullscreenEnabled() {
-  return typeof document !== 'undefined' && document.fullscreenEnabled === true;
+  return document.fullscreenEnabled === true;
+}
+
+// Support doesn't change while the page is open; the server and hydration render without it.
+function subscribeToNothing() {
+  return () => {};
 }
 
 function nextPlaybackRate(rates: number[], current: number) {
@@ -79,7 +84,7 @@ export function VideoPlayerStage({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
-  const [fullscreenEnabled] = useState(isFullscreenEnabled);
+  const fullscreenEnabled = useSyncExternalStore(subscribeToNothing, isFullscreenEnabled, () => false);
   const fullscreen = useSyncExternalStore(
     subscribeToFullscreen,
     () => document.fullscreenElement?.id === stageId,
@@ -211,6 +216,7 @@ export function VideoPlayerStage({
       </div>
       <div className="flex items-center gap-1 px-2 pb-1.5">
         <Button
+          type="button"
           variant="ghost"
           size="icon-sm"
           aria-label={playLabel}
@@ -231,6 +237,7 @@ export function VideoPlayerStage({
           </Txt>
         </span>
         <Button
+          type="button"
           variant="ghost"
           size="sm"
           aria-label={`Playback speed ${rate}×`}
@@ -241,6 +248,7 @@ export function VideoPlayerStage({
           {`${rate}×`}
         </Button>
         <Button
+          type="button"
           variant="ghost"
           size="icon-sm"
           aria-label={muteLabel}
@@ -251,6 +259,7 @@ export function VideoPlayerStage({
         </Button>
         {fullscreenEnabled && (
           <Button
+            type="button"
             variant="ghost"
             size="icon-sm"
             aria-label={fullscreenLabel}

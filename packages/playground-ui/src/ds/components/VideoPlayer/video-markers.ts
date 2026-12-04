@@ -1,6 +1,7 @@
 export type MarkerDirection = 'previous' | 'next';
 
-const SAME_SPOT_SECONDS = 0.5;
+// Seeking lands on a marker's time, so only a frame's worth of slack counts as the same spot.
+const SAME_SPOT_SECONDS = 0.01;
 
 export function findAdjacentMarkerTime(times: number[], current: number, direction: MarkerDirection) {
   if (direction === 'next') {

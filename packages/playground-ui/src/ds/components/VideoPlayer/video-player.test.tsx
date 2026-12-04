@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VideoPlayer } from './video-player';
@@ -126,6 +128,12 @@ function failVideo(code: MediaError['code']) {
   const video = getVideo();
   Object.defineProperty(video, 'error', { configurable: true, value: mediaError(code) });
   fireEvent.error(video);
+}
+
+function getFailedState() {
+  const failed = document.querySelector<HTMLElement>('[data-state="failed"]');
+  if (!failed) throw new Error('Expected the player to show its error state');
+  return failed;
 }
 
 function getPlayer() {
@@ -394,6 +402,41 @@ describe('VideoPlayer', () => {
       expect(getVideo().currentTime).toBe(12);
     });
 
+    it('reaches a marker from the keyboard and seeks to it with Enter', async () => {
+      const { user } = renderWithMarkers();
+      const marker = screen.getByRole('button', { name: 'Console error, 0:40' });
+
+      marker.focus();
+      expect(document.activeElement).toBe(marker);
+      await user.keyboard('{Enter}');
+
+      expect(getVideo().currentTime).toBe(40);
+    });
+
+    it('visits closely spaced markers one at a time with Shift and the arrows', async () => {
+      const { user } = renderPlayer({
+        children: (
+          <>
+            <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.2}>Request sent</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.2}>Same moment</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.4}>Console error</VideoPlayer.Marker>
+          </>
+        ),
+      });
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12);
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.2);
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.4);
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.2);
+    });
+
     it('stays put when there is no marker in that direction', async () => {
       const { user } = renderWithMarkers();
       getPlayer().focus();
@@ -470,7 +513,7 @@ describe('VideoPlayer', () => {
       failVideo(2);
 
       expect(screen.getByRole('heading', { name: 'Couldn’t load the video' })).toBeTruthy();
-      expect(screen.getByText(/connection dropped/)).toBeTruthy();
+      expect(within(getFailedState()).getByText(/connection dropped/)).toBeTruthy();
     });
   });
 
@@ -480,7 +523,7 @@ describe('VideoPlayer', () => {
 
       failVideo(4);
 
-      expect(screen.getByText(/didn’t return a video this browser can play/)).toBeTruthy();
+      expect(within(getFailedState()).getByText(/didn’t return a video this browser can play/)).toBeTruthy();
     });
   });
 
@@ -508,6 +551,68 @@ describe('VideoPlayer', () => {
       expect(getVideo().playbackRate).toBe(1);
       expect(screen.getByRole('button', { name: 'Mute' })).toBeTruthy();
       expect(screen.getByRole('button', { name: 'Playback speed 1×' })).toBeTruthy();
+    });
+  });
+
+  describe('when the video fails', () => {
+    it('announces the failure and keeps Retry visible', () => {
+      renderPlayer();
+      const announcer = document.querySelector('[aria-live="assertive"]');
+      expect(announcer?.textContent).toBe('');
+
+      failVideo(2);
+
+      expect(document.querySelector('[aria-live="assertive"]')).toBe(announcer);
+      expect(announcer?.textContent).toMatch(/^Couldn’t load the video\. The connection dropped/);
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    });
+  });
+
+  describe('when the player sits inside a form', () => {
+    it('never submits the form from its own buttons', async () => {
+      allowFullscreen();
+      const onSubmit = vi.fn((event: Event) => event.preventDefault());
+      const user = userEvent.setup();
+      const { container } = render(
+        <form onSubmit={event => onSubmit(event.nativeEvent)}>
+          <VideoPlayer src="/recording.mp4" aria-label="Session recording">
+            <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker>
+          </VideoPlayer>
+        </form>,
+      );
+      loadVideo(60);
+
+      for (const name of ['Play', 'Playback speed 1×', 'Mute', 'Full screen', 'Clicked Deploy, 0:12']) {
+        await user.click(within(container).getByRole('button', { name }));
+      }
+      failVideo(2);
+      await user.click(within(container).getByRole('button', { name: 'Retry' }));
+
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the page is rendered on the server', () => {
+    it('hydrates without a mismatch, then offers full screen where the browser allows it', async () => {
+      const container = document.createElement('div');
+      document.body.append(container);
+      const player = <VideoPlayer src="/recording.mp4" aria-label="Session recording" />;
+      container.innerHTML = renderToString(player);
+      expect(within(container).queryByRole('button', { name: 'Full screen' })).toBeNull();
+
+      allowFullscreen();
+      const recoverableErrors: unknown[] = [];
+      const root = await act(async () =>
+        hydrateRoot(container, player, { onRecoverableError: error => recoverableErrors.push(error) }),
+      );
+
+      try {
+        expect(recoverableErrors).toEqual([]);
+        expect(within(container).getByRole('button', { name: 'Full screen' })).toBeTruthy();
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+      }
     });
   });
 

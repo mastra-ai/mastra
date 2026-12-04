@@ -97,7 +97,7 @@ export function VideoPlayerScrubber({ time, duration, bufferedEnd, onSeek, child
         >
           <div
             data-slot="video-player-buffered"
-            className="absolute inset-y-0 left-0 bg-fill-strong"
+            className="bg-fill-strong absolute inset-y-0 left-0"
             style={{ width: `${percentOf(bufferedEnd, duration)}%` }}
           />
           <SliderPrimitive.Indicator className="bg-foreground select-none" />
