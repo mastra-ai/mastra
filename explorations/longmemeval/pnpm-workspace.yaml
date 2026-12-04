@@ -9,3 +9,11 @@ enableGlobalVirtualStore: true
 # esbuild works without its install script; listing it avoids ERR_PNPM_IGNORED_BUILDS.
 allowBuilds:
   esbuild: false
+minimumReleaseAge: 1440
+# Vanta 2026-12-04: undici <6.29.1 and @fastify/busboy <3.2.2 advisories. This standalone lockfile lost the
+# root workspace overrides when longmemeval moved out of the workspace. @ai-sdk/provider-utils 3.x (latest
+# 3.0.48) still declares undici ^5.29.0, so no direct bump reaches 6.29.1. The root workspace already runs
+# provider-utils 3.x on undici 8 (undici@<8.12.4 override), so a 5 -> 6 override is a smaller step than that.
+overrides:
+  '@fastify/busboy@<3.2.2': 3.2.2
+  'undici@<6.29.1': 6.29.1
