@@ -16,15 +16,23 @@ import { useFixedChartSize } from '@/test/chart-size';
 const lanes = [{ id: 'awake' }, { id: 'rem' }, { id: 'deep' }];
 const segments: HypnogramSegment[] = [
   { id: 'a', lane: 'awake', start: 0, end: 0.2, className: 'text-chart-orange' },
-  { id: 'b', lane: 'deep', start: 0.2, end: 0.7, fill: 'hatched', caption: '6h 10m' },
+  { id: 'b', lane: 'deep', start: 0.2, end: 0.7, fill: 'hatched', broken: true },
   { id: 'c', lane: 'rem', start: 0.7, end: 1, marker: 'pulse' },
 ];
 
-function Chart({ active, onScrub }: { active?: string; onScrub?: (segment: string | undefined) => void }) {
+function Chart({
+  active,
+  onScrub,
+  tooltip,
+}: {
+  active?: string;
+  onScrub?: (segment: string | undefined) => void;
+  tooltip?: (at: number, segment: HypnogramSegment | undefined) => string;
+}) {
   return (
     <Hypnogram lanes={lanes} segments={segments} active={active}>
       <HypnogramLaneLabels>{lane => <span>{lane.id}</span>}</HypnogramLaneLabels>
-      <HypnogramPlot data-testid="plot" onScrub={onScrub} />
+      <HypnogramPlot data-testid="plot" onScrub={onScrub} tooltip={tooltip} />
       <HypnogramAxis ticks={[{ at: 0.5, label: '02:00' }]} />
       <HypnogramLegend>
         <HypnogramLegendItem fill="hatched">Parked</HypnogramLegendItem>
@@ -42,11 +50,11 @@ describe('Hypnogram', () => {
 
     expect(screen.getByText('awake')).toBeTruthy();
     expect(screen.getByText('02:00')).toBeTruthy();
-    expect(screen.getByText('6h 10m')).toBeTruthy();
     expect(screen.getByText('Parked')).toBeTruthy();
-    // Three containers and three blocks; two bands, each with its own gradient.
+    // Three containers; three blocks, the broken one in two pieces with a break mark; two bands, each with its own gradient.
     expect(container.querySelectorAll('[data-testid="plot"] svg > g > rect')).toHaveLength(3);
-    expect(container.querySelectorAll('[data-testid="plot"] svg > g > g > rect')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="plot"] svg > g > g > rect')).toHaveLength(4);
+    expect(container.querySelectorAll('[data-testid="plot"] svg > g > g > path')).toHaveLength(1);
     expect(container.querySelectorAll('[data-testid="plot"] linearGradient')).toHaveLength(2);
   });
 
@@ -59,13 +67,33 @@ describe('Hypnogram', () => {
     expect(container.querySelector(fill.slice(4, -1))?.tagName).toBe('pattern');
   });
 
-  it('dims everything but the active segment and what joins it', () => {
-    const { container } = render(<Chart active="a" />);
-    const blocks = [...container.querySelectorAll('[data-testid="plot"] svg > g > g')];
-    const bands = [...container.querySelectorAll('[data-testid="plot"] svg > g > path')];
+  it('dims everything but the active segment and its container, and lights up its lane', () => {
+    const { container, rerender } = render(<Chart />);
+    expect(container.querySelector('[data-hypnogram-lane-highlight]')).toBeNull();
 
-    expect(blocks.map(block => block.classList.contains('opacity-30'))).toEqual([false, true, true]);
-    expect(bands.map(band => band.classList.contains('opacity-30'))).toEqual([false, true]);
+    rerender(<Chart active="b" />);
+    const blocks = [...container.querySelectorAll('[data-testid="plot"] svg > g > g')];
+    const shells = [...container.querySelectorAll('[data-testid="plot"] svg > g > rect')];
+    const bands = [...container.querySelectorAll('[data-testid="plot"] svg > g > path')];
+    const dim = (element: Element) => element.closest('[data-dimmed]') !== null;
+
+    expect(blocks.map(block => block.classList.contains('opacity-30'))).toEqual([true, false, true]);
+    expect(shells.filter(shell => !dim(shell))).toHaveLength(1);
+    expect(bands.map(dim)).toEqual([true, true]);
+    // Lane "deep" is the third row.
+    expect((container.querySelector('[data-hypnogram-lane-highlight]') as HTMLElement).style.top).toBe('56px');
+  });
+
+  it('shows a tooltip at the pointer with what the host says is there', () => {
+    const tooltip = vi.fn((at: number, segment: HypnogramSegment | undefined) => `${segment?.id} @ ${at.toFixed(2)}`);
+    render(<Chart tooltip={tooltip} />);
+    const plot = screen.getByTestId('plot');
+
+    expect(screen.queryByText(/@/)).toBeNull();
+    fireEvent.pointerMove(plot, { clientX: 200 });
+    expect(screen.getByText('b @ 0.50').style.left).toBe('200px');
+    fireEvent.pointerLeave(plot);
+    expect(screen.queryByText(/@/)).toBeNull();
   });
 
   it('reports the segment under the pointer while scrubbing', () => {

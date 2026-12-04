@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { HYPNOGRAM_LANE_HEIGHT, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
+import { HYPNOGRAM_LANE_HEIGHT, hypnogramFraction, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
 import type { HypnogramSegment } from './hypnogram-types';
 
 const lanes = [{ id: 'awake' }, { id: 'light' }, { id: 'deep' }];
@@ -17,13 +17,13 @@ describe('hypnogramGeometry', () => {
     const { boxes, height } = hypnogramGeometry(
       lanes,
       [segment('a', 'awake', 0, 0.25), segment('b', 'deep', 0.25, 1)],
-      202,
+      203,
     );
 
     expect(height).toBe(3 * HYPNOGRAM_LANE_HEIGHT);
     expect(boxes.map(({ segment: { id }, lane, x0, x1 }) => [id, lane, x0, x1])).toEqual([
-      ['a', 0, 1, 51],
-      ['b', 2, 51, 201],
+      ['a', 0, 1.5, 51.5],
+      ['b', 2, 51.5, 201.5],
     ]);
   });
 
@@ -57,7 +57,9 @@ describe('hypnogramGeometry', () => {
     expect(band.y0).toBe(deep.y);
     expect(band.y1).toBe(awake.y + awake.height);
     // It sits on the move, where one container ends and the next begins.
-    expect(Math.abs(band.x - 101)).toBeLessThanOrEqual(2.5);
+    expect(Math.abs(band.x - 100)).toBeLessThanOrEqual(2.5);
+    // Rounded joins where a container runs on past the band.
+    expect(band.path.match(/A/g)).toHaveLength(2);
   });
 
   it('keeps a point clear of the plot edge and skips lanes nobody listed', () => {
@@ -70,6 +72,14 @@ describe('hypnogramGeometry', () => {
     expect(boxes.map(box => box.segment.id)).toEqual(['a', 'c']);
     expect(boxes[1].x0).toBe(193);
     expect(shells[1].rect).toMatchObject({ x: 186, width: 14 });
+  });
+});
+
+describe('hypnogramFraction', () => {
+  it('maps a pointer back onto the scale segments use', () => {
+    expect(hypnogramFraction(1.5, 203)).toBe(0);
+    expect(hypnogramFraction(101.5, 203)).toBe(0.5);
+    expect(hypnogramFraction(500, 203)).toBe(1);
   });
 });
 

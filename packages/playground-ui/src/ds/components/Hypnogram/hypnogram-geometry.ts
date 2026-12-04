@@ -4,11 +4,11 @@ import type { HypnogramLane, HypnogramSegment } from './hypnogram-types';
 export const HYPNOGRAM_LANE_HEIGHT = 28;
 const BLOCK = 16;
 /** How far a segment's tinted container reaches past the segment. */
-const PAD = 1;
+const PAD = 1.5;
 /** Half the width of the band joining two containers. */
 const BAND = 2.5;
 /** Radius of the rounded joins where a band meets a container. */
-const FILLET = 3;
+const FILLET = 4;
 const MIN_WIDTH = 4;
 const SHELL_RADIUS = 5;
 /** Radius of a point's container; points keep this far from the plot's edges. */
@@ -87,29 +87,31 @@ function shellRect(b: HypnogramBox): HypnogramRect {
   };
 }
 
-/** A concave corner filling the angle between a band's side and a container's edge. */
+/**
+ * A concave corner filling the angle between a band's side at `x` and a container's edge at `y`,
+ * reaching `dx` away from the band and `dy` away from the container. It also reaches `r` back
+ * into the container, so it covers the container's own rounded corner.
+ */
 function fillet(x: number, y: number, dx: number, dy: number, r: number) {
   if (r <= 0.5) return '';
-  const [ax, ay] = [round(x + dx * r), round(y)];
-  const [bx, by] = [round(x), round(y + dy * r)];
-  // Each corner turns the other way round, so the arc always bulges toward the corner's own angle.
-  const sweep = dx * dy > 0 ? 1 : 0;
-  return `M${ax} ${ay}L${round(x)} ${round(y)}L${bx} ${by}A${r} ${r} 0 0 ${sweep} ${ax} ${ay}Z`;
+  const sweep = dx * dy < 0 ? 1 : 0;
+  const [xo, yi, yo] = [round(x + dx * r), round(y - dy * r), round(y + dy * r)];
+  return `M${round(x)} ${yi}L${xo} ${yi}L${xo} ${round(y)}A${r} ${r} 0 0 ${sweep} ${round(x)} ${yo}Z`;
 }
 
 function join(a: HypnogramBox, aShell: HypnogramRect, b: HypnogramBox, bShell: HypnogramRect): HypnogramJoin {
-  const left = Math.max(aShell.x, bShell.x);
-  const right = Math.min(aShell.x + aShell.width, bShell.x + bShell.width);
+  const left = Math.min(aShell.x, bShell.x);
+  const right = Math.max(aShell.x + aShell.width, bShell.x + bShell.width);
   const xl = clamp(b.x0 - BAND, left, right - 2 * BAND);
   const xr = xl + 2 * BAND;
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
   const top = upper.y + upper.height;
   const bottom = lower.y;
-  // A join only rounds where the container's edge runs straight, past its own rounded corner.
+  // The band runs from the middle of one container to the middle of the other, so it reads as one shape with both.
   const room = (shell: HypnogramRect, side: 'left' | 'right') =>
-    Math.min(FILLET, side === 'left' ? xl - shell.x - shell.radius : shell.x + shell.width - shell.radius - xr);
+    Math.min(FILLET, side === 'left' ? xl - shell.x : shell.x + shell.width - xr);
   const path = [
-    `M${round(xl)} ${round(top)}H${round(xr)}V${round(bottom)}H${round(xl)}Z`,
+    `M${round(xl)} ${round(upper.y + upper.height / 2)}H${round(xr)}V${round(lower.y + lower.height / 2)}H${round(xl)}Z`,
     fillet(xl, top, -1, 1, room(upper, 'left')),
     fillet(xr, top, 1, 1, room(upper, 'right')),
     fillet(xl, bottom, -1, -1, room(lower, 'left')),
@@ -160,6 +162,12 @@ export function hypnogramGeometry(
     return prev && prevShell && shell && prev.lane !== b.lane ? [join(prev, prevShell, b, shell)] : [];
   });
   return { height: lanes.length * HYPNOGRAM_LANE_HEIGHT, boxes, shells, joins };
+}
+
+/** Where `x` px falls across a plot `width` px wide, from 0 to 1, on the scale segments use. */
+export function hypnogramFraction(x: number, width: number) {
+  const inner = width - 2 * PAD;
+  return inner > 0 ? clamp((x - PAD) / inner, 0, 1) : 0;
 }
 
 /** The segment under `x` px, or the nearest one across. */

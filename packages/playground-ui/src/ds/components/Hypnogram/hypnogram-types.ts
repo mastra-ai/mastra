@@ -28,8 +28,8 @@ export type HypnogramSegment = {
   shape?: 'bar' | 'point';
   /** A mark at its end: `pulse` for something running now, `open` for something resting now. */
   marker?: 'pulse' | 'open';
-  /** Text over the segment, e.g. the real length of a stretch the host shortened. */
-  caption?: string;
+  /** Marks a bar the host drew shorter than its real length with a break in the middle. */
+  broken?: boolean;
 };
 
 /** A label under the plot at a point across it, from 0 to 1. */

@@ -50,7 +50,7 @@ export function MovesGraph({
 }) {
   const [pointed, setPointed] = useState<number>();
   const [stepped, setStepped] = useState<number>();
-  const { lanes, stays, ticks } = movesGraph(history, phases, now);
+  const { lanes, stays, ticks, timeAt } = movesGraph(history, phases, now);
   const describe = (stage: string) => {
     const phase = phases.find(candidate => candidate.id === stage);
     return { name: phase?.name ?? stage, kind: phase?.kind };
@@ -101,7 +101,7 @@ export function MovesGraph({
     fill: point.working ? 'solid' : 'hatched',
     shape: point.ended ? 'point' : 'bar',
     marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
-    caption: point.folded ? labels.elapsed(point.from, point.to) : undefined,
+    broken: point.folded,
   }));
 
   return (
@@ -165,6 +165,7 @@ export function MovesGraph({
           onFocus={() => setStepped(current => current ?? pointed ?? last)}
           onBlur={() => setStepped(undefined)}
           onScrub={segment => setPointed(segment === undefined ? undefined : Number(segment))}
+          tooltip={at => labels.moment(Math.min(timeAt(at), now), now)}
           className={focusRing}
         />
         {ticks.length > 0 ? <HypnogramAxis ticks={ticks} /> : null}

@@ -91,6 +91,23 @@ describe('movesGraph', () => {
     expect(ticks.every(tick => tick.at >= 0.2)).toBe(true);
   });
 
+  it('maps a point on the graph back to the real time, across a folded wait', () => {
+    const { timeAt } = movesGraph(
+      [
+        { stage: 'plan', enteredAt: at(1000), exitedAt: at(100) },
+        { stage: 'build', enteredAt: at(100) },
+      ],
+      phases,
+      now,
+    );
+
+    expect(timeAt(0)).toBeCloseTo(Date.parse(at(1000)), -3);
+    expect(timeAt(0.1)).toBeCloseTo(Date.parse(at(550)), -3);
+    expect(timeAt(0.2)).toBeCloseTo(Date.parse(at(100)), -3);
+    expect(timeAt(0.6)).toBeCloseTo(Date.parse(at(50)), -3);
+    expect(timeAt(1)).toBeCloseTo(now, -3);
+  });
+
   it('keeps waits in working phases at their real length', () => {
     const { stays } = movesGraph(
       [

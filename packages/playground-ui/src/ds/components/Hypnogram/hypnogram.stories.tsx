@@ -113,7 +113,7 @@ export const LiveWithEnd: Story = {
 export const LongWaitFolded: Story = {
   args: {
     segments: [
-      { id: 'a', lane: 'awake', start: 0, end: 0.25, className: color.awake, fill: 'hatched', caption: '11d 5h' },
+      { id: 'a', lane: 'awake', start: 0, end: 0.25, className: color.awake, fill: 'hatched', broken: true },
       { id: 'b', lane: 'core', start: 0.25, end: 0.6, className: color.core },
       { id: 'c', lane: 'deep', start: 0.6, end: 0.95, className: color.deep },
       { id: 'd', lane: 'rem', start: 1, end: 1, className: color.rem, shape: 'point' },

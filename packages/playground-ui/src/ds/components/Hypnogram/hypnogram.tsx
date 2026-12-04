@@ -1,9 +1,10 @@
 import { createContext, use, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ComponentPropsWithoutRef, CSSProperties, ReactNode } from 'react';
 
-import { HYPNOGRAM_LANE_HEIGHT, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
-import type { HypnogramGeometry } from './hypnogram-geometry';
+import { HYPNOGRAM_LANE_HEIGHT, hypnogramFraction, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
+import type { HypnogramGeometry, HypnogramRect } from './hypnogram-geometry';
 import type { HypnogramLane, HypnogramSegment, HypnogramTick } from './hypnogram-types';
+import { ChartTooltip } from '@/ds/components/ChartTooltip';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -21,7 +22,7 @@ function useHypnogram() {
   return context;
 }
 
-/** Dims what isn't the active segment or joined to it. */
+/** Dims what isn't the active segment. */
 const dimmed = (active: string | undefined, ...ids: string[]) => active !== undefined && !ids.includes(active);
 const fade = 'motion-safe:transition-opacity';
 
@@ -41,9 +42,23 @@ export type HypnogramProps = {
  * Compose it from `HypnogramLaneLabels`, `HypnogramPlot` and `HypnogramAxis`.
  */
 export function Hypnogram({ lanes, segments, active, className, children }: HypnogramProps) {
+  const lit = segments.find(segment => segment.id === active);
+  const lane = lit ? lanes.findIndex(({ id }) => id === lit.lane) : -1;
   return (
     <HypnogramContext value={{ lanes, segments, active }}>
-      <div className={cn('grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1', className)}>{children}</div>
+      <div className={cn('grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1', className)}>
+        {/* The active segment's whole lane lights up, behind its label and the plot. */}
+        <div aria-hidden className="pointer-events-none relative col-span-2 col-start-1 row-start-1 -mx-1.5">
+          {lit && lane !== -1 ? (
+            <div
+              data-hypnogram-lane-highlight
+              className={cn('absolute inset-x-0 h-7 rounded-md bg-current/10', lit.className)}
+              style={{ ...colorStyle(lit), top: lane * HYPNOGRAM_LANE_HEIGHT }}
+            />
+          ) : null}
+        </div>
+        {children}
+      </div>
     </HypnogramContext>
   );
 }
@@ -93,10 +108,15 @@ export type HypnogramPlotProps = Omit<
 > & {
   /** The segment under the pointer as it moves across the plot, `undefined` once it leaves. */
   onScrub?: (segment: string | undefined) => void;
+  /**
+   * What to show in a tooltip that follows the pointer, given where it is across the plot
+   * (0 to 1, the scale segments use) and the segment under it, e.g. the exact time there.
+   */
+  tooltip?: (at: number, segment: HypnogramSegment | undefined) => ReactNode;
 };
 
 /** The lanes and segments. Other props land on the element around the SVG, e.g. a `role="slider"` with its keys. */
-export function HypnogramPlot({ onScrub, className, ...props }: HypnogramPlotProps) {
+export function HypnogramPlot({ onScrub, tooltip, className, ...props }: HypnogramPlotProps) {
   const { lanes, segments, active } = useHypnogram();
   const { ref, width } = usePlotWidth();
   const [pointer, setPointer] = useState<number>();
@@ -119,27 +139,44 @@ export function HypnogramPlot({ onScrub, className, ...props }: HypnogramPlotPro
       }}
     >
       {geometry ? <HypnogramSvg geometry={geometry} width={width} active={active} pointer={pointer} /> : null}
-      {geometry?.boxes.map(({ segment, x0, x1, cy }) =>
-        segment.caption ? (
-          <Txt
-            key={segment.id}
-            as="span"
-            variant="caption"
-            tone="muted"
-            aria-hidden
-            className={cn(
-              'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-sm bg-background/85 px-1 leading-none whitespace-nowrap',
-              fade,
-              dimmed(active, segment.id) && 'opacity-30',
-            )}
-            style={{ left: (x0 + x1) / 2, top: cy }}
-          >
-            {segment.caption}
-          </Txt>
-        ) : null,
-      )}
+      {geometry && pointer !== undefined && tooltip ? (
+        <ChartTooltip
+          aria-hidden
+          className={cn(
+            'pointer-events-none absolute bottom-full z-10 mb-1 whitespace-nowrap',
+            pointer < width * 0.2
+              ? '-translate-x-3'
+              : pointer > width * 0.8
+                ? '-translate-x-[calc(100%-0.75rem)]'
+                : '-translate-x-1/2',
+          )}
+          style={{ left: pointer }}
+        >
+          {tooltip(hypnogramFraction(pointer, width), hypnogramSegmentAt(geometry.boxes, pointer))}
+        </ChartTooltip>
+      ) : null}
     </div>
   );
+}
+
+const BREAK_GAP = 7;
+const BREAK_MIN = 16;
+
+/** A broken bar draws as two pieces with a gap in the middle. */
+function splitBlock(block: HypnogramRect, broken?: boolean): HypnogramRect[] {
+  if (!broken || block.width < BREAK_MIN) return [block];
+  const half = (block.width - BREAK_GAP) / 2;
+  return [
+    { ...block, width: half },
+    { ...block, x: block.x + half + BREAK_GAP, width: half },
+  ];
+}
+
+/** Two slanted strokes in a broken bar's gap, like an axis break. */
+function breakMark(block: HypnogramRect) {
+  const mid = block.x + block.width / 2;
+  const [top, bottom] = [block.y + 1, block.y + block.height - 1];
+  return [-1.5, 1.5].map(dx => `M${mid + dx - 1.5} ${bottom}L${mid + dx + 1.5} ${top}`).join('');
 }
 
 function HypnogramSvg({
@@ -157,13 +194,15 @@ function HypnogramSvg({
   const id = `hypnogram${useId().replace(/[^\w-]/g, '')}`;
   const { boxes, shells, joins, height } = geometry;
   const hatchOf = (index: number) => `url(#${id}-hatch-${index})`;
+  // While a segment is active every band fades too: a band reaches into both containers it joins.
+  const faded = (ids: string[]) => (active === undefined ? false : ids.length === 0 || dimmed(active, ...ids));
   return (
     <svg
       aria-hidden
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      className="absolute inset-0 overflow-visible [--hypnogram-tint:0.24] dark:[--hypnogram-tint:0.34]"
+      className="absolute inset-0 overflow-visible [--hypnogram-tint:0.32] dark:[--hypnogram-tint:0.45]"
     >
       <defs>
         {joins.map((join, index) => (
@@ -198,29 +237,38 @@ function HypnogramSvg({
           ) : null,
         )}
       </defs>
+      {/* Bands and containers sit in one layer per strength, drawn opaque and faded as a whole, so where they overlap the tint doesn't double up. */}
+      {[false, true].map(dim => (
+        <g
+          key={String(dim)}
+          aria-hidden
+          data-dimmed={dim || undefined}
+          className={fade}
+          style={{ opacity: dim ? 'calc(var(--hypnogram-tint) * 0.3)' : 'var(--hypnogram-tint)' }}
+        >
+          {joins.map((join, index) =>
+            faded([]) === dim ? (
+              <path key={`${join.from.id}>${join.to.id}`} d={join.path} fill={`url(#${id}-join-${index})`} />
+            ) : null,
+          )}
+          {shells.map(({ segment, ids, rect }) =>
+            faded(ids) === dim ? (
+              <rect
+                key={segment.id}
+                x={rect.x}
+                y={rect.y}
+                width={rect.width}
+                height={rect.height}
+                rx={rect.radius}
+                fill="currentColor"
+                className={segment.className}
+                style={colorStyle(segment)}
+              />
+            ) : null,
+          )}
+        </g>
+      ))}
       <g aria-hidden>
-        {shells.map(({ segment, ids, rect }) => (
-          <rect
-            key={segment.id}
-            x={rect.x}
-            y={rect.y}
-            width={rect.width}
-            height={rect.height}
-            rx={rect.radius}
-            fill="currentColor"
-            className={cn(segment.className, fade, dimmed(active, ...ids) && 'opacity-30')}
-            style={{ ...colorStyle(segment), fillOpacity: 'var(--hypnogram-tint)' }}
-          />
-        ))}
-        {joins.map((join, index) => (
-          <path
-            key={`${join.from.id}>${join.to.id}`}
-            d={join.path}
-            fill={`url(#${id}-join-${index})`}
-            className={cn(fade, dimmed(active, join.from.id, join.to.id) && 'opacity-30')}
-            style={{ fillOpacity: 'var(--hypnogram-tint)' }}
-          />
-        ))}
         {boxes.map(({ segment, block, x1, cy }, index) => (
           <g
             key={segment.id}
@@ -233,16 +281,30 @@ function HypnogramSvg({
                 <circle cx={block.x} cy={cy} r={2} fill="currentColor" />
               </>
             ) : (
-              <rect
-                x={block.x}
-                y={block.y}
-                width={block.width}
-                height={block.height}
-                rx={block.radius}
-                fill={segment.fill === 'hatched' ? hatchOf(index) : 'currentColor'}
-                stroke={segment.fill === 'hatched' ? 'currentColor' : undefined}
-                strokeOpacity={0.45}
-              />
+              <>
+                {splitBlock(block, segment.broken).map(piece => (
+                  <rect
+                    key={piece.x}
+                    x={piece.x}
+                    y={piece.y}
+                    width={piece.width}
+                    height={piece.height}
+                    rx={piece.radius}
+                    fill={segment.fill === 'hatched' ? hatchOf(index) : 'currentColor'}
+                    stroke={segment.fill === 'hatched' ? 'currentColor' : undefined}
+                    strokeOpacity={0.45}
+                  />
+                ))}
+                {segment.broken && block.width >= BREAK_MIN ? (
+                  <path
+                    d={breakMark(block)}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.25}
+                    strokeLinecap="round"
+                  />
+                ) : null}
+              </>
             )}
             {segment.marker === 'pulse' ? (
               <>

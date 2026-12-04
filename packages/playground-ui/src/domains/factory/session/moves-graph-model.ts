@@ -104,7 +104,13 @@ export function movesGraph<E extends MovesGraphEntry>(
   history: readonly E[],
   phases: readonly MovesGraphPhase[],
   now: number,
-): { lanes: string[]; stays: MovesGraphStay<E>[]; ticks: MovesGraphTick[] } {
+): {
+  lanes: string[];
+  stays: MovesGraphStay<E>[];
+  ticks: MovesGraphTick[];
+  /** The time at a point across the graph, from 0 to 1: the way back from a stay's `start`. */
+  timeAt: (at: number) => number;
+} {
   const visited = [...new Set(history.map(entry => entry.stage))];
   const phaseOf = (stage: string) => phases.find(phase => phase.id === stage);
   const order = (stage: string) => {
@@ -142,8 +148,17 @@ export function movesGraph<E extends MovesGraphEntry>(
     if (time >= folded.to) return (time - start - saved) / shown;
     return (folded.from - start + ((time - folded.from) / (folded.to - folded.from)) * foldedLength) / shown;
   };
+  const timeAt = (at: number) => {
+    if (shown <= 0) return start;
+    const offset = at * shown;
+    const before = folded ? folded.from - start : Infinity;
+    if (!folded || offset <= before) return start + offset;
+    if (offset >= before + foldedLength) return start + offset + saved;
+    return folded.from + ((offset - before) / foldedLength) * (folded.to - folded.from);
+  };
   return {
     lanes,
+    timeAt,
     stays: stays.map((stay, index) => {
       const lane = lanes.indexOf(stay.entry.stage);
       const isFolded = stay.from === folded?.from && stay.to === folded.to;
