@@ -6533,7 +6533,16 @@ export class AgentThreadStreamRuntime {
     // renewal restored meanwhile may already have stopped: it found the lease under the refused resume's owner. Without
     // this, nothing renews the handed-back lease. A resume of the run in flight stopped the renewal itself and is left
     // to settle the lease; so is a run that went on or a renewal that is running.
-    const renewLateHandBack = (handBackSentAt: number) => {
+    const renewLateHandBack = (handBackSentAt: number): void => {
+      // The restored renewal may be retaking the lease right now. A retake the backend answered before the hand-back
+      // committed reports a refusal after it, and its handler then stops that renewal. So decide only once the retake
+      // settled: its handlers were attached first and have run by then, and the renewal still running means it kept
+      // the lease.
+      const retake = state.leaseRetakes.get(runId);
+      if (retake) {
+        void retake.catch(() => false).then(() => renewLateHandBack(handBackSentAt));
+        return;
+      }
       if (
         !renewing ||
         !heldOwner ||
