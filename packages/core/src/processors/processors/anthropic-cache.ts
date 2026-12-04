@@ -1,0 +1,163 @@
+import type { LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
+import type { ProcessInputStepArgs, ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '../index';
+
+/** How long Anthropic keeps a cached prefix after its last use. A `1h` write costs twice a `5m` one. */
+export type AnthropicCacheTTL = '5m' | '1h';
+
+export interface AnthropicCacheProcessorOptions {
+  /** TTL of every cache mark this processor writes. Defaults to `1h`. */
+  ttl?: AnthropicCacheTTL;
+}
+
+type PromptMessage = LanguageModelV2Prompt[number];
+
+/** Anthropic accepts at most four cache marks per request and the adapter drops every mark after the fourth. */
+const MAX_ANTHROPIC_CACHE_MARKS = 4;
+
+/** Marks this step's request carries outside the prompt (tool marks, request-level caching), counted on the input step. */
+const STATE_OTHER_MARKS_KEY = '__mastra_anthropic_cache_other_marks__';
+
+const OBSERVATIONAL_MEMORY_TAG = 'observational-memory';
+
+const hasCacheMark = (providerOptions: unknown) => {
+  const anthropic = (providerOptions as { anthropic?: Record<string, unknown> } | undefined)?.anthropic;
+  return Boolean(anthropic?.cacheControl ?? anthropic?.cache_control);
+};
+
+// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
+const countPromptMarks = (prompt: LanguageModelV2Prompt) => {
+  let count = 0;
+  for (const message of prompt) {
+    if (typeof message.content === 'string') {
+      if (hasCacheMark(message.providerOptions)) count++;
+      continue;
+    }
+    const parts = message.content as Array<{ providerOptions?: unknown }>;
+    count += parts.filter(part => hasCacheMark(part.providerOptions)).length;
+    const lastPart = parts.at(-1);
+    if (lastPart && !hasCacheMark(lastPart.providerOptions) && hasCacheMark(message.providerOptions)) count++;
+  }
+  return count;
+};
+
+const isObservationChunk = (content: string) =>
+  content.startsWith('<observations>\n') && content.endsWith('\n</observations>');
+
+const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRequestArgs['model']) => {
+  const provider = typeof model?.provider === 'string' ? model.provider : undefined;
+  const modelId = typeof model?.modelId === 'string' ? model.modelId : undefined;
+  // `anthropic.messages`, `vertex.anthropic.messages`, or an Anthropic model behind a gateway (`anthropic/claude-...`).
+  return (
+    [apiProviderId, provider].some(id => id?.split('.').includes('anthropic')) ||
+    Boolean(modelId?.startsWith('anthropic/'))
+  );
+};
+
+/**
+ * Places Anthropic prompt-cache marks so a long-running agent reads its stable prefix back from the cache on each step.
+ *
+ * Marks, at most four (Anthropic's limit), on this model call's prompt only, so nothing is stored:
+ * 1. The last system message: the end of the instructions and memory's context.
+ * 2. The system message just before observational memory's context, so the instructions stay cached when memory
+ *    rewrites its observations.
+ * 3. The latest message: the conversation so far.
+ * 4. The last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary`,
+ *    else the last chunk by its text), so an update that only adds chunks still reads the older ones back. It is the
+ *    one optional mark, left out when the tools' marks, request-level caching or marks already on the prompt would
+ *    make it the fifth.
+ *
+ * Only requests to Anthropic models are changed. On Chat Completions routes (`*.chat`) core merges the leading system
+ * messages into one, so only the last system message and the latest message are marked there. A mark already on a
+ * message is kept as it is.
+ *
+ * Add it last among the agent's input processors, so it sees the prompt the other processors built.
+ *
+ * @example
+ * ```ts
+ * const agent = new Agent({
+ *   model: 'anthropic/claude-sonnet-4-5',
+ *   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
+ * });
+ * ```
+ */
+export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
+  readonly id = 'anthropic-cache' as const;
+  readonly name = 'Anthropic Cache';
+  readonly #cacheControl: { type: 'ephemeral'; ttl: AnthropicCacheTTL };
+
+  constructor({ ttl = '1h' }: AnthropicCacheProcessorOptions = {}) {
+    if (ttl !== '5m' && ttl !== '1h') {
+      throw new Error(`AnthropicCacheProcessor: ttl must be '5m' or '1h', got ${JSON.stringify(ttl)}`);
+    }
+    this.#cacheControl = { type: 'ephemeral', ttl };
+  }
+
+  processInputStep({ tools, providerOptions, state }: ProcessInputStepArgs) {
+    const toolMarks = Object.values(tools ?? {}).filter(tool =>
+      hasCacheMark((tool as { providerOptions?: unknown } | undefined)?.providerOptions),
+    ).length;
+    if (state) state[STATE_OTHER_MARKS_KEY] = toolMarks + (hasCacheMark(providerOptions) ? 1 : 0);
+  }
+
+  processLLMRequest({ prompt, model, apiProviderId, messageList, state }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+    if (!isAnthropicRoute(apiProviderId, model)) return undefined;
+
+    const out = [...prompt];
+    const lastIndex = out.length - 1;
+    const lastSystemIndex = out.findLastIndex(message => message.role === 'system');
+    if (lastSystemIndex >= 0) out[lastSystemIndex] = this.#mark(out[lastSystemIndex]!);
+    if (lastIndex >= 0 && lastIndex !== lastSystemIndex) out[lastIndex] = this.#mark(out[lastIndex]!);
+
+    const chatRoute = (apiProviderId ?? model?.provider)?.endsWith('.chat');
+    const memory = new Set(
+      chatRoute
+        ? []
+        : (messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG) ?? [])
+            .map(message => message.content)
+            .filter((content): content is string => typeof content === 'string'),
+    );
+    const isMemory = (message: PromptMessage) => message.role === 'system' && memory.has(message.content);
+    const memoryStart = out.findIndex(isMemory);
+    if (memoryStart < 0) return { prompt: out };
+
+    const beforeMemory = memoryStart - 1;
+    if (beforeMemory >= 0 && beforeMemory !== lastSystemIndex && out[beforeMemory]!.role === 'system') {
+      out[beforeMemory] = this.#mark(out[beforeMemory]!);
+    }
+
+    const otherMarks = typeof state?.[STATE_OTHER_MARKS_KEY] === 'number' ? state[STATE_OTHER_MARKS_KEY] : 0;
+    if (countPromptMarks(out) + otherMarks >= MAX_ANTHROPIC_CACHE_MARKS) return { prompt: out };
+
+    const chunks = out
+      .map((message, index) => ({ message, index }))
+      .filter(({ message, index }) => index > memoryStart && index <= lastSystemIndex && isMemory(message));
+    const hinted = chunks.findLast(
+      ({ message }) => (message.providerOptions?.mastra as { cacheBoundary?: unknown })?.cacheBoundary === true,
+    );
+    const boundary =
+      hinted ?? chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
+    if (boundary) out[boundary.index] = this.#mark(boundary.message);
+
+    return { prompt: out };
+  }
+
+  /** Adds this processor's cache mark to a message, on its last part when it has parts. Keeps a mark already there. */
+  #mark(message: PromptMessage): PromptMessage {
+    const withMark = <T extends { providerOptions?: PromptMessage['providerOptions'] }>(target: T): T =>
+      hasCacheMark(target.providerOptions)
+        ? target
+        : {
+            ...target,
+            providerOptions: {
+              ...target.providerOptions,
+              anthropic: { ...target.providerOptions?.anthropic, cacheControl: { ...this.#cacheControl } },
+            },
+          };
+
+    if (typeof message.content === 'string') return withMark(message);
+    if (message.content.length === 0 || hasCacheMark(message.providerOptions)) return message;
+    const content = [...message.content];
+    content[content.length - 1] = withMark(content[content.length - 1]!);
+    return { ...message, content } as PromptMessage;
+  }
+}
