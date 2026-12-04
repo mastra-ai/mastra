@@ -3,7 +3,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   IconPicker,
   IconPickerColors,
@@ -43,6 +43,15 @@ function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultC
 }
 
 const emitted = vi.fn<(next: IconAppearance | undefined) => void>();
+
+// jsdom has no Web Animations API. A spy stands in for it, so tests can read the pulse wave.
+const cancel = vi.fn();
+const animate = vi.fn(() => ({ cancel }) as unknown as Animation);
+beforeEach(() => {
+  animate.mockClear();
+  cancel.mockClear();
+  Element.prototype.animate = animate;
+});
 
 async function open(initial?: IconAppearance, defaultColor?: IconColor) {
   emitted.mockClear();
@@ -131,13 +140,41 @@ describe('IconPicker', () => {
   });
 
   it('ripples a new color out from the top-left icon, leaving the default still', async () => {
-    await open({ name: 'bot', color: 'blue' });
-    const delays = gridCells().map(cell => cell.style.transitionDelay);
-
-    // The default cell keeps its neutral color, so it has nothing to wait for.
-    expect(delays[0]).toBe('');
+    const user = await open({ name: 'bot', color: 'blue' });
+    const cells = gridCells();
     // 8 columns: the first icon sits right of the default, then one step right and one step down are equally far.
-    expect([delays[1], delays[2], delays[9], delays[10]]).toEqual(['18ms', '36ms', '36ms', '54ms']);
+    const nearTopLeft = [cells[1], cells[2], cells[9], cells[10]];
+
+    // Each color waits for its glyph's charge (108ms) on top of its place in the wave; the default never turns.
+    expect(cells[0]?.style.transitionDelay).toBe('');
+    expect(nearTopLeft.map(cell => cell?.style.transitionDelay)).toEqual(['126ms', '144ms', '144ms', '162ms']);
+    expect(animate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    // The glyphs pulse on the same wave, the default cell's glyph left out.
+    const pulseDelays = new Map(
+      animate.mock.contexts.map((glyph, call) => [(glyph as Element).parentElement, animate.mock.calls[call]?.[1]]),
+    );
+    expect(pulseDelays.has(cells[0] ?? null)).toBe(false);
+    expect(nearTopLeft.map(cell => (pulseDelays.get(cell ?? null) as KeyframeAnimationOptions)?.delay)).toEqual([
+      18, 36, 36, 54,
+    ]);
+    expect(pulseDelays.size).toBe(cells.length - 1);
+  });
+
+  it('restarts the pulse wave when the color changes again mid-wave', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+    const firstWave = animate.mock.calls.length;
+
+    await user.click(screen.getByRole('button', { name: 'Color: Green' }));
+    await user.click(screen.getByRole('radio', { name: 'Purple' }));
+
+    expect(cancel).toHaveBeenCalledTimes(firstWave);
+    expect(animate).toHaveBeenCalledTimes(firstWave * 2);
   });
 
   it('folds the colors when Tab moves on to the icons, giving the row back to the search', async () => {

@@ -2,7 +2,7 @@
 
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
-import { createContext, useContext, useId, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { ICON_CATALOG } from './icon-catalog';
@@ -40,6 +40,22 @@ function swapDelay(colorsOpen: boolean) {
 
 // A new color ripples out from the top-left icon: each cell's color transition waits by its distance from it.
 const COLOR_WAVE_STEP_MS = 18;
+// Each glyph charges up, then squeezes down as its new color lands, then settles.
+const COLOR_PULSE_MS = 360;
+const COLOR_PULSE_CHARGED = 0.3;
+const COLOR_PULSE_KEYFRAMES: Keyframe[] = [
+  { transform: 'scale(1)', easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+  { transform: 'scale(1.12)', offset: COLOR_PULSE_CHARGED, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' },
+  { transform: 'scale(0.92)', offset: 0.65, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+  { transform: 'scale(1)' },
+];
+/** The color starts turning at the top of the charge, so it lands during the squeeze. */
+const COLOR_TURN_MS = COLOR_PULSE_MS * COLOR_PULSE_CHARGED;
+
+/** How long a cell waits before its pulse, by its distance from the top-left icon. */
+function waveDelay(index: number) {
+  return diagonalFromTopLeft(index, GRID_COLUMNS) * COLOR_WAVE_STEP_MS;
+}
 
 interface IconPickerContextValue {
   value: IconAppearance | undefined;
@@ -368,6 +384,24 @@ export function IconPickerGrid({
   const withDefault = !search.trim();
   const count = names.length + (withDefault ? 1 : 0);
   const cells = useRef<Array<HTMLButtonElement | null>>([]);
+  const shownColor = useRef(color);
+  const pulses = useRef<Animation[]>([]);
+
+  // A new color also pulses each glyph, on the same wave. Switching again mid-wave restarts it instead of stacking.
+  useEffect(() => {
+    if (shownColor.current === color) return;
+    shownColor.current = color;
+    for (const pulse of pulses.current) pulse.cancel();
+    pulses.current = [];
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // The default cell keeps its neutral color, so it stays still.
+    for (let index = withDefault ? 1 : 0; index < count; index += 1) {
+      // The glyph, not the cell, so the selected tile and the focus ring hold still.
+      const glyph = cells.current[index]?.firstElementChild;
+      const pulse = glyph?.animate(COLOR_PULSE_KEYFRAMES, { duration: COLOR_PULSE_MS, delay: waveDelay(index) });
+      if (pulse) pulses.current.push(pulse);
+    }
+  }, [color, count, withDefault]);
 
   const cellRef = (index: number) => (cell: HTMLButtonElement | null) => {
     cells.current[index] = cell;
@@ -432,7 +466,7 @@ export function IconPickerGrid({
                   <GridCell
                     key={name}
                     ref={cellRef(cell)}
-                    colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
+                    colorDelay={waveDelay(cell) + COLOR_TURN_MS}
                     label={iconLabel}
                     pressed={pressed}
                     onPick={() => pickIcon(name)}
