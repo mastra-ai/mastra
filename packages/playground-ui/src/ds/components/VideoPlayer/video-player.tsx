@@ -1,43 +1,6 @@
-import { useState } from 'react';
-import type { ComponentProps } from 'react';
+import { VideoPlayerMarker } from './video-player-marker';
+import { VideoPlayerRoot } from './video-player-root';
 
-import { VideoPlayerBody } from './video-player-body';
-import type { VideoPlayerBodyProps } from './video-player-body';
-import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
-import { cn } from '@/lib/utils';
+export type { VideoPlayerRootProps as VideoPlayerProps } from './video-player-root';
 
-type VideoProps = Omit<VideoPlayerBodyProps, 'onRetry'>;
-
-export type VideoPlayerProps = VideoProps & Omit<ComponentProps<'div'>, keyof VideoProps | 'children'>;
-
-export function VideoPlayer({
-  src,
-  'aria-label': ariaLabel,
-  poster,
-  crossOrigin,
-  playbackRates,
-  renderError,
-  className,
-  ...props
-}: VideoPlayerProps) {
-  const [attempt, setAttempt] = useState(0);
-
-  return (
-    <div
-      {...props}
-      data-slot="video-player"
-      className={cn(raisedSurfaceStyle, 'overflow-hidden rounded-xl', className)}
-    >
-      <VideoPlayerBody
-        key={attempt}
-        src={src}
-        aria-label={ariaLabel}
-        poster={poster}
-        crossOrigin={crossOrigin}
-        playbackRates={playbackRates}
-        renderError={renderError}
-        onRetry={() => setAttempt(attempt + 1)}
-      />
-    </div>
-  );
-}
+export const VideoPlayer = Object.assign(VideoPlayerRoot, { Marker: VideoPlayerMarker });

@@ -10,4 +10,15 @@ import { VideoPlayer } from '@mastra/playground-ui/components/VideoPlayer';
 <VideoPlayer src={recordingUrl} aria-label="Session recording" crossOrigin="use-credentials" />;
 ```
 
+Pass `VideoPlayer.Marker` children to mark moments on the timeline, such as clicks or errors in a session recording. Hovering a marker shows its label and time, clicking it seeks there, and Shift with the arrow keys jumps between markers.
+
+```tsx
+<VideoPlayer src={recordingUrl} aria-label="Session recording">
+  <VideoPlayer.Marker time={42}>Clicked Deploy</VideoPlayer.Marker>
+  <VideoPlayer.Marker time={95} tone="destructive">
+    Console error
+  </VideoPlayer.Marker>
+</VideoPlayer>
+```
+
 Also added `formatTimecode` to `@mastra/playground-ui/utils/duration`, which formats a media position as `1:05`, or `1:02:05` from an hour up.

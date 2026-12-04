@@ -290,6 +290,85 @@ describe('VideoPlayer', () => {
     });
   });
 
+  describe('when the scrubber moves', () => {
+    it('reads the position against the length', async () => {
+      const { user } = renderPlayer();
+      loadVideo(8);
+      getPlayer().focus();
+
+      await user.keyboard('{ArrowRight}');
+
+      expect(screen.getByLabelText('Seek').getAttribute('aria-valuetext')).toBe('0:05 of 0:08');
+    });
+  });
+
+  describe('when the caller marks moments on the timeline', () => {
+    function renderWithMarkers() {
+      const view = renderPlayer({
+        children: (
+          <>
+            <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={40} tone="destructive">
+              Console error
+            </VideoPlayer.Marker>
+          </>
+        ),
+      });
+      loadVideo(60);
+      return view;
+    }
+
+    it('names each marker with its label and time', () => {
+      renderWithMarkers();
+
+      expect(screen.getByRole('button', { name: 'Console error, 0:40' })).toBeTruthy();
+    });
+
+    it('leaves markers out until the video knows its length', () => {
+      renderPlayer({ children: <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker> });
+
+      expect(screen.queryByRole('button', { name: 'Clicked Deploy, 0:12' })).toBeNull();
+    });
+
+    it('seeks to a marker when it is clicked', async () => {
+      const { user } = renderWithMarkers();
+
+      await user.click(screen.getByRole('button', { name: 'Console error, 0:40' }));
+
+      expect(getVideo().currentTime).toBe(40);
+    });
+
+    it('jumps to the next marker with Shift and the right arrow', async () => {
+      const { user } = renderWithMarkers();
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12);
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(40);
+    });
+
+    it('jumps to the previous marker with Shift and the left arrow', async () => {
+      const { user } = renderWithMarkers();
+      getPlayer().focus();
+      await user.keyboard('{Shift>}{ArrowRight}{ArrowRight}{/Shift}');
+
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+
+      expect(getVideo().currentTime).toBe(12);
+    });
+
+    it('stays put when there is no marker in that direction', async () => {
+      const { user } = renderWithMarkers();
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+
+      expect(getVideo().currentTime).toBe(0);
+    });
+  });
+
   describe('when the speed button is pressed', () => {
     it('steps through the speeds and back to the first', async () => {
       const { user } = renderPlayer({ playbackRates: [1, 2] });

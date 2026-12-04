@@ -1,11 +1,13 @@
 import { useRef, useState, useSyncExternalStore } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 
 import { getVideoFailure } from './video-failure';
 import type { VideoFailure } from './video-failure';
+import { findAdjacentMarkerTime, readMarkerTimes } from './video-markers';
+import type { MarkerDirection } from './video-markers';
+import { VideoPlayerScrubber } from './video-player-scrubber';
 import { Button } from '@/ds/components/Button/Button';
 import { ShortcutHint } from '@/ds/components/Kbd/shortcut-hint';
-import { Slider } from '@/ds/components/Slider/slider';
 import { Spinner } from '@/ds/components/Spinner/spinner';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { IconFullscreen1 } from '@/ds/icons/central/IconFullscreen1';
@@ -29,6 +31,7 @@ export interface VideoPlayerStageProps {
   crossOrigin?: '' | 'anonymous' | 'use-credentials';
   playbackRates?: number[];
   onFailure: (failure: VideoFailure) => void;
+  children?: ReactNode;
 }
 
 function subscribeToFullscreen(onChange: () => void) {
@@ -46,6 +49,14 @@ function nextPlaybackRate(rates: number[], current: number) {
 
 function ignorePlayInterruptedByPause() {}
 
+function bufferedEndAt(video: HTMLVideoElement) {
+  const { buffered, currentTime } = video;
+  for (let index = 0; index < buffered.length; index++) {
+    if (buffered.start(index) <= currentTime && currentTime <= buffered.end(index)) return buffered.end(index);
+  }
+  return 0;
+}
+
 function seekableLength(duration: number) {
   return Number.isFinite(duration) && duration > 0 ? duration : undefined;
 }
@@ -57,6 +68,7 @@ export function VideoPlayerStage({
   crossOrigin,
   playbackRates = DEFAULT_PLAYBACK_RATES,
   onFailure,
+  children,
 }: VideoPlayerStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -64,6 +76,7 @@ export function VideoPlayerStage({
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState<number>();
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
   const [fullscreenEnabled] = useState(isFullscreenEnabled);
@@ -92,6 +105,15 @@ export function VideoPlayerStage({
     setTime(next);
   }
 
+  function jumpToMarker(direction: MarkerDirection) {
+    const stage = stageRef.current;
+    if (!stage) return false;
+    const target = findAdjacentMarkerTime(readMarkerTimes(stage), time, direction);
+    if (target === undefined) return false;
+    seek(target);
+    return true;
+  }
+
   function toggleMute() {
     const video = videoRef.current;
     if (video) video.muted = !video.muted;
@@ -107,7 +129,9 @@ export function VideoPlayerStage({
     else void stageRef.current?.requestFullscreen();
   }
 
-  function runShortcut(key: string) {
+  function runShortcut(key: string, shiftKey: boolean) {
+    if (shiftKey && key === 'ArrowLeft') return jumpToMarker('previous');
+    if (shiftKey && key === 'ArrowRight') return jumpToMarker('next');
     switch (key) {
       case ' ':
       case 'k':
@@ -135,7 +159,7 @@ export function VideoPlayerStage({
     const keyOnOwnControl = event.target !== event.currentTarget;
     if (keyOnOwnControl) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    if (runShortcut(event.key)) event.preventDefault();
+    if (runShortcut(event.key, event.shiftKey)) event.preventDefault();
   }
 
   return (
@@ -162,6 +186,7 @@ export function VideoPlayerStage({
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
           onTimeUpdate={event => setTime(event.currentTarget.currentTime)}
+          onProgress={event => setBufferedEnd(bufferedEndAt(event.currentTarget))}
           onDurationChange={event => setDuration(seekableLength(event.currentTarget.duration))}
           onLoadedMetadata={() => setLoading(false)}
           onCanPlay={() => setLoading(false)}
@@ -178,7 +203,12 @@ export function VideoPlayerStage({
           </div>
         )}
       </div>
-      <div className="flex items-center gap-2 px-2 py-1.5">
+      <div className="px-3">
+        <VideoPlayerScrubber time={time} duration={duration} bufferedEnd={bufferedEnd} onSeek={seek}>
+          {children}
+        </VideoPlayerScrubber>
+      </div>
+      <div className="flex items-center gap-1 px-2 pb-1.5">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -188,29 +218,23 @@ export function VideoPlayerStage({
         >
           {playing ? <IconPause /> : <IconPlay />}
         </Button>
-        <Txt as="span" variant="caption" tone="muted" font="mono" className="shrink-0">
-          {formatTimecode(time * 1_000)}
-        </Txt>
-        <Slider
-          aria-label="Seek"
-          className="min-w-0 flex-1"
-          min={0}
-          max={duration}
-          step={0.1}
-          largeStep={SEEK_STEP_SECONDS}
-          value={[Math.min(time, duration ?? 0)]}
-          disabled={duration === undefined}
-          onValueChange={([next]) => seek(next ?? 0)}
-        />
-        <Txt as="span" variant="caption" tone="muted" font="mono" className="shrink-0">
-          {duration === undefined ? '--:--' : formatTimecode(duration * 1_000)}
-        </Txt>
+        <span className="flex shrink-0 items-center gap-1 px-1">
+          <Txt as="span" variant="caption" font="mono">
+            {formatTimecode(time * 1_000)}
+          </Txt>
+          <Txt as="span" variant="caption" tone="faint">
+            /
+          </Txt>
+          <Txt as="span" variant="caption" tone="muted" font="mono">
+            {duration === undefined ? '--:--' : formatTimecode(duration * 1_000)}
+          </Txt>
+        </span>
         <Button
           variant="ghost"
           size="sm"
           aria-label={`Playback speed ${rate}×`}
           tooltip="Playback speed"
-          className="shrink-0"
+          className="ml-auto shrink-0"
           onClick={stepPlaybackRate}
         >
           {`${rate}×`}

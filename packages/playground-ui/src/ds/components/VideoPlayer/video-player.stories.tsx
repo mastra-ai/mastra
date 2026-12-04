@@ -7,6 +7,8 @@ import { EmptyState } from '@/ds/components/EmptyState/EmptyState';
 
 const SAMPLE_VIDEO = 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4';
 const MISSING_VIDEO = 'https://example.invalid/missing.mp4';
+const LONG_VIDEO =
+  'https://upload.wikimedia.org/wikipedia/commons/transcoded/c/c0/Big_Buck_Bunny_4K.webm/Big_Buck_Bunny_4K.webm.480p.vp9.webm';
 
 const meta = {
   title: 'Design System/Elements/VideoPlayer',
@@ -29,6 +31,30 @@ export const Default: Story = {};
 
 export const PlaybackRates: Story = {
   args: { playbackRates: [0.5, 1, 2, 8] },
+};
+
+export const WithMarkers: Story = {
+  args: {
+    src: LONG_VIDEO,
+    children: (
+      <>
+        <VideoPlayer.Marker time={8}>Opened the dashboard</VideoPlayer.Marker>
+        <VideoPlayer.Marker time={42} tone="info">
+          Navigated to Deploys
+        </VideoPlayer.Marker>
+        <VideoPlayer.Marker time={95}>Clicked Deploy</VideoPlayer.Marker>
+        <VideoPlayer.Marker time={131} tone="warning">
+          Slow request to /api/deploys
+        </VideoPlayer.Marker>
+        <VideoPlayer.Marker time={204} tone="destructive">
+          Console error
+        </VideoPlayer.Marker>
+        <VideoPlayer.Marker time={318} tone="success">
+          Deploy finished
+        </VideoPlayer.Marker>
+      </>
+    ),
+  },
 };
 
 export const Failed: Story = {
