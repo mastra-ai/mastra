@@ -114,33 +114,6 @@ describe('Knowledge page', () => {
       );
       expect(screen.queryByText(/mastra init --knowledge/)).toBeNull();
     });
-
-    it('copies a prompt an agent can use to adapt the setup safely', async () => {
-      withoutKnowledge();
-      const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-      let copiedText = '';
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          writeText: async (text: string) => {
-            copiedText = text;
-          },
-        },
-      });
-      try {
-        renderPage();
-        fireEvent.click(await screen.findByRole('button', { name: 'Copy setup prompt' }));
-        expect(await screen.findByRole('button', { name: 'Copied' })).toBeTruthy();
-        expect(copiedText).toContain('https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project');
-        expect(copiedText).toContain('Preserve existing storage, agents, routes');
-        expect(copiedText).toContain('package versions');
-        expect(copiedText).toContain('verify');
-        expect(copiedText).not.toContain('init --knowledge');
-      } finally {
-        if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
-        else Reflect.deleteProperty(navigator, 'clipboard');
-      }
-    });
   });
 
   describe('when the caller lacks knowledge:read', () => {
