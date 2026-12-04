@@ -55,6 +55,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button disabled={status === 'done'}>{status === 'saving' ? 'Saving…' : 'Save'}</Button>"),
     },
     {
+      name: 'allows a progress label on a falsy value of a state the button is disabled by when truthy',
+      code: jsx("<Button disabled={Boolean(status)}>{status === 0 ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
       name: 'allows a progress label shown while the button is enabled',
       code: jsx("<Button disabled={saving}>{saving ? 'Save' : 'Saving…'}</Button>"),
     },
@@ -178,6 +182,11 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     {
       name: 'flags a progress label on a comparison against the same state',
       code: jsx("<Button disabled={pending !== null}>{pending === 'approve' ? 'Approving…' : 'Approve'}</Button>"),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label on a truthy value of a state the button is disabled by',
+      code: jsx("<Button disabled={Boolean(status)}>{status === 'saving' ? 'Saving…' : 'Save'}</Button>"),
       errors: [progress()],
     },
     {

@@ -519,30 +519,38 @@ function buttonLoading(context) {
     const held = new Set(
       sides.flatMap(side => (isNot(side) ? [textOf(side), opposite(unwrap(side.argument))] : [textOf(side)])),
     );
+    // `disabled={status}` holds for truthy values of `status`, `disabled={status !== null}` for any but null.
+    const truthy = new Set();
     const nonNull = new Set();
     for (const side of sides) {
-      if (side.type === 'Identifier' || side.type === 'MemberExpression') nonNull.add(textOf(side));
+      if (side.type === 'Identifier' || side.type === 'MemberExpression') truthy.add(textOf(side));
       if (isEquality(side) && side.operator.startsWith('!')) {
         const [value, other] = isNothing(side.right) ? [side.left, side.right] : [side.right, side.left];
         if (isNothing(other)) nonNull.add(textOf(value));
       }
     }
-    return { held, nonNull };
+    return { held, truthy, nonNull };
   }
 
   // Is the button disabled whenever `test` (or, with `positive` false, its opposite) holds?
-  function disabledWhen({ held, nonNull }, test, positive) {
+  function disabledWhen(disabling, test, positive) {
+    const { held, truthy, nonNull } = disabling;
     const value = unwrap(test);
     if (!positive) return held.has(opposite(value));
     if (held.has(textOf(value))) return true;
     // `refresh.isPending && refresh.variables.id === id` only holds while `refresh.isPending` does.
     if (value.type === 'LogicalExpression' && value.operator === '&&')
-      return operands(value, '&&').some(side => disabledWhen({ held, nonNull }, side, true));
+      return operands(value, '&&').some(side => disabledWhen(disabling, side, true));
     if (!isEquality(value) || value.operator.startsWith('!')) return false;
     return [
       [value.left, value.right],
       [value.right, value.left],
-    ].some(([state, literal]) => literal.type === 'Literal' && !isNothing(literal) && nonNull.has(textOf(state)));
+    ].some(
+      ([state, literal]) =>
+        literal.type === 'Literal' &&
+        literal.value !== null &&
+        (nonNull.has(textOf(state)) || (Boolean(literal.value) && truthy.has(textOf(state)))),
+    );
   }
 
   // A label that turns into a progress word while the button is disabled.
