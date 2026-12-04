@@ -143,6 +143,30 @@ export class MockMemory extends MastraMemory {
     return memoryStorage.saveThread({ thread });
   }
 
+  /**
+   * Threads live in this memory's storage, so its `updateThreadMetadata` does the read-modify-write.
+   * When `getThreadById` or `saveThread` is not MockMemory's own (a subclass method, a class field,
+   * or a method assigned on the instance), it gets the default read and save through them instead.
+   * @experimental
+   */
+  override async updateThreadMetadata(args: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    // The update must land where this memory's own thread methods read and write. Replacing either
+    // may keep or save threads elsewhere, so it goes through them instead.
+    if (
+      this.getThreadById !== MockMemory.prototype.getThreadById ||
+      this.saveThread !== MockMemory.prototype.saveThread
+    ) {
+      return super.updateThreadMetadata(args);
+    }
+    const memoryStorage = await this.getMemoryStore();
+    return memoryStorage.updateThreadMetadata({ id: args.threadId, resourceId: args.resourceId, update: args.update });
+  }
+
   async saveMessages({
     messages,
   }: {

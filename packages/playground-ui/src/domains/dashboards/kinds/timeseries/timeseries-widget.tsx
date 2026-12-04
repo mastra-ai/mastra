@@ -1,5 +1,6 @@
+import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
-import { ChartCard } from '../../../metrics/components/chart-card';
+import { ChartCard, ChartCardTotalSkeleton } from '../../../metrics/components/chart-card';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { BUCKET_AXIS, EDGE_BUCKET_AXIS } from '../../../metrics/lib/chart-axis';
 import { bucketWindow } from '../../../metrics/lib/metrics-buckets';
@@ -61,7 +62,18 @@ export function TimeseriesWidget(props: Props) {
   return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
 }
 
-function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, alert, results, onRetry }: ViewProps) {
+function TimeseriesView({
+  widget,
+  view,
+  heading: own,
+  name,
+  page,
+  onDrilldown,
+  alert,
+  results,
+  onRetry,
+  sessionExpired,
+}: ViewProps) {
   // Drilldown, then the alert, then the expand link and the host's actions.
   const heading = withAction(
     own,
@@ -69,7 +81,6 @@ function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, a
   );
   const { options } = view;
   const sent = results.filter(r => r !== undefined);
-  const hasTraceQueries = view.queries.some(q => q.source === 'traceAggregate' || q.source === 'spanAggregate');
   const onClick = useDrilldown(widget, view, onDrilldown);
 
   const isLoading = sent.some(r => r.isLoading);
@@ -108,10 +119,6 @@ function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, a
     ) : (
       heading.actions
     ),
-    // Range totals per series; with no series in the range, one plain 0. None while a request
-    // failed, so no total sits beside the error.
-    total: !withRangeTotals || failed.length ? undefined : rangeTotals.length ? rangeTotals : format.value(0),
-    isLoading,
     // The view tabs on the left, the legend on the right: one row, so the plot starts where its neighbours' do.
     toolbar: (heading.toolbar || lines.length > 0) && (
       <MetricsCard.Toolbar>
@@ -122,16 +129,21 @@ function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, a
   };
 
   if (failed.length) {
+    // The loaded card's tree, so the card (and its drag handle) stays mounted when a retry lands.
     return (
-      <ChartCard {...layout}>
-        {hasTraceQueries ? <ChartCardError error={failed[0]?.error} onRetry={onRetry} /> : <ChartCardError />}
-      </ChartCard>
+      <CardUpdating updating={false}>
+        <ChartCard {...layout}>
+          <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
+        </ChartCard>
+      </CardUpdating>
     );
   }
 
   const totalFormat = FORMATTERS[options.total?.format ?? options.format];
-  // An empty range totals 0, a peak included, like the cards around it.
-  const total = options.total && totalFormat.value(shaped.total ?? 0);
+  // Range totals per series; with no series in the range, one plain 0. Else the view's own total: an
+  // empty range totals 0, a peak included, like the cards around it.
+  const rangeTotal = rangeTotals.length ? rangeTotals : format.value(0);
+  const total = withRangeTotals ? rangeTotal : options.total && totalFormat.value(shaped.total ?? 0);
 
   const chart = {
     data: shaped.data,
@@ -149,15 +161,22 @@ function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, a
   };
   const yDomain = shaped.flat && options.flatYDomain ? options.flatYDomain : options.yDomain;
 
+  const body = (
+    <ChartArea isEmpty={!isLoading && shaped.empty}>
+      {options.chart === 'stackedBar' ? (
+        <MetricsStackedBarChart {...chart} />
+      ) : (
+        <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
+      )}
+    </ChartArea>
+  );
+  // A card with a total shows a skeleton in its place while it loads; the card stays, drag handle and all.
+  const shownTotal = isLoading && total !== undefined ? <ChartCardTotalSkeleton /> : total;
   return (
-    <ChartCard {...layout} total={layout.total ?? total} isUpdating={sent.some(r => r.isRefetching)}>
-      <ChartArea isEmpty={!isLoading && shaped.empty}>
-        {options.chart === 'stackedBar' ? (
-          <MetricsStackedBarChart {...chart} />
-        ) : (
-          <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
-        )}
-      </ChartArea>
-    </ChartCard>
+    <CardUpdating updating={sent.some(r => r.isRefetching)}>
+      <ChartCard {...layout} total={shownTotal}>
+        {body}
+      </ChartCard>
+    </CardUpdating>
   );
 }

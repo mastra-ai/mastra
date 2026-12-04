@@ -7,7 +7,7 @@ description: "Browse Kimchi Inference model IDs, capabilities, context windows, 
 
 # <img src="https://models.dev/logos/kimchi.svg" alt="Kimchi Inference logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kimchi Inference
 
-Access 11 Kimchi Inference models through Mastra's model router. Authentication is handled automatically using the `KIMCHI_API_KEY` environment variable.
+Access 12 Kimchi Inference models through Mastra's model router. Authentication is handled automatically using the `KIMCHI_API_KEY` environment variable.
 
 Learn more in the [Kimchi Inference documentation](https://docs.kimchi.dev/docs/model-apis-pricing).
 
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "kimchi/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
+  {
     "model": "kimchi/gemma-4-31b",
     "imageInput": true,
     "audioInput": false,
@@ -125,7 +137,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
   },

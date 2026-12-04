@@ -2,7 +2,9 @@ import type { ModelWithRetries } from '@mastra/core/agent';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import type { GatewayLanguageModel, IdentifiedModelConfig, MastraModelGatewayInterface } from '@mastra/core/llm';
-import { RequestContext } from '@mastra/core/request-context';
+import type { Mastra } from '@mastra/core/mastra';
+import { MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
+import { readObjective, resolveGoalStore } from '@mastra/core/tools';
 import { getRequestAccountSelection, isRequestAccountRoutingExhausted } from '../auth/account-routing-context.js';
 import type { RequestContextReader } from '../auth/account-routing-context.js';
 import { ProviderAuthRequiredError } from '../auth/provider-auth-error.js';
@@ -784,9 +786,22 @@ export function getActiveRouteMemoryModelId(
   )?.memoryModelId;
 }
 
+// Core asks for the judge before it turns judge failures into a paused goal, so
+// a failed read must not throw: judge with the configured model instead.
+async function readGoal(mastra: Mastra | undefined, threadId: string | undefined) {
+  if (!mastra || !threadId) return undefined;
+  try {
+    return await readObjective(await resolveGoalStore(mastra), threadId);
+  } catch (error) {
+    console.warn('[goal judge] Could not read the goal; judging with the configured goal judge model.', error);
+    return undefined;
+  }
+}
+
 /**
  * Goal judge model resolver for the agent's `goal.judge` config. Resolves the
- * configured goal judge model through mastracode's gateway so provider
+ * goal's own judge (`judgeModelId`, e.g. a Factory phase goal judged by its
+ * session's model), else the configured goal judge model, through mastracode's gateway so provider
  * credentials (stored in auth storage, not just env) are injected — a bare model
  * id handed to core's default model router would fail to find the API key.
  *
@@ -798,11 +813,13 @@ export function getActiveRouteMemoryModelId(
  * custom `settingsPath` a bare `loadSettings()` here could read a different file
  * and silently turn the goal step into a no-op.
  */
-export function getGoalJudgeModel(
-  { requestContext }: { requestContext: RequestContext },
+export async function getGoalJudgeModel(
+  { requestContext, mastra }: { requestContext: RequestContext; mastra?: Mastra },
   settingsPath?: string,
-): ResolvedModel | undefined {
-  const judgeModelId = loadSettings(settingsPath).models.goalJudgeModel;
+): Promise<ResolvedModel | undefined> {
+  const threadId = requestContext.get(MASTRA_THREAD_ID_KEY) as string | undefined;
+  const goal = await readGoal(mastra, threadId);
+  const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
 }

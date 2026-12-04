@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type { TracesExplorerState, TracesSort } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
@@ -5,7 +6,12 @@ import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/compone
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
 import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
 import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
-import { useTraceMetadataFilterFields, useTracesCapabilities, useTracesListSource } from '@mastra/react/hooks/traces';
+import {
+  useTraceColumnPreferencesStorageKey,
+  useTraceMetadataFilterFields,
+  useTracesCapabilities,
+  useTracesListSource,
+} from '@mastra/react/hooks/traces';
 import { FEATURES, NO_METRICS } from './explorer-features';
 import { TraceErrorHoverDetails } from './trace-error-hover-details';
 import { TracesFilterBar } from './traces-filter-bar';
@@ -32,7 +38,7 @@ export function TracesList({
 }) {
   // A server that can't report its capabilities lists through the legacy endpoint.
   const capabilities = useTracesCapabilities();
-  const columns = useTraceColumnPreferences();
+  const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
   const list = useTracesListSource(
     useTracesListRequest({
       filters: state.filters,
@@ -100,7 +106,9 @@ export function TracesList({
           chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
           fallback={
             list.error &&
-            !list.isFetchNextPageError && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />
+            !list.isFetchNextPageError && (
+              <TracesExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} onRetry={list.refetch} />
+            )
           }
         >
           {listSlot}

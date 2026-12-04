@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
@@ -39,7 +40,7 @@ export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: Th
   if (isLoading) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
   // A failed older page keeps the turns already shown and says so above them, with a retry.
   const firstPageFailed = !!error && traces.length === 0;
-  if (firstPageFailed) return <ThreadTrace.Error error={error} />;
+  if (firstPageFailed) return <ThreadTrace.Error sessionExpired={<SessionExpired />} error={error} />;
   const olderTurnsFailed = !!error && !isFetchingNextPage;
   if (traces.length === 0) return <ThreadTrace.Empty />;
 
