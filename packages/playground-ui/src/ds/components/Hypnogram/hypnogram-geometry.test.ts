@@ -92,6 +92,24 @@ describe('joins into a point', () => {
   });
 });
 
+describe('a point after a gap', () => {
+  it('sits over the bar next to it, so the band lands inside both containers', () => {
+    for (const width of [120, 240, 400]) {
+      const { boxes, shells, joins } = hypnogramGeometry(
+        lanes,
+        [segment('a', 'deep', 0, 0.8), segment('b', 'awake', 1, 1, { shape: 'point' })],
+        width,
+      );
+      const [bar, point] = boxes;
+      const [band] = joins;
+      const barShell = shells[0]?.rect;
+      expect(point?.x0).toBeLessThanOrEqual(bar?.x1 ?? 0);
+      expect(band?.x).toBe(point?.x0);
+      expect((band?.x ?? 0) + 2).toBeLessThanOrEqual((barShell?.x ?? 0) + (barShell?.width ?? 0));
+    }
+  });
+});
+
 describe('hypnogramFraction', () => {
   it('maps a pointer back onto the scale segments use', () => {
     expect(hypnogramFraction(2, 204)).toBe(0);

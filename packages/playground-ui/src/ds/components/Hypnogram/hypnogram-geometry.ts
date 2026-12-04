@@ -202,6 +202,20 @@ export function hypnogramGeometry(
       return lane === undefined ? [] : [box(segment, lane, width)];
     })
     .toSorted((a, b) => a.segment.start - b.segment.start);
+  // A point sits over the bar it follows or leads into, even across a gap in the data, so the band
+  // between them always lands inside both containers instead of hanging beside one.
+  boxes.forEach((b, index) => {
+    if (b.segment.shape !== 'point') return;
+    const bar = [boxes[index - 1], boxes[index + 1]].find(
+      other => other && other.segment.shape !== 'point' && other.lane !== b.lane,
+    );
+    if (!bar) return;
+    const lo = Math.max(bar.x0, POINT_SHELL);
+    const hi = Math.min(bar.x1, width - POINT_SHELL);
+    const x = lo <= hi ? clamp(b.x0, lo, hi) : clamp(b.x0, bar.x0, bar.x1);
+    b.x0 = b.x1 = x;
+    b.block.x = x;
+  });
   const shells: HypnogramShell[] = [];
   const shellOf: HypnogramShell[] = [];
   boxes.forEach((b, index) => {
