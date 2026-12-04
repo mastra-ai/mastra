@@ -15,7 +15,9 @@ vi.mock('../../memory-fga', () => ({
   getDurableMemoryAuthorizationChecks: vi.fn(() => new Map()),
 }));
 
-vi.mock('../../utils/resolve-runtime', () => ({
+// finalize also installs output processors on their own, which uses the module's other exports.
+vi.mock('../../utils/resolve-runtime', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../utils/resolve-runtime')>()),
   resolveRuntimeDependencies: (...args: any[]) => resolveRuntimeDependencies(...args),
 }));
 

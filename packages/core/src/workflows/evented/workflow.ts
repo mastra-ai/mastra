@@ -104,7 +104,13 @@ import type { StreamChunkWriter } from '../stream-utils';
 import { Workflow, Run } from '../workflow';
 import type { AgentStepOptions } from '../workflow';
 import { EventedExecutionEngine } from './execution-engine';
-import { isTripwireChunk, createTripWireFromChunk, getTextDeltaFromChunk, withoutAuthToken } from './helpers';
+import {
+  isTripwireChunk,
+  createTripWireFromChunk,
+  getTextDeltaFromChunk,
+  markUndispatched,
+  withoutAuthToken,
+} from './helpers';
 import type { TripwireChunk } from './helpers';
 import { warnUnsupportedEventedSetup } from './setup-warning';
 import { WorkflowEventProcessor } from './workflow-event-processor';
@@ -2060,9 +2066,26 @@ export class EventedRun<
     tracingContext?: TracingContext;
     actor?: ActorSignal;
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
-    return this.runExecution(executionEpoch => this.#executeStart(executionEpoch, params));
+    // Any rejection before the dispatch (validation, the start callback, span setup, a dispatch publish whose run no
+    // worker took) reached no worker, so it is marked for callers that leave the run's end to the workers. A rejected
+    // publish whose start a worker took doesn't reject: the run is dispatched. A value that cannot be marked (a broker
+    // that rejects with a string) is wrapped in an Error that keeps it as its cause.
+    const dispatch = { done: false };
+    return this.runExecution(executionEpoch =>
+      this.#executeStart(executionEpoch, params, dispatch).catch((error: unknown) => {
+        if (dispatch.done) throw error;
+        const markable =
+          typeof error === 'object' && error !== null ? error : new Error(String(error), { cause: error });
+        markUndispatched(markable);
+        throw markable;
+      }),
+    );
   }
 
+  /**
+   * Start the run: validate, save its running snapshot and dispatch `workflow.start`, then wait for its result.
+   * @param dispatch - Set to done once `workflow.start` was published
+   */
   async #executeStart(
     executionEpoch: number,
     {
@@ -2074,6 +2097,7 @@ export class EventedRun<
       tracingContext,
       actor,
     }: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['start']>[0],
+    dispatch: { done: boolean },
   ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Add validation checks
     if (this.serializedStepGraph.length === 0) {
@@ -2135,10 +2159,13 @@ export class EventedRun<
     // aggregation (aggregateBranchResults reads stepResults via storage).
     // It also carries the resume tracing context from the start: a worker in
     // another process that suspends this run has no live span to save it from.
+    // It is `pending` until a worker takes the start (see `startEventId`), and marked as started so recovery tells it
+    // from a run that was only created, whatever its input.
     const initialRunSnapshot: WorkflowRunState = {
       runId: this.runId,
       serializedStepGraph: this.serializedStepGraph,
-      status: 'running',
+      status: 'pending',
+      startRequested: true,
       value: {},
       context: inputDataToUse != null ? ({ input: inputDataToUse } as any) : ({} as any),
       requestContext: withoutAuthToken(requestContext.toJSON()),
@@ -2153,16 +2180,17 @@ export class EventedRun<
     };
 
     let result: WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>;
-    let wroteRunning = false;
+    let wroteStart = false;
     let dispatched = false;
+    let settled = false;
     try {
       await this.runStorage.writeSnapshot(
         this.executionEngine.options?.pruneSnapshot && this.storageVersion === 1
-          ? this.executionEngine.options.pruneSnapshot({ snapshot: initialRunSnapshot, workflowStatus: 'running' })
+          ? this.executionEngine.options.pruneSnapshot({ snapshot: initialRunSnapshot, workflowStatus: 'pending' })
           : initialRunSnapshot,
         this.resourceId,
       );
-      wroteRunning = true;
+      wroteStart = true;
       result = await this.executionEngine.execute<
         TState,
         TInput,
@@ -2185,10 +2213,15 @@ export class EventedRun<
         storageVersion: this.storageVersion,
         onDispatched: () => {
           dispatched = true;
+          dispatch.done = true;
+        },
+        settleRejectedStart: error => {
+          settled = true;
+          return this.#failUndispatchedRun(error);
         },
       });
     } catch (error) {
-      if (wroteRunning && !dispatched) await this.#failUndispatchedRun(error);
+      if (wroteStart && !dispatched && !settled) await this.#failUndispatchedRun(error);
       this.completeWorkflowTracing(workflowSpan, {
         error: {
           ...executionFailureTermination(error),
@@ -2276,10 +2309,13 @@ export class EventedRun<
     // Always persist the initial run record regardless of shouldPersistSnapshot.
     // The evented engine relies on this record for parallel branch result
     // aggregation (aggregateBranchResults reads stepResults via storage).
+    // It is `pending` until a worker takes the start (see `startEventId`), and marked as started so recovery tells it
+    // from a run that was only created, whatever its input.
     const initialRunSnapshot: WorkflowRunState = {
       runId: this.runId,
       serializedStepGraph: this.serializedStepGraph,
-      status: 'running',
+      status: 'pending',
+      startRequested: true,
       value: {},
       context: inputDataToUse != null ? ({ input: inputDataToUse } as any) : ({} as any),
       requestContext: withoutAuthToken(requestContext.toJSON()),
@@ -2296,7 +2332,7 @@ export class EventedRun<
 
     await this.runStorage.writeSnapshot(
       this.executionEngine.options?.pruneSnapshot && this.storageVersion === 1
-        ? this.executionEngine.options.pruneSnapshot({ snapshot: initialRunSnapshot, workflowStatus: 'running' })
+        ? this.executionEngine.options.pruneSnapshot({ snapshot: initialRunSnapshot, workflowStatus: 'pending' })
         : initialRunSnapshot,
       this.resourceId,
     );
@@ -2307,6 +2343,7 @@ export class EventedRun<
     // workflow's onFinish/onError callbacks run, as they do for start(). (#29391)
     let markDispatched!: () => void;
     let isDispatched = false;
+    let settled = false;
     const dispatched = new Promise<void>(resolve => {
       markDispatched = () => {
         isDispatched = true;
@@ -2330,9 +2367,13 @@ export class EventedRun<
         perStep,
         storageVersion: this.storageVersion,
         onDispatched: markDispatched,
+        settleRejectedStart: error => {
+          settled = true;
+          return this.#failUndispatchedRun(error);
+        },
       })
       .catch(async error => {
-        if (!isDispatched) await this.#failUndispatchedRun(error);
+        if (!isDispatched && !settled) await this.#failUndispatchedRun(error);
         throw error;
       });
 
@@ -2563,20 +2604,33 @@ export class EventedRun<
   }
 
   /**
-   * The run was written as `running`, but its start event never reached a worker, so nothing
-   * will ever finish it. Record the failure instead of leaving it `running` forever.
+   * The run was written as `pending` and its start failed before the dispatch, or its dispatch publish
+   * rejected. Record the failure, unless a worker took the start meanwhile: a broker can store an
+   * event and still reject its publish.
+   * @returns Whether the run is settled as never dispatched; false when a worker took the start
    */
-  async #failUndispatchedRun(error: unknown): Promise<void> {
+  async #failUndispatchedRun(error: unknown): Promise<boolean> {
     try {
-      await this.runStorage.updateHeader({
+      // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
+      // compare-and-set (see the evented start handler), so exactly one of the two applies.
+      const failed = await this.runStorage.updateHeader({
         status: 'failed',
-        expectedStatus: 'running',
+        expectedStatus: 'pending',
         error: getErrorFromUnknown(error).toJSON(),
       });
+      if (failed) return true;
+      // Not written: either nothing is stored to race on, or the run left `pending` without this caller. A worker that
+      // took the start, or one that ran it to its end already, publishes the run's finish. So does a cancel: `cancel()`
+      // writes `canceled` only once its `workflow.cancel` went out, and the worker that handles it ends the run
+      // canceled. Either way the caller gets that finish, as for a dispatched run, and settling here too would end
+      // the run twice.
+      return (await this.runStorage.loadHeader()) === null;
     } catch (persistError) {
+      // Whether a worker took the start is unknown; the caller reports its error as it did before the guard.
       this.mastra
         ?.getLogger()
         ?.error(`[Workflow ${this.workflowId}] Failed to mark undispatched run ${this.runId} as failed:`, persistError);
+      return true;
     }
   }
 

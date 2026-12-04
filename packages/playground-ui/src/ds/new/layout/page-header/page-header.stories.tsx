@@ -59,7 +59,7 @@ function PageHeaderStory({
 }
 
 const meta = {
-  title: 'Layout/PageHeader',
+  title: 'Design System/Layout/PageHeader',
   component: PageHeaderStory,
   tags: ['autodocs'],
   parameters: {

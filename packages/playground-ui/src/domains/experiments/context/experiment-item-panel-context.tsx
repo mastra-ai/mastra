@@ -10,8 +10,6 @@ export type ExperimentItemPanelContextValue = {
   datasetId: string;
   experimentStatus?: ExperimentStatus;
   results: DatasetExperimentResult[];
-  isLoadingResults: boolean;
-  hasNextPage?: boolean;
   currentItemId?: string;
   openItem: (itemId: string) => void;
   close: () => void;
@@ -27,8 +25,6 @@ export type ExperimentItemPanelProviderProps = {
   datasetId: string;
   experimentStatus?: ExperimentStatus;
   results: DatasetExperimentResult[];
-  isLoadingResults: boolean;
-  hasNextPage?: boolean;
   /** Item whose panel is open, e.g. from the host's `items/:itemId` route. */
   currentItemId?: string;
   onOpenItem: (itemId: string) => void;
@@ -41,8 +37,6 @@ export function ExperimentItemPanelProvider({
   datasetId,
   experimentStatus,
   results,
-  isLoadingResults,
-  hasNextPage,
   currentItemId,
   onOpenItem: openItem,
   onClose: close,
@@ -79,8 +73,6 @@ export function ExperimentItemPanelProvider({
       datasetId,
       experimentStatus,
       results,
-      isLoadingResults,
-      hasNextPage,
       currentItemId,
       openItem,
       close,
@@ -92,8 +84,6 @@ export function ExperimentItemPanelProvider({
       datasetId,
       experimentStatus,
       results,
-      isLoadingResults,
-      hasNextPage,
       currentItemId,
       openItem,
       close,

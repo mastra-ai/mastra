@@ -6,7 +6,7 @@ import { DateRangeTimeline } from './DateRangeTimeline';
 import type { DateRangeValue } from './types';
 
 const meta: Meta<typeof DateRangeTimeline> = {
-  title: 'Forms/DateRangeTimeline',
+  title: 'Design System/Forms/DateRangeTimeline',
   component: DateRangeTimeline,
   parameters: { layout: 'centered' },
   args: {

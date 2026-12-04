@@ -47,6 +47,8 @@ export type WidgetKindProps<Options> = {
   results: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 };
 
 /** What a card's Create alert button watches: its open view, with the page's filters applied. */
@@ -124,10 +126,11 @@ export type DashboardExpand = {
 };
 
 /**
- * One kind of widget, self-contained: the renderer only looks it up by name, checks each view's
- * options against `optionsSchema`, sends what `discover` then `requests` plan, and renders
- * `component` with the answers. A kind planning neither sends nothing; its component may still fetch
- * on its own (`ViewGate`, `useDashboardRequests`), but then only `DashboardRenderer` can host it.
+ * One kind of widget, self-contained: the renderer only looks it up by name and checks each view's
+ * options against `optionsSchema`. The host sends what `discover` then `requests` plan (with
+ * `useDashboardResults` from `@mastra/react/hooks/dashboards`) and renders `component` with the
+ * answers through `StatelessWidget`, from `DashboardRenderer`'s `renderWidget`. A kind planning
+ * neither sends nothing; the host's own component for it loads what it needs.
  */
 export type WidgetKind<Options = unknown> = {
   kind: string;

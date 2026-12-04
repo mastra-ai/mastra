@@ -13,30 +13,39 @@ import { SettingsRow } from '@/ds/new/settings';
 interface ModelPackEditorProps {
   packSet: ModelPackSet;
   models: AvailableModelOption[] | undefined;
-  saving: boolean;
-  error: string | undefined;
-  onSave(pack: ModelPack): void;
+  /** Saves the new pack. The editor shows it saving until the promise settles, and the rejection's message. */
+  onSave(pack: ModelPack): Promise<unknown>;
   onCancel(): void;
 }
 
-export function ModelPackEditor({ packSet, models, saving, error, onSave, onCancel }: ModelPackEditorProps) {
+export function ModelPackEditor({ packSet, models, onSave, onCancel }: ModelPackEditorProps) {
   const [name, setName] = useState('');
   const [entries, setEntries] = useState<ModelPackModel[]>([]);
   const [submitted, setSubmitted] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
   const nameError = modelPackNameError(packSet, name);
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     setSubmitted(true);
     if (saving || nameError || entries.length === 0) return;
-    onSave({ id: crypto.randomUUID(), name: name.trim(), models: entries });
+    setSaving(true);
+    setError(undefined);
+    try {
+      await onSave({ id: crypto.randomUUID(), name: name.trim(), models: entries });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <form
       aria-label="New pack"
-      onSubmit={submit}
-      className="border-border1 flex min-w-0 flex-col gap-3 rounded-lg border p-3"
+      onSubmit={event => void submit(event)}
+      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3"
     >
       <SettingsRow label="Name" errorMsg={submitted ? nameError : undefined} controlPlacement="below">
         <Input

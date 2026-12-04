@@ -131,8 +131,13 @@ const findItemRow = (itemId: string) => screen.findByRole('row', { name: itemId 
 const sideOf = (itemId: string, side: SideName) => within(itemRow(itemId)).getByRole('cell', { name: side });
 const summaryOf = (side: SideName) =>
   within(screen.getByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
-const findSummaryOf = async (side: SideName) =>
-  within(await screen.findByRole('row', { name: 'Summary' })).getByRole('cell', { name: side });
+/** The summary of a side once the results it is computed from have loaded. */
+const findSummaryOf = (side: SideName) =>
+  waitFor(() => {
+    const cell = summaryOf(side);
+    expect(within(cell).queryByRole('status', { name: 'Loading summary' })).toBeNull();
+    return cell;
+  });
 
 const findOutputOf = (itemId: string, side: SideName) =>
   waitFor(() => within(sideOf(itemId, side)).getByRole('region', { name: 'Output' }));
@@ -360,6 +365,33 @@ describe('experiments comparison table', () => {
     });
   });
 
+  describe('when the clicked item fails to load', () => {
+    it('says so in the side panel, not that it is missing, and loads it again from "Try again"', async () => {
+      let fail = true;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/datasets/${DATASET_ID}/items/item-a`, () =>
+          fail
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(datasetItemsById['item-a']),
+        ),
+      );
+      renderComparison();
+
+      fireEvent.click(await findItemRow('item-a'));
+
+      const panel = await screen.findByRole('dialog', { name: 'Dataset item item-a' });
+      const alert = await within(panel).findByRole('alert');
+      expect(within(alert).getByText('Could not load the item.')).toBeTruthy();
+      expect(within(panel).queryByText('Dataset item "item-a" not found.')).toBeNull();
+
+      fail = false;
+      fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+
+      const input = await within(panel).findByRole('region', { name: 'Input' });
+      expect(within(input).getByText(/What is the capital of France/)).toBeTruthy();
+    });
+  });
+
   describe('when the item is missing from the contender experiment', () => {
     it('shows an explicit empty state on the contender side only', async () => {
       renderComparison();
@@ -462,7 +494,20 @@ describe('experiments comparison table', () => {
       renderComparison();
 
       expect(await findItemRow('item-a')).toBeTruthy();
-      expect(within(sideOf('item-a', 'Baseline')).getByRole('status')).toBeTruthy();
+      expect(within(sideOf('item-a', 'Baseline')).getByRole('status', { name: 'Loading result' })).toBeTruthy();
+    });
+
+    it('marks the summary as loading instead of showing figures without results', async () => {
+      server.use(
+        http.get(`${experimentsBase}/${BASELINE_ID}/results`, () => new Promise(() => {})),
+        http.get(`${experimentsBase}/${CONTENDER_ID}/results`, () => new Promise(() => {})),
+      );
+
+      renderComparison();
+
+      await findItemRow('item-a');
+      expect(within(summaryOf('Contender 1')).getByRole('status', { name: 'Loading summary' })).toBeTruthy();
+      expect(within(summaryOf('Contender 1')).queryByText('Errors')).toBeNull();
     });
   });
 
@@ -501,13 +546,13 @@ describe('experiments comparison table', () => {
   });
 
   describe('when observability storage supports metrics and usage is pending', () => {
-    it('keeps the page spinner up instead of the table', async () => {
+    it('shows the table and only holds back the costs', async () => {
       const requestedExperimentIds = useMetricsUsage(new Promise(() => {}));
       renderComparison();
 
       await waitFor(() => expect(requestedExperimentIds).toHaveLength(2));
-      expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
-      expect(screen.queryByRole('columnheader', { name: 'Items' })).toBeNull();
+      expect(await screen.findByRole('columnheader', { name: 'Items' })).toBeTruthy();
+      expect(screen.queryByText('Total cost')).toBeNull();
     });
   });
 

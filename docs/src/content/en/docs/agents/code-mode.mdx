@@ -221,8 +221,13 @@ Where a build step can strip the types, send the program already stripped. To ca
 
 See [Choosing a transport](/reference/tools/quickjs-transport#choosing-a-transport) for a side-by-side comparison.
 
+## Resumable programs
+
+`createCodeMode()` doesn't checkpoint programs. For programs that resume after a restart, or that call tools needing approval or `suspend()`, use `@mastra/psychoscript`. It's a separate package that runs the program on the psychoscript interpreter and checkpoints it. See [Code Mode on psychoscript](/docs/agents/psychoscript-code-mode).
+
 ## Related
 
+- [Code Mode on psychoscript](/docs/agents/psychoscript-code-mode)
 - [createCodeMode() reference](/reference/tools/create-code-mode)
 - [IsolatedVmCodeModeTransport reference](/reference/tools/isolated-vm-transport)
 - [QuickJsCodeModeTransport reference](/reference/tools/quickjs-transport)

@@ -3,7 +3,7 @@ import { SegmentedName } from './segmented-name';
 import { Txt } from '@/ds/components/Txt';
 
 const meta: Meta<typeof SegmentedName> = {
-  title: 'DataDisplay/SegmentedName',
+  title: 'Design System/DataDisplay/SegmentedName',
   component: SegmentedName,
   parameters: { layout: 'centered' },
   render: args => (

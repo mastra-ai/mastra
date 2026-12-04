@@ -2143,13 +2143,13 @@ describe('OM routes with a tenant', () => {
     expect((await res.json()).config).toMatchObject({
       observer: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
         providerStatus: 'available',
       },
       reflector: {
         model: 'auto',
-        effectiveModelId: 'deepseek/deepseek-v4-flash',
+        effectiveModelId: 'deepseek/deepseek-flash',
         effectiveModelSource: 'live-session',
       },
     });
@@ -2165,7 +2165,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2177,7 +2177,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'available',
     });
   });
@@ -2188,7 +2188,7 @@ describe('OM routes with a tenant', () => {
 
     expect(res.status).toBe(200);
     expect((await res.json()).config.observer).toMatchObject({
-      effectiveModelId: 'mastra/deepseek/deepseek-v4-flash',
+      effectiveModelId: 'mastra/deepseek/deepseek-flash',
       providerStatus: 'unavailable',
     });
   });
