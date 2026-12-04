@@ -2904,23 +2904,34 @@ describe('Datasets Handlers', () => {
       const dataset = await mastra.datasets.create({ name: 'code tasks' });
       const item = await dataset.addItem({ input: 'Fix the failing test' });
       const { experimentId } = await dataset.createExperiment({ targetType: 'agent-controller', targetId: 'code' });
-      const runItem = () => {
+      const studioCaller = () => {
         const requestContext = callerContext(['datasets:*', 'agent-controller:execute']);
         requestContext.set(MASTRA_AUTH_MODE_KEY, 'studio');
-        return invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+        return requestContext;
+      };
+      const runItem = () =>
+        invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
           mastra,
-          requestContext,
+          requestContext: studioCaller(),
           pathParams: { datasetId: dataset.id, experimentId, itemId: item.id },
           body: {},
         });
-      };
+      const startExperiment = () =>
+        invokeRoute(TRIGGER_EXPERIMENT_ROUTE, {
+          mastra,
+          requestContext: studioCaller(),
+          pathParams: { datasetId: dataset.id },
+          body: { targetType: 'agent-controller', targetId: 'code' },
+        });
 
       expect((await runItem()).status).toBe(403);
+      expect((await startExperiment()).status).toBe(403);
       expect(seenModelIds).toEqual([]);
 
       canRunController = true;
       expect((await runItem()).status).toBe(200);
       expect(seenModelIds).not.toEqual([]);
+      expect((await startExperiment()).status).toBe(200);
     });
   });
 });

@@ -432,6 +432,21 @@ async function executeAgent(
   };
 }
 
+/** An agent-controller item that can't run as configured, so a retry would fail the same way. */
+export const AGENT_CONTROLLER_UNSUPPORTED = 'AGENT_CONTROLLER_UNSUPPORTED';
+/** A session tool needed approval or input that nobody can give during an experiment. */
+export const AGENT_CONTROLLER_TOOL_BLOCKED = 'AGENT_CONTROLLER_TOOL_BLOCKED';
+
+/**
+ * Whether an agent's model ignores the session's selected model. Only a model function can read
+ * the selection from the live controller context, as Mastra Code's does.
+ */
+function hasFixedModel(agent: Agent): boolean {
+  const { model } = agent;
+  if (typeof model === 'function') return false;
+  return !Array.isArray(model) || !model.some(entry => typeof entry.model === 'function');
+}
+
 /** Unprefixed keys a controller session's authorization reads: who runs it, and for a trusted actor, its tenant. */
 const SESSION_AUTHORIZATION_KEYS = new Set(['user', 'userPermissions', 'userRoles', 'actor', 'organizationId']);
 
@@ -468,6 +483,7 @@ async function executeAgentController(
       error: {
         message:
           "agent-controller targets run tools live and can't use toolMocks or unmockedToolPolicy 'deny'. Remove them or use an agent target.",
+        code: AGENT_CONTROLLER_UNSUPPORTED,
       },
       traceId: null,
     };
@@ -475,14 +491,20 @@ async function executeAgentController(
   if (typeof item.input !== 'string') {
     return {
       output: null,
-      error: { message: 'agent-controller targets need a string input: the message sent to the session' },
+      error: {
+        message: 'agent-controller targets need a string input: the message sent to the session',
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
       traceId: null,
     };
   }
   if (agentModel !== undefined && typeof agentModel !== 'string') {
     return {
       output: null,
-      error: { message: 'agentModel for agent-controller targets must be a "provider/model" string' },
+      error: {
+        message: 'agentModel for agent-controller targets must be a "provider/model" string',
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
       traceId: null,
     };
   }
@@ -507,6 +529,17 @@ async function executeAgentController(
   });
 
   try {
+    // A fixed model would answer while the experiment records agentModel, so model comparisons would lie.
+    if (agentModel && hasFixedModel(controller.getCurrentAgent(session))) {
+      return {
+        output: null,
+        error: {
+          message: `agentModel can't change this controller's agent: its model is fixed. Give the agent a model function that reads requestContext.get('controller').session.modelId, or remove agentModel.`,
+          code: AGENT_CONTROLLER_UNSUPPORTED,
+        },
+        traceId: null,
+      };
+    }
     if (agentModel) await session.model.switch(agentModel);
     // The item may have timed out or been cancelled while the session started.
     signal?.throwIfAborted();
@@ -547,7 +580,7 @@ async function executeAgentController(
       signal?.removeEventListener('abort', abortSession);
     }
 
-    if (blockedBy) return { output: null, error: { message: blockedBy }, traceId };
+    if (blockedBy) return { output: null, error: { message: blockedBy, code: AGENT_CONTROLLER_TOOL_BLOCKED }, traceId };
     if (endReason !== 'complete' && (endReason || runError)) {
       return {
         output: null,

@@ -153,6 +153,71 @@ describe('agent-controller experiment target', () => {
     expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
   });
 
+  it("fails the item when agentModel can't reach an agent with a fixed model", async () => {
+    const model = streamModel([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Fixed it.' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ]);
+    const fixedAgent = new Agent({ id: 'fixed-agent', name: 'fixed-agent', instructions: 'You write code.', model });
+    const { dataset, controller, sessionIds } = await setup(fixedAgent);
+
+    const withModel = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      agentModel: 'anthropic/claude-sonnet-5-5',
+    });
+
+    // The fixed model must not answer while the experiment records Sonnet.
+    expect(withModel.results[0]!.error?.message).toContain("agentModel can't change this controller's agent");
+    expect(model.doStreamCalls).toHaveLength(0);
+    expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+
+    const withoutModel = await dataset.startExperiment({ targetType: 'agent-controller', targetId: 'code' });
+    expect(withoutModel.results[0]!.error).toBeNull();
+    expect(withoutModel.results[0]!.output).toEqual({ text: 'Fixed it.' });
+  });
+
+  it("doesn't retry items that can never pass", async () => {
+    const executed: string[] = [];
+    const runShell = createTool({
+      id: 'run_shell',
+      description: 'Run a shell command',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async ({ command }) => {
+        executed.push(command);
+        return { ok: true };
+      },
+    });
+    const model = streamModel([
+      { type: 'tool-call', toolCallId: 'call-1', toolName: 'run_shell', input: '{"command":"rm -rf build"}' },
+      { type: 'finish', finishReason: 'tool-calls', usage },
+    ]);
+    const { dataset, sessionIds } = await setup(codeAgent(model, [], { run_shell: runShell }));
+    await dataset.addItem({
+      input: 'Clean the build',
+      toolMocks: [{ toolName: 'run_shell', args: { command: 'rm -rf build' }, output: { ok: true } }],
+    });
+
+    const summary = await dataset.startExperiment({
+      targetType: 'agent-controller',
+      targetId: 'code',
+      itemTimeout: 10_000,
+      maxRetries: 2,
+    });
+
+    const blocked = summary.results.find(result => result.input === 'Fix the failing test')!;
+    const mocked = summary.results.find(result => result.input === 'Clean the build')!;
+    expect(blocked.error?.message).toContain('needs approval');
+    expect(mocked.error?.message).toContain("can't use toolMocks");
+    expect([blocked.retryCount, mocked.retryCount]).toEqual([0, 0]);
+    // One session and one model call for the blocked item, none for the refused one.
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(sessionIds).toHaveLength(1);
+    expect(executed).toEqual([]);
+  });
+
   it('refuses tool mocks and a deny policy, which a live session cannot honor', async () => {
     const model = streamModel([{ type: 'finish', finishReason: 'stop', usage }]);
     const { dataset, sessionIds } = await setup(codeAgent(model, []));

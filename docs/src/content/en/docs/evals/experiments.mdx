@@ -139,7 +139,7 @@ const summary = await dataset.startExperiment({
 })
 ```
 
-Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller that uses the same storage as Mastra, so the runner can read the run's messages.
+Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. `agentModel` selects the session's model, so it only reaches an agent whose model function reads `requestContext.get('controller').session.modelId`, as Mastra Code's does. When the agent has a fixed model, each item fails instead of running on a model the experiment doesn't record. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller that uses the same storage as Mastra, so the runner can read the run's messages.
 
 Sessions share the controller's workspace. For a coding agent such as Mastra Code, every item edits the same project folder, so run the experiment with `maxConcurrency: 1` or give the controller a workspace per session.
 
