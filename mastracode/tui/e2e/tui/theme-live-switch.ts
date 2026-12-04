@@ -18,6 +18,19 @@ async function expectThemeStatus(terminal: McE2eTerminal, runtime: McE2eScenario
   if (latest !== expected) throw new Error(`Expected "${expected}", received "${latest}"`);
 }
 
+/** Ask /theme status until it reports `expected`, for switches that land on the next background poll. */
+async function waitForThemeStatus(terminal: McE2eTerminal, runtime: McE2eScenarioRuntime, expected: string) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      return await expectThemeStatus(terminal, runtime, expected);
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await runtime.sleep(500);
+    }
+  }
+}
+
 export const themeLiveSwitchScenario: McE2eScenario = {
   name: 'theme-live-switch',
   description:
@@ -47,5 +60,27 @@ export const themeLiveSwitchScenario: McE2eScenario = {
     await runtime.sleep(500);
     await expectThemeStatus(terminal, runtime, 'Theme: dark (preference: dark)');
     runtime.printScreen('pinned dark after switching to light', terminal);
+  },
+};
+
+export const themeBackgroundPollScenario: McE2eScenario = {
+  name: 'theme-background-poll',
+  description:
+    'In a terminal that sends no light/dark reports (Zed, Terminal.app), switch the background while Mastra Code runs and verify the auto theme follows.',
+  testName: 'follows background switches in a terminal without light/dark reports',
+  terminalSendsColorSchemeReports: false,
+  async run({ terminal, runtime }) {
+    const setColorScheme = terminal.setColorScheme;
+    if (!setColorScheme) throw new Error('theme-background-poll needs a terminal that can switch color schemes');
+    runtime.startLiveOutput(terminal);
+    await runtime.waitForScreenText(/Project:/i, terminal);
+    await expectThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
+
+    setColorScheme('light', '#fafafa');
+    await waitForThemeStatus(terminal, runtime, 'Theme: light (preference: auto)');
+    runtime.printScreen('after the background turned light', terminal);
+
+    setColorScheme('dark', '#101010');
+    await waitForThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
   },
 };

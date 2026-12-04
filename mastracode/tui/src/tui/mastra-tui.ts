@@ -847,10 +847,9 @@ export class MastraTUI {
       doubleCtrlCMs: MastraTUI.DOUBLE_CTRL_C_MS,
     });
 
-    this.state.themeSync = installThemeSync(this.state);
-
     // Start the UI before thread selection so resource-drift prompts can render.
     this.state.ui.start();
+    this.state.themeSync = installThemeSync(this.state);
 
     // Resume the latest unlocked thread for this directory.
     const startupResumeIssue = this.state.options.startNewThread

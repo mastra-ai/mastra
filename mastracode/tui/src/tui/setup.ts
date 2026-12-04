@@ -91,12 +91,12 @@ export function setupKeyboardShortcuts(
       return;
     }
 
+    state.themeSync?.pause();
     state.ui.stop();
     const onContinue = () => {
       state.ui.start();
       state.ui.requestRender();
-      // The system appearance may have changed while suspended.
-      void state.themeSync?.resync();
+      void state.themeSync?.resume();
     };
     process.once('SIGCONT', onContinue);
     try {
@@ -105,6 +105,7 @@ export function setupKeyboardShortcuts(
       process.off('SIGCONT', onContinue);
       state.ui.start();
       state.ui.requestRender();
+      void state.themeSync?.resume();
       showError(state, 'Unable to suspend in the current terminal');
     }
   });

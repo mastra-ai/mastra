@@ -51,11 +51,14 @@ class EmulatedTerminal implements Terminal {
   private terminalColumns: number;
   private terminalRows: number;
   private backgroundColor = '#000000';
+  private colorScheme: 'light' | 'dark' = 'dark';
   private colorSchemeNotifications = false;
+  private readonly sendsColorSchemeReports: boolean;
 
-  constructor(terminalColumns: number, terminalRows: number) {
+  constructor(terminalColumns: number, terminalRows: number, { sendsColorSchemeReports = true } = {}) {
     this.terminalColumns = terminalColumns;
     this.terminalRows = terminalRows;
+    this.sendsColorSchemeReports = sendsColorSchemeReports;
     this.xterm = new XtermTerminal({
       cols: terminalColumns,
       rows: terminalRows,
@@ -108,6 +111,11 @@ class EmulatedTerminal implements Terminal {
       const [r, g, b] = [1, 3, 5].map(index => this.backgroundColor.slice(index, index + 2).repeat(2));
       this.outputQueue = this.outputQueue
         .then(() => this.inputHandler?.(`\x1b]11;rgb:${r}/${g}/${b}\x1b\\`))
+        .catch(() => undefined);
+    }
+    if (this.sendsColorSchemeReports && data.includes('\x1b[?996n')) {
+      this.outputQueue = this.outputQueue
+        .then(() => this.inputHandler?.(this.colorSchemeReport()))
         .catch(() => undefined);
     }
     if (data.includes('\x1b[6n')) {
@@ -180,10 +188,15 @@ class EmulatedTerminal implements Terminal {
 
   setProgress(_active: boolean): void {}
 
-  /** Switch the terminal's appearance, as the OS does in light/dark mode, and report it (mode 2031). */
+  /** Switch the terminal's appearance, as the OS does in light/dark mode, and report it when mode 2031 is on. */
   setColorScheme(scheme: 'light' | 'dark', backgroundColor: string): void {
     this.backgroundColor = backgroundColor;
-    if (this.colorSchemeNotifications) this.sendInput(`\x1b[?997;${scheme === 'light' ? 2 : 1}n`);
+    this.colorScheme = scheme;
+    if (this.sendsColorSchemeReports && this.colorSchemeNotifications) this.sendInput(this.colorSchemeReport());
+  }
+
+  private colorSchemeReport(): string {
+    return `\x1b[?997;${this.colorScheme === 'light' ? 2 : 1}n`;
   }
 
   sendInput(data: string): void {
@@ -547,7 +560,9 @@ export async function runTerminalScenario(
     throw new Error(`Terminal backend does not yet support custom entrypoint scenarios: ${scenario.name}`);
   }
 
-  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows);
+  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows, {
+    sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
+  });
   const scenarioTerminal = createScenarioTerminal(terminal);
   const runtime: McE2eScenarioRuntime = {
     printScreen(label, terminal) {
