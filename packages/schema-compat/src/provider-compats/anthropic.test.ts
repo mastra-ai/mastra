@@ -109,6 +109,43 @@ describe('AnthropicSchemaCompatLayer', () => {
     });
   });
 
+  describe('string constraints in JSON Schema input (#30105)', () => {
+    const jsonSchema = {
+      type: 'object',
+      properties: {
+        code: { type: 'string', pattern: '^[A-Z]{3}$', minLength: 3, maxLength: 3, description: 'Airport code' },
+      },
+      required: ['code'],
+    } as const;
+
+    it('keeps pattern and length constraints for non-Haiku Claude models', () => {
+      const out = new AnthropicSchemaCompatLayer({
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4-5',
+        supportsStructuredOutputs: false,
+      }).processToJSONSchema(structuredClone(jsonSchema) as any) as any;
+
+      expect(out.properties.code).toMatchObject({
+        pattern: '^[A-Z]{3}$',
+        minLength: 3,
+        maxLength: 3,
+        description: 'Airport code',
+      });
+    });
+
+    it('still moves string constraints into the description for Haiku', () => {
+      const out = new AnthropicSchemaCompatLayer({
+        provider: 'anthropic',
+        modelId: 'claude-3.5-haiku-20241022',
+        supportsStructuredOutputs: false,
+      }).processToJSONSchema(structuredClone(jsonSchema) as any) as any;
+
+      expect(out.properties.code.minLength).toBeUndefined();
+      expect(out.properties.code.maxLength).toBeUndefined();
+      expect(out.properties.code.description).toContain('minimum length 3');
+    });
+  });
+
   describe('Haiku string length constraints', () => {
     const haikuModelInfo: ModelInformation = {
       provider: 'anthropic',

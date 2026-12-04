@@ -166,7 +166,8 @@ export class AnthropicSchemaCompatLayer extends SchemaCompatLayer {
       this.defaultArrayHandler(schema);
     } else if (isNumberSchema(schema)) {
       this.defaultNumberHandler(schema);
-    } else if (isStringSchema(schema)) {
+    } else if (isStringSchema(schema) && this.getModel().modelId.includes('claude-3.5-haiku')) {
+      // Match the Zod path: only Haiku needs string constraints moved into the description.
       this.defaultStringHandler(schema);
     }
   }
