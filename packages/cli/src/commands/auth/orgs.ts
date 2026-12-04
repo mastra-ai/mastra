@@ -39,16 +39,10 @@ export async function resolveCurrentOrg(
   token: string,
   opts: ResolveCurrentOrgOptions = {},
 ): Promise<{ orgId: string; orgName: string }> {
-  // A configured org is authoritative even when API tokens cannot list organizations.
+  // MASTRA_ORG_ID always wins. Skip the listing: API tokens may not be able to list orgs,
+  // and a bad token still fails on the first real API call with its own error.
   const envOrgId = process.env.MASTRA_ORG_ID;
-  if (envOrgId) {
-    try {
-      const orgs = await fetchOrgs(token);
-      return { orgId: envOrgId, orgName: orgs.find(org => org.id === envOrgId)?.name ?? envOrgId };
-    } catch {
-      return { orgId: envOrgId, orgName: envOrgId };
-    }
-  }
+  if (envOrgId) return { orgId: envOrgId, orgName: envOrgId };
 
   const orgs = await fetchOrgs(token);
 

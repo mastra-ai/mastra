@@ -2,4 +2,4 @@
 'mastra': patch
 ---
 
-Use `MASTRA_ORG_ID` directly when resolving the current organization, so `mastra env` and `mastra db` work with `MASTRA_API_TOKEN` even when the token cannot list organizations.
+Fixed `mastra env` and `mastra db` failing with "No organizations found." when using `MASTRA_API_TOKEN`. When `MASTRA_ORG_ID` is set, the CLI now uses it directly without listing organizations, so it works with tokens that cannot list them. The org ID is shown in place of the org name in this case.

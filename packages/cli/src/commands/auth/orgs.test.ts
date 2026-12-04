@@ -117,7 +117,8 @@ describe('resolveCurrentOrg', () => {
 
     const result = await resolveCurrentOrg('tok', { forcePrompt: true });
 
-    expect(result).toEqual({ orgId: 'org_a', orgName: 'Org A' });
+    expect(result).toEqual({ orgId: 'org_a', orgName: 'org_a' });
+    expect(fetchOrgsMock).not.toHaveBeenCalled();
     expect(selectMock).not.toHaveBeenCalled();
   });
 
@@ -171,6 +172,7 @@ describe('resolveCurrentOrg', () => {
       orgId: 'org_from_env',
       orgName: 'org_from_env',
     });
+    expect(fetchOrgsMock).not.toHaveBeenCalled();
     expect(selectMock).not.toHaveBeenCalled();
     expect(getCurrentOrgIdMock).not.toHaveBeenCalled();
   });
