@@ -581,6 +581,31 @@ export function createWorkflowStepGuardTests({
         expect(await load()).toEqual(before);
       });
 
+      it('checks the fence before rejecting a prune by name of a step that is not stored', async ctx => {
+        const { a, b, runId, load } = await setupFinished();
+        if (!(await a!.supportsRunFencing())) return ctx.skip();
+        const lost = await a!.claimRunOwnership({ runId, ownerId: 'lost', leaseMs: 60_000 });
+        const current = await a!.claimRunOwnership({ runId, ownerId: 'current', leaseMs: 60_000, force: true });
+        const fence = (claim: typeof lost) => ({
+          runId,
+          ownerId: claim.record!.ownerId,
+          generation: claim.record!.generation,
+        });
+        const prune = (claim: typeof lost) =>
+          continuing(b, {
+            workflowName,
+            runId,
+            steps: {},
+            continued: { stepId: 'absent' },
+            completionGuard: { eventId: 'first', pruneOnly: true },
+            fence: fence(claim),
+          });
+        const before = await load();
+        await expect(prune(lost)).rejects.toMatchObject({ id: 'STORAGE_RUN_FENCE_CONFLICT' });
+        await expect(prune(current)).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+        expect(await load()).toEqual(before);
+      });
+
       it('rejects a prune by name of a step that is not stored', async () => {
         const { b, runId, load } = await setupFinished();
         const before = await load();

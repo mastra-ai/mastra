@@ -440,10 +440,9 @@ export abstract class WorkflowsStorage extends StorageDomain {
     const result = loaded && Object.hasOwn(loaded, stepId) ? loaded[stepId] : undefined;
     if (args.completionGuard) {
       const { continued: _continued, startGuard: _startGuard, completionGuard, ...append } = args;
-      // A stored run without the step has no result to mark: refused as the guard refuses a step
-      // that isn't stored, which it can't tell for a step named like an `Object.prototype` member.
-      if (loaded && result === undefined) throw new WorkflowStepConflictError('stale');
-      // A run that isn't stored is passed on, for the guard to reject as `missing`.
+      // The guard reads `snapshot.context[stepId]`, which finds an inherited member for an unstored
+      // step named like one; only that case is refused here, other unstored steps go to the append.
+      if (loaded && result === undefined && stepId in Object.prototype) throw new WorkflowStepConflictError('stale');
       return this.appendWorkflowRunEntries({ ...append, steps: { [stepId]: result! }, completionGuard });
     }
     const { continued, startGuard, completionGuard: _completionGuard, ...append } = args;
