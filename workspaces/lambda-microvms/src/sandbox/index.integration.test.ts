@@ -105,13 +105,27 @@ if (image) {
         // Ignore cleanup errors
       }
     },
-    // As AWS ends a VM at its maximum duration: from outside the sandbox, which finds out from GetMicrovm.
+    // As AWS ends a VM at its maximum duration: from outside the sandbox, which finds out from GetMicrovm. The VM
+    // still answers for a few seconds after TerminateMicrovm returns, so this waits until it's gone: otherwise the
+    // tests' next commands run on the ending VM, and a later test's process dies with it.
     killSandboxExternally: async sandbox => {
       const microvmIdentifier = (sandbox as LambdaMicrovmSandbox).microvmId;
       if (!microvmIdentifier) return;
       const client = new LambdaMicrovmsClient({ region: options().region });
       try {
         await client.send(new TerminateMicrovmCommand({ microvmIdentifier }));
+        for (const end = Date.now() + 120_000; ;) {
+          const state = await client.send(new GetMicrovmCommand({ microvmIdentifier })).then(
+            r => r.state,
+            (e: unknown) => {
+              if ((e as Error).name === 'ResourceNotFoundException') return 'TERMINATED';
+              throw e;
+            },
+          );
+          if (state === 'TERMINATED') break;
+          if (Date.now() > end) throw new Error(`still ${state}`);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
       } finally {
         client.destroy();
       }
