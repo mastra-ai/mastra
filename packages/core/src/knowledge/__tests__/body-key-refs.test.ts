@@ -98,6 +98,40 @@ describe('knowledge_page write: [[key]] links', () => {
     expect(await out(page.id)).toEqual([abhi.id]);
   });
 
+  it('on a range edit, rewrites only links in the new text and keeps links written before', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    const page = await create('Concept: Memory', 'memory', 'org:acme#map/concepts', 'See [[later]].\nTwo.\nThree.');
+    await create('Lena Later', 'later', 'org:acme#map/people');
+
+    const result = await call({
+      page: page.id,
+      expectedVersion: page.version,
+      range: { start: { line: 3 }, end: { line: 3 } },
+      body: 'Ask [[abhi-aiyer]].',
+    });
+
+    expect(await body(page.id)).toBe('See [[later]].\nTwo.\nAsk [[org:acme#map/people/abhi-aiyer]].');
+    expect(result.rewrittenLinks).toEqual([{ ref: 'abhi-aiyer', to: 'org:acme#map/people/abhi-aiyer' }]);
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('on a range edit inside a code fence opened above it, leaves the link as code', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    const page = await create('Concept: Memory', 'memory', 'org:acme#map/concepts', '```\nold\n```');
+
+    const result = await call({
+      page: page.id,
+      expectedVersion: page.version,
+      range: { start: { line: 2 }, end: { line: 2 } },
+      body: '[[abhi-aiyer]]',
+    });
+
+    expect(await body(page.id)).toBe('```\n[[abhi-aiyer]]\n```');
+    expect(result.rewrittenLinks).toBeUndefined();
+  });
+
   it('leaves links that already resolve as written', async () => {
     const { call, body, layout } = setup();
     const { abhi } = await layout();

@@ -436,9 +436,18 @@ export const MAX_KNOWLEDGE_KEY_REF_LOOKUPS = 200;
 export async function resolveKnowledgeBodyKeyRefs(
   storage: KnowledgeStorage,
   read: KnowledgeReadScope,
-  input: { body: string; scopeId: string; parentId: string },
+  input: { body: string; scopeId: string; parentId: string; span?: { start: number; end: number } },
 ): Promise<KnowledgeWrittenBodyLinks> {
-  const refs = [...knowledgeBodyLinkRefs(input.body).keys()];
+  // Blank code with same-length spaces so match offsets still index the original body; code is read
+  // over the whole body, so a fence opened before `span` still hides the links inside it.
+  const prose = input.body
+    .replace(FENCED_CODE, match => ' '.repeat(match.length))
+    .replace(INLINE_CODE, match => ' '.repeat(match.length));
+  const span = input.span ?? { start: 0, end: input.body.length };
+  const links = [...prose.matchAll(WIKILINK)].filter(
+    match => match.index! >= span.start && match.index! + match[0].length <= span.end && match[1]!.trim(),
+  );
+  const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
   if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
   const resolved = await new BodyLinkResolver(storage).resolve(refs, input.scopeId);
   const missing = refs.filter(ref => resolved.get(ref) === null);
@@ -512,13 +521,9 @@ export async function resolveKnowledgeBodyKeyRefs(
   if (!rewritten.length) return { body: input.body, rewritten, unresolved };
 
   const target = new Map(rewritten.map(({ ref, to }) => [ref, to]));
-  // Blank code with same-length spaces so match offsets still index the original body.
-  const prose = input.body
-    .replace(FENCED_CODE, match => ' '.repeat(match.length))
-    .replace(INLINE_CODE, match => ' '.repeat(match.length));
   let body = '';
   let at = 0;
-  for (const match of prose.matchAll(WIKILINK)) {
+  for (const match of links) {
     const to = target.get(match[1]!.trim());
     if (!to) continue;
     body += `${input.body.slice(at, match.index)}[[${to}]]`;

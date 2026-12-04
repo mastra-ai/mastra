@@ -1177,7 +1177,12 @@ const NUMBERED_LINE = /^\s*\d+\u2502/;
  * Without one, a body longer than one read returns is refused: the writer can only have seen part
  * of it, and writing that part back would drop the rest.
  */
-function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, canRead: boolean): string | undefined {
+function writtenBody(
+  args: PageInput,
+  page: KnowledgePage,
+  maxTokens: number,
+  canRead: boolean,
+): { body: string | undefined; span?: { start: number; end: number } } {
   const read = canRead ? 'knowledge_read' : 'read';
   const stored = page.body ?? '';
   if (args.body !== undefined) {
@@ -1194,7 +1199,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       throw new Error('A range write needs expectedVersion, the version the range was read at.');
     }
     // At another version the store refuses the write anyway; the range only means something at this one.
-    if (args.expectedVersion !== page.version) return args.body;
+    if (args.expectedVersion !== page.version) return { body: args.body };
     const lines = new KnowledgeBodyLines(stored);
     let start = lines.startOffset(args.range.start);
     let end = lines.endOffset(args.range.end);
@@ -1214,7 +1219,11 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       if (end < stored.length) end++;
       else if (start > 0) start--;
     }
-    return stored.slice(0, start) + args.body + stored.slice(end);
+    // The span is the text this write brings; links outside it were written before and stay as they are.
+    return {
+      body: stored.slice(0, start) + args.body + stored.slice(end),
+      span: { start, end: start + args.body.length },
+    };
   }
   if (args.body !== undefined && estimateTokenCount(stored) > maxTokens) {
     throw new Error(
@@ -1225,7 +1234,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
           : 'Without a read there is no range to write it back with, so leave this page unchanged.'),
     );
   }
-  return args.body;
+  return { body: args.body };
 }
 
 type PageInput = {
@@ -1306,9 +1315,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       let links: KnowledgeWrittenBodyLinks | undefined;
-      const linkBody = async (body: string | undefined, scopeId: string, parentId: string) => {
+      const linkBody = async (
+        written: { body: string | undefined; span?: { start: number; end: number } },
+        scopeId: string,
+        parentId: string,
+      ) => {
+        const { body, span } = written;
         if (body === undefined) return body;
-        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, { body, scopeId, parentId });
+        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, { body, scopeId, parentId, span });
         return links.body;
       };
       const done = async (page: KnowledgePage) => ({
@@ -1363,7 +1377,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           key: args.key,
           name: args.name,
           description: args.description,
-          body: await linkBody(args.body, scope.id, parent.id),
+          body: await linkBody({ body: args.body }, scope.id, parent.id),
           provenance,
         });
         await embed(host, index => index.indexPage(created), pageEmbedFailed(storage, created));
