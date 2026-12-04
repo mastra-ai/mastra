@@ -1,6 +1,3 @@
-import { CardUpdating } from '../../../metrics/components/card-updating';
-import { KpiCard, KpiCardError, KpiCardSkeleton } from '../../../metrics/components/kpi-card';
-import type { KpiCardProps } from '../../../metrics/components/kpi-card';
 import { alertAction } from '../../lib/alert-actions';
 import { FORMATTERS } from '../../lib/format';
 import type { DashboardResult } from '../../lib/requests';
@@ -9,6 +6,8 @@ import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
 import { kpiFigures } from './options';
 import type { KpisOptions } from './options';
 import { Card } from '@/ds/components/Card';
+import { KpiCard, KpiCardChange } from '@/ds/components/KpiCard';
+import type { KpiCardProps } from '@/ds/components/KpiCard';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import { MetricsCardGroup } from '@/ds/components/MetricsCardGroup';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
@@ -79,18 +78,25 @@ function KpisView({
           .filter((r): r is DashboardResult => r !== undefined);
         const figures = kpiFigures(item.value, answers);
         const format = FORMATTERS[item.format].value;
+        const Icon = item.icon && ICONS[item.icon];
+        const changePct = change(figures.change);
         return (
           <KpiItem
             key={i}
             used={used}
             label={item.label}
-            icon={item.icon && ICONS[item.icon]}
+            icon={Icon && <Icon />}
             value={figures.value === undefined ? '—' : format(figures.value)}
-            change={change(figures.change)}
-            lowerIsBetter={item.lowerIsBetter}
-            detail={item.detail}
-            previous={figures.previous === undefined ? undefined : format(figures.previous)}
-            comparison={comparisonLabel}
+            change={
+              changePct !== undefined && (
+                <KpiCardChange
+                  changePct={changePct}
+                  lowerIsBetter={item.lowerIsBetter}
+                  previous={figures.previous === undefined ? undefined : format(figures.previous)}
+                  comparison={comparisonLabel}
+                />
+              )
+            }
           />
         );
       })}
@@ -100,12 +106,12 @@ function KpisView({
 
 /** One figure, in the state of the answers it reads (`used`). */
 function KpiItem({ used, ...card }: KpiCardProps & { used: DashboardResult[] }) {
-  const { label, icon } = card;
-  if (used.some(r => r.isError)) return <KpiCardError label={label} icon={icon} />;
-  if (used.some(r => r.isLoading)) return <KpiCardSkeleton label={label} icon={icon} />;
   return (
-    <CardUpdating updating={used.some(r => r.isRefetching)}>
-      <KpiCard {...card} />
-    </CardUpdating>
+    <KpiCard
+      {...card}
+      error={used.some(r => r.isError)}
+      isLoading={used.some(r => r.isLoading)}
+      updating={used.some(r => r.isRefetching)}
+    />
   );
 }
