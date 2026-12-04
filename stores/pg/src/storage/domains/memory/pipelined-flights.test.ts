@@ -695,7 +695,8 @@ describe('memory writes behind a BEGIN the server refuses, on a pipelined pool',
           backend.brokenBegins++;
           return query(brokenBegin, ...args.slice(1));
         }
-        sent.push(typeof args[0] === 'string' ? args[0].trim() : '');
+        // Only what follows the refused BEGIN: a pool statement before the transaction says nothing about it.
+        if (backend.brokenBegins > 0) sent.push(typeof args[0] === 'string' ? args[0].trim() : '');
         return query(...args);
       };
     });
@@ -788,8 +789,8 @@ describe('memory writes behind a BEGIN the server refuses, on a pipelined pool',
         { timeout: 5_000, interval: 20 },
       );
       expect(await storedRows()).toEqual(before);
-      // It did send statements early, and they only read and lock.
-      expect(sent.length).toBeGreaterThan(0);
+      // It did send its first statements behind BEGIN, a row lock among them, and they only read and lock.
+      expect(sent.some(sql => /^SELECT\b[\s\S]*\bFOR (UPDATE|SHARE|NO KEY UPDATE)\b/.test(sql))).toBe(true);
       for (const sql of sent) expect(sql).toMatch(/^SELECT\b/);
     } finally {
       await pool.end();
