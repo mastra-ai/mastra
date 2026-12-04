@@ -256,7 +256,7 @@ export class ChannelReplyStreamProcessor implements Processor {
   /**
    * Models sometimes end a turn with a plain-text answer instead of posting it
    * with `reply_in_thread`, so the thread never hears back. Once a run has
-   * finished, post that text unless the thread already has it.
+   * finished, post that text unless the run posted a reply to the thread.
    *
    * Decided once per run from the run's steps, on the process that finishes it.
    * The chunks are no basis: on the evented engine the answer's text and the
@@ -264,19 +264,11 @@ export class ChannelReplyStreamProcessor implements Processor {
    */
   async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
     if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
-    const { text, replies } = runEnding(result.steps);
+    const { text, postedTo } = runEnding(result.steps);
     if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);
     if (render?.textDisplay !== 'hidden') return messageList;
-    const posted = replies.filter(reply => reply.thread === undefined || reply.thread === render.chatThread.id);
-    if (
-      posted.length &&
-      restates(
-        text,
-        posted.map(reply => reply.text),
-      )
-    )
-      return messageList;
+    if (postedTo.some(thread => thread === undefined || thread === render.chatThread.id)) return messageList;
     try {
       await render.chatThread.post({ markdown: text });
     } catch (error) {
@@ -294,70 +286,36 @@ const POST_TOOL_NAME: ChannelToolName = 'postMessage';
 /** Ways a run ends without an answer to post. A suspended run posts when it finishes. */
 const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
 
-/** A post the run made: `reply_in_thread` always posts to the run's thread, `postMessage` names one. */
-type PostedReply = { text: string; thread?: string };
-
 /**
- * The text a run ended its turn with, and the replies it posted. The ending is posted
- * unless it restates a reply in the run's thread: a sign-off after the answer stays
- * out; an answer written after a progress note goes in, wherever the note came.
- * Only a call whose result says it posted counts as a reply. A call the tool refused
- * records an error result, and one whose post failed records a tool error.
+ * The text a run ended its turn with, and the threads its posts went to (`undefined`
+ * for `reply_in_thread`, which always posts to the run's thread). Only a call whose
+ * result says it posted counts. A call the tool refused records an error result, and
+ * one whose post failed records a tool error.
  */
-function runEnding(steps: OutputResult['steps']): { text?: string; replies: PostedReply[] } {
-  const replies: PostedReply[] = [];
+function runEnding(steps: OutputResult['steps']): { text?: string; postedTo: (string | undefined)[] } {
+  const postedTo: (string | undefined)[] = [];
   let ending = '';
   for (const step of steps) {
     ending = '';
-    const inputs = new Map<string, unknown>();
     for (const part of step.content ?? []) {
       if (part.type === 'text') {
         ending += part.text;
       } else if (part.type === 'tool-call') {
         ending = '';
-        inputs.set(part.toolCallId, part.input);
       } else if (part.type === 'tool-result') {
-        const reply = postedReply(part.toolName, inputs.get(part.toolCallId), part.output);
-        if (reply) replies.push(reply);
+        const { type, value } = (part.output ?? {}) as {
+          type?: unknown;
+          value?: { posted?: unknown; threadId?: unknown };
+        };
+        // The result as the model saw it, `{ type: 'json', value }` on every engine.
+        if (type !== 'json') continue;
+        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) postedTo.push(undefined);
+        else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') postedTo.push(value.threadId);
       }
     }
   }
   const text = ending.trim();
-  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replies };
-}
-
-/** A tool result as the model saw it, `{ type: 'json', value }` on every engine. */
-function postedReply(toolName: string, input: unknown, output: unknown): PostedReply | undefined {
-  const { type, value } = (output ?? {}) as { type?: unknown; value?: { posted?: unknown; threadId?: unknown } };
-  if (type !== 'json') return undefined;
-  if (toolName === REPLY_TOOL_NAME && value?.posted === true) {
-    return { text: String((input as { text?: unknown } | undefined)?.text ?? '') };
-  }
-  if (toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
-    const message = (input as { message?: unknown } | undefined)?.message;
-    const { markdown, raw } = (message ?? {}) as { markdown?: unknown; raw?: unknown };
-    return { text: String(typeof message === 'string' ? message : (markdown ?? raw ?? '')), thread: value.threadId };
-  }
-  return undefined;
-}
-
-/**
- * Whether a run's ending repeats its posted replies rather than adding to them: it is
- * shorter than the last one, like "Done — I posted the write-up", or most of its words
- * are already in them. Live, endings longer than the answer they repeated shared 67–86%
- * of their words with it; new answers after a progress note shared under 10%.
- */
-function restates(text: string, posted: string[]): boolean {
-  if (text.length <= posted.at(-1)!.trim().length) return true;
-  const words = distinctWords(text);
-  const postedWords = distinctWords(posted.join('\n'));
-  let shared = 0;
-  for (const word of words) if (postedWords.has(word)) shared++;
-  return shared >= words.size / 2;
-}
-
-function distinctWords(text: string): Set<string> {
-  return new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, postedTo };
 }
 
 /** Chunks after which no `reply_in_thread` call of this run will still execute. */

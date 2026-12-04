@@ -516,6 +516,17 @@ describe('a run that answers without reply_in_thread', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('posts nothing after a short reply, even an ending longer than it', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [called('c1', REPLY_TOOL_NAME, { text: 'Yes, it is live.' }), returned('c1', REPLY_TOOL_NAME, { posted: true })],
+      [said('Let me know if you need anything else!')],
+    ]);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
   it('posts nothing for an empty or placeholder answer', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
@@ -556,15 +567,12 @@ describe('a run that answers without reply_in_thread', () => {
     expect(post).toHaveBeenCalledWith({ markdown: 'Done — all green.' });
   });
 
-  it.each([
-    ['a string', 'Pablo acked all three tasks.'],
-    ['markdown', { markdown: 'Pablo acked all three tasks.' }],
-  ])('posts no repeat of an answer posted into the thread with postMessage as %s', async (_form, message) => {
+  it('posts no repeat of an answer posted into the thread with postMessage', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
     await finishRun(processor, requestContext, [
       [
-        called('c1', 'postMessage', { threadId: 'slack:C1:1', message }),
+        called('c1', 'postMessage', { threadId: 'slack:C1:1', message: 'Pablo acked all three tasks.' }),
         returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:1' }),
       ],
       [said('Pablo acked all three tasks.')],

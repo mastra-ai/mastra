@@ -29,26 +29,19 @@ const ANSWER = 'All three tasks are done. Here is the write-up.';
 const NOTE = 'Working on it.';
 const CLOSING = 'Done — I posted the write-up in the thread.';
 
-/** A long answer, and a closing remark that repeats most of it, as models write after posting one. */
-const LONG_ANSWER =
-  'All three tasks are done. Pack a blanket, sandwiches and lemonade the night before, and pick a shady spot near the lake.';
-const RESTATED =
-  'Done! All three tasks are complete: pack a blanket, sandwiches and lemonade the night before, then pick a shady spot near the lake and enjoy.';
+/** A short answer, and a sign-off longer than it that shares none of its words. */
+const SHORT_ANSWER = 'Yes, it is live.';
+const SIGN_OFF = 'Let me know if you need anything else!';
 
 /** The chat thread the run came in on. */
 const OWN_THREAD = 'slack:C1:1';
 
 /**
  * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`rejected` adds
- * a key the tool's schema refuses, as models do; `alongside` adds a plain tool call to the same
- * step, like `task_complete`), a `postMessage` call into a chat thread (the run's own by default),
- * or the final text.
+ * a key the tool's schema refuses, as models do), a `postMessage` call into a chat thread (the run's
+ * own by default), or the final text.
  */
-type Step =
-  | { note: true }
-  | { reply: string; rejected?: true; alongside?: true }
-  | { post: string; to?: string }
-  | { text: string };
+type Step = { note: true } | { reply: string; rejected?: true } | { post: string; to?: string } | { text: string };
 
 function model(steps: Step[]) {
   let call = 0;
@@ -72,7 +65,6 @@ function model(steps: Step[]) {
                   toolName: REPLY_TOOL_NAME,
                   input: JSON.stringify(step.rejected ? { text: step.reply, threadId: 't' } : { text: step.reply }),
                 },
-                ...(step.alongside ? [note(`c${call}b`)] : []),
               ]
             : 'post' in step
               ? [
@@ -249,54 +241,22 @@ describe('a channel run that answers in plain text', () => {
     },
   );
 
-  // Technical: any earlier reply marks the run as replied, so an "On it" note posted before more work
-  // suppresses the answer written at the end, on every engine.
   it.each(replyTopologies)(
+    'posts no sign-off longer than the short answer the run replied with, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: SHORT_ANSWER }, { text: SIGN_OFF }])).toEqual([SHORT_ANSWER]);
+    },
+  );
+
+  // Technical: once a reply has posted, the run's closing text is not posted, so an answer written
+  // after an "On it" note is lost on every engine. Its text alone can't tell it from a sign-off after
+  // the answer, which the case above keeps out of the thread.
+  it.fails.each(replyTopologies)(
     'posts the answer written after a progress note and more work, on %s',
     async (_name, engine, workers, reads) => {
       expect(await run(engine, workers, reads, [{ reply: NOTE }, { note: true }, { text: ANSWER }])).toEqual([
         NOTE,
         ANSWER,
-      ]);
-    },
-  );
-
-  // Technical: a progress note can be the run's last action before it writes the answer
-  // ("Posting the write-up now." then plain text), so text after a reply is not taken as a sign-off.
-  it.each(replyTopologies)(
-    'posts the answer written right after a progress note, on %s',
-    async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: NOTE }, { text: ANSWER }])).toEqual([NOTE, ANSWER]);
-    },
-  );
-
-  // Technical: a run that replies alongside other work (like `task_complete`) and then writes text may
-  // be adding its answer after a progress note, or signing off after posting the answer. The ending is
-  // posted unless it is shorter than the reply or repeats most of its words.
-  it.each(replyTopologies)(
-    'posts the answer written after a progress note posted alongside other work, on %s',
-    async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: NOTE, alongside: true }, { text: ANSWER }])).toEqual([
-        NOTE,
-        ANSWER,
-      ]);
-    },
-  );
-
-  it.each(replyTopologies)(
-    'posts no sign-off after an answer posted alongside other work, on %s',
-    async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: ANSWER, alongside: true }, { text: CLOSING }])).toEqual([
-        ANSWER,
-      ]);
-    },
-  );
-
-  it.each(replyTopologies)(
-    'posts no closing remark that repeats an answer posted alongside other work, on %s',
-    async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: LONG_ANSWER, alongside: true }, { text: RESTATED }])).toEqual([
-        LONG_ANSWER,
       ]);
     },
   );
