@@ -726,7 +726,8 @@ function noAdhocLoading(context) {
   const report = node => context.report({ node, message: LOADING_MESSAGE });
   const handlers = {
     JSXOpeningElement(node) {
-      if (names.has(jsxName(node.name).split('.').pop())) report(node);
+      // The bare primitive only: a component's own `RoutingPage.Skeleton` is the shared loading state.
+      if (node.name.type === 'JSXIdentifier' && names.has(node.name.name)) report(node);
     },
     JSXText(node) {
       if (LOADING_COPY.test(node.value)) report(node);

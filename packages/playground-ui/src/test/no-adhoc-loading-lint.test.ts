@@ -20,6 +20,11 @@ const error = {
 tester.run('no-adhoc-loading', plugin.rules['no-adhoc-loading'], {
   valid: [
     { name: 'allows a button in flight', code: jsx('<Button loading={isSaving}>Save</Button>') },
+    {
+      name: "allows a component's own skeleton",
+      code: jsx('<RoutingPage.Skeleton />'),
+      options: [{ components: ['Spinner', 'BrandLoader', 'Skeleton'] }],
+    },
     { name: 'allows the Skeleton primitive by default', code: jsx('<Skeleton className="h-4 w-20" />') },
     { name: 'allows component loading states', code: jsx('<DataList.LoadingRows label="Loading agents" />') },
     { name: 'allows a loading label prop', code: jsx('<Skeleton aria-label="Loading agents" />') },
