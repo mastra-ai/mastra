@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import type { z } from 'zod/v4';
 
-function readStored<T>(key: string, schema: z.ZodType<T>): T | undefined {
+function readStored<T>(key: string, isValue: (stored: unknown) => stored is T): T | undefined {
   try {
     const stored = localStorage.getItem(key);
     if (stored === null) return undefined;
-    const parsed = schema.safeParse(JSON.parse(stored));
-    return parsed.success ? parsed.data : undefined;
+    const parsed: unknown = JSON.parse(stored);
+    return isValue(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -18,11 +17,16 @@ function readStored<T>(key: string, schema: z.ZodType<T>): T | undefined {
  * render the last known value at once and reconcile when the data arrives, so the layout only moves when the data
  * actually changed. `undefined` means it was never seen: show a skeleton in its place.
  *
- * Scope `key` to what the value belongs to (a server, an org, a project).
+ * Scope `key` to what the value belongs to (a server, an org, a project). `isValue` checks what storage returns, so a
+ * stale or hand-edited entry is ignored.
  */
-export function useLastKnown<T>(key: string, value: T | undefined, schema: z.ZodType<T>): T | undefined {
-  const [stored, setStored] = useState(() => ({ key, value: readStored(key, schema) }));
-  const lastKnown = stored.key === key ? stored.value : readStored(key, schema);
+export function useLastKnown<T>(
+  key: string,
+  value: T | undefined,
+  isValue: (stored: unknown) => stored is T,
+): T | undefined {
+  const [stored, setStored] = useState(() => ({ key, value: readStored(key, isValue) }));
+  const lastKnown = stored.key === key ? stored.value : readStored(key, isValue);
 
   useEffect(() => {
     if (value === undefined) return;

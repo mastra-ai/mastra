@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { z } from 'zod/v4';
 
 import { useLastKnown } from './use-last-known';
 
-const schema = z.boolean();
+const schema = (stored: unknown): stored is boolean => typeof stored === 'boolean';
 
 describe('useLastKnown', () => {
   afterEach(() => localStorage.clear());

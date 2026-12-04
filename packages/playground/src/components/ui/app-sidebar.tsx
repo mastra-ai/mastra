@@ -3,6 +3,7 @@ import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
 import type { SidebarLink } from '@mastra/playground-ui/components/Sidebar';
 import { useConnectSurface } from '@mastra/playground-ui/domains/connect';
 import { useKeyboardShortcutLabel } from '@mastra/playground-ui/hooks/use-keyboard-shortcut-label';
+import { useLastKnown } from '@mastra/playground-ui/hooks/use-last-known';
 import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { useMCPServers } from '@mastra/react/hooks/mcps';
@@ -15,6 +16,7 @@ import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { getPermissionForRoute, hasRoutePermission } from '@/domains/auth/route-permissions';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
 import { MastraVersionNavLink } from '@/domains/configuration/components/mastra-version-nav-link';
+import { useStudioConfig } from '@/domains/configuration/context/studio-config-state';
 import { useNavigationCommand } from '@/lib/command';
 import { useMastraPlatform } from '@/lib/mastra-platform/hooks/use-mastra-platform';
 import { getIsLinkActive } from '@/lib/nav/get-is-link-active';
@@ -27,6 +29,8 @@ declare global {
     MASTRA_TEMPLATES?: string;
   }
 }
+
+const isBoolean = (stored: unknown): stored is boolean => typeof stored === 'boolean';
 
 function toSidebarLink(item: NavItem): SidebarLink {
   const { Icon } = item;
@@ -77,8 +81,22 @@ export function AppSidebar() {
     return true;
   };
 
+  // MCP Servers and Workspaces show inline only when the server has some. On reload they take the last known answer
+  // for this server at once, so the nav doesn't move; never seen yet, a skeleton row holds their place.
+  const { baseUrl } = useStudioConfig();
   const { data: mcpServers } = useMCPServers();
   const { data: workspaces } = useWorkspaces();
+  const hasMcpServers = useLastKnown(
+    `mastra:studio:${baseUrl}:has-mcp-servers`,
+    mcpServers ? mcpServers.length > 0 : undefined,
+    isBoolean,
+  );
+  const hasWorkspaces = useLastKnown(
+    `mastra:studio:${baseUrl}:has-workspaces`,
+    workspaces ? workspaces.workspaces.length > 0 : undefined,
+    isBoolean,
+  );
+  const hasDataByUrl: Record<string, boolean | undefined> = { '/mcps': hasMcpServers, '/workspaces': hasWorkspaces };
   const filteredBottom = bottomNav.filter(filterItem);
   const sections = mainNav.map(section => {
     const items = section.items.filter(filterItem);
@@ -98,12 +116,14 @@ export function AppSidebar() {
       links: items.filter(item => !item.foldable).map(linkForItem),
       moreLinks: items
         .filter(item => item.foldable)
-        .map(item => ({
-          ...linkForItem(item),
-          defaultVisible:
-            (item.url === '/mcps' && !!mcpServers?.length) ||
-            (item.url === '/workspaces' && !!workspaces?.workspaces.length),
-        })),
+        .map(item => {
+          const hasData = hasDataByUrl[item.url];
+          return {
+            ...linkForItem(item),
+            defaultVisible: hasData ?? item.url in hasDataByUrl,
+            isPending: item.url in hasDataByUrl && hasData === undefined,
+          };
+        }),
     };
   });
 
