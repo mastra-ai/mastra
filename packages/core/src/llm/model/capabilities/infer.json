@@ -25,6 +25,18 @@
         "values": ["low", "medium", "high"]
       }
     ],
+    "infer/gemini-3.1-pro-preview:official": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "infer/gpt-6.1-sol:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
     "infer/claude-fable-5-1:low-cost": [
       {
         "type": "effort",
@@ -43,22 +55,16 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "infer/gpt-6-astra:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/gpt-6.1-sol:low-cost": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "infer/gpt-5.6-sol:official": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "infer/gpt-6-astra:low-cost": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "infer/claude-sonnet-5-5:low-cost": [
@@ -71,12 +77,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "infer/gemini-3.1-pro-preview:official": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ]
   }

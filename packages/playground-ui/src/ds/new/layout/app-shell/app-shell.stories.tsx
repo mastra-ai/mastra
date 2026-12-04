@@ -99,7 +99,7 @@ function FrameWithPanel({ children }: { children: ReactNode }) {
 }
 
 const meta = {
-  title: 'Layout/AppShell',
+  title: 'Design System/Layout/AppShell',
   component: AppShell,
   parameters: { layout: 'fullscreen' },
   args: { children: null },

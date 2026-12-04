@@ -20,8 +20,8 @@ For a conceptual walkthrough of preparation, the agent loop, tool execution, and
 | `processInput` | Once per initial request | During input preparation before the loop. Resuming from a durable snapshot may skip it. |
 | `processInputStep` | Once per model step | Before the provider request. It sees messages and tool results accumulated so far. |
 | `processLLMRequest` | Once per provider call | Last processor stage for rewriting the provider-facing prompt. Its prompt changes aren't written back to the message list. |
-| `processOutputStream` | Per streamed chunk | Runs while model output arrives. Data chunks are included when the processor opts in. |
-| `processLLMResponse` | Once per completed provider stream | Receives the completed response for the current model step. |
+| `processOutputStream` | Per streamed chunk | Runs while model output arrives. Data chunks are included when the processor opts in. Skipped when `processLLMRequest` returns a cached response. |
+| `processLLMResponse` | Once per completed provider stream | Receives the completed response for the current model step. Skipped when `processLLMRequest` returns a cached response. |
 | `processOutputStep` | Once per model step | Runs after the model response and before locally executed tools. |
 | Tool [`onInputStart`](/reference/tools/create-tool#oninputstart) | When streamed tool input begins | Runs before complete tool arguments are available. |
 | Tool [`onInputDelta`](/reference/tools/create-tool#oninputdelta) | Per streamed tool-input chunk | Observes incremental tool arguments. |
@@ -559,7 +559,7 @@ The object form can return any combination of these properties:
   },
   {
     name: 'providerOptions',
-    type: 'SharedV2ProviderOptions',
+    type: 'SharedProviderOptions',
     description: 'Change provider-specific options for this step.',
     isOptional: true,
   },

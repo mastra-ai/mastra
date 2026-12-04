@@ -365,6 +365,8 @@ The command runs `mastra build` and zips the output before uploading it to the s
 
 Organization, project, and environment are resolved in order from: environment variable (`MASTRA_ORG_ID`, `MASTRA_PROJECT_ID`), CLI flag (`--org`, `--project`, `--env`), `.mastra-project.json` config file, current org from credentials, and lastly interactive prompt. On first deploy, the CLI saves the resolved org and project IDs to `.mastra-project.json` so subsequent deploys skip the prompts.
 
+A deploy never renames the project. If `projectName` in `.mastra-project.json` differs from the project's name on the platform, the CLI warns and deploys under the platform name. To rename the project, use [`mastra project rename`](#mastra-project-rename).
+
 After confirmation, the CLI creates a missing project from the `package.json` `name` field and creates a missing target environment, defaulting to `type: staging` for anything other than `production`. Combined with `--yes`, this creates and deploys everything in one non-interactive command:
 
 ```bash
@@ -435,6 +437,39 @@ export MASTRA_ORG_ID="..."
 export MASTRA_PROJECT_ID="..."
 mastra deploy --env staging --yes
 ```
+
+## `mastra project rename`
+
+Renames your project on the Mastra platform. The project's slug and URLs stay the same, so existing links keep working.
+
+Requires authentication via [`mastra auth login`](#mastra-auth-login) or a `MASTRA_API_TOKEN` environment variable.
+
+```bash
+mastra project rename my-new-name
+mastra project rename my-new-name --project my-app
+```
+
+The project is resolved in order from: the `--project` flag, an explicit `--config` file, the `MASTRA_PROJECT_ID` environment variable, and the `.mastra-project.json` in the current directory. If `--config` names a file that doesn't link a project and you don't pass `--project`, the command fails instead of falling back. With `--project`, it renames that project and leaves the file unchanged. A `--project` name must match exactly one project; use its ID or slug otherwise.
+
+The organization is `MASTRA_ORG_ID` if set, otherwise the linked config's `organizationId` when the project comes from that config or `--project` names it (by ID or slug), otherwise your current organization.
+
+After a rename, the CLI updates `projectName` in the config file it read (`--config`, or `.mastra-project.json`) when that file links the renamed project. If the platform rejects the name, the CLI prints its error and changes nothing.
+
+### Arguments
+
+#### `<new-name>`
+
+The project's new name.
+
+### Flags
+
+#### `--project`
+
+Project to rename, by ID, slug, or name. Takes precedence over `--config` and the `MASTRA_PROJECT_ID` environment variable.
+
+#### `-c, --config`
+
+Path to the project config file. Defaults to `.mastra-project.json`.
 
 ## `mastra env`
 
@@ -1783,6 +1818,14 @@ mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"202
 The response stays nested under `data` as `{ "spans": [], "page": { "next": "opaque-cursor" } }`. Pass a non-null `data.page.next` value back as `page.after` in the next query, keeping the same time range, predicate, and ordering. Run `mastra api span query --help` for more examples.
 
 Servers whose observability store doesn't support span queries return `501`. Filters on identity, context, and parent or root entity fields return `422` when the store doesn't support them. Check `spanQueryContextFields` in the server's observability capabilities before using them. The CLI prints both as an `HTTP_ERROR` with the server response in `error.details.body`.
+
+On Mastra Platform, `span query` and `trace query` can also find spans by the words in their input, output, or error with the `hasAllTokens` predicate. This query finds spans whose error contains both "connection" and "refused":
+
+```bash
+mastra api span query '{"timeRange":{"from":"2026-08-07T00:00:00.000Z","to":"2026-08-08T00:00:00.000Z"},"where":{"op":"hasAllTokens","left":{"path":"error"},"right":{"literal":"connection refused"}}}'
+```
+
+Self-hosted servers don't support word search and reject `hasAllTokens` with `422`. For word rules, limits, and errors, see [Search span content](/docs/mastra-platform/observability/overview#search-span-content).
 
 #### `mastra api span aggregate`
 

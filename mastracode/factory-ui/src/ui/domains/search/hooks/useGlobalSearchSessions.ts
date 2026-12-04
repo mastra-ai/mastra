@@ -1,7 +1,7 @@
-import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { useWorkspacesQuery } from '../../../../hooks/useWorkspaces';
 
 export function useGlobalSearchSessions(factoryId: string | undefined) {
-  const query = useSessionHost().data.useSessionList(factoryId);
+  const query = useWorkspacesQuery(factoryId);
 
   return {
     repositories: query.data ? [query.data] : [],

@@ -1,18 +1,10 @@
-import type {
-  FactoryProject,
-  FactoryProjectPayload,
-  FactoryUserSession,
-  LinkedRepositoryPayload,
-  WorkItem,
-  ChangeRequestProvider,
-  PullRequestSubscription,
-  InstalledBoardInfo,
-} from '@mastra/client-js';
-import type { UseQueryResult } from '@tanstack/react-query';
+import type { FactoryProject, FactoryUserSession, LiveSessionResponse, WorkItem } from '@mastra/client-js';
 import { createContext, useContext } from 'react';
-import type { AnchorHTMLAttributes, ForwardRefExoticComponent, RefAttributes } from 'react';
+import type { AnchorHTMLAttributes, ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react';
 
 import type { ModelDefaultsAnchor, SettingsSection, VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
+
+import type { TranscriptSubmitPlanProps } from '@/domains/chat/transcript/components/slots';
 
 export { VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
 
@@ -45,12 +37,23 @@ export interface SessionHost {
   sessionId: string | undefined;
   threadId: string | undefined;
   draftSessionId: string | undefined;
+  /** The card a `card-draft` page starts a session for; absent on every other page. */
+  workItemId?: string;
   routeKind: SessionRouteKind;
   location: { pathname: string; search: string; state: unknown };
   LinkComponent: ForwardRefExoticComponent<SessionLinkProps & RefAttributes<HTMLAnchorElement>>;
   navigate(href: string | { pathname: string; search?: string }, options?: SessionNavigateOptions): void;
   links: SessionLinks;
   data: SessionHostData;
+  /** Parts of the session view the host draws because they read its own backend. */
+  slots?: SessionSlots;
+  /**
+   * The open session's workspace, once the host has read the session and it can be opened.
+   * Absent on hosts without workspaces.
+   */
+  workspacePath?: string;
+  /** What the empty composer asks for; defaults to "Ask Mastra Code". */
+  composerPlaceholder?: string;
 }
 
 export interface SessionLinks {
@@ -69,12 +72,6 @@ export interface SessionLinks {
   workItemBoard(item: Pick<WorkItem, 'source'> & { readonly board?: string | null }): string;
 }
 
-/** A project's sessions, split into shared workspaces and the viewer's own sessions. */
-export interface SessionList {
-  workspaces: FactoryUserSession[];
-  userSessions: FactoryUserSession[];
-}
-
 export interface CreateUserSessionInput {
   projectId: string;
   projectRepositoryId: string;
@@ -83,11 +80,6 @@ export interface CreateUserSessionInput {
   visibility: 'private' | 'org';
 }
 
-/**
- * The project, viewer and session records a session view reads, and the writes
- * it makes to them. Hooks keep the host's cache, so loading and error states
- * are the host's own.
- */
 /** Who is looking at the session, as far as the view needs to know. */
 export interface SessionViewer {
   /** Whether the host signs people in at all; without it there is no one to tell apart. */
@@ -95,21 +87,42 @@ export interface SessionViewer {
   user?: { userId?: string; name?: string; avatarUrl?: string };
 }
 
-export interface SessionTakeOwnership {
-  mutate(input: { sessionId: string; expectedOwnerId: string }): void;
-  isPending: boolean;
+/** Voice input for the composer. */
+export interface SessionVoice {
+  /** The project has no voice model set up, so the button links to settings instead of dictating. */
+  needsSetup: boolean;
+  transcribe(clip: Blob): Promise<{ text: string }>;
+  /** Opens a live transcription session, or says to record a clip instead. */
+  startLiveSession(): Promise<LiveSessionResponse>;
 }
 
+/** A `submit_plan` call's plan file, read from the open session's workspace. */
+export interface SessionPlanFileRequest {
+  path: string;
+  toolCallId: string;
+}
+
+/**
+ * The project, viewer and session records a session view shows, as the host read them, and the
+ * writes it makes to them. A record is absent until the host has it; the view never waits on one.
+ */
 export interface SessionHostData {
+  project?: FactoryProject;
+  viewer?: SessionViewer;
+  /** The routed session's record. */
+  userSession?: FactoryUserSession;
+  /** The project's sessions parked on a person's answer. Absent where sessions don't park. */
+  parkedSessionIds?: readonly string[];
+  /** Absent where the composer takes no voice input. */
+  voice?: SessionVoice;
   /** Lets the viewer take a teammate's session. Absent where sessions have one owner. */
-  useTakeSessionOwnership?: (projectId: string | undefined) => SessionTakeOwnership;
-  useProject(projectId: string | undefined): UseQueryResult<FactoryProject | undefined>;
-  useProjects(): UseQueryResult<FactoryProject[]>;
-  /** The project's model and thinking defaults. */
-  useProjectSettings(projectId: string | undefined): UseQueryResult<FactoryProjectPayload | undefined>;
-  useViewer(options?: { monitorSession?: boolean }): UseQueryResult<SessionViewer>;
-  useUserSession(sessionId: string | undefined): UseQueryResult<FactoryUserSession>;
-  useSessionList(projectId: string | undefined): UseQueryResult<SessionList>;
+  takeSessionOwnership?(input: { sessionId: string; expectedOwnerId: string }): Promise<void>;
+  /** Reads the markdown a `submit_plan` call points at; undefined when the file has none. Absent where sessions have no workspace. */
+  readPlanFile?(request: SessionPlanFileRequest): Promise<string | undefined>;
+  /** A run in the workspace ended, so what it changed is stale. */
+  onWorkspaceRunCompleted?(workspacePath: string): void;
+  /** A tool that can change files finished, so the files on screen are stale. */
+  onWorkspaceFilesChanged?(workspacePath: string): void;
   /**
    * Creates the session under its own record's cache entry, so a page reading
    * that record waits on the create. `toError` shapes a failed create.
@@ -119,39 +132,16 @@ export interface SessionHostData {
   onSessionTitleChanged(projectId: string | undefined, sessionId: string, title: string): Promise<void>;
   /** Refreshes the project's session lists and activity, and its cards. */
   invalidateSessions(projectId: string | undefined): Promise<void>;
-  /** The card the open thread works on. Absent where sessions have no cards. */
-  useSessionCard?(): SessionCardState;
-  /** The repository the open session works in. */
-  useSessionRepository?(): SessionRepositoryState;
-  /** Pull requests a thread follows. Absent where threads can't follow pull requests. */
-  pullRequestSubscriptions?: {
-    use(
-      sessionId: string,
-      threadId: string | undefined,
-      provider: ChangeRequestProvider,
-      enabled: boolean,
-    ): UseQueryResult<PullRequestSubscription[]>;
-    invalidate(sessionId: string, threadId: string | undefined, provider: ChangeRequestProvider): void;
-  };
 }
 
-/** The card the open thread works on, with the session's other cards and the boards they sit on. */
-export interface SessionCardState {
-  item: WorkItem | undefined;
-  sessionItems: readonly WorkItem[];
-  board: InstalledBoardInfo | undefined;
-  boards: readonly InstalledBoardInfo[] | undefined;
-  loading: boolean;
-  failed: boolean;
-  boardsLoading: boolean;
-  boardsFailed: boolean;
-}
-
-export interface SessionRepositoryState {
-  repository: LinkedRepositoryPayload | undefined;
-  provider: ChangeRequestProvider;
-  loading: boolean;
-  failed: boolean;
+export interface SessionSlots {
+  /**
+   * The `submit_plan` card, reading the plan file the call points at. Compose it from
+   * `SubmitPlanCard` and `SubmitPlanCardSkeleton`. Without it a plan shows only when the call carries it inline.
+   */
+  SubmitPlan?: ComponentType<TranscriptSubmitPlanProps>;
+  /** Beside a run error the gateway's credits caused: where to add credits. */
+  gatewayCreditsAction?: ReactNode;
 }
 
 export const SessionHostContext = createContext<SessionHost | null>(null);

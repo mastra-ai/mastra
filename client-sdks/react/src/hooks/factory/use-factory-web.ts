@@ -18,7 +18,7 @@ import type {
   WorkspaceChangesScope,
   WorkspaceFile,
 } from '@mastra/client-js';
-import type { QueryClient, UseQueryOptions } from '@tanstack/react-query';
+import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { useFactoryWeb } from './context';
@@ -93,7 +93,7 @@ export interface SessionModelCatalogTarget
   enabled?: boolean;
 }
 
-function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal: AbortSignal) {
+function settingsModels(web: FactoryWeb, target: AvailableModelsTarget | undefined, signal?: AbortSignal) {
   if (target?.scope) return web.models({ scope: target.scope }, { signal });
   if (target?.factoryProjectId) return web.models({ factoryProjectId: target.factoryProjectId }, { signal });
   return web.models({}, { signal });
@@ -106,7 +106,10 @@ function sessionModels(web: FactoryWeb, target: SessionModelCatalogTarget, signa
   );
 }
 
-/** Settings catalogs use the Factory's scope or the caller's own personal credentials. */
+/**
+ * Settings catalogs use the Factory's scope or the caller's own personal credentials. The read takes no abort signal, so
+ * a route loader's prefetch is never cancelled under the page that reuses it.
+ */
 export function availableModelsQueryOptions(
   web: FactoryWeb,
   target?: AvailableModelsTarget,
@@ -120,7 +123,7 @@ export function availableModelsQueryOptions(
     queryKey: factoryWebKeys.availableModels(
       target && { factoryProjectId: target.factoryProjectId, scope: target.scope },
     ),
-    queryFn: ({ signal }) => settingsModels(web, target, signal),
+    queryFn: () => settingsModels(web, target),
   });
 }
 
@@ -202,12 +205,16 @@ export function useSetSessionModelMutation(
 
 const MASTRA_GATEWAY_CATALOG_PROVIDER = 'mastra';
 
+/**
+ * Route loaders prefetch the providers and the gateway credits, so neither request takes the query's abort signal:
+ * a cancelled navigation would otherwise abort the request the page is about to reuse.
+ */
 export function providersQueryOptions(
   web: FactoryWeb,
 ): UseQueryOptions<ProvidersResponse, Error, ProvidersResponse, ReturnType<typeof factoryWebKeys.providers>> {
   return queryOptions({
     queryKey: factoryWebKeys.providers(),
-    queryFn: ({ signal }) => web.providers({ signal }),
+    queryFn: () => web.providers(),
   });
 }
 
@@ -260,13 +267,23 @@ export function useConnectMastraGateway() {
 }
 
 /** A payment finished in another tab lands in the balance when the user comes back. */
-export function useMastraGatewayCreditsQuery() {
-  const web = useFactoryWeb();
-  return useQuery<MastraGatewayCredits>({
+export function mastraGatewayCreditsQueryOptions(
+  web: FactoryWeb,
+): UseQueryOptions<
+  MastraGatewayCredits,
+  Error,
+  MastraGatewayCredits,
+  ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal }),
+    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
     refetchOnWindowFocus: 'always',
   });
+}
+
+export function useMastraGatewayCreditsQuery() {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
 }
 
 export interface RemoveProviderKeyArgs {
@@ -291,15 +308,21 @@ export interface StartProviderOAuthArgs extends ProviderOAuthArgs {
   mode?: string;
   /** `'org'` shares the completed sign-in with the whole org (admin-only). */
   scope?: 'user' | 'org';
+  /** Sign in one more subscription beside the ones already held. */
+  addAccount?: true;
+  /** Sign in again to this subscription. */
+  accountId?: string;
 }
 
 export function useStartProviderOAuth() {
   const web = useFactoryWeb();
   return useMutation({
-    mutationFn: ({ provider, mode, scope }: StartProviderOAuthArgs) =>
+    mutationFn: ({ provider, mode, scope, addAccount, accountId }: StartProviderOAuthArgs) =>
       web.startProviderOAuth(provider, {
         ...(mode !== undefined ? { mode } : {}),
         ...(scope !== undefined ? { scope } : {}),
+        ...(addAccount ? { addAccount } : {}),
+        ...(accountId !== undefined ? { accountId } : {}),
       }),
   });
 }
@@ -359,18 +382,107 @@ export function useSignOutProviderOAuth() {
   });
 }
 
+export interface RemoveProviderAccountArgs extends ProviderOAuthArgs {
+  accountId: string;
+  /** `'org'` removes one of the shared org subscriptions (admin-only). */
+  scope?: 'user' | 'org';
+}
+
+/** Signs out one subscription and keeps the provider's other ones. */
+export function useRemoveProviderAccount() {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, accountId, scope }: RemoveProviderAccountArgs) =>
+      web.removeProviderAccount(provider, accountId, scope),
+    onSuccess: () => invalidateCredentialDependentQueries(queryClient),
+  });
+}
+
+export interface RenameProviderAccountArgs extends RemoveProviderAccountArgs {
+  label: string;
+}
+
+/** Names one subscription, so its row and switch notices say whose it is. */
+export function useRenameProviderAccount() {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ provider, accountId, label, scope }: RenameProviderAccountArgs) =>
+      web.renameProviderAccount(provider, accountId, label, scope),
+    onSuccess: () => invalidateCredentialDependentQueries(queryClient),
+  });
+}
+
+/** What a `FactoryWeb` request resolves with. */
+type WebResult<K extends keyof FactoryWeb> = FactoryWeb[K] extends (...args: never[]) => Promise<infer R> ? R : never;
+
+/** The provider credential writes, each a promise that rejects when the server refuses it. */
+export interface ProviderCredentialActions {
+  startOAuth: (args: StartProviderOAuthArgs) => Promise<WebResult<'startProviderOAuth'>>;
+  completeOAuth: (args: CompleteProviderOAuthArgs) => Promise<WebResult<'completeProviderOAuth'>>;
+  pollOAuth: (args: PollProviderOAuthArgs) => Promise<WebResult<'pollProviderOAuth'>>;
+  cancelOAuth: (args: CancelProviderOAuthArgs) => Promise<WebResult<'cancelProviderOAuth'>>;
+  connectGateway: (args: { scope?: 'user' | 'org' }) => Promise<WebResult<'connectProvider'>>;
+  saveKey: (args: SaveProviderKeyArgs) => Promise<WebResult<'saveProviderKey'>>;
+  removeKey: (args: RemoveProviderKeyArgs) => Promise<WebResult<'removeProviderKey'>>;
+  signOut: (args: SignOutProviderOAuthArgs) => Promise<WebResult<'signOutProviderOAuth'>>;
+  removeAccount: (args: RemoveProviderAccountArgs) => Promise<WebResult<'removeProviderAccount'>>;
+  renameAccount: (args: RenameProviderAccountArgs) => Promise<WebResult<'renameProviderAccount'>>;
+}
+
+/**
+ * The provider credential writes as promise actions, for the provider list, its rows, the add-provider drawer, the
+ * API key dialog and the sign-in dialog. Each write refreshes what a credential change affects.
+ */
+export function useProviderCredentialActions(): ProviderCredentialActions {
+  const { mutateAsync: startOAuth } = useStartProviderOAuth();
+  const { mutateAsync: completeOAuth } = useCompleteProviderOAuth();
+  const { mutateAsync: pollOAuth } = usePollProviderOAuth();
+  const { mutateAsync: cancelOAuth } = useCancelProviderOAuth();
+  const { mutateAsync: connectGateway } = useConnectMastraGateway();
+  const { mutateAsync: saveKey } = useSaveProviderKey();
+  const { mutateAsync: removeKey } = useRemoveProviderKey();
+  const { mutateAsync: signOut } = useSignOutProviderOAuth();
+  const { mutateAsync: removeAccount } = useRemoveProviderAccount();
+  const { mutateAsync: renameAccount } = useRenameProviderAccount();
+  return {
+    startOAuth,
+    completeOAuth,
+    pollOAuth,
+    cancelOAuth,
+    connectGateway,
+    saveKey,
+    removeKey,
+    signOut,
+    removeAccount,
+    renameAccount,
+  };
+}
+
 // Voice
 
 export type VoiceModel = VoiceSettingsResponse['models'][number];
 export type VoiceKeyStatus = VoiceSettingsResponse['keys'][number];
 export type VoiceChoice = { provider: string; model: string };
 
-export function useVoiceSettings(factoryProjectId: string) {
-  const web = useFactoryWeb();
-  return useQuery({
+export function voiceSettingsQueryOptions(
+  web: FactoryWeb,
+  factoryProjectId: string,
+): UseQueryOptions<
+  VoiceSettingsResponse,
+  Error,
+  VoiceSettingsResponse,
+  ReturnType<typeof factoryWebKeys.voiceSettings>
+> {
+  return queryOptions({
     queryKey: factoryWebKeys.voiceSettings(factoryProjectId),
     queryFn: ({ signal }) => web.voiceSettings(factoryProjectId, { signal }),
   });
+}
+
+export function useVoiceSettings(factoryProjectId: string): UseQueryResult<VoiceSettingsResponse, Error> {
+  return useQuery(voiceSettingsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
 /**
@@ -533,21 +645,28 @@ export function useWorkspaceFile<TData = WorkspaceFile>(
  * A submitted plan's markdown. Keyed by `toolCallId` so a resubmission (same path, new tool call)
  * fetches the revised file instead of replaying the previous one from cache.
  */
-export function usePlanFile(
+export function planFileQueryOptions(
+  web: FactoryWeb,
   workspacePath: string | undefined,
   path: string | undefined,
   toolCallId: string | undefined,
-  { enabled = true }: { enabled?: boolean } = {},
-) {
-  const web = useFactoryWeb();
-  return useQuery<WorkspaceFile>({
+): UseQueryOptions<WorkspaceFile, Error, WorkspaceFile, ReturnType<typeof factoryWebKeys.planFile>> {
+  return queryOptions({
     queryKey: factoryWebKeys.planFile(workspacePath, path, toolCallId),
-    enabled,
     queryFn:
       workspacePath && isPlanReadablePath(path)
         ? ({ signal }) => web.workspaceFile(workspacePath, path, { signal })
         : skipToken,
   });
+}
+
+export function usePlanFile(
+  workspacePath: string | undefined,
+  path: string | undefined,
+  toolCallId: string | undefined,
+  { enabled = true }: { enabled?: boolean } = {},
+): UseQueryResult<WorkspaceFile, Error> {
+  return useQuery({ ...planFileQueryOptions(useFactoryWeb(), workspacePath, path, toolCallId), enabled });
 }
 
 export function useWorkspaceChanges<TData = WorkspaceChanges>(

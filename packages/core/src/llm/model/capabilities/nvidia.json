@@ -20,6 +20,7 @@
     "openai/whisper-large-v3",
     "qwen/qwen-image-edit",
     "stepfun-ai/step-5-preview",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "temperature": [
@@ -37,6 +38,7 @@
     "openai/whisper-large-v3",
     "poolside/laguna-xs-2.1",
     "stepfun-ai/step-5-preview",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "structuredOutput": [
@@ -47,13 +49,20 @@
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-bolt-e4b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "thinkingmachines/inkling-2-small",
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "minimaxai/minimax-m3.1-flash": [
+    "moonshotai/kimi-k3.1-pro": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "stepfun-ai/step-5-preview": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "mistralai/mistral-large-4-1t-a52b": [
@@ -62,15 +71,16 @@
         "values": ["none", "high"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "thinkingmachines/inkling-2-small": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "minimaxai/minimax-m3.1-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "nvidia/nemotron-3-ultra-550b-a55b": [
@@ -99,7 +109,7 @@
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-content-safety": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "toggle"
       }
@@ -109,10 +119,9 @@
         "type": "toggle"
       }
     ],
-    "stepfun-ai/step-5-preview": [
+    "nvidia/nemotron-3.5-content-safety": [
       {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
       }
     ],
     "z-ai/glm-5.3-flash": [

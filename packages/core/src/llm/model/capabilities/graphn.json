@@ -20,12 +20,6 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
     "deepseek-v4.1-flash": [
       {
         "type": "toggle"
@@ -40,15 +34,21 @@
         "type": "toggle"
       }
     ],
+    "gemma-4-e4b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "gemma-4-e4b": [
-      {
-        "type": "toggle"
       }
     ]
   }

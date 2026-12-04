@@ -6,7 +6,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
 
 const meta: Meta<typeof Steps> = {
-  title: 'Navigation/Steps/Guide',
+  title: 'Design System/Navigation/Steps/Guide',
   component: Steps,
   parameters: {
     layout: 'padded',

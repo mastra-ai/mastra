@@ -33,13 +33,12 @@
     "zai/GLM-5.2"
   ],
   "reasoning": {
-    "deepseek-ai/DeepSeek-V4.1-Flash": [
+    "moonshotai/Kimi-K2.6": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ],
-    "zai/GLM-5.2": [
+    "google/gemma-4-31b-it": [
       {
         "type": "toggle"
       }
@@ -50,12 +49,12 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "google/gemma-4-31b-it": [
+    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
       {
         "type": "toggle"
       }
@@ -70,12 +69,13 @@
         "type": "toggle"
       }
     ],
-    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+    "zai/GLM-5.2": [
       {
         "type": "toggle"
       }

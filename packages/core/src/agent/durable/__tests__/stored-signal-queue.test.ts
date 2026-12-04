@@ -165,6 +165,8 @@ class BrokerLikePubSub extends EventEmitterPubSub {
  */
 class UnackedReportingPubSub extends BrokerLikePubSub {
   onUnacked?: (event: Event) => void;
+  /** Runs once a subscriber acknowledged a delivery, which it does only after handling the event. */
+  onAcked?: (event: Event) => void;
   readonly acked: Event[] = [];
   readonly #wrapped = new Map<EventCallback, EventCallback>();
 
@@ -174,6 +176,7 @@ class UnackedReportingPubSub extends BrokerLikePubSub {
       wrapped = (event, ack, nack) => {
         const recordAck = async () => {
           this.acked.push(event);
+          this.onAcked?.(event);
           await ack?.();
         };
         const result = cb(event, recordAck, nack);
@@ -420,6 +423,8 @@ function setup({
   inheritMemory?: boolean;
 } = {}) {
   const prompts: unknown[] = [];
+  /** The thread's active run when each prompt reached the model, by prompt index. */
+  const promptRunIds: Array<string | undefined> = [];
   const promptWaiters: Array<{ count: number; reached: () => void }> = [];
   const promptsReached = (count: number) =>
     new Promise<void>(resolve => {
@@ -434,6 +439,7 @@ function setup({
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt, abortSignal }) => {
       prompts.push(prompt);
+      promptRunIds.push(agent.getActiveThreadRunId(scope));
       const call = prompts.length;
       for (const waiter of promptWaiters) if (waiter.count <= call) waiter.reached();
       if (textOf(prompt).includes(BARRIER)) barrierReached.release();
@@ -583,6 +589,7 @@ function setup({
     memoryStore,
     scope,
     prompts,
+    promptRunIds,
     promptsReached,
     toolGate,
     toolReached,
@@ -889,6 +896,78 @@ describe('signals of a running evented agent kept in memory storage', () => {
     expect(occurrences(followUps[0], 'FORWARDED_AFTER_CLOSE')).toBe(1);
     expect(ackedForSignal()).toHaveLength(1);
     expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+  });
+
+  // The run closed before the forwarded insert, which then keeps the signal as a pending row for the thread's next
+  // turn. A cancel handled while that insert waited must still find the row.
+  it.each([
+    ['a marked forward', true],
+    ['an unmarked forward', false],
+  ] as const)('leaves nothing of %s cancelled while its insert for a run that closed waited', async (_case, queued) => {
+    const memoryStore = new ObservedMemory();
+    const pubsub = new UnackedReportingPubSub();
+    const { scope, prompts, toolGate, start, afterFollowUps } = setup({ memoryStore, pubsub });
+    const { stream, done } = await start();
+    // The executing process closed the run before the forwarded signal was stored, as finalize does before FINISH.
+    await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: stream.runId, consumedIds: [] });
+    const signal = createSignal({ type: 'user', contents: 'CANCELLED_WHILE_STORED' });
+    const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+    const presented: string[] = [];
+    await pubsub.subscribe(topic, event => {
+      const data = event.data as { type?: string; chunk?: { type: string; data?: { id?: string } } };
+      if (data?.type === 'user-message-presentation' && data.chunk?.data?.id === signal.id) {
+        presented.push(data.chunk.type);
+      }
+    });
+    // A delivery is acknowledged once the process holding the run handled it.
+    const cancelHandled = gate();
+    const forwardHandled = gate();
+    pubsub.onAcked = event => {
+      const data = event.data as { type?: string; signalIds?: string[]; signal?: { id: string } };
+      if (data?.type === 'signals-cancelled' && data.signalIds?.includes(signal.id)) cancelHandled.release();
+      if (data?.type === 'signal-enqueued' && data.signal?.id === signal.id) forwardHandled.release();
+    };
+    // The cancel arrives while the insert for the run is on its way to the store.
+    memoryStore.beforeEnqueue = async (message, toRunId) => {
+      if (message.id !== signal.id || toRunId !== stream.runId) return;
+      await pubsub.publish(topic, {
+        type: 'signals-cancelled',
+        data: { type: 'signals-cancelled', signalIds: [signal.id] },
+      });
+      await cancelHandled.promise;
+    };
+
+    await pubsub.publish(topic, {
+      type: 'signal-enqueued',
+      runId: stream.runId,
+      data: {
+        type: 'signal-enqueued',
+        runId: stream.runId,
+        signal: JSON.parse(JSON.stringify(signal)),
+        sourceId: 'another-replica',
+        ...(queued ? { queued } : {}),
+      },
+    });
+    await forwardHandled.promise;
+    const followUpsDone = afterFollowUps();
+    toolGate.release();
+    await done;
+    await followUpsDone;
+
+    expect(prompts.filter(prompt => textOf(prompt).includes('CANCELLED_WHILE_STORED'))).toEqual([]);
+    expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+    expect(presented).toEqual(['data-user-message-cancelled']);
+    // The delete comes after both inserts.
+    expect(
+      memoryStore.calls.filter(
+        call =>
+          (call.op === 'enqueue' && call.id === signal.id) || (call.op === 'cancel' && call.ids.includes(signal.id)),
+      ),
+    ).toEqual([
+      { op: 'enqueue', id: signal.id, toRunId: stream.runId },
+      { op: 'enqueue', id: signal.id },
+      { op: 'cancel', ids: [signal.id] },
+    ]);
   });
 
   it("leaves the signals the run left pending when a run of another process took the thread, for the thread's next run", async () => {
@@ -2385,6 +2464,233 @@ describe('a run started on a thread whose run of the same agent is parked', () =
     const afterResume = prompts.slice(3).filter(prompt => !textOf(prompt).includes(BARRIER));
     expect(afterResume.map(prompt => occurrences(prompt, 'SENT_TO_THE_RESUMED_RUN'))).toEqual([0, 1]);
   });
+
+  // A queueMessage from another process reaches this one addressed to the parked run, the one it last saw hold the
+  // thread, while the new run is in flight.
+  it.each([
+    ['signals kept in this process', () => new NoPendingSignalsMemory()],
+    ['signals kept in memory storage', () => new ObservedMemory()],
+  ])(
+    'starts a turn after the new run with a message queued for the parked run, without joining the new run (%s)',
+    async (_case, createMemoryStore) => {
+      const memoryStore = createMemoryStore();
+      const {
+        agent,
+        mastra,
+        scope,
+        prompts,
+        promptRunIds,
+        promptsReached,
+        toolGate,
+        thinking,
+        thinkingHeld,
+        start,
+        begin,
+        afterFollowUps,
+      } = setup({ memoryStore, park: true, thinkingCall: 3 });
+      const suspended = gate();
+      let parkedRunId: string | undefined;
+      await mastra.pubsub.subscribe('workflows', event => {
+        if (event.type === 'workflow.suspend' && event.runId === parkedRunId) suspended.release();
+      });
+      const parked = await start();
+      parkedRunId = parked.stream.runId;
+      toolGate.release();
+      await parked.stream.output.suspendPayload;
+      await suspended.promise;
+
+      const next = await begin();
+      await thinking.promise;
+      const signal = createSignal({ type: 'user', contents: 'QUEUED_FOR_THE_PARKED_RUN' });
+      const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+      // Handled once the sender is told it was taken, or once it is stored for the thread's next run.
+      const handled = gate();
+      await agent.getPubSub().subscribe(topic, event => {
+        const data = event.data as { type?: string; signalId?: string };
+        if (data?.type === 'user-message-admitted' && data.signalId === signal.id) handled.release();
+      });
+      if (memoryStore instanceof ObservedMemory) {
+        memoryStore.afterEnqueue = async message => {
+          const last = memoryStore.calls.findLast(call => call.op === 'enqueue' && call.id === message.id);
+          if (message.id === signal.id && last?.op === 'enqueue' && !last.toRunId) handled.release();
+        };
+      }
+      await agent.getPubSub().publish(topic, {
+        type: 'signal-enqueued',
+        runId: parkedRunId,
+        data: { type: 'signal-enqueued', runId: parkedRunId, signal, sourceId: 'other-process', queued: true },
+      });
+      await handled.promise;
+      thinkingHeld.release();
+      await next.done;
+      // The barrier is queued once a fourth request started, so it waits behind the queued message's turn instead of
+      // racing its start.
+      await promptsReached(4);
+      await afterFollowUps();
+
+      const newRunId = next.stream.runId;
+      const newRunPrompts = prompts.filter((_, index) => promptRunIds[index] === newRunId);
+      expect(newRunPrompts.length).toBeGreaterThan(0);
+      expect(newRunPrompts.map(prompt => occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN'))).toEqual(
+        newRunPrompts.map(() => 0),
+      );
+      const withSignal = prompts.flatMap((prompt, index) =>
+        !textOf(prompt).includes(BARRIER) && occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN') > 0
+          ? [{ runId: promptRunIds[index], occurrences: occurrences(prompt, 'QUEUED_FOR_THE_PARKED_RUN') }]
+          : [],
+      );
+      expect(withSignal.map(prompt => prompt.occurrences)).toEqual([1]);
+      // A turn of its own, started after the new run ended.
+      expect([newRunId, parkedRunId, undefined]).not.toContain(withSignal[0]!.runId);
+      if (memoryStore instanceof ObservedMemory) {
+        // A queued row behind the new run, not a pending row left for the thread's next turn.
+        expect(memoryStore.calls.filter(call => call.op === 'enqueue' && call.id === signal.id)).toEqual([
+          { op: 'enqueue', id: signal.id, toRunId: newRunId },
+        ]);
+      }
+    },
+  );
+
+  it("tells the sender of a message queued for the parked run that it was taken when the new run's signals closed before it was stored", async () => {
+    const memoryStore = new ObservedMemory();
+    const { agent, mastra, scope, prompts, promptsReached, toolGate, thinking, thinkingHeld, start, begin } = setup({
+      memoryStore,
+      park: true,
+      thinkingCall: 3,
+    });
+    const suspended = gate();
+    let parkedRunId: string | undefined;
+    await mastra.pubsub.subscribe('workflows', event => {
+      if (event.type === 'workflow.suspend' && event.runId === parkedRunId) suspended.release();
+    });
+    const parked = await start();
+    parkedRunId = parked.stream.runId;
+    toolGate.release();
+    await parked.stream.output.suspendPayload;
+    await suspended.promise;
+
+    const next = await begin();
+    const newRunId = next.stream.runId;
+    await thinking.promise;
+    const signal = createSignal({ type: 'user', contents: 'QUEUED_AS_THE_NEW_RUN_CLOSED' });
+    const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+    const events: Array<Record<string, any>> = [];
+    // The row is presented under the run that closed once it is stored as the thread's next turn.
+    const leftoverPresented = gate();
+    await agent.getPubSub().subscribe(topic, event => {
+      const data = event.data as Record<string, any>;
+      events.push(data);
+      if (data?.type === 'user-message-presentation' && data.runId === newRunId && data.chunk?.data?.id === signal.id) {
+        leftoverPresented.release();
+      }
+    });
+    // The new run's signals close just before the forwarded insert reaches the store.
+    memoryStore.beforeEnqueue = async (message, toRunId) => {
+      if (message.id === signal.id && toRunId === newRunId) {
+        await memoryStore.closeSignalRun({ threadId: scope.threadId, runId: newRunId, consumedIds: [] });
+      }
+    };
+    let pendingWhenStored: string[] = [];
+    memoryStore.afterEnqueue = async message => {
+      if (message.id !== signal.id) return;
+      pendingWhenStored = (await memoryStore.listPendingSignals({ threadId: scope.threadId })).map(row => row.id);
+    };
+    await agent.getPubSub().publish(topic, {
+      type: 'signal-enqueued',
+      runId: parkedRunId,
+      data: { type: 'signal-enqueued', runId: parkedRunId, signal, sourceId: 'other-process', queued: true },
+    });
+    await leftoverPresented.promise;
+    thinkingHeld.release();
+    await next.done;
+    // The thread's next turn, started with the row once the new run ended.
+    await promptsReached(4);
+
+    expect(memoryStore.calls.filter(call => call.op === 'enqueue' && call.id === signal.id)).toEqual([
+      { op: 'enqueue', id: signal.id, toRunId: newRunId },
+      { op: 'enqueue', id: signal.id },
+    ]);
+    expect(pendingWhenStored).toContain(signal.id);
+    // One announcement that settles the sender, which holds its copy under the run it forwarded to.
+    const settling = events.filter(
+      data =>
+        (data?.type === 'user-message-admitted' && data.signalId === signal.id && data.admittedRunId === parkedRunId) ||
+        (data?.type === 'user-message-presentation' &&
+          data.runId === parkedRunId &&
+          data.chunk?.data?.id === signal.id &&
+          data.chunk.data.metadata?.status === 'pending'),
+    );
+    expect(settling.map(data => data.type)).toEqual(['user-message-admitted']);
+    expect(occurrences(prompts[3], 'QUEUED_AS_THE_NEW_RUN_CLOSED')).toBe(1);
+  });
+});
+
+describe('messages another process queued behind a run in flight', () => {
+  // Rows queued behind a storage-backed run all become pending when it ends: the follow-up starts with the oldest and
+  // its first model request claims the rest. A run that keeps its signals in this process starts one turn per message.
+  it.each([
+    ['signals kept in memory storage', () => new ObservedMemory(), 1],
+    ['signals kept in this process', () => new NoPendingSignalsMemory(), 2],
+  ] as const)(
+    'runs them after the run, in %s, in the expected number of turns, each once',
+    async (_case, createMemoryStore, followUpTurns) => {
+      const memoryStore = createMemoryStore();
+      const { agent, scope, prompts, promptsReached, toolGate, start, afterFollowUps } = setup({ memoryStore });
+      const run = await start();
+      const runId = run.stream.runId;
+      const topic = agentThreadStreamTopic(scope.resourceId, scope.threadId);
+      const forward = async (contents: string) => {
+        const signal = createSignal({ type: 'user', contents });
+        const admitted = gate();
+        await agent.getPubSub().subscribe(topic, event => {
+          const data = event.data as { type?: string; signalId?: string };
+          if (data?.type === 'user-message-admitted' && data.signalId === signal.id) admitted.release();
+        });
+        await agent.getPubSub().publish(topic, {
+          type: 'signal-enqueued',
+          runId,
+          data: { type: 'signal-enqueued', runId, signal, sourceId: 'other-process', queued: true },
+        });
+        await admitted.promise;
+        return signal;
+      };
+      const first = await forward('QUEUED_ELSEWHERE_FIRST');
+      const second = await forward('QUEUED_ELSEWHERE_SECOND');
+      toolGate.release();
+      await run.done;
+      // The run's two requests, then its follow-ups; the barrier is queued once the last follow-up started.
+      await promptsReached(2 + followUpTurns);
+      await afterFollowUps();
+
+      if (memoryStore instanceof ObservedMemory) {
+        expect(memoryStore.calls.filter(call => call.op === 'enqueue')).toEqual([
+          { op: 'enqueue', id: first.id, toRunId: runId },
+          { op: 'enqueue', id: second.id, toRunId: runId },
+        ]);
+      }
+      const counts = (prompt: unknown) => [
+        occurrences(prompt, 'QUEUED_ELSEWHERE_FIRST'),
+        occurrences(prompt, 'QUEUED_ELSEWHERE_SECOND'),
+      ];
+      // Neither reaches the run they waited for.
+      expect(prompts.slice(0, 2).map(counts)).toEqual([
+        [0, 0],
+        [0, 0],
+      ]);
+      const followUps = prompts.slice(2).filter(prompt => !textOf(prompt).includes(BARRIER));
+      expect(followUps.map(counts)).toEqual(
+        followUpTurns === 1
+          ? [[1, 1]]
+          : [
+              [1, 0],
+              [1, 1],
+            ],
+      );
+      // A later turn has each once, as history.
+      const barrierPrompt = prompts.find(prompt => textOf(prompt).includes(BARRIER));
+      expect(counts(barrierPrompt)).toEqual([1, 1]);
+    },
+  );
 });
 
 describe('a parked run resumed in another process', () => {

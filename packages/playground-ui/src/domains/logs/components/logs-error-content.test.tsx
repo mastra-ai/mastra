@@ -5,21 +5,38 @@ import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { LogsErrorContent } from './logs-error-content';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 
 afterEach(cleanup);
 
-/** The session-expired state reaches for the client to build its login URL. */
+/** The host's session-expired state reaches for the client to build its login URL. */
 const withClient = (children: ReactNode) => (
   <MastraReactProvider baseUrl="http://localhost:4111">{children}</MastraReactProvider>
 );
 
 describe('LogsErrorContent', () => {
   it('offers a way back in when the session has expired', () => {
-    render(withClient(<LogsErrorContent error={{ status: 401 }} resource="logs" errorTitle="Failed to load logs" />));
+    render(
+      withClient(
+        <LogsErrorContent
+          error={{ status: 401 }}
+          resource="logs"
+          errorTitle="Failed to load logs"
+          sessionExpired={<SessionExpired />}
+        />,
+      ),
+    );
 
     expect(screen.getByText('Session Expired')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Log in' })).toBeTruthy();
     expect(screen.queryByText('Failed to load logs')).toBeNull();
+  });
+
+  it('reads an expired session as any other failure when the host has no way back in', () => {
+    render(<LogsErrorContent error={{ status: 401 }} resource="logs" errorTitle="Failed to load logs" />);
+
+    expect(screen.getByText('Failed to load logs')).toBeTruthy();
+    expect(screen.queryByText('Session Expired')).toBeNull();
   });
 
   it('names the resource the caller was refused', () => {
