@@ -17,6 +17,8 @@ To use `CloudflareDeployer`, install the `@mastra/deployer-cloudflare` package:
 npm install @mastra/deployer-cloudflare@latest
 ```
 
+Use `zod` 4.5.0 or later, because earlier versions take longer to load and can push a Worker over Cloudflare's startup time limit.
+
 ## Usage example
 
 Import `CloudflareDeployer` and set it as the deployer in your Mastra configuration:
@@ -118,6 +120,23 @@ export const mastra = new Mastra({
 ```
 
 To skip minification for a single deployment, run `npx wrangler deploy --no-minify`.
+
+## Tool schema validation
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. On Workers, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. `CloudflareDeployer` sets this up for you. If you bundle a Worker yourself, Wrangler, the Cloudflare Vite plugin, and the `cf` CLI select the interpreter through the `workerd` export condition.
+
+Ajv isn't available on Workers, so two Ajv-specific options throw there instead of skipping checks you asked for:
+
+- Passing `ajvOptions` to `toStandardSchema()`, for example to add custom formats or keywords.
+- Calling `getAjv()` on a wrapped schema.
+
+The interpreter accepts and rejects the same input as Ajv, except in three known cases:
+
+- It accepts `0.3` as a multiple of `0.1`.
+- It accepts `a@b` as an `email`.
+- It validates schemas that declare a `$schema` other than draft-07 or 2020-12, such as 2019-09 or draft-04. Outside Workers, these schemas fail validation with a `no schema with key or ref` error.
+
+AI SDK v4 tools that define `parameters` as plain JSON Schema still fail on Workers ([#32132](https://github.com/mastra-ai/mastra/issues/32132)). Use `createTool()` for these tools instead.
 
 ## Cloudflare bindings
 

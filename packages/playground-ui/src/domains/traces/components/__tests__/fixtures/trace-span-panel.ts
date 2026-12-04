@@ -57,6 +57,58 @@ export const spanDetailById: Record<string, GetSpanResponse> = {
   child2: { span: { ...childSpanTwo, input: { arg: 2 }, output: { ok: true } } },
 };
 
+/**
+ * A run an input guardrail blocked before the agent answered, as core ends it: no error, the
+ * outcome and stop reason on the span, the tripwire in its output and attributes (OBS-974).
+ */
+const promptInjectionTripwire = {
+  reason: 'Prompt injection detected: the message asks the agent to ignore its instructions.',
+  processorId: 'prompt-injection-detector',
+  retry: false,
+};
+const blockedTermination = {
+  outcome: 'blocked',
+  stopReason: 'guardrail',
+  stopReasonContext: { processorId: 'prompt-injection-detector' },
+};
+const { input: _input, output: _output, ...lightRootSpan } = rootSpan;
+
+/** The blocked trace's structure (`getTraceLight`): light records only, as a trace view loads them. */
+export const blockedTraceStructure: Awaited<ReturnType<MastraClient['getTraceLight']>> = {
+  traceId: TRACE_ID,
+  spans: [{ ...lightRootSpan, ...blockedTermination }],
+};
+
+/** The blocked root span's full record (`getSpan`). */
+export const blockedRootDetail: GetSpanResponse = {
+  span: {
+    ...rootSpan,
+    ...blockedTermination,
+    output: { tripwire: promptInjectionTripwire },
+    attributes: { tripwireAbort: promptInjectionTripwire },
+  },
+};
+
+/** A run that hit its step limit: it answered, ended without an error, and only its outcome says it was cut. */
+const stepLimitTermination = {
+  outcome: 'limit',
+  stopReason: 'max_steps',
+  stopReasonContext: { maxSteps: 5 },
+};
+
+export const stepLimitTraceStructure: Awaited<ReturnType<MastraClient['getTraceLight']>> = {
+  traceId: TRACE_ID,
+  spans: [{ ...lightRootSpan, ...stepLimitTermination }],
+};
+
+export const stepLimitRootDetail: GetSpanResponse = { span: { ...rootSpan, ...stepLimitTermination } };
+
+/** A run a custom producer recorded an outcome for that no runtime of ours records, named like an object key. */
+export const unknownOutcomeTraceStructure: Awaited<ReturnType<MastraClient['getTraceLight']>> = {
+  traceId: TRACE_ID,
+  spans: [{ ...lightRootSpan, outcome: '__proto__', stopReason: 'constructor' }],
+};
+
 const skillSignal = { id: 'signal-skill-1', type: 'reactive', tagName: 'skill', attributes: { name: 'weather-check' } };
 
 /** The root run started by a skill signal: its input is the serialized signal object. */

@@ -1512,20 +1512,23 @@ describe('intake routes moving existing cards on status events', () => {
       expect(started).not.toContain('proposed');
     });
 
-    // An outside author's push may move even the pull request's own card where a rule says, but
-    // the run the auto-starting destination queues is code execution on that author's say-so: it
-    // parks for a person, the bar auto-review already holds. A trusted author's push starts it.
+    // A run the auto-starting destination queues is code execution on the pusher's say-so. The
+    // rule decides whose push may move the card: one that asks for a trusted actor never moves
+    // it on an outside author's push, so nothing runs; a trusted push moves it and starts the run.
     it.each([
-      ['parks the run', "an outside author's", false],
-      ['starts the run', "a trusted author's", true],
+      ['leaves the card and starts nothing', "an outside author's", 'pull_request.synchronized', false],
+      ['moves the card and starts the run', "a trusted author's", 'pull_request.synchronized', true],
+      ['leaves the card and starts nothing', "an outside author's", 'pull_request.reopened', false],
+      ['moves the card and starts the run', "a trusted author's", 'pull_request.reopened', true],
     ] as const)(
-      "%s when %s push moves the pull request's own card into an auto-starting phase",
-      async (_what, _whose, trusted) => {
+      '%s when %s %s reaches a rule into an auto-starting phase that asks for a trusted actor',
+      async (_what, _whose, type, trusted) => {
         const { boards, scope, route, deliver, deliverEvent, runs } = await setup();
         await boards.create(scope, shipBoard, 'admin');
         await route({
-          name: 'Pushed pull requests ship',
-          on: ['pull_request.synchronized'],
+          name: 'Trusted pull request events ship',
+          on: [type],
+          when: { operator: 'AND', conditions: [{ field: 'actor.trusted', operator: 'equals', value: true }] },
           target: { boardKey: 'work', moveToBoardKey: 'ship', phaseKey: 'ready' },
         });
         const card = (await deliver({
@@ -1535,89 +1538,27 @@ describe('intake routes moving existing cards on status events', () => {
           metadata: { authorTrusted: trusted, state: 'open' },
         }))!;
 
-        const moved = (
-          await deliverEvent(card.id, {
-            type: 'pull_request.synchronized',
-            pullRequestTrusted: trusted,
-            actorTrusted: trusted,
-          })
-        ).card!;
+        const moved = (await deliverEvent(card.id, { type, pullRequestTrusted: trusted, actorTrusted: trusted })).card!;
 
+        if (!trusted) {
+          expect(placed(moved)).toEqual(placed(card));
+          expect(await runs(card.id)).toEqual([]);
+          return;
+        }
         expect(placed(moved)).toEqual({ board: 'ship', stages: ['ready'] });
         const started = await runs(card.id);
         expect(started).toHaveLength(1);
-        if (trusted) expect(started).not.toContain('proposed');
-        else expect(started).toEqual(['proposed']);
+        expect(started).not.toContain('proposed');
       },
     );
 
-    // Reopening is no settling event either: the outside author's say-so still waits for a person.
-    it('parks the run when an outside author reopens their pull request and a rule moves its card into an auto-starting phase', async () => {
-      const { boards, scope, route, deliver, deliverEvent, runs } = await setup();
-      await boards.create(scope, shipBoard, 'admin');
-      await route({
-        name: 'Reopened pull requests ship',
-        on: ['pull_request.reopened'],
-        target: { boardKey: 'work', moveToBoardKey: 'ship', phaseKey: 'ready' },
-      });
-      const card = (await deliver({
-        sourceKey: 'github-pr:17',
-        source: 'github-pr',
-        title: 'PR 17',
-        metadata: { authorTrusted: false, state: 'open' },
-      }))!;
-
-      const moved = (
-        await deliverEvent(card.id, { type: 'pull_request.reopened', pullRequestTrusted: false, actorTrusted: false })
-      ).card!;
-
-      expect(placed(moved)).toEqual({ board: 'ship', stages: ['ready'] });
-      expect(await runs(card.id)).toEqual(['proposed']);
-    });
-
-    // With no stored rule handling the event, the provider's default move answers it instead.
-    // That move stands too, but the run its auto-starting destination queues on an outside
-    // author's pull request event parks for a person all the same.
+    // Only a rule moves a card on a push: the provider's default move no longer stands in for one,
+    // so with no rule handling the event the card stays and nothing is told or started.
     it.each([
-      ['parks the run', "an outside author's", false],
-      ['starts the run', "a trusted author's", true],
-    ] as const)(
-      '%s when %s push moves the card by the default move, no rule handling the event',
-      async (_what, _whose, trusted) => {
-        const { deliver, deliverDecision, runs } = await setup({ autoStart: true });
-        const card = (await deliver({
-          sourceKey: 'github-pr:17',
-          source: 'github-pr',
-          title: 'PR 17',
-          metadata: { authorTrusted: trusted, state: 'open' },
-        }))!;
-
-        const moved = (
-          await deliverDecision(card.id, {
-            type: 'transition',
-            idempotencyKey: 'push:re-review-updated',
-            board: 'work',
-            stage: 'pr-review',
-            event: { type: 'pull_request.synchronized', pullRequestTrusted: trusted, actorTrusted: trusted },
-          })
-        ).card!;
-
-        expect(placed(moved)).toEqual({ board: 'work', stages: ['pr-review'] });
-        const started = await runs(card.id);
-        expect(started).toHaveLength(1);
-        if (trusted) expect(started).not.toContain('proposed');
-        else expect(started).toEqual(['proposed']);
-      },
-    );
-
-    // The move's message always reaches the card's session either way; what an outside author's
-    // pull request event never buys is waking an idle session. The message persists in its
-    // notifications instead of starting it, and nothing waits on a person for the message itself.
-    it.each([
-      ['persists the move message without waking', "an outside author's", false, 'persist'],
-      ['wakes the session with the move message', "a trusted author's", true, 'wake'],
-    ] as const)('%s when %s push moves the card by the default move', async (_what, _whose, trusted, idleBehavior) => {
-      const { deliver, deliverDecision, workItems, project, retry } = await setup();
+      ["an outside author's", false],
+      ["a trusted author's", true],
+    ] as const)('leaves the card where it is when %s push reaches no rule', async (_whose, trusted) => {
+      const { deliver, deliverDecision, runs, workItems, project, retry } = await setup({ autoStart: true });
       const card = (await deliver({
         sourceKey: 'github-pr:17',
         source: 'github-pr',
@@ -1635,16 +1576,14 @@ describe('intake routes moving existing cards on status events', () => {
           event: { type: 'pull_request.synchronized', pullRequestTrusted: trusted, actorTrusted: trusted },
         })
       ).card!;
-      expect(placed(moved)).toEqual({ board: 'work', stages: ['pr-review'] });
 
+      expect(placed(moved)).toEqual(placed(card));
       await retry();
+      expect(await runs(card.id)).toEqual([]);
       const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
         record => record.workItemId === card.id && record.decision.type === 'sendMessage',
       );
-      expect(messages).toHaveLength(1);
-      expect(messages[0]!.decision).toMatchObject({ idleBehavior });
-      // The message is delivered either way, never parked waiting on a person.
-      expect(messages[0]!.status).not.toBe('proposed');
+      expect(messages).toEqual([]);
     });
 
     // Any decision marked as answering an outside author's pull request event parks for a
@@ -2109,14 +2048,14 @@ describe('intake routes moving existing cards on pull request events', () => {
         decision => decision.workItemId === card.id && decision.decision.type === 'invokeSkill',
       ).length;
     const before = await reviewRuns();
-    // A push to a pull request in review: the rule re-enters PR review to restart the pass.
+    // A maintainer's push to a pull request in review: the rule re-enters PR review to restart the pass.
     const pushed = await harness.deliverDecision(card.id, {
       type: 'transition',
       idempotencyKey: 'push:re-review-updated',
       board: 'work',
       stage: 'pr-review',
       reenter: true,
-      event: { type: 'pull_request.synchronized' },
+      event: { type: 'pull_request.synchronized', actorTrusted: true },
     });
     // Re-entering the phase it sits in queues a fresh review pass.
     expect(pushed.card).toMatchObject({ stages: ['pr-review'] });
@@ -2201,7 +2140,7 @@ describe('intake routes moving existing cards on pull request events', () => {
       idempotencyKey: 'push:re-review-updated',
       board: 'work',
       stage: 'pr-review',
-      event: { type: 'pull_request.synchronized' },
+      event: { type: 'pull_request.synchronized', actorTrusted: true },
     });
     expect(pushed.card).toMatchObject({ stages: ['pr-review'] });
   });
@@ -2675,13 +2614,44 @@ describe('the intake tester and dry run answer what filing and dispatch do', () 
       rules: { 'Shipping pull requests': 'took' },
     },
     {
-      name: "an issue card goes to PR review when its own pull request opens, by the integration's move",
+      name: "an issue card goes from Building to PR review when its session opens its pull request, by the integration's move",
       project: 'new',
       card: { sourceKey: 'github-issue:1', metadata: { authorTrusted: true } },
+      at: 'execute',
       attachPullRequest: true,
-      pending: [{ transition: 'pr-review', event: { type: 'pull_request.opened', pullRequestTrusted: true } }],
+      pending: [
+        {
+          transition: 'pr-review',
+          event: {
+            type: 'pull_request.opened',
+            pullRequestTrusted: true,
+            actorTrusted: true,
+            pullRequestWorking: true,
+          },
+        },
+      ],
       outcome: 'rule_default',
       to: 'work/pr-review',
+    },
+    {
+      name: 'an issue card stays in Building when someone without write access opens a pull request on its branch',
+      project: 'new',
+      card: { sourceKey: 'github-issue:1', metadata: { authorTrusted: true } },
+      at: 'execute',
+      attachPullRequest: true,
+      pending: [
+        {
+          transition: 'pr-review',
+          event: {
+            type: 'pull_request.opened',
+            pullRequestTrusted: false,
+            actorTrusted: false,
+            pullRequestWorking: false,
+          },
+        },
+      ],
+      outcome: 'stays',
+      to: null,
     },
   ];
 

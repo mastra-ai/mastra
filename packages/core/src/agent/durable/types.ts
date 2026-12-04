@@ -76,10 +76,16 @@ export interface SerializableToolMetadata {
   id: string;
   /** Tool's name (key in the tools record) */
   name: string;
-  /** Tool's description */
+  /**
+   * Tool's description.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
+   */
   description?: string;
-  /** JSON Schema for the tool's input parameters */
-  inputSchema: JSONSchema7;
+  /**
+   * JSON Schema for the tool's input parameters.
+   * No longer written to `workflowInput.toolsMetadata`. Runs stored by earlier versions of `@mastra/core` still carry it.
+   */
+  inputSchema?: JSONSchema7;
   /** Whether the tool requires human approval before execution */
   requireApproval?: boolean;
   /** Whether the tool has a suspend schema for custom suspension */
@@ -811,6 +817,12 @@ export interface RunRegistryEntry {
    * registered on the Mastra instance instead of trusting the entry.
    */
   isPlaceholder?: boolean;
+  /**
+   * The `autoResumeSuspendedTools` the run's current segment executes with, set when a resume runs it. Absent until
+   * then: the run executes with the value in its workflow input. Each suspension persists it, so a resume in another
+   * process that leaves the option out keeps the latest one. (#30190)
+   */
+  autoResumeSuspendedTools?: boolean;
   /**
    * Resolved tools with execute functions.
    *

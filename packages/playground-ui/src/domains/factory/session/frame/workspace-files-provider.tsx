@@ -1,7 +1,7 @@
 import { useContext, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ChatTranscriptContext } from '../thread/chat/context/ChatTranscriptContext';
-import { useThreadWorkspacePath } from '../thread/workspace-viewer/hooks/useThreadWorkspacePath';
+import { useSessionHost } from '../thread/chat/context/SessionHostContext';
 
 import { useWiderThan } from '../thread/workspace-viewer/hooks/useWiderThan';
 import {
@@ -26,10 +26,10 @@ export function WorkspaceFilesProvider({
   renderViewer?: WorkspaceViewerRenderer;
   children: ReactNode;
 }) {
-  const thread = useThreadWorkspacePath();
+  const host = useSessionHost();
   // Only a host that draws workspaces has one to show.
-  const workspacePath = renderViewer ? thread.workspacePath : undefined;
-  const { threadId } = thread;
+  const workspacePath = renderViewer ? host.workspacePath : undefined;
+  const { threadId } = host;
   const chatRef = useRef<HTMLDivElement>(null);
   const scrollbarGutters = useScrollbarGutters();
   const { wider: canDock, revision: layoutRevision } = useWiderThan(

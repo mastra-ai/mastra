@@ -1,5 +1,25 @@
 # @mastra/voice-google-gemini-live
 
+## 0.14.22-alpha.1
+
+### Patch Changes
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+## 0.14.22-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846)]:
+  - @mastra/schema-compat@1.4.3-alpha.0
+
+## 0.14.21
+
+### Patch Changes
+
+- Updated dependencies [[`fa2b2c0`](https://github.com/mastra-ai/mastra/commit/fa2b2c0b894da7f9cb44a34ee19108362fa8c3c8)]:
+  - @mastra/schema-compat@1.4.2
+
 ## 0.14.21-alpha.0
 
 ### Patch Changes

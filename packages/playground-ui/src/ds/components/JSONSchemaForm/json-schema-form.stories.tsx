@@ -7,7 +7,7 @@ import { JSONSchemaForm } from './index';
 import type { JsonSchema } from '@/lib/json-schema';
 
 const meta: Meta<typeof JSONSchemaForm.Root> = {
-  title: 'Forms/JSONSchemaForm',
+  title: 'Design System/Forms/JSONSchemaForm',
   component: JSONSchemaForm.Root,
   decorators: [
     Story => (

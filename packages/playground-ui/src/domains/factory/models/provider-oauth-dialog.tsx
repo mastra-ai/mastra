@@ -1,4 +1,4 @@
-import { useMutation } from '@tanstack/react-query';
+import { FactoryRequestError } from '@mastra/client-js';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { providerDisplayName } from './model-picker-catalog';
 import { Button } from '@/ds/components/Button';
@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from '@/ds/components/Dialog';
 import { Input } from '@/ds/components/Input';
-
+import { toast } from '@/ds/components/Toaster';
 import { Txt } from '@/ds/components/Txt';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -30,13 +30,20 @@ export interface OAuthStartResponse {
   nextPollMs?: number;
 }
 
+/** `alreadySignedIn`: the subscription was already held, so its account took the sign-in and nothing was added. */
+export interface OAuthCompleteResponse {
+  status: 'complete';
+  alreadySignedIn?: { label?: string };
+}
+
 export type OAuthPollResponse =
   | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
+  | OAuthCompleteResponse
   | { status: 'failed'; error: string };
 
 /** Completes a sign-in: `complete` sends a pasted code, `poll` checks a device-code sign-in. */
 export interface ProviderOAuthActions {
+  /** Resolves anything; a host that sends the server's `OAuthCompleteResponse` gets the already-signed-in notice. */
   complete: (args: { provider: string; sessionId: string; code: string }) => Promise<unknown>;
   poll: (args: { provider: string; sessionId: string }) => Promise<OAuthPollResponse>;
 }
@@ -62,26 +69,48 @@ function openAuthorizationUrl(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+const focusOnAttach = (node: HTMLElement | null) => node?.focus();
+
+/** A sign-in that added nothing would otherwise look like one that added an account. */
+function reportAlreadySignedIn(response: unknown) {
+  if (typeof response !== 'object' || response === null || !('alreadySignedIn' in response)) return;
+  const held = response.alreadySignedIn;
+  if (typeof held !== 'object' || held === null) return;
+  const account = 'label' in held && typeof held.label === 'string' ? held.label : 'This account';
+  toast.info(`${account} is already signed in. Its sign-in was renewed, and no account was added.`);
+}
+
 function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scopeNotice }: ProviderOAuthDialogProps) {
   const displayName = providerDisplayName(provider);
-  const completeMutation = useMutation({ mutationFn: actions.complete });
+  const [completing, setCompleting] = useState(false);
+  const [failure, setFailure] = useState<unknown>();
   const [code, setCode] = useState('');
+  // The server drops a sign-in it refuses for want of room: another attempt would only find it gone.
+  const ended = failure instanceof FactoryRequestError && failure.code === 'account_limit_reached';
 
   const complete = async () => {
     const authorizationCode = code.trim();
-    if (!authorizationCode || completeMutation.isPending) return;
+    if (!authorizationCode || completing) return;
+    setFailure(undefined);
+    setCompleting(true);
     try {
-      await completeMutation.mutateAsync({ provider, sessionId: session.sessionId, code: authorizationCode });
+      reportAlreadySignedIn(
+        await actions.complete({ provider, sessionId: session.sessionId, code: authorizationCode }),
+      );
       onComplete();
-    } catch {}
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      setCompleting(false);
+    }
   };
 
   const close = () => {
-    if (!completeMutation.isPending) onClose();
+    if (!completing) onClose();
   };
 
   return (
-    <Dialog open onOpenChange={open => !open && close()} pending={completeMutation.isPending}>
+    <Dialog open onOpenChange={open => !open && close()} pending={completing}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Sign in to {displayName}</DialogTitle>
@@ -91,7 +120,7 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
           <Txt as="p" variant="caption" tone="muted">
             {session.instructions}
           </Txt>
-          <Button icon={<IconSquareArrowTopRight />} onClick={() => openAuthorizationUrl(session.url)}>
+          <Button icon={<IconSquareArrowTopRight />} disabled={ended} onClick={() => openAuthorizationUrl(session.url)}>
             Open authorization page
           </Button>
           <Input
@@ -99,23 +128,26 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
             aria-label="Authorization code"
             placeholder="Paste authorization code"
             value={code}
-            disabled={completeMutation.isPending}
+            disabled={completing || ended}
             onChange={event => setCode(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Enter') void complete();
             }}
           />
-          {completeMutation.error instanceof Error && (
+          {failure instanceof Error && (
             <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
-              {completeMutation.error.message}
+              {failure.message}
             </Txt>
           )}
         </DialogBody>
         <DialogFooter>
-          <DialogCancel>Cancel</DialogCancel>
-          <DialogAction disabled={!code.trim()} onConfirm={() => void complete()} loading={completeMutation.isPending}>
-            Complete sign in
-          </DialogAction>
+          {/* An ended sign-in leaves this one control, which takes the focus. */}
+          <DialogCancel ref={ended ? focusOnAttach : undefined}>Cancel</DialogCancel>
+          {!ended && (
+            <DialogAction disabled={!code.trim()} onConfirm={() => void complete()} loading={completing}>
+              Complete sign in
+            </DialogAction>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -124,41 +156,39 @@ function PasteCodeDialog({ provider, session, actions, onClose, onComplete, scop
 
 function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, scopeNotice }: ProviderOAuthDialogProps) {
   const displayName = providerDisplayName(provider);
-  const pollMutation = useMutation({ mutationFn: actions.poll });
-  const { mutate: poll } = pollMutation;
-  const completeSignIn = useEffectEvent(() => onComplete());
+  const [polling, setPolling] = useState(false);
   const [nextPollAt, setNextPollAt] = useState(() => Date.now() + (session.nextPollMs ?? 1000));
   const [flowError, setFlowError] = useState<string>();
 
-  useEffect(() => {
-    const timer = window.setTimeout(
-      () => {
-        poll(
-          { provider, sessionId: session.sessionId },
-          {
-            onSuccess: response => {
-              if (response.status === 'complete') {
-                completeSignIn();
-                return;
-              }
-              if (response.status === 'failed') {
-                setFlowError(response.error);
-                return;
-              }
-              setNextPollAt(Date.now() + response.nextPollMs);
-            },
-            onError: error => setFlowError(error instanceof Error ? error.message : String(error)),
-          },
-        );
-      },
-      Math.max(0, nextPollAt - Date.now()),
-    );
+  // One check per scheduled time; the answer schedules the next one, ends the sign-in, or reports why it failed.
+  const poll = useEffectEvent(async () => {
+    setPolling(true);
+    try {
+      const response = await actions.poll({ provider, sessionId: session.sessionId });
+      if (response.status === 'complete') {
+        reportAlreadySignedIn(response);
+        onComplete();
+        return;
+      }
+      if (response.status === 'failed') {
+        setFlowError(response.error);
+        return;
+      }
+      setNextPollAt(Date.now() + response.nextPollMs);
+    } catch (error) {
+      setFlowError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPolling(false);
+    }
+  });
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => void poll(), Math.max(0, nextPollAt - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [nextPollAt, poll, provider, session.sessionId]);
+  }, [nextPollAt]);
 
   const close = () => {
-    if (!pollMutation.isPending) onClose();
+    if (!polling) onClose();
   };
 
   return (
@@ -210,7 +240,7 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
               </Txt>
             </div>
           )}
-          <DialogCancel disabled={pollMutation.isPending}>Cancel</DialogCancel>
+          <DialogCancel disabled={polling}>Cancel</DialogCancel>
         </DialogFooter>
       </DialogContent>
     </Dialog>
