@@ -496,7 +496,7 @@ async function dispatchRecords({
 
 async function resolveDispatchAgent(mastra: Mastra, agentId: string): Promise<NotificationDispatchAgent> {
   const resolved = await resolveAgentById(mastra, agentId);
-  if (resolved.status === 'found') return (await resolved.agent) as unknown as NotificationDispatchAgent;
+  if (resolved.status === 'found') return resolved.agent as unknown as NotificationDispatchAgent;
   if (resolved.status === 'error') throw resolved.error;
   throw new Error(`Agent with id ${agentId} not found`);
 }

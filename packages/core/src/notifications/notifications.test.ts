@@ -350,7 +350,7 @@ describe('notification inbox', () => {
     await expect(
       tool.execute?.({ action: 'read', id: 'n3' }, {
         agent: { agentId: 'agent-1', threadId: 'thread-1', resourceId: 'resource-1' },
-        mastra: { getAgentById: vi.fn(async () => ({ sendSignal })) },
+        mastra: { getAgentById: vi.fn(() => ({ sendSignal })) },
       } as any),
     ).resolves.toMatchObject({
       message: '1 notification will now be delivered.',
@@ -695,7 +695,7 @@ describe('notification inbox', () => {
       sent.push({ signal, target });
       return { accepted: Promise.resolve({ action: 'deliver', runId: 'run-1' }), signal };
     });
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -747,7 +747,7 @@ describe('notification inbox', () => {
       queued.push(target);
       return { accepted: Promise.resolve({ action: 'deliver', runId: 'run-r2' }), signal };
     });
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal, queueSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal, queueSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -781,7 +781,7 @@ describe('notification inbox', () => {
     const streamOptions = { memory: { thread: 'thread-1', resource: 'resource-1' }, maxSteps: 1000 };
     const resolveNotificationDeliveryDecision = vi.fn(async () => ({ action: 'deliver' as const, streamOptions }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     await storage.createNotification({
       id: 'n1',
@@ -818,7 +818,7 @@ describe('notification inbox', () => {
       sent.push({ signal, target });
       return { accepted: Promise.resolve({ action: 'persist' }), signal };
     });
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -867,7 +867,7 @@ describe('notification inbox', () => {
       sent.push({ signal, target });
       return { accepted: Promise.resolve({ action: 'persist' }), signal };
     });
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
 
     const result = await dispatchDueNotifications({ mastra, storage, now });
 
@@ -894,7 +894,7 @@ describe('notification inbox', () => {
     const streamOptions = { maxSteps: 1000 };
     const resolveNotificationDeliveryDecision = vi.fn(async () => ({ action: 'summarize' as const, streamOptions }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     await storage.createNotification({
       id: 'n1',
@@ -930,7 +930,7 @@ describe('notification inbox', () => {
       throw new Error('resolver exploded');
     });
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     await storage.createNotification({
       id: 'n1',
@@ -958,7 +958,7 @@ describe('notification inbox', () => {
     const sendSignal = vi.fn();
     const resolveNotificationDeliveryDecision = vi.fn(async () => ({ action: 'deliver' as const, hold: true }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     const base = { agentId: 'agent-1', resourceId: 'resource-1', threadId: 'thread-1', source: 'github' } as const;
     await storage.createNotification({
@@ -1024,7 +1024,7 @@ describe('notification inbox', () => {
       hold: record.threadId === 'held-thread',
     }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     const base = { agentId: 'agent-1', resourceId: 'resource-1', source: 'github', kind: 'ci', summary: 'CI' } as const;
     for (let index = 0; index < 120; index++) {
@@ -1064,7 +1064,7 @@ describe('notification inbox', () => {
       hold: record.threadId === 'held-thread',
     }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     const base = { agentId: 'agent-1', resourceId: 'resource-1', source: 'github', kind: 'ci', summary: 'CI' } as const;
     // Callers choose notification ids, which are unique per thread only: a full page of held records, one of them 'ci-run'.
@@ -1099,7 +1099,7 @@ describe('notification inbox', () => {
       persisted: Promise.resolve(),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     for (const resourceId of ['mine', 'theirs']) {
       await storage.createNotification({
         id: resourceId,
@@ -1128,7 +1128,7 @@ describe('notification inbox', () => {
       accepted: Promise.reject(new Error('signal routing failed: no model configured')),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1164,7 +1164,7 @@ describe('notification inbox', () => {
       accepted: Promise.reject(new Error('No model selected. Use /models to select a model first.')),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1208,7 +1208,7 @@ describe('notification inbox', () => {
       accepted: Promise.reject(new Error('No model selected. Use /models to select a model first.')),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1244,7 +1244,7 @@ describe('notification inbox', () => {
       accepted: Promise.resolve({ action: 'deliver', runId: 'run-1' }),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     for (const id of ['n1', 'n2']) {
       await storage.createNotification({
         id,
@@ -1294,7 +1294,7 @@ describe('notification inbox', () => {
       signal,
     }));
     const mastra = {
-      getAgentById: vi.fn(async () => ({ sendSignal, resolveNotificationDeliveryDecision })),
+      getAgentById: vi.fn(() => ({ sendSignal, resolveNotificationDeliveryDecision })),
     } as any;
     await storage.createNotification({
       id: 'n1',
@@ -1326,7 +1326,7 @@ describe('notification inbox', () => {
       accepted: Promise.reject(new Error('signal routing failed: no model configured')),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1364,7 +1364,7 @@ describe('notification inbox', () => {
       signal,
     }));
     const getPubSub = vi.fn();
-    const mastra = { getAgentById: vi.fn(async () => ({ id: 'agent-1', getPubSub, sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ id: 'agent-1', getPubSub, sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1412,7 +1412,7 @@ describe('notification inbox', () => {
       accepted: Promise.resolve({ action: 'deliver', runId: 'run-1' }),
       signal,
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ id: 'agent-1', sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ id: 'agent-1', sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1442,7 +1442,7 @@ describe('notification inbox', () => {
       signal,
       persisted: Promise.resolve(),
     }));
-    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    const mastra = { getAgentById: vi.fn(() => ({ sendSignal })) } as any;
     await storage.createNotification({
       id: 'n1',
       agentId: 'agent-1',
@@ -1473,7 +1473,7 @@ describe('notification inbox', () => {
     const storage = new InMemoryNotificationsStorage();
     const now = new Date('2026-05-30T12:00:00Z');
     const mastra = {
-      getAgentById: vi.fn(async () => ({
+      getAgentById: vi.fn(() => ({
         sendSignal: vi.fn(() => {
           throw new Error('agent offline');
         }),

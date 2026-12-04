@@ -116,7 +116,8 @@ async function deliverNotifications({
     const resourceId = notification.resourceId ?? context?.agent?.resourceId;
     const mastra = context?.mastra;
     const resolved = agentId && mastra ? await resolveAgentById(mastra, agentId) : undefined;
-    const agent = resolved?.status === 'found' ? await resolved.agent : undefined;
+    if (resolved?.status === 'error') throw resolved.error;
+    const agent = resolved?.status === 'found' ? resolved.agent : undefined;
 
     if (agent && resourceId && !notification.deliveredSignalId) {
       const signal = createNotificationSignal({ ...notification, status: 'delivered' });
