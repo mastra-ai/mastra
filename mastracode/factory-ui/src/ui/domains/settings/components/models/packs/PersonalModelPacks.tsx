@@ -11,7 +11,7 @@ import { ModelPackListSkeleton } from './ModelPackListSkeleton';
 export function PersonalModelPacks() {
   const defaultsQuery = useDefaultModelQuery();
   const catalogQuery = useScopeModelCatalogQuery('user');
-  const savePacks = useSetPersonalModelPacks();
+  const { mutateAsync: savePacks } = useSetPersonalModelPacks();
 
   if (defaultsQuery.isPending) return <ModelPackListSkeleton label="Loading your model packs" />;
   if (defaultsQuery.error) {
@@ -39,9 +39,7 @@ export function PersonalModelPacks() {
         models={models}
         startModelId={catalogQuery.data?.fallbackModelId}
         readOnly={false}
-        saving={savePacks.isPending}
-        error={savePacks.error?.message}
-        onSave={next => savePacks.mutateAsync(next)}
+        onSave={savePacks}
       />
       {unavailableModelId && (
         <Txt as="p" variant="caption" className="text-destructive-foreground">

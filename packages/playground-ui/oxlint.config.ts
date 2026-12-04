@@ -47,6 +47,15 @@ const neverFetchSelectors = [
   },
 ];
 
+// A hook passed through props or context still fetches inside the part. Hosts hand over values and callbacks.
+const NO_HOOK_MEMBERS_MESSAGE =
+  'Domain components never take hooks through props or context. The host calls its data hook and ' +
+  'passes the value, or a callback returning a promise for an action.';
+const noHookMemberSelector = {
+  selector: 'TSPropertySignature[key.name=/^use[A-Z]/], TSMethodSignature[key.name=/^use[A-Z]/]',
+  message: NO_HOOK_MEMBERS_MESSAGE,
+};
+
 export default defineConfig({
   extends: [rootConfig],
   jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook', '@mastra/playground-ui/oxlint'],
@@ -94,8 +103,27 @@ export default defineConfig({
       rules: { 'playground-ui/font-mono': 'off' },
     },
     {
-      files: ['src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}'],
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{ts,tsx}',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/*.{ts,tsx}',
+        'src/domains/factory/models/**/*.{ts,tsx}',
+      ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
+    },
+    {
+      files: [
+        'src/domains/factory/card-panel/**/*.{ts,tsx}',
+        'src/domains/factory/card-session/**/*.{ts,tsx}',
+        'src/domains/factory/session/{thread,frame}/**/*.{ts,tsx}',
+        'src/domains/factory/session/{card-description,card-overview,card-stage-bar,description-markdown,empty-thread-state,moves-graph,moves-graph-model,panel-frame,session-layout,session-panel}.{ts,tsx}',
+      ],
+      rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors, noHookMemberSelector] },
+    },
+    {
+      // The `Chat*Context` seam is the chat engine's own state, loading and errors included.
+      files: ['src/domains/factory/session/thread/chat/context/Chat*Context.ts'],
+      rules: { 'mastra/restricted-syntax': ['error', neverFetchSelectors[0], noHookMemberSelector] },
     },
     {
       // Hooks are what the host calls to fetch; tests and stories play the host.
@@ -106,6 +134,16 @@ export default defineConfig({
         // Pure helpers over records: a record's own `isError` field is data, not a loading flag.
         'src/domains/{datasets,experiments}/**/utils/**',
         'src/domains/{traces,spans,threads,observability,datasets,experiments}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/card-session/**/__tests__/**',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/__tests__/**',
+        'src/domains/factory/{settings,settings-pages}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/models/**/__tests__/**',
+        'src/domains/factory/models/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/session/**/__tests__/**',
+        'src/domains/factory/session/**/*.test.{ts,tsx}',
+        // The Platform's chat engine sits behind the `Chat*Context` seam and reads its own data.
+        'src/domains/factory/session/thread/managed-agent/ManagedAgentSessionProvider.tsx',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },
