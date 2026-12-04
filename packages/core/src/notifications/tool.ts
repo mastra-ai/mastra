@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { resolveAgentById } from '../mastra/resolve-agent';
 import { createTool } from '../tools';
 import type { ToolExecutionContext } from '../tools';
 import { createNotificationSignal } from './signals';
@@ -114,8 +115,8 @@ async function deliverNotifications({
     const agentId = notification.agentId ?? context?.agent?.agentId;
     const resourceId = notification.resourceId ?? context?.agent?.resourceId;
     const mastra = context?.mastra;
-    const agent =
-      agentId && typeof mastra?.getAgentById === 'function' ? await mastra.getAgentById(agentId) : undefined;
+    const resolved = agentId && mastra ? await resolveAgentById(mastra, agentId) : undefined;
+    const agent = resolved?.status === 'found' ? await resolved.agent : undefined;
 
     if (agent && resourceId && !notification.deliveredSignalId) {
       const signal = createNotificationSignal({ ...notification, status: 'delivered' });

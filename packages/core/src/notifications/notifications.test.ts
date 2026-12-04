@@ -654,6 +654,39 @@ describe('notification inbox', () => {
     ]);
   });
 
+  it('dispatches to a stored agent that is not yet registered (cold start)', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sendSignal = vi.fn(signal => ({ accepted: Promise.resolve({ action: 'deliver', runId: 'run-1' }), signal }));
+    const editorGetById = vi.fn(async () => ({ sendSignal }));
+    const mastra = {
+      getAgentById: vi.fn(() => {
+        throw new Error('Agent with id stored-agent not found');
+      }),
+      getEditor: () => ({ agent: { getById: editorGetById } }),
+    } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'stored-agent',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'ci-status',
+      priority: 'high',
+      summary: 'CI failed',
+      deliverAt: now,
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(result.failed).toEqual([]);
+    expect(editorGetById).toHaveBeenCalledWith('stored-agent', undefined);
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    await expect(storage.getNotification({ threadId: 'thread-1', id: 'n1' })).resolves.toMatchObject({
+      status: 'delivered',
+    });
+  });
+
   it('dispatches due individual notifications and marks them delivered', async () => {
     const storage = new InMemoryNotificationsStorage();
     const now = new Date('2026-05-30T12:00:00Z');

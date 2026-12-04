@@ -3,6 +3,7 @@ import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { AgentSignalIfIdleOptions, SendAgentSignalOptions, SendAgentSignalResult } from '../agent/types';
 import type { PubSub } from '../events';
 import type { Mastra } from '../mastra';
+import { resolveAgentById } from '../mastra/resolve-agent';
 import type { NotificationDeliveryPolicyInput } from './delivery-policy';
 import { resolveDeliveryFailureUpdate } from './delivery-policy';
 import { readNotificationRoutingRequirement } from './routing';
@@ -200,7 +201,7 @@ async function sendNotificationRecord({
   if (!current.agentId) throw new Error(`Notification ${current.id} is missing agentId`);
   if (!current.resourceId) throw new Error(`Notification ${current.id} is missing resourceId`);
 
-  const agent = (await mastra.getAgentById(current.agentId as never)) as NotificationDispatchAgent;
+  const agent = await resolveDispatchAgent(mastra, current.agentId);
   const threadState =
     batchThreadState ??
     agentThreadStreamRuntime.getThreadState(
@@ -261,7 +262,7 @@ async function sendNotificationSummary({
   if (!first?.agentId) throw new Error('Notification summary is missing agentId');
   if (!first.resourceId) throw new Error('Notification summary is missing resourceId');
 
-  const agent = (await mastra.getAgentById(first.agentId as never)) as NotificationDispatchAgent;
+  const agent = await resolveDispatchAgent(mastra, first.agentId);
   const decision = await resolveDeliveryTimeDecision(agent, {
     record: first,
     threadState: agentThreadStreamRuntime.getThreadState(
@@ -330,7 +331,7 @@ async function getBatchThreadState({
   mastra: Mastra;
   group: DueDispatchGroup;
 }): Promise<NotificationDeliveryThreadState> {
-  const agent = (await mastra.getAgentById(group.agentId as never)) as NotificationDispatchAgent;
+  const agent = await resolveDispatchAgent(mastra, group.agentId);
   return agentThreadStreamRuntime.getThreadState(
     { resourceId: group.resourceId, threadId: group.threadId },
     agent.getPubSub?.(),
@@ -491,4 +492,11 @@ async function dispatchRecords({
       failed.push({ record, error: errorMessage(error) });
     }
   }
+}
+
+async function resolveDispatchAgent(mastra: Mastra, agentId: string): Promise<NotificationDispatchAgent> {
+  const resolved = await resolveAgentById(mastra, agentId);
+  if (resolved.status === 'found') return (await resolved.agent) as unknown as NotificationDispatchAgent;
+  if (resolved.status === 'error') throw resolved.error;
+  throw new Error(`Agent with id ${agentId} not found`);
 }
