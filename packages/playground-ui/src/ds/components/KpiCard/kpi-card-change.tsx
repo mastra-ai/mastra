@@ -1,9 +1,7 @@
 import { Badge } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
-import { Txt } from '@/ds/components/Txt';
 import { IconArrowDownRight } from '@/ds/icons/central/IconArrowDownRight';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
-import { cn } from '@/lib/utils';
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
@@ -25,52 +23,39 @@ function formatChange(changePct: number) {
   return `${changePct > 0 ? '+' : ''}${changePct.toFixed(digits)}%`;
 }
 
-export function MetricsKpiCardChange({
+/** The change badge beside a `KpiCard` value; the comparison and the previous value show on hover. */
+export function KpiCardChange({
   changePct,
   comparison = 'vs prior period',
-  prevValue,
+  previous,
   lowerIsBetter,
-  caption = false,
-  className,
 }: {
   changePct: number;
-  /** Names the window the change compares against, e.g. "vs previous 7d". Shown on hover. */
+  /** Names the window the change compares against, e.g. "vs previous 7d". */
   comparison?: string;
-  prevValue?: string;
+  previous?: string;
   lowerIsBetter?: boolean;
-  /** Show the comparison as inline text. Off by default: pair the badge with
-   *  `MetricsKpiCard.Footer`, which shows the prior value itself. */
-  caption?: boolean;
-  className?: string;
 }) {
   const flat = isFlat(changePct);
   const Icon = changePct >= 0 ? IconArrowUpRight : IconArrowDownRight;
   const formattedChange = formatChange(changePct);
-  const description = prevValue ? `${comparison} (${prevValue})` : comparison;
+  const description = previous ? `${comparison} (${previous})` : comparison;
 
   return (
-    <div className={cn('flex items-center gap-1.5', className)}>
-      <Tooltip>
-        <TooltipTrigger render={<span tabIndex={0} className="inline-flex rounded-full" />}>
-          <Badge
-            variant={changeVariant(changePct, lowerIsBetter)}
-            emphasis="strong"
-            size="xs"
-            icon={flat ? undefined : <Icon />}
-            className="tabular-nums"
-            aria-hidden="true"
-          >
-            {formattedChange}
-          </Badge>
-          <span className="sr-only">{`${formattedChange} ${description}`}</span>
-        </TooltipTrigger>
-        <TooltipContent>{description}</TooltipContent>
-      </Tooltip>
-      {caption ? (
-        <Txt as="span" variant="meta" tone="faint" aria-hidden="true">
-          {comparison}
-        </Txt>
-      ) : null}
-    </div>
+    <Tooltip>
+      <TooltipTrigger render={<span tabIndex={0} className="inline-flex cursor-default rounded-full select-none" />}>
+        <Badge
+          variant={changeVariant(changePct, lowerIsBetter)}
+          emphasis="strong"
+          size="xs"
+          icon={flat ? undefined : <Icon />}
+          aria-hidden="true"
+        >
+          {formattedChange}
+        </Badge>
+        <span className="sr-only">{`${formattedChange} ${description}`}</span>
+      </TooltipTrigger>
+      <TooltipContent>{description}</TooltipContent>
+    </Tooltip>
   );
 }

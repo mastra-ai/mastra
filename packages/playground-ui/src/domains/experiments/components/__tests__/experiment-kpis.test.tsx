@@ -5,7 +5,6 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ExperimentKpis } from '../experiment-kpis';
 import { experimentTotalsUsage } from './fixtures/experiment-item-usage';
-import { experimentMetrics } from './fixtures/experiment-metrics';
 import { kpiScoresByItemId } from './fixtures/experiment-scores';
 import { completedExperiment, runningExperiment } from './fixtures/experiments';
 
@@ -26,16 +25,16 @@ function HostKpis({
     <ExperimentKpis>
       {supportsMetrics &&
         (settledUsage ? <ExperimentKpis.Cost usage={settledUsage} /> : <ExperimentKpis.CostSkeleton />)}
-      <ExperimentKpis.RunDuration
-        experiment={experiment}
-        avgItemDurationMs={supportsMetrics ? (experimentMetrics.avgAgentDurationMs ?? undefined) : undefined}
-      />
+      <ExperimentKpis.RunDuration experiment={experiment} />
       {supportsMetrics &&
         (settledUsage ? <ExperimentKpis.Tokens usage={settledUsage} /> : <ExperimentKpis.TokensSkeleton />)}
       <ExperimentKpis.AvgScore scoresByItemId={kpiScoresByItemId} />
     </ExperimentKpis>
   );
 }
+
+/** The card a KPI label sits in. */
+const cardOf = (label: string) => screen.getByText(label).closest('[aria-busy]') as HTMLElement;
 
 describe('ExperimentKpis', () => {
   afterEach(cleanup);
@@ -44,7 +43,6 @@ describe('ExperimentKpis', () => {
     render(<HostKpis experiment={completedExperiment} supportsMetrics={false} />);
 
     expect(screen.getByText('0.833')).toBeDefined();
-    expect(screen.getByText('across all scorers')).toBeDefined();
     expect(screen.getByText('Run duration')).toBeDefined();
     expect(screen.getByText('5m')).toBeDefined();
   });
@@ -55,17 +53,10 @@ describe('ExperimentKpis', () => {
 
     it.each([
       ['shows the total cost in fractional cents', '$0.012'],
-      ['shows the average duration per item under the run duration', '1.85s avg per item'],
       ['shows the total token count', '12,400'],
     ] as const)('%s', (_title, input) => {
       renderWithMetrics();
       expect(screen.getByText(input)).toBeDefined();
-    });
-
-    it('splits the total tokens into input and output', () => {
-      renderWithMetrics();
-      expect(screen.getByText('9,900 in')).toBeDefined();
-      expect(screen.getByText('2,500 out')).toBeDefined();
     });
 
     it('leads with cost, duration and tokens', () => {
@@ -84,10 +75,9 @@ describe('ExperimentKpis', () => {
     it('keeps the cost and token cards loading', () => {
       render(<HostKpis experiment={runningExperiment} supportsMetrics usage={experimentTotalsUsage} />);
 
-      expect(screen.getByText('Total cost')).toBeDefined();
-      expect(screen.getByText('Total tokens')).toBeDefined();
-      expect(screen.queryByText('estimated')).toBeNull();
-      expect(screen.queryByText('input + output')).toBeNull();
+      expect(cardOf('Total cost').getAttribute('aria-busy')).toBe('true');
+      expect(cardOf('Total tokens').getAttribute('aria-busy')).toBe('true');
+      expect(screen.queryByText('$0.012')).toBeNull();
     });
   });
 
@@ -101,13 +91,6 @@ describe('ExperimentKpis', () => {
       expect(screen.queryByText('Total cost')).toBeNull();
       expect(screen.queryByText('Total tokens')).toBeNull();
     });
-
-    it('shows when the run started under the run duration', () => {
-      renderWithoutMetrics();
-
-      expect(screen.getByText(/^started /)).toBeDefined();
-      expect(screen.queryByText(/avg per item/)).toBeNull();
-    });
   });
 
   describe('when the host is still loading the scores', () => {
@@ -118,8 +101,8 @@ describe('ExperimentKpis', () => {
         </ExperimentKpis>,
       );
 
-      expect(screen.getByText('Avg score')).toBeDefined();
-      expect(screen.queryByText('no scores')).toBeNull();
+      expect(cardOf('Avg score').getAttribute('aria-busy')).toBe('true');
+      expect(screen.queryByText('—')).toBeNull();
     });
   });
 });
