@@ -87,7 +87,7 @@ export function WorkflowTimelineRow({
           aria-label={status.label}
           className={cn('grid size-6 flex-none place-items-center rounded-md bg-nested', workflowStatusToneText[tone])}
         >
-          <StatusIcon aria-hidden className={cn('size-3.5', row.status === 'running' && 'motion-safe:animate-spin')} />
+          <StatusIcon aria-hidden className="size-3.5" />
         </span>
         <span className="min-w-0">
           <Txt as="span" variant="meta" className="block truncate">

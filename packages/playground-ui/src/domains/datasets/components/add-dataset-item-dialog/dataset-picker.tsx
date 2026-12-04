@@ -76,8 +76,8 @@ export function DatasetPickerSkeleton() {
     <Field>
       <FieldLabel required>Dataset</FieldLabel>
       <Select value={null} disabled>
-        <SelectTrigger aria-label="Dataset" className="sm:max-w-sm">
-          <SelectValue placeholder="Loading datasets…" />
+        <SelectTrigger aria-label="Dataset" className="sm:max-w-sm" isLoading>
+          <SelectValue />
         </SelectTrigger>
       </Select>
     </Field>

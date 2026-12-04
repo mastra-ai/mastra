@@ -47,6 +47,16 @@ tester.run('no-adhoc-loading', plugin.rules['no-adhoc-loading'], {
     { name: 'reports a brand loader', code: jsx('<BrandLoader fill="screen" />'), errors: [error] },
     { name: 'reports a pulsing block', code: jsx('<div className="h-4 animate-pulse rounded" />'), errors: [error] },
     { name: 'reports a spinning icon', code: jsx('<Icon className={`size-4 animate-spin`} />'), errors: [error] },
+    {
+      name: 'reports a pulse behind a variant',
+      code: jsx('<span className="motion-safe:animate-pulse" />'),
+      errors: [error],
+    },
+    {
+      name: 'reports a loading placeholder',
+      code: jsx('<Combobox placeholder="Loading models..." />'),
+      errors: [error],
+    },
     { name: 'reports loading copy', code: jsx('<p>Loading…</p>'), errors: [error] },
     { name: 'reports loading copy in an expression', code: jsx("<p>{'Loading agents...'}</p>"), errors: [error] },
   ],

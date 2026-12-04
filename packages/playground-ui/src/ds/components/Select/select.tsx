@@ -123,6 +123,8 @@ export type SelectTriggerProps = Omit<SelectPrimitive.Trigger.Props, 'className'
   className?: string;
   size?: TextButtonSize;
   variant?: SelectTriggerVariant | SelectTriggerLegacyVariant;
+  /** Options are still loading: the trigger is disabled, busy, and says so in place of its value, like `Combobox`. */
+  isLoading?: boolean;
 };
 
 function normalizeSelectTriggerVariant(
@@ -132,7 +134,7 @@ function normalizeSelectTriggerVariant(
 }
 
 const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectTriggerProps>(
-  ({ className, children, size = 'md', variant = 'default', ...props }, ref) => {
+  ({ className, children, size = 'md', variant = 'default', isLoading, ...props }, ref) => {
     const visualVariant = normalizeSelectTriggerVariant(variant);
 
     return (
@@ -157,9 +159,10 @@ const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectTriggerProps>(
           className,
         )}
         {...props}
+        {...(isLoading && { disabled: true, 'aria-busy': true })}
         {...keepOwnAccessibleName(props)}
       >
-        {children}
+        {isLoading ? <span className="text-muted-foreground">Loading…</span> : children}
         <ButtonChevron size={size} />
       </SelectPrimitive.Trigger>
     );

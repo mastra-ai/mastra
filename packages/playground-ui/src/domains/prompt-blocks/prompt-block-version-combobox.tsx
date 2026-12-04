@@ -58,7 +58,8 @@ export function PromptBlockVersionCombobox({
       options={options}
       value={value}
       onValueChange={onValueChange}
-      placeholder={isLoading ? 'Loading versions...' : 'Versions'}
+      isLoading={isLoading}
+      placeholder="Versions"
       searchPlaceholder="Search versions"
       emptyText="No versions found."
       className={className}

@@ -47,8 +47,8 @@ export function ProviderToolkitSelector({
       <Field invalid={Boolean(providersError)} disabled={providersLoading}>
         <FieldLabel>Provider</FieldLabel>
         <Select value={providerId} onValueChange={onProviderChange}>
-          <SelectTrigger>
-            <SelectValue placeholder={providersLoading ? 'Loading providers…' : 'Select provider'} />
+          <SelectTrigger isLoading={providersLoading}>
+            <SelectValue placeholder="Select provider" />
           </SelectTrigger>
           <SelectContent>
             {providers.map(provider => (
@@ -64,8 +64,8 @@ export function ProviderToolkitSelector({
       <Field invalid={Boolean(toolkitsError)} disabled={!providerId || toolkitsLoading}>
         <FieldLabel>Toolkit</FieldLabel>
         <Select value={toolkit} onValueChange={onToolkitChange}>
-          <SelectTrigger>
-            <SelectValue placeholder={toolkitsLoading ? 'Loading toolkits…' : 'Select toolkit'} />
+          <SelectTrigger isLoading={toolkitsLoading}>
+            <SelectValue placeholder="Select toolkit" />
           </SelectTrigger>
           <SelectContent>
             {toolkits.map(item => (

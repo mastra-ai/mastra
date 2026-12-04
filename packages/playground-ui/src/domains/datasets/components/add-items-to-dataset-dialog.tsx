@@ -71,8 +71,8 @@ export function AddItemsToDatasetDialogSkeleton(props: Pick<AddItemsToDatasetDia
       {...props}
       targetField={
         <Select disabled>
-          <SelectTrigger>
-            <SelectValue placeholder="Loading datasets..." />
+          <SelectTrigger isLoading>
+            <SelectValue />
           </SelectTrigger>
         </Select>
       }

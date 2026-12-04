@@ -14,6 +14,7 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/ds/components/Drawer';
+import { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';
 import { Txt } from '@/ds/components/Txt';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
@@ -88,11 +89,7 @@ export function NoiseDetailPanel({
                   Noise contains trace signal summaries that did not consistently match a recurring theme in this
                   snapshot.
                 </Txt>
-                {noiseQuery.isPending && (
-                  <Txt tone="muted" className="mt-4">
-                    Loading noise details…
-                  </Txt>
-                )}
+                {noiseQuery.isPending && <SkeletonRows label="Loading noise details" className="mt-4" />}
                 {noiseQuery.isError && (
                   <Txt className="mt-4 text-destructive-foreground">Unable to load noise details.</Txt>
                 )}
@@ -110,11 +107,7 @@ export function NoiseDetailPanel({
                 <Txt as="h2" variant="eyebrow" tone="muted" id="noise-examples-heading">
                   Example summaries
                 </Txt>
-                {examplesQuery.isPending && (
-                  <Txt tone="muted" className="mt-3">
-                    Loading examples…
-                  </Txt>
-                )}
+                {examplesQuery.isPending && <SkeletonRows label="Loading examples" className="mt-3" />}
                 {examplesQuery.isError && (
                   <Txt className="mt-3 text-destructive-foreground">Unable to load examples.</Txt>
                 )}

@@ -10,6 +10,7 @@ import { Badge } from '@/ds/components/Badge';
 import type { DataListSort } from '@/ds/components/DataList';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { statusDotClass } from '@/ds/components/StatusIndicators/status-dot-styles';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { IconPause } from '@/ds/icons/central/IconPause';
@@ -190,7 +191,7 @@ function WorkflowRow({
               className="inline-flex items-center gap-1.5 text-info-indicator"
               aria-label={`${runningCount} run${runningCount === 1 ? '' : 's'} in progress`}
             >
-              <span aria-hidden className="size-2 rounded-full bg-info-indicator motion-safe:animate-pulse" />
+              <span aria-hidden className={statusDotClass({ tone: 'progress' })} />
               {runningCount}
             </span>
           ) : (

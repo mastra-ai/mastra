@@ -64,7 +64,8 @@ export function WorkflowCombobox({
       options={workflowOptions}
       value={value}
       onValueChange={handleValueChange}
-      placeholder={isLoading ? 'Loading workflows...' : placeholder}
+      isLoading={isLoading}
+      placeholder={placeholder}
       searchPlaceholder={searchPlaceholder}
       emptyText={emptyText}
       className={className}

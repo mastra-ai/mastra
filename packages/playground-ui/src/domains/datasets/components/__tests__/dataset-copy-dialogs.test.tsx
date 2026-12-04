@@ -143,7 +143,9 @@ describe('AddItemsToDatasetDialog', () => {
     it('shows the dialog with a disabled picker', () => {
       renderWithProviders(<AddItemsToDatasetDialogSkeleton open onOpenChange={vi.fn()} />);
 
-      expect(screen.getByText('Loading datasets...')).toBeTruthy();
+      const picker = screen.getByRole('combobox');
+      expect(picker.getAttribute('aria-busy')).toBe('true');
+      expect(picker.hasAttribute('disabled') || picker.getAttribute('aria-disabled') === 'true').toBe(true);
     });
   });
 });

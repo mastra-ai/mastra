@@ -15,9 +15,9 @@ import {
   DialogTitle,
 } from '@/ds/components/Dialog';
 import { Input } from '@/ds/components/Input';
+import { Shimmer } from '@/ds/components/Shimmer';
 import { toast } from '@/ds/components/Toaster';
 import { Txt } from '@/ds/components/Txt';
-import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 
 export interface OAuthStartResponse {
@@ -233,12 +233,9 @@ function DeviceCodeDialog({ provider, session, actions, onClose, onComplete, sco
               {flowError}
             </Txt>
           ) : (
-            <div className="mr-auto flex items-center gap-2 text-muted-foreground" role="status">
-              <IconLoadingCircle className="size-icon-sm motion-safe:animate-spin motion-reduce:animate-none" />
-              <Txt as="span" variant="caption">
-                Waiting for authorization…
-              </Txt>
-            </div>
+            <Txt as="span" variant="caption" tone="muted" className="mr-auto" role="status">
+              <Shimmer active>Waiting for authorization</Shimmer>
+            </Txt>
           )}
           <DialogCancel disabled={polling}>Cancel</DialogCancel>
         </DialogFooter>

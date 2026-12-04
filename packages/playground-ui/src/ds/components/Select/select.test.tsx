@@ -34,6 +34,24 @@ function renderSelect(props?: { onValueChange?: (value: string) => void; default
 }
 
 describe('Select', () => {
+  it('reads as busy and disabled while its options load, then shows its value', () => {
+    const view = (isLoading: boolean) => (
+      <Select>
+        <SelectTrigger aria-label="Dataset" isLoading={isLoading}>
+          <SelectValue placeholder="Pick one" />
+        </SelectTrigger>
+      </Select>
+    );
+    const { rerender } = render(view(true));
+    const trigger = screen.getByRole('combobox', { name: 'Dataset' });
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(trigger.textContent).toContain('Loading…');
+
+    rerender(view(false));
+    expect(trigger.getAttribute('aria-busy')).toBeNull();
+    expect(trigger.textContent).toContain('Pick one');
+  });
+
   it('renders the trigger with the placeholder when no value is selected', () => {
     renderSelect();
 

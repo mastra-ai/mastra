@@ -90,8 +90,8 @@ export function DatasetCompareVersionToolbarSkeleton() {
       <div />
       {['Version A', 'Version B'].map(label => (
         <Select key={label} value={null} disabled>
-          <SelectTrigger aria-label={label} size="md">
-            <SelectValue placeholder="Loading versions..." />
+          <SelectTrigger aria-label={label} size="md" isLoading>
+            <SelectValue />
           </SelectTrigger>
         </Select>
       ))}

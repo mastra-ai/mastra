@@ -62,7 +62,8 @@ export function AgentCombobox({
       options={agentOptions}
       value={value}
       onValueChange={handleValueChange}
-      placeholder={isLoading ? 'Loading agents...' : placeholder}
+      isLoading={isLoading}
+      placeholder={placeholder}
       searchPlaceholder={searchPlaceholder}
       emptyText={emptyText}
       className={className}

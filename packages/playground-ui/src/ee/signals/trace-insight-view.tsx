@@ -4,6 +4,7 @@ import type { TraceInsightResponse } from './types';
 import { useTraceIntelligence } from './use-trace-intelligence';
 import { Button } from '@/ds/components/Button';
 import { Metadata } from '@/ds/components/Metadata';
+import { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
@@ -30,7 +31,7 @@ export function TraceInsightView({ traceId, onBack }: TraceInsightViewProps) {
           Open full trace
         </Button>
       </div>
-      {insightQuery.isPending && <Txt tone="muted">Loading trace insight…</Txt>}
+      {insightQuery.isPending && <SkeletonRows label="Loading trace insight" />}
       {insightQuery.isError && <Txt className="text-destructive-foreground">Unable to load the trace insight.</Txt>}
       {insightQuery.data && <TraceInsightBody insight={insightQuery.data} />}
     </div>

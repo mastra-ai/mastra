@@ -57,8 +57,8 @@ export function DatasetPickerSkeleton() {
     <Field>
       <FieldLabel required>Dataset</FieldLabel>
       <Select value={null} disabled>
-        <SelectTrigger>
-          <SelectValue placeholder="Loading datasets..." />
+        <SelectTrigger isLoading>
+          <SelectValue />
         </SelectTrigger>
       </Select>
     </Field>

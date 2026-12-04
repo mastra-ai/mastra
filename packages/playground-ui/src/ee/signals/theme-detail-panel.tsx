@@ -18,6 +18,7 @@ import {
   DrawerTitle,
 } from '@/ds/components/Drawer';
 import { Metadata } from '@/ds/components/Metadata';
+import { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -128,7 +129,7 @@ export function ThemeDetailPanel({
           )}
           {insightTraceId === undefined && (
             <>
-              {detailQuery.isPending && <Txt tone="muted">Loading theme details…</Txt>}
+              {detailQuery.isPending && <SkeletonRows label="Loading theme details" />}
               {detailQuery.isError && <Txt className="text-destructive-foreground">Unable to load theme details.</Txt>}
               {detailQuery.data && !detailQuery.data.theme && (
                 <section>
@@ -161,11 +162,7 @@ export function ThemeDetailPanel({
                     <Txt as="h2" variant="eyebrow" tone="muted" id="theme-examples-heading">
                       Examples
                     </Txt>
-                    {examplesQuery.isPending && (
-                      <Txt tone="muted" className="mt-3">
-                        Loading examples…
-                      </Txt>
-                    )}
+                    {examplesQuery.isPending && <SkeletonRows label="Loading examples" className="mt-3" />}
                     {examplesQuery.isError && (
                       <Txt className="mt-3 text-destructive-foreground">Unable to load examples.</Txt>
                     )}
@@ -212,9 +209,7 @@ export function ThemeDetailPanel({
                         Trend
                       </Txt>
                       {historyQuery.isPending && (
-                        <Txt tone="muted" className="mt-3">
-                          Loading trend…
-                        </Txt>
+                        <SkeletonRows label="Loading trend" rows={1} rowClassName="h-24 w-full" className="mt-3" />
                       )}
                       {historyQuery.isError && (
                         <Txt className="mt-3 text-destructive-foreground">Unable to load the trend.</Txt>

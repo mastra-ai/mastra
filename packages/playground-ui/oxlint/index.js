@@ -737,7 +737,13 @@ function noAdhocLoading(context) {
         report(node);
     },
   };
-  for (const selector of classStrings('(^|\\s)(animate-pulse|animate-spin)(\\s|$)')) handlers[selector] = report;
+  // With any variant in front too (`motion-safe:animate-pulse`).
+  for (const selector of classStrings('(^|\\s)([\\w-]+:)*(animate-pulse|animate-spin)(\\s|$)'))
+    handlers[selector] = report;
+  // A field that says "Loading…" in its placeholder: the component has a loading state (`Combobox isLoading`).
+  handlers["JSXAttribute[name.name='placeholder'] Literal"] = node => {
+    if (typeof node.value === 'string' && LOADING_COPY.test(node.value)) report(node);
+  };
   return handlers;
 }
 

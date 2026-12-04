@@ -81,8 +81,8 @@ export function DatasetItemVersionSelectSkeleton({ label }: Pick<DatasetItemVers
   return (
     <DatasetItemVersionSelectFrame>
       <Select value={null} disabled>
-        <SelectTrigger aria-label={label} className="w-full">
-          <SelectValue placeholder="Loading versions..." className="flex-1" />
+        <SelectTrigger aria-label={label} className="w-full" isLoading>
+          <SelectValue className="flex-1" />
         </SelectTrigger>
       </Select>
     </DatasetItemVersionSelectFrame>
