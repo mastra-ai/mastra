@@ -1,0 +1,780 @@
+/**
+ * The provider against the real sandboxd, run locally as a child process, with a fake Lambda MicroVMs client that
+ * answers the control-plane calls and an endpoint that refuses traffic while the VM is not running (see the fake).
+ * Every test has its own fake, registry and directory, so each runs alone.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { LambdaMicrovmsClient, ResumeMicrovmCommand } from '@aws-sdk/client-lambda-microvms';
+import {
+  createWorkspaceTools,
+  FileExistsError,
+  FileNotFoundError,
+  IsDirectoryError,
+  LocalFilesystem,
+  SandboxAbortError,
+  SandboxError,
+  SandboxUnsupportedFeatureError,
+  Workspace,
+  WORKSPACE_TOOLS,
+} from '@mastra/core/workspace';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFakeLambdaMicrovms, FAKE_IMAGE_ARN, hookUrl, launchSandboxd } from '../testing/fake-lambda-microvms';
+import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/fake-lambda-microvms';
+import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
+import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
+import { compareVersions, InMemoryMicrovmRegistry, LambdaMicrovmSandbox } from './index';
+import type { LambdaMicrovmSandboxOptions } from './index';
+
+let aws: FakeLambdaMicrovms;
+let registry: InMemoryMicrovmRegistry;
+let tmp: string;
+const sandboxes: LambdaMicrovmSandbox[] = [];
+
+const setup = (options: FakeLambdaMicrovmsOptions = {}) => {
+  aws?.close();
+  aws = createFakeLambdaMicrovms(options);
+};
+const make = (o: Partial<LambdaMicrovmSandboxOptions> = {}) => {
+  const s = new LambdaMicrovmSandbox({
+    id: 'sandbox-1',
+    image: 'img',
+    client: aws.client,
+    registry,
+    workingDirectory: tmp,
+    ...o,
+  });
+  sandboxes.push(s);
+  return s;
+};
+/** Core's own grep tool over a workspace with this filesystem. */
+const grepTool = async (filesystem: LambdaMicrovmFilesystem | LocalFilesystem, args: Record<string, unknown>) => {
+  const workspace = new Workspace({ filesystem });
+  const tools = await createWorkspaceTools(workspace);
+  return tools[WORKSPACE_TOOLS.FILESYSTEM.GREP]!.execute!(args as never, { workspace } as never);
+};
+const count = (name: string, from = 0) => aws.calls.slice(from).filter(c => c === name).length;
+const until = async (ok: () => boolean, ms = 5_000) => {
+  for (const end = Date.now() + ms; !ok();) {
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise(r => setTimeout(r, 20));
+  }
+};
+
+beforeEach(() => {
+  setup();
+  registry = new InMemoryMicrovmRegistry();
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandboxd-'));
+});
+afterEach(async () => {
+  for (const s of sandboxes.splice(0)) for (const pid of [...s.processes['_tracked'].keys()]) s.processes.release(pid);
+  aws.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('LambdaMicrovmSandbox commands and files', () => {
+  it('creates a VM on first start and runs commands', async () => {
+    const sandbox = make();
+    expect(await sandbox.start()).toEqual({ outcome: 'created' });
+    expect(aws.calls).toContain('RunMicrovm');
+    const ok = await sandbox.executeCommand!('echo', ['hello world']);
+    expect(ok).toMatchObject({ success: true, exitCode: 0, stdout: 'hello world\n' });
+    const bad = await sandbox.executeCommand!('sh -c "echo oops >&2; exit 3"');
+    expect(bad).toMatchObject({ success: false, exitCode: 3, stderr: 'oops\n' });
+    expect((await sandbox.executeCommand!('pwd')).stdout.trim()).toBe(fs.realpathSync(tmp));
+  });
+
+  it('returns when a command exits, though a child it left in the background holds its output', async () => {
+    const sandbox = make();
+    const t = Date.now();
+    const r = await sandbox.executeCommand!('echo hi; sleep 5 &');
+    expect(Date.now() - t).toBeLessThan(3_000);
+    expect(r).toMatchObject({ exitCode: 0, stdout: 'hi\n' });
+  });
+
+  it('streams a background process, takes stdin and closes it', async () => {
+    const sandbox = make();
+    const seen: string[] = [];
+    const h = await sandbox.processes.spawn('cat', { onStdout: d => seen.push(d) });
+    await h.sendStdin('one\n');
+    await h.sendStdin('two\n');
+    await h.closeStdin();
+    const r = await h.wait();
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe('one\ntwo\n');
+    expect(seen.join('')).toBe('one\ntwo\n');
+    expect(h.exitCode).toBe(0);
+  });
+
+  it('ends a command at its timeout and kills on request', async () => {
+    const sandbox = make();
+    const r = await sandbox.executeCommand!('sleep 30', [], { timeout: 1000 });
+    expect(r).toMatchObject({ exitCode: 124, success: false, timedOut: true, killed: true });
+    expect(r.stderr).toContain('Process timed out after 1000ms');
+    const h = await sandbox.processes.spawn('sleep 30');
+    expect(await h.kill()).toBe(true);
+    expect((await h.wait()).exitCode).not.toBe(0);
+  });
+
+  it("gives every command E2B's 5-minute time limit unless the sandbox or the call sets one, and 0 for none", async () => {
+    expect(DEFAULT_COMMAND_TIMEOUT_MS).toBe(300_000);
+    expect(new LambdaMicrovmProcessManager().defaultTimeout).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
+    expect((make().processes as LambdaMicrovmProcessManager).defaultTimeout).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
+    const sandbox = make({ timeout: 500 });
+    const bounded = await sandbox.processes.spawn('sleep 30');
+    expect(await bounded.wait()).toMatchObject({ exitCode: 124, timedOut: true });
+    const unbounded = await sandbox.processes.spawn('sleep 1; echo done', { timeout: 0 });
+    expect(await unbounded.wait()).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+    await expect(sandbox.processes.spawn('true', { timeout: Number.NaN })).rejects.toThrow(RangeError);
+    await expect(sandbox.processes.spawn('true', { timeout: -1 })).rejects.toThrow(RangeError);
+  });
+
+  it('finds a process again by pid from a new manager, and lists it', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo out; sleep 30');
+    await until(() => h.stdout.includes('out'));
+    const again = make();
+    await again.start();
+    expect((await again.processes.list()).find(p => p.pid === h.pid)).toMatchObject({ running: true });
+    const found = await again.processes.get(h.pid);
+    expect(found?.pid).toBe(h.pid);
+    await until(() => found!.stdout.includes('out'));
+    await found!.kill();
+  });
+
+  it('works on files through sandboxd', async () => {
+    const fsys = make().filesystem;
+    const f = path.join(tmp, 'notes', 'a.md');
+    await fsys.writeFile(f, '# hi\nfind me here\n');
+    expect(await fsys.readFile(f)).toBe('# hi\nfind me here\n');
+    await fsys.appendFile(f, 'more\n');
+    expect(await fsys.readFile(f, { encoding: 'utf8' })).toContain('more');
+    const bin = path.join(tmp, 'b.bin');
+    await fsys.writeFile(bin, Buffer.from([0, 1, 2, 255]));
+    expect(Buffer.compare((await fsys.readFile(bin)) as Buffer, Buffer.from([0, 1, 2, 255]))).toBe(0);
+    await expect(fsys.writeFile(f, 'x', { overwrite: false })).rejects.toBeInstanceOf(FileExistsError);
+    expect((await fsys.stat(f)).type).toBe('file');
+    // The media type from the name, so read_file sends a picture to the model as a picture.
+    const png = path.join(tmp, 'image.png');
+    await fsys.writeFile(png, Buffer.from([137, 80, 78, 71]));
+    expect((await fsys.stat(png)).mimeType).toBe('image/png');
+    expect((await fsys.stat(path.join(tmp, 'notes'))).mimeType).toBeUndefined();
+    expect((await fsys.readdir(path.join(tmp, 'notes'))).map(e => e.name)).toEqual(['a.md']);
+    expect((await fsys.walk!(tmp)).map(e => e.path)).toContain('notes/a.md');
+    const g = await fsys.grep!({ pattern: 'find me', path: tmp, caseSensitive: true, includeHidden: false });
+    expect(g).toEqual([{ path: 'notes/a.md', matches: [{ line: 2, column: 0, text: 'find me here' }] }]);
+    // A directory copied without `recursive` is the caller's mistake, reported as such (Node's ERR_FS_EISDIR).
+    await expect(fsys.copyFile(path.join(tmp, 'notes'), path.join(tmp, 'n2'))).rejects.toBeInstanceOf(IsDirectoryError);
+    await fsys.copyFile(f, path.join(tmp, 'c.md'));
+    await fsys.moveFile(path.join(tmp, 'c.md'), path.join(tmp, 'd.md'));
+    expect(await fsys.exists(path.join(tmp, 'c.md'))).toBe(false);
+    await fsys.deleteFile(path.join(tmp, 'd.md'));
+    await expect(fsys.readFile(path.join(tmp, 'd.md'))).rejects.toBeInstanceOf(FileNotFoundError);
+  });
+
+  it("gives core's grep tool the same answer through sandboxd as the local filesystem gives", async () => {
+    fs.mkdirSync(path.join(tmp, 'src', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src', 'main.ts'), 'const foo = 1;\r\nconst bar = 2;\n  fooBar();\n');
+    fs.writeFileSync(path.join(tmp, 'src', 'deep', 'u.ts'), 'export function foo() {}\n// 😀 foo\n');
+    fs.writeFileSync(path.join(tmp, 'README.md'), 'no match here\n');
+    const remote = new LambdaMicrovmFilesystem({ sandbox: make(), basePath: tmp });
+    const native = vi.spyOn(remote, 'grep');
+    for (const args of [
+      { pattern: 'foo' },
+      { pattern: 'foo', path: 'src' },
+      { pattern: 'FOO', caseSensitive: false },
+    ]) {
+      const local = await grepTool(new LocalFilesystem({ basePath: tmp }), args);
+      expect(await grepTool(remote, args)).toEqual(local);
+      // The emoji is two UTF-16 units: 0-based column 6, printed 1-based.
+      expect(String(local)).toContain('src/deep/u.ts:2:7:');
+    }
+    // The sandbox answered (no fallback to a host-side walk).
+    expect(native).toHaveBeenCalledTimes(3);
+    for (const r of native.mock.results) expect(r.type).toBe('return');
+    await expect(native.mock.results[0]!.value).resolves.toBeDefined();
+  });
+
+  it("spends core's match limit only on what its grep tool keeps: gitignored, .git, node_modules and non-text files are skipped", async () => {
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), text);
+    };
+    const many = 'import x;\n'.repeat(1500);
+    put('.gitignore', 'dist/\n*.log\n/vendor\n');
+    put('node_modules/aaa/index.js', many);
+    put('dist/bundle.js', many);
+    put('vendor/lib.ts', many);
+    put('src/server.log', many);
+    put('src/data.bin', many);
+    put('.git/hooks/pre-commit.sh', many);
+    put('src/main.ts', 'import { a } from "./a";\n');
+    // A nested .gitignore with a negation: sandboxd can't parse it, so it skips nothing below it on its account.
+    put('pkg/.gitignore', '*.ts\n!keep.ts\n');
+    put('pkg/keep.ts', 'import keep;\n');
+    put('pkg/drop.ts', 'import drop;\n');
+    const remote = new LambdaMicrovmFilesystem({ sandbox: make(), basePath: tmp });
+    const native = vi.spyOn(remote, 'grep');
+    const local = new LocalFilesystem({ basePath: tmp });
+    for (const args of [
+      { pattern: 'import' },
+      { pattern: 'import', includeHidden: true },
+      { pattern: 'import', path: 'src' },
+      { pattern: 'import', path: 'node_modules' },
+    ]) {
+      const expected = await grepTool(local, args);
+      expect(await grepTool(remote, args), JSON.stringify(args)).toEqual(expected);
+    }
+    expect(String(await grepTool(local, { pattern: 'import' }))).toMatch(/^2 matches across 2 files/);
+    expect(native).toHaveBeenCalledTimes(4);
+    for (const r of native.mock.results) await expect(r.value).resolves.toBeDefined();
+  });
+
+  it('searches a symlinked file as core does, and does not follow a symlinked directory', async () => {
+    fs.mkdirSync(path.join(tmp, 'real'));
+    fs.writeFileSync(path.join(tmp, 'real', 'a.ts'), 'needle\n');
+    fs.mkdirSync(path.join(tmp, 'src'));
+    fs.symlinkSync(path.join(tmp, 'real', 'a.ts'), path.join(tmp, 'src', 'linked.ts'));
+    fs.symlinkSync(path.join(tmp, 'real'), path.join(tmp, 'src', 'linked-dir'));
+    const remote = new LambdaMicrovmFilesystem({ sandbox: make(), basePath: tmp });
+    const expected = await grepTool(new LocalFilesystem({ basePath: tmp }), { pattern: 'needle' });
+    expect(String(expected)).toMatch(/^2 matches across 2 files/);
+    expect(await grepTool(remote, { pattern: 'needle' })).toEqual(expected);
+  });
+
+  it('walks with nested .gitignore files when asked for them, and other hidden entries left out', async () => {
+    const fsys = make().filesystem;
+    await fsys.writeFile(path.join(tmp, 'sub', '.gitignore'), 'out\n');
+    await fsys.writeFile(path.join(tmp, 'sub', '.env'), 'x');
+    const plain = (await fsys.walk!(tmp)).map(e => e.path);
+    expect(plain).not.toContain('sub/.gitignore');
+    const withIgnores = (await fsys.walk!(tmp, { includeGitignoreFiles: true })).map(e => e.path);
+    expect(withIgnores).toContain('sub/.gitignore');
+    expect(withIgnores).not.toContain('sub/.env');
+  });
+
+  it('writes files with writeFiles, parents created, and refuses a per-file mode or an aborted signal', async () => {
+    const sandbox = make();
+    const a = path.join(tmp, 'app', 'src', 'index.mjs');
+    const b = path.join(tmp, 'app', 'data.bin');
+    await sandbox.writeFiles([
+      { path: a, content: 'export {};\n' },
+      { path: b, content: Buffer.from([0, 255]) },
+    ]);
+    expect(await sandbox.filesystem.readFile(a, { encoding: 'utf8' })).toBe('export {};\n');
+    expect(Buffer.compare((await sandbox.filesystem.readFile(b)) as Buffer, Buffer.from([0, 255]))).toBe(0);
+    await expect(sandbox.writeFiles([{ path: a, content: 'x', mode: 0o600 }])).rejects.toBeInstanceOf(
+      SandboxUnsupportedFeatureError,
+    );
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      sandbox.writeFiles([{ path: a, content: 'x' }], { abortSignal: controller.signal }),
+    ).rejects.toBeInstanceOf(SandboxAbortError);
+    expect(await sandbox.filesystem.readFile(a, { encoding: 'utf8' })).toBe('export {};\n');
+  });
+
+  it("resolves the file tools' relative paths in the working directory, where commands run", async () => {
+    const sandbox = make();
+    const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem });
+    const tools = await createWorkspaceTools(workspace);
+    const context = { workspace } as never;
+    await tools[WORKSPACE_TOOLS.FILESYSTEM.WRITE_FILE]!.execute!(
+      { path: 'hello.js', content: 'console.log("hi")' } as never,
+      context,
+    );
+    expect(fs.readFileSync(path.join(tmp, 'hello.js'), 'utf8')).toBe('console.log("hi")');
+    const run = await tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]!.execute!(
+      { command: 'cat hello.js' } as never,
+      context,
+    );
+    expect(JSON.stringify(run)).toContain('console.log');
+  });
+
+  it('refuses a caller without the key', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const r = await fetch(`http://127.0.0.1:${aws.vm('mvm-1').api}/v1/status`, { headers: { 'x-sandbox-key': 'x' } });
+    expect(r.status).toBe(401);
+  });
+
+  it('fails a command whose working directory is missing, and keeps serving', async () => {
+    const sandbox = make();
+    await expect(sandbox.executeCommand!('pwd', [], { cwd: path.join(tmp, 'not-mounted-yet') })).rejects.toThrow(
+      /not-mounted-yet is not a directory/,
+    );
+    expect((await sandbox.executeCommand!('echo', ['still here'])).stdout).toBe('still here\n');
+  });
+
+  it('validates that the image has the shell every command needs', async () => {
+    await make().start();
+    const hook = (port: number) => fetch(hookUrl(port, 'validate'), { method: 'POST' });
+    expect((await hook(aws.vm('mvm-1').hooks)).status).toBe(200);
+    const { child, hooks } = await launchSandboxd({ SANDBOXD_SHELL: path.join(tmp, 'no-such-shell') });
+    try {
+      const r = await hook(hooks);
+      expect(r.status).toBe(500);
+      expect(await r.json()).toEqual({ error: `the image lacks ${path.join(tmp, 'no-such-shell')}` });
+    } finally {
+      child.kill();
+    }
+  });
+});
+
+describe('LambdaMicrovmSandbox suspend and resume', () => {
+  it('suspends on stop, and a sandbox with the same id resumes the same VM', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    await sandbox._stop();
+    await until(() => aws.vm('mvm-1').state === 'SUSPENDED');
+    const again = make();
+    expect(await again.start()).toEqual({ outcome: 'connected' });
+    expect(count('ResumeMicrovm')).toBe(1);
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    expect(again.microvmId).toBe('mvm-1');
+    expect((await again.executeCommand!('echo back')).stdout).toBe('back\n');
+  });
+
+  it('a process still being read neither wakes a VM its owner suspended nor calls AWS, and reads on after start', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('while true; do echo tick; sleep 0.1; done');
+    await until(() => h.stdout.includes('tick'));
+    const before = aws.calls.length;
+    await sandbox._stop();
+    await new Promise(r => setTimeout(r, 1500));
+    expect(aws.vm('mvm-1').state).toBe('SUSPENDED');
+    // Paused: only stop's own two calls. No resume, and no look at the VM's state when the suspend cut the reader's poll.
+    expect(aws.calls.slice(before).sort()).toEqual(['GetMicrovm', 'SuspendMicrovm']);
+    const seen = h.stdout.length;
+    await sandbox.start();
+    await until(() => h.stdout.length > seen);
+    await h.kill();
+    expect((await h.wait()).stdout).toContain('tick');
+  });
+
+  it('resumes a VM that was suspended from outside (the idle policy) for the next call on the same instance', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    await aws.suspendFromOutside('mvm-1');
+    expect(aws.vm('mvm-1').state).toBe('SUSPENDED');
+    // The endpoint answers 502 while the VM is suspended: the call resumes it and is sent again.
+    expect((await sandbox.executeCommand!('echo awake')).stdout).toBe('awake\n');
+    expect(count('ResumeMicrovm')).toBe(1);
+  });
+
+  it('a reader on a VM suspended from outside waits for it without resuming it', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('while true; do echo tick; sleep 0.1; done');
+    await until(() => h.stdout.includes('tick'));
+    await aws.suspendFromOutside('mvm-1');
+    await new Promise(r => setTimeout(r, 1000));
+    expect(count('ResumeMicrovm')).toBe(0);
+    expect(aws.vm('mvm-1').state).toBe('SUSPENDED');
+    const seen = h.stdout.length;
+    // A call that needs the VM resumes it; the reader then reads on.
+    await sandbox.filesystem.writeFile(path.join(tmp, 'x.txt'), 'x');
+    await until(() => h.stdout.length > seen, 10_000);
+    await h.kill();
+  });
+
+  it('calls in flight together on a suspended VM share one resume', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    await aws.suspendFromOutside('mvm-1');
+    const other = make();
+    await Promise.all([
+      sandbox.executeCommand!('echo a'),
+      sandbox.filesystem.writeFile(path.join(tmp, 'a.txt'), 'a'),
+      sandbox.filesystem.exists(tmp),
+      other.start(),
+    ]);
+    expect(count('ResumeMicrovm')).toBe(1);
+  });
+
+  it('waits out a resume another process started (ConflictException) instead of failing', async () => {
+    setup({ transitionMs: 600 });
+    const sandbox = make();
+    await sandbox.start();
+    await aws.suspendFromOutside('mvm-1');
+    // Another process resumes it: the VM stays SUSPENDED while the resume hook runs.
+    await aws.client.send(new ResumeMicrovmCommand({ microvmIdentifier: 'mvm-1' }));
+    expect((await sandbox.executeCommand!('echo ok')).stdout).toBe('ok\n');
+    expect(aws.conflicts).toContain('resume:SUSPENDED:resuming');
+  });
+
+  it('destroys a VM still suspending (ConflictException) once it is suspended', async () => {
+    setup({ transitionMs: 400 });
+    const sandbox = make();
+    await sandbox.start();
+    await sandbox._stop();
+    expect(aws.vm('mvm-1').state).toBe('SUSPENDING');
+    await sandbox._destroy();
+    expect(sandbox.status).toBe('destroyed');
+    expect(aws.conflicts).toContain('terminate:SUSPENDING');
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+  });
+
+  it('a start right after a stop resumes the VM, though AWS still said RUNNING when the start first looked', async () => {
+    // The start's lookup and its resume check both still see RUNNING; the wait for sandboxd then sees it suspending.
+    setup({ staleReadsAfterSuspend: 2 });
+    const sandbox = make();
+    await sandbox.start();
+    await sandbox._stop();
+    await sandbox.start();
+    expect(sandbox.status).toBe('running');
+    expect(count('ResumeMicrovm')).toBe(1);
+    expect((await sandbox.executeCommand!('echo back')).stdout).toBe('back\n');
+  });
+
+  it('two instances stopping the same VM at once send one SuspendMicrovm', async () => {
+    const a = make();
+    await a.start();
+    const b = make();
+    await b.start();
+    await Promise.all([a._stop(), b._stop()]);
+    expect(count('SuspendMicrovm')).toBe(1);
+    expect(aws.conflicts).toEqual([]);
+  });
+
+  it('treats a suspend that conflicts with another transition as done once AWS says it is suspending', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    // Another process suspends it between this one's GetMicrovm and SuspendMicrovm.
+    aws.failNext('SuspendMicrovm', Object.assign(new Error('conflict'), { name: 'ConflictException' }));
+    void aws.suspendFromOutside('mvm-1');
+    await sandbox._stop();
+    expect(sandbox.status).toBe('stopped');
+  });
+});
+
+describe('LambdaMicrovmSandbox endpoint refusals', () => {
+  it('gets a fresh token when the endpoint refuses an expired one (403)', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const tokens = count('CreateMicrovmAuthToken');
+    aws.expireTokens();
+    expect((await sandbox.executeCommand!('echo fresh')).stdout).toBe('fresh\n');
+    expect(count('CreateMicrovmAuthToken')).toBe(tokens + 1);
+  });
+
+  it('sends again after the endpoint throttles (429)', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    aws.throttle(2);
+    expect(await sandbox.filesystem.exists(tmp)).toBe(true);
+  });
+});
+
+describe('LambdaMicrovmSandbox start', () => {
+  it('reports one start of two racing on the same id as created and the other as connected, on one VM', async () => {
+    const a = make();
+    const b = make();
+    const outcomes = await Promise.all([a.start(), b.start()]);
+    expect(outcomes.map(o => o?.outcome).sort()).toEqual(['connected', 'created']);
+    expect(a.microvmId).toBe(b.microvmId);
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe(a.microvmId);
+    const loser = a.microvmId === 'mvm-1' ? 'mvm-2' : 'mvm-1';
+    expect(aws.vm(loser).state).toBe('TERMINATED');
+    expect((await a.executeCommand!('echo one')).stdout).toBe('one\n');
+  });
+
+  it('shares one VM between sandboxes given the same id and no registry, as the in-process default', async () => {
+    const id = `shared-${Date.now()}`;
+    const a = new LambdaMicrovmSandbox({ id, image: 'img', client: aws.client, workingDirectory: tmp });
+    const b = new LambdaMicrovmSandbox({ id, image: 'img', client: aws.client, workingDirectory: tmp });
+    sandboxes.push(a, b);
+    expect(await a.start()).toEqual({ outcome: 'created' });
+    expect(await b.start()).toEqual({ outcome: 'connected' });
+    expect(b.microvmId).toBe(a.microvmId);
+    expect(count('RunMicrovm')).toBe(1);
+    await a._destroy();
+  });
+
+  it('replaces a registered VM whose sandboxd is older, so rebuilding the image is enough to upgrade', async () => {
+    await make().start();
+    // The registered VM answers an older protocol once (an image built before the upgrade); the new VM is current.
+    let first = true;
+    aws.rewriteStatus = s => {
+      const old = first;
+      first = false;
+      return old ? { ...s, protocol: 0 } : s;
+    };
+    const upgraded = make();
+    expect(await upgraded.start()).toEqual({ outcome: 'created' });
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(upgraded.microvmId).toBe('mvm-2');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
+  });
+
+  it('leaves a registered VM whose sandboxd is newer to the newer package, and says so', async () => {
+    await make().start();
+    aws.rewriteStatus = s => ({ ...s, protocol: 99 });
+    const start = make().start();
+    await expect(start).rejects.toThrow(/protocol 99/);
+    await expect(start).rejects.toMatchObject({ code: 'SANDBOXD_PROTOCOL_MISMATCH' });
+    await expect(start).rejects.toBeInstanceOf(SandboxError);
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-1');
+    expect(count('RunMicrovm')).toBe(1);
+  });
+
+  it('honours the start abort signal while it resumes a registered VM', async () => {
+    setup({ transitionMs: 3_000 });
+    const sandbox = make();
+    await sandbox.start();
+    await sandbox._stop();
+    await until(() => aws.vm('mvm-1').state === 'SUSPENDED', 10_000);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 200);
+    const t = Date.now();
+    await expect(make().start({ abortSignal: controller.signal })).rejects.toThrow();
+    expect(Date.now() - t).toBeLessThan(1_500);
+    expect(count('ResumeMicrovm')).toBe(1);
+  });
+
+  it("runs the owner's onStart hook on each start, with the outcome, before Mastra uses the VM", async () => {
+    const seen: (string | undefined)[] = [];
+    const onStart: LambdaMicrovmSandboxOptions['onStart'] = async ({ sandbox: sb, outcome }) => {
+      seen.push(outcome);
+      await sb.executeCommand!(`touch ${path.join(tmp, `set-up-${seen.length}`)}`);
+    };
+    expect(await make({ onStart }).start()).toEqual({ outcome: 'created' });
+    expect(await make({ onStart }).start()).toEqual({ outcome: 'connected' });
+    expect(seen).toEqual(['created', 'connected']);
+    expect(fs.existsSync(path.join(tmp, 'set-up-2'))).toBe(true);
+  });
+
+  it('refuses an image whose sandboxd speaks another protocol, and ends and forgets that VM', async () => {
+    aws.rewriteStatus = s => ({ ...s, protocol: 99 });
+    const start = make().start();
+    await expect(start).rejects.toThrow(/protocol 99/);
+    await expect(start).rejects.toMatchObject({ code: 'SANDBOXD_PROTOCOL_MISMATCH' });
+    await expect(start).rejects.toBeInstanceOf(SandboxError);
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+  });
+
+  it('honours the start abort signal, and ends and forgets the VM it was waiting for', async () => {
+    const controller = new AbortController();
+    aws.rewriteStatus = s => {
+      controller.abort();
+      return s;
+    };
+    await expect(make().start({ abortSignal: controller.signal })).rejects.toThrow();
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+    const aborted = new AbortController();
+    aborted.abort();
+    const calls = aws.calls.length;
+    await expect(make({ id: 'sandbox-2' }).start({ abortSignal: aborted.signal })).rejects.toThrow();
+    expect(aws.calls.slice(calls)).not.toContain('RunMicrovm');
+  });
+
+  it('replaces a VM on another image version at the next start, and keeps one on the pinned version', async () => {
+    const pinnedTo = (imageVersion: string) => make({ image: FAKE_IMAGE_ARN, imageVersion });
+    await make().start();
+    // mvm-1 runs version 1 (the image's latest when none was pinned). A sandbox pinned to version 2 ends it and starts one on 2.
+    const pinned = pinnedTo('2');
+    expect(await pinned.start()).toEqual({ outcome: 'created' });
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(pinned.microvmId).toBe('mvm-2');
+    expect(aws.runInputs.at(-1)).toMatchObject({ imageVersion: '2' });
+    // Another sandbox pinned to the same version connects to it.
+    const same = pinnedTo('2');
+    expect(await same.start()).toEqual({ outcome: 'connected' });
+    // A sandbox still pinned to the older version 1 (before it rolls) uses the newer VM rather than ending it.
+    const older = pinnedTo('1');
+    expect(await older.start()).toEqual({ outcome: 'connected' });
+    expect(older.microvmId).toBe('mvm-2');
+    // An unpinned sandbox uses whatever is there.
+    const any = make();
+    expect(await any.start()).toEqual({ outcome: 'connected' });
+    expect(any.microvmId).toBe('mvm-2');
+  });
+
+  it('replaces a VM on another image ARN at the next start', async () => {
+    await make({ image: FAKE_IMAGE_ARN }).start();
+    const other = make({ image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:other' });
+    expect(await other.start()).toEqual({ outcome: 'created' });
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(other.microvmId).toBe('mvm-2');
+  });
+});
+
+describe('LambdaMicrovmSandbox when the VM ends', () => {
+  it('cuts what ran there and starts a new VM for the next call', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    aws.endOnItsOwn('mvm-1');
+    const cut = await h.wait();
+    expect(cut.exitCode).toBe(137);
+    expect(cut.stderr).toMatch(/the sandbox ended/);
+    expect((await sandbox.executeCommand!('echo fresh')).stdout).toBe('fresh\n');
+    expect(sandbox.microvmId).toBe('mvm-2');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
+  });
+
+  it('retries a file call once on a new VM when the VM had ended before it', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    aws.endOnItsOwn('mvm-1');
+    // Two calls in flight together: each gets its own retry, on the one new VM.
+    await Promise.all([
+      sandbox.filesystem.writeFile(path.join(tmp, 'after.txt'), 'ok'),
+      sandbox.filesystem.writeFile(path.join(tmp, 'also.txt'), 'ok'),
+    ]);
+    expect(sandbox.microvmId).toBe('mvm-2');
+    expect(await sandbox.filesystem.readFile(path.join(tmp, 'also.txt'))).toBe('ok');
+  });
+
+  it('ends a VM that AWS says runs but that answers nothing, cutting its processes, and starts a new one', async () => {
+    // As when a VM's network connector is deleted while it runs: AWS still reports RUNNING, and no request is answered.
+    const sandbox = make({ unresponsiveTimeoutMs: 1_500 });
+    const h = await sandbox.processes.spawn('sleep 30');
+    aws.stopAnswering('mvm-1');
+    const cut = await h.wait();
+    expect(cut.exitCode).toBe(137);
+    expect(cut.stderr).toMatch(/stopped answering|answered no request/);
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect((await sandbox.executeCommand!('echo fresh')).stdout).toBe('fresh\n');
+    expect(sandbox.microvmId).toBe('mvm-2');
+    expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
+  }, 20_000);
+
+  it('leaves a VM that answered within the window: a short silence is not the end', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 60_000 });
+    await sandbox.start();
+    aws.stopAnswering('mvm-1');
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    aws.vm('mvm-1').unreachable = false;
+    await sandbox.processes.list();
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    expect(count('TerminateMicrovm')).toBe(0);
+  }, 20_000);
+
+  it('terminates and forgets on destroy, ending the handles on that VM', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    await sandbox._destroy();
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+    const r = await h.wait();
+    expect(r.exitCode).toBe(137);
+    expect(r.stderr).toMatch(/destroyed/);
+  });
+});
+
+describe('LambdaMicrovmSandbox configuration', () => {
+  it('gives the VM the 8-hour lifetime by default and refuses one outside 1 to 28,800 seconds', async () => {
+    await make().start();
+    expect(aws.runInputs[0]?.maximumDurationInSeconds).toBe(28_800);
+    for (const bad of [0, 28_801, 1.5]) {
+      expect(() => make({ maximumDurationInSeconds: bad })).toThrow(RangeError);
+    }
+  });
+
+  it('sends an idle policy that keeps a stopped VM for its lifetime, with auto-resume off', async () => {
+    await make({ maximumDurationInSeconds: 7200 }).start();
+    expect(aws.runInputs[0]?.idlePolicy).toEqual({
+      maxIdleDurationSeconds: 300,
+      suspendedDurationSeconds: 7200,
+      autoResumeEnabled: false,
+    });
+    expect(make({ idlePolicy: { maxIdleDurationSeconds: 60 } }).idlePolicy).toEqual({
+      maxIdleDurationSeconds: 60,
+      suspendedDurationSeconds: 28_800,
+      autoResumeEnabled: false,
+    });
+    // AWS's ranges (IdlePolicy API reference): idle at least 60 s; suspended at least 0 (end once suspended).
+    expect(make({ idlePolicy: { suspendedDurationSeconds: 0 } }).idlePolicy.suspendedDurationSeconds).toBe(0);
+    for (const bad of [
+      { maxIdleDurationSeconds: 59 },
+      { maxIdleDurationSeconds: 28_801 },
+      { suspendedDurationSeconds: -1 },
+    ]) {
+      expect(() => make({ idlePolicy: bad }), JSON.stringify(bad)).toThrow(RangeError);
+    }
+  });
+
+  it('defaults ingress to the region HTTP_INGRESS connector and passes the sandboxd key in the run hook payload', async () => {
+    await make().start();
+    expect(aws.runInputs[0]).toMatchObject({
+      imageIdentifier: 'img',
+      ingressNetworkConnectors: ['arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:HTTP_INGRESS'],
+    });
+    const payload = JSON.parse(String(aws.runInputs[0]?.runHookPayload)) as { key: string };
+    expect(payload.key.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it('clones its configuration, with idleTimeoutMinutes as the idle time before suspend', async () => {
+    const sandbox = make({ maximumDurationInSeconds: 3600 });
+    const clone = sandbox.clone({ id: 'sandbox-2', idleTimeoutMinutes: 30 });
+    sandboxes.push(clone);
+    expect(clone.id).toBe('sandbox-2');
+    await clone.start();
+    expect(aws.runInputs.at(-1)).toMatchObject({
+      imageIdentifier: 'img',
+      maximumDurationInSeconds: 3600,
+      idlePolicy: { maxIdleDurationSeconds: 1800, suspendedDurationSeconds: 3600, autoResumeEnabled: false },
+    });
+    expect((await clone.executeCommand!('pwd')).stdout.trim()).toBe(fs.realpathSync(tmp));
+    expect(await registry.get('sandbox-2')).toMatchObject({ microvmId: clone.microvmId });
+    expect(() => sandbox.clone({ idleTimeoutMinutes: 481 })).toThrow(RangeError);
+  });
+
+  it('destroys the AWS client it built itself, never one it was given', async () => {
+    const destroy = vi.spyOn(LambdaMicrovmsClient.prototype, 'destroy');
+    try {
+      await new LambdaMicrovmSandbox({ image: 'img', region: 'us-east-1' })._destroy();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      const given = new LambdaMicrovmsClient({ region: 'us-east-1' });
+      await new LambdaMicrovmSandbox({ image: 'img', client: given })._destroy();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      given.destroy();
+    } finally {
+      destroy.mockRestore();
+    }
+  });
+});
+
+describe('grep text extensions', () => {
+  it("keeps the extensions core's grep searches", () => {
+    const local = new LocalFilesystem({ basePath: os.tmpdir() });
+    const probes = [
+      ...GREP_TEXT_EXTENSIONS,
+      ...['.cjs', '.cts', '.mts', '.map', '.lockb', '.cfg', '.conf', '.rst', '.adoc', '.tex', '.bat', '.ps1'],
+      ...[
+        '.pl',
+        '.pm',
+        '.scala',
+        '.clj',
+        '.ex',
+        '.exs',
+        '.erl',
+        '.hs',
+        '.ml',
+        '.fs',
+        '.cs',
+        '.vb',
+        '.m',
+        '.mm',
+        '.zig',
+      ],
+      ...['.nim', '.jl', '.groovy', '.dockerfile', '.mk', '.cmake', '.gitignore', '.editorconfig', '.txt~', '.json5'],
+      ...['.yml.example', '.astro', '.prisma', '.hcl', '.nix', '.vim', '.el', '.org', '.asciidoc', '.pug', '.styl'],
+      ...['.png', '.jpg', '.gif', '.pdf', '.zip', '.gz', '.wasm', '.bin', '.exe', '.so', '.ttf', '.woff2', '.mp4'],
+    ];
+    for (const ext of probes) expect(GREP_TEXT_EXTENSIONS.includes(ext), ext).toBe(local.isTextFile(`f${ext}`));
+  });
+});
+
+describe('compareVersions', () => {
+  it('compares image versions part by part as numbers', () => {
+    expect(compareVersions('3.0', '2.0')).toBe(1);
+    expect(compareVersions('2.0', '10.0')).toBe(-1);
+    expect(compareVersions('3', '3.0')).toBe(0);
+    expect(compareVersions('3.1', '3.0')).toBe(1);
+  });
+});

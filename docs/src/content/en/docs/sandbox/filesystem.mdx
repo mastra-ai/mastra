@@ -217,6 +217,7 @@ Built-in sandbox mounting currently includes:
 | E2B | Amazon S3, Google Cloud Storage, Azure Blob Storage |
 | Daytona | Amazon S3, Google Cloud Storage, Azure Blob Storage |
 | Blaxel | Amazon S3, Google Cloud Storage |
+| AWS Lambda MicroVMs | Amazon S3, Google Cloud Storage, Azure Blob Storage |
 
 Remote mounts may require `s3fs`, `gcsfuse`, or `blobfuse2` inside the sandbox. Some backends install missing software during startup, which can require network access and additional startup time. Other combinations require an [`onMount`](/reference/workspace/workspace-class#constructor-parameters) hook or provider-specific setup.
 

@@ -1,0 +1,601 @@
+---
+title: "AWS Lambda MicroVMs | Sandbox"
+description: "Run Mastra workspace commands, background processes, and file operations in AWS Lambda MicroVMs that suspend and resume with their memory and disk."
+packages:
+  - "@mastra/lambda-microvms"
+---
+
+# AWS Lambda MicroVMs
+
+Executes commands in [AWS Lambda MicroVMs](https://docs.aws.amazon.com/lambda/latest/dg/lambda-microvms-guide.html). Each `LambdaMicrovmSandbox` is one MicroVM: `start()` launches it or resumes the one it already has, `stop()` suspends it with its memory and disk, and `destroy()` terminates it. The sandbox supports commands with streaming output and timeouts, background processes with stdin, and a filesystem on the VM's own disk. For interface details, see [WorkspaceSandbox interface](/reference/workspace/sandbox).
+
+The VM's image runs `sandboxd`, a small Node.js server included in the package. It answers the Lambda MicroVMs lifecycle hooks and serves the API the provider calls through the VM's endpoint. You build the image and pass its ARN to the sandbox. See [Building the image](#building-the-image).
+
+:::note
+
+A MicroVM lives for at most 8 hours, suspended time included, and a suspended VM is kept only for the idle policy's `suspendedDurationSeconds`. When AWS ends a VM, its processes stop and its local disk is gone. The sandbox then starts a new VM on its next call. Keep anything that must outlive a VM off its local disk. See [Idle policy](#idle-policy) and [When the VM ends](#when-the-vm-ends).
+
+:::
+
+## Installation
+
+```bash npm2yarn
+npm install @mastra/lambda-microvms
+```
+
+The provider calls the Lambda MicroVMs API with the AWS SDK's default credential chain. Pass `region`, or a preconfigured `client`, to choose otherwise.
+
+Where your server has no AWS role of its own, for example on a hosting platform outside AWS, set the credentials of an IAM identity with the permissions in [IAM permissions](#iam-permissions) as environment variables. Keep them out of your code.
+
+```bash
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+# Only for temporary credentials
+AWS_SESSION_TOKEN=your-session-token
+# Used when you don't pass region
+AWS_REGION=us-east-1
+```
+
+## Usage
+
+Add a `LambdaMicrovmSandbox` to a workspace, with its filesystem, and assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/dev-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Workspace } from '@mastra/core/workspace'
+import { LambdaMicrovmSandbox } from '@mastra/lambda-microvms'
+
+const sandbox = new LambdaMicrovmSandbox({
+  id: 'my-project',
+  image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image',
+  region: 'us-east-1',
+  workingDirectory: '/workspace',
+})
+
+const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem })
+
+export const devAgent = new Agent({
+  id: 'dev-agent',
+  name: 'dev-agent',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  instructions: 'You are a helpful development assistant.',
+  workspace,
+})
+```
+
+Register the agent with your `Mastra` instance, for example `new Mastra({ agents: { devAgent } })` in `src/mastra/index.ts`. The server runs only registered agents.
+
+`image` is the ARN of an image that runs `sandboxd`: see [Building the image](#building-the-image), whose `Dockerfile` creates `/workspace`. The `workingDirectory` must exist in the image, or every command fails with `cwd /workspace is not a directory`. Commands run there, and the agent's file tools resolve relative paths there too, so a file the agent writes as `hello.js` is the one `node hello.js` runs. The identity your server runs as needs the permissions in [IAM permissions](#iam-permissions). The VM reaches the internet through the image's egress connectors, `INTERNET_EGRESS` unless you created the image with others.
+
+Run commands programmatically through the sandbox:
+
+```typescript
+const result = await sandbox.executeCommand('npm', ['test'], {
+  cwd: '/workspace',
+  timeout: 300_000,
+})
+```
+
+## Building the image
+
+A Lambda MicroVM image is built by Lambda from a zip in Amazon S3 that holds a `Dockerfile` and your files. See [MicroVM images](https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html) in the AWS documentation. For this provider the image needs:
+
+- Node.js 20 or later, to run `sandboxd`.
+- `/bin/bash`, which runs every command.
+- `sandboxd` started by the `Dockerfile`'s `ENTRYPOINT` or `CMD`. It answers the lifecycle hooks on port 9000 and the provider's API on port 8080.
+
+Lambda needs two things before it builds: an S3 bucket in the image's Region for the zip, and a build role that Lambda assumes to read the zip and write the build logs. Create the role with this trust policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Service": "lambda.amazonaws.com" },
+      "Action": "sts:AssumeRole",
+      "Condition": { "StringEquals": { "aws:SourceAccount": "111122223333" } }
+    }
+  ]
+}
+```
+
+Give it `s3:GetObject` on the zip and `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents` on the build log group, which is `/aws/lambda-microvms/<image name>` unless you set `logging`.
+
+Copy `sandboxd` from the installed package into a directory next to a `Dockerfile`. It's a single file with no dependencies, exported as `@mastra/lambda-microvms/sandboxd`:
+
+```bash
+mkdir sandbox-image
+cp node_modules/@mastra/lambda-microvms/server/sandboxd.mjs sandbox-image/
+```
+
+A `Dockerfile` on the Lambda base container image for Amazon Linux 2023:
+
+```dockerfile title="sandbox-image/Dockerfile"
+FROM public.ecr.aws/lambda/microvms:al2023-minimal
+RUN dnf install -y nodejs24 && dnf clean all
+RUN mkdir -p /workspace
+COPY sandboxd.mjs /opt/sandboxd/sandboxd.mjs
+ENTRYPOINT ["node", "/opt/sandboxd/sandboxd.mjs"]
+```
+
+Install the tools your agent needs in the same `Dockerfile`, and create the directory you pass as `workingDirectory`. The minimal base image has few tools: agents often reach for `find` (`findutils`) and `git`, which it doesn't include. The build has internet access, so `dnf install` and `npm install` work there.
+
+Zip the directory, upload it, and create the image with the hooks on port 9000. The build takes a few minutes. `aws lambda-microvms get-microvm-image --image-identifier <imageArn>`, with the `imageArn` from the response, reports `CREATED` when it's done, and the build log group shows why a build failed.
+
+```bash
+cd sandbox-image && zip ../sandbox-image.zip Dockerfile sandboxd.mjs && cd ..
+aws s3 cp sandbox-image.zip s3://my-bucket/sandbox-image.zip
+
+aws lambda-microvms create-microvm-image \
+  --region us-east-1 \
+  --name my-sandbox-image \
+  --code-artifact uri=s3://my-bucket/sandbox-image.zip \
+  --base-image-arn arn:aws:lambda:us-east-1:aws:microvm-image:al2023-1 \
+  --build-role-arn arn:aws:iam::111122223333:role/my-sandbox-image-build \
+  --hooks file://hooks.json
+```
+
+```json title="hooks.json"
+{
+  "port": 9000,
+  "microvmImageHooks": { "ready": "ENABLED", "validate": "ENABLED" },
+  "microvmHooks": {
+    "run": "ENABLED",
+    "resume": "ENABLED",
+    "suspend": "ENABLED",
+    "terminate": "ENABLED"
+  }
+}
+```
+
+The image is built for ARM64 unless you pass `--cpu-configurations architecture=X86_64`. Pass the `imageArn` from the response as the sandbox's `image`.
+
+- The `run` hook receives the key that the provider generated for the VM, and `sandboxd` refuses every API call without it. Without the `run` hook, `sandboxd` never accepts a call.
+- The `validate` hook fails the image build when `/bin/bash` is missing. A broken image then fails its build instead of its first command.
+- The provider's endpoint tokens allow port 8080 only, so callers that hold one can't reach the hooks on port 9000.
+- `sandboxd` reports the API protocol it speaks. Copy `sandboxd.mjs` again and rebuild the image whenever you upgrade the package. A VM already registered for the ID whose `sandboxd` is older than the package is terminated at the next `start()`, which launches a new one from the image. When the image itself is still older, `start()` fails with an error that says to rebuild it. A VM whose `sandboxd` is newer than the package is left running for the newer package, and `start()` fails until you upgrade.
+
+To rebuild or change the image, upload a new zip and run `aws lambda-microvms update-microvm-image --image-identifier <imageArn>` with the options you created the image with, `--hooks` included. The update replaces the image's whole configuration rather than merging into it. It builds a new version, and `get-microvm-image` reports `UPDATED` when it's done. Sandboxes without `imageVersion` launch new VMs from the latest version.
+
+To mount file systems inside the VM (see [Storage](#storage)), create the image with `additionalOsCapabilities: ["ALL"]`.
+
+## IAM permissions
+
+The AWS identity that runs your Mastra server needs:
+
+- `lambda:RunMicrovm`, `lambda:GetMicrovm`, `lambda:ResumeMicrovm`, `lambda:SuspendMicrovm`, `lambda:TerminateMicrovm`, and `lambda:CreateMicrovmAuthToken` on the image.
+- `lambda:PassNetworkConnector` on every network connector the VM gets: the region's `HTTP_INGRESS` connector the provider passes by default, the image's egress connectors (`INTERNET_EGRESS` unless you created the image with others), and any you pass yourself. `RunMicrovm` is denied without it, even for the connectors AWS manages.
+- `iam:PassRole` on the execution role, when you set `executionRoleArn`.
+
+For an image in `us-east-1` with the default connectors:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "lambda:RunMicrovm",
+        "lambda:GetMicrovm",
+        "lambda:ResumeMicrovm",
+        "lambda:SuspendMicrovm",
+        "lambda:TerminateMicrovm",
+        "lambda:CreateMicrovmAuthToken"
+      ],
+      "Resource": "arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": [
+        "arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:HTTP_INGRESS",
+        "arn:aws:lambda:us-east-1:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+      ]
+    }
+  ]
+}
+```
+
+## Constructor parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'image',
+    type: 'string',
+    description:
+      'ARN of the MicroVM image. The image must run `sandboxd`. A VM found for the ID on another image ARN is terminated and replaced at the next start.',
+  },
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Logical sandbox ID. The same ID finds the same VM through the registry.',
+    isOptional: true,
+    defaultValue: "'lambda-microvm-' + UUID",
+  },
+  {
+    name: 'imageVersion',
+    type: 'string',
+    description:
+      "Image version to run. When set, a VM found for this ID on an older version is terminated and replaced at the next start; one on the same or a newer version is used. When not set, new VMs run the image's latest active version and a VM found is used whatever its version.",
+    isOptional: true,
+  },
+  {
+    name: 'region',
+    type: 'string',
+    description: 'AWS region for the Lambda MicroVMs client. Falls back to the AWS SDK default region chain.',
+    isOptional: true,
+  },
+  {
+    name: 'executionRoleArn',
+    type: 'string',
+    description: 'IAM role the VM runs with. Without it, commands in the VM have no AWS credentials.',
+    isOptional: true,
+  },
+  {
+    name: 'ingressNetworkConnectors',
+    type: 'string[]',
+    description: "Ingress network connector ARNs. The VM's endpoint needs one.",
+    isOptional: true,
+    defaultValue: "The region's HTTP_INGRESS connector",
+  },
+  {
+    name: 'egressNetworkConnectors',
+    type: 'string[]',
+    description: 'Egress network connector ARNs, for example one that reaches a VPC.',
+    isOptional: true,
+  },
+  {
+    name: 'idlePolicy',
+    type: 'Partial<IdlePolicy>',
+    description:
+      "Lambda MicroVMs' idle policy, sent with every `RunMicrovm`. A field left out takes the provider's default. See [Idle policy](#idle-policy).",
+    isOptional: true,
+    defaultValue:
+      '{ maxIdleDurationSeconds: 300, suspendedDurationSeconds: maximumDurationInSeconds, autoResumeEnabled: false }',
+  },
+  {
+    name: 'maximumDurationInSeconds',
+    type: 'number',
+    description:
+      "The VM's wall-clock lifetime, suspended time included, from 1 to 28,800 seconds (8 hours, Lambda MicroVMs' maximum). The idle policy already suspends idle VMs and ends suspended ones, so a shorter lifetime only ends a VM that is in use.",
+    isOptional: true,
+    defaultValue: '28800',
+  },
+  {
+    name: 'logging',
+    type: 'Logging',
+    description: "Where the VM's logs go, passed to `RunMicrovm`.",
+    isOptional: true,
+  },
+  {
+    name: 'fileTransferTimeoutMs',
+    type: 'number',
+    description:
+      'Time limit in milliseconds for one file read or write. By default a write gets 60 seconds plus 4 seconds per MiB, and a read fails only when no data arrives for 60 seconds. The endpoint carries 2 MB/s per vCPU (Lambda MicroVMs developer guide, Networking), so about 0.5 MB/s on the smallest VM size, so set this for large files on small VMs.',
+    isOptional: true,
+  },
+  {
+    name: 'unresponsiveTimeoutMs',
+    type: 'number',
+    description:
+      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137 and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out.',
+    isOptional: true,
+    defaultValue: '300000',
+  },
+  {
+    name: 'registry',
+    type: 'MicrovmRegistry',
+    description:
+      'Where logical IDs map to VMs. The default keeps the map in memory, which only suits one long-lived process. See [Registry](#registry).',
+    isOptional: true,
+    defaultValue: 'InMemoryMicrovmRegistry',
+  },
+  {
+    name: 'client',
+    type: 'LambdaMicrovmsClient',
+    description: 'Preconfigured AWS SDK client. Use this for custom credentials, retry behavior, or tests.',
+    isOptional: true,
+  },
+  {
+    name: 'workingDirectory',
+    type: 'string',
+    description:
+      "Default directory for commands when no per-command `cwd` is given, and the directory the sandbox's `filesystem` resolves relative paths in. The directory must exist in the image.",
+    isOptional: true,
+  },
+  {
+    name: 'timeout',
+    type: 'number',
+    description:
+      'Default command time limit in milliseconds, for commands that set none. At the limit `sandboxd` ends everything the command started, and the command exits with code 124. Set `0` for no limit.',
+    isOptional: true,
+    defaultValue: '300000 (5 minutes)',
+  },
+  {
+    name: 'env',
+    type: 'Record<string, string>',
+    description: 'Environment variables for every command and process.',
+    isOptional: true,
+  },
+  {
+    name: 'onStart',
+    type: '(args: { sandbox, outcome }) => Promise<void>',
+    description:
+      "Runs after every start, including a resume and a new VM after the old one ended. `outcome` is `'created'` for a new VM and `'connected'` for an existing one, including the VM of another process that won a start race for the same ID.",
+    isOptional: true,
+  },
+  {
+    name: 'instructions',
+    type: 'string',
+    description: 'Custom instructions that replace the default returned by `getInstructions()`.',
+    isOptional: true,
+  },
+]}
+/>
+
+## Properties
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Logical sandbox ID.',
+  },
+  {
+    name: 'provider',
+    type: "'lambda-microvms'",
+    description: 'Provider type identifier.',
+  },
+  {
+    name: 'status',
+    type: 'ProviderStatus',
+    description:
+      "Current lifecycle status: `'pending'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
+  },
+  {
+    name: 'microvmId',
+    type: 'string | undefined',
+    description: "The VM's ID once started.",
+  },
+  {
+    name: 'filesystem',
+    type: 'LambdaMicrovmFilesystem',
+    description:
+      "The VM's own disk through `sandboxd`. Relative paths resolve in `workingDirectory`, or in `/` without one.",
+  },
+  {
+    name: 'processes',
+    type: 'LambdaMicrovmProcessManager',
+    description: 'Background process manager.',
+  },
+  {
+    name: 'maximumDurationInSeconds',
+    type: 'number',
+    description: "The VM's wall-clock lifetime in seconds.",
+  },
+  {
+    name: 'idlePolicy',
+    type: 'IdlePolicy',
+    description: 'The idle policy sent to `RunMicrovm`, with the defaults filled in.',
+  },
+]}
+/>
+
+## Lifecycle
+
+| Method | Lambda MicroVMs call | Result |
+| - | - | - |
+| `start()` | `RunMicrovm`, or `ResumeMicrovm` when needed | Finds the VM registered for the ID and resumes it if it's suspended, or launches one. |
+| `stop()` | `SuspendMicrovm` | Suspends the VM with its memory and disk. The next `start()` resumes it, as long as the VM is still within its `suspendedDurationSeconds` and its lifetime. |
+| `destroy()` | `TerminateMicrovm` | Terminates the VM and removes it from the registry. |
+
+Commands start the sandbox on demand. Whether a VM is running, suspended, or gone always comes from `GetMicrovm`, never from the VM. A VM that the idle policy suspended is resumed by the next call that needs it. When several calls, or several sandboxes in one process, need the same VM at once, they share one `ResumeMicrovm`, and a transition that another process already started is waited out rather than reported as an error.
+
+`clone()` returns a sandbox with the same configuration and a new ID. Its `idleTimeoutMinutes` option sets the clone's `idlePolicy.maxIdleDurationSeconds`.
+
+### Idle policy
+
+Lambda MicroVMs suspends a VM that has had no traffic through its endpoint for `maxIdleDurationSeconds`, and terminates a VM that has been suspended for `suspendedDurationSeconds`. The Lambda console fills in 300 seconds for each, which would terminate a stopped sandbox five minutes after `stop()`. The API documents no defaults, because every field of the policy is required. The provider always sends a policy:
+
+- `maxIdleDurationSeconds`: 300 (5 minutes).
+- `suspendedDurationSeconds`: the VM's `maximumDurationInSeconds`. A stopped VM keeps its memory and disk until its lifetime ends.
+- `autoResumeEnabled`: `false`. The provider resumes a VM itself when a call needs it. With auto-resume on, any request to the endpoint resumes the VM, and the provider logs a warning.
+
+```typescript
+const sandbox = new LambdaMicrovmSandbox({
+  image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image',
+  // Suspend after 15 idle minutes, and end the VM after 1 hour suspended.
+  idlePolicy: { maxIdleDurationSeconds: 900, suspendedDurationSeconds: 3600 },
+})
+```
+
+`maxIdleDurationSeconds` takes 60 to 28,800 seconds, and `suspendedDurationSeconds` takes 0 to 28,800, where 0 terminates the VM as soon as it's suspended. The minimums are the API's. A value above 28,800 could never take effect within the VM's lifetime.
+
+### Registry
+
+Lambda MicroVMs gives a VM no name or tags. The sandbox keeps the mapping from its logical `id` to the VM's ID, endpoint, and `sandboxd` key in a registry. By default, every sandbox in a process that isn't given a registry shares one in-memory registry. Sandboxes constructed with the same `id` in that process, for example one per request, find the same VM. That registry only lives as long as the process.
+
+If your Mastra server runs several processes, or restarts, pass a shared registry so every process finds the same VM. With the in-memory registry, a restarted process doesn't know the VMs the old one started, so it launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
+
+A registry implements `get()`, `put()`, and `delete()`, backed by any store your processes share:
+
+```typescript
+import type { MicrovmRecord, MicrovmRegistry } from '@mastra/lambda-microvms'
+
+export const registry: MicrovmRegistry = {
+  // The record for an ID, if any.
+  async get(id: string): Promise<MicrovmRecord | undefined> {
+    /* ... */
+  },
+  // Store the record only if the ID has none yet. Return false when another process stored one first.
+  async put(id: string, record: MicrovmRecord): Promise<boolean> {
+    /* ... */
+  },
+  // Remove the record only if it is still this VM's.
+  async delete(id: string, microvmId: string): Promise<void> {
+    /* ... */
+  },
+}
+```
+
+Pass it to every sandbox as `registry`.
+
+A record's `key` opens the VM's `sandboxd` API, so store it as a secret. When two processes start the same ID at once, the one whose `put()` loses terminates its VM and uses the other's.
+
+To keep VMs from piling up:
+
+- Call `destroy()` on sandboxes you're done with.
+- Pass a shared registry. A restarted process then finds the same VMs.
+- In development, set a short `idlePolicy.suspendedDurationSeconds` or `maximumDurationInSeconds`.
+
+`aws lambda-microvms list-microvms` lists the account's VMs, and `aws lambda-microvms terminate-microvm --microvm-identifier <microvmId>` ends one.
+
+### When the VM ends
+
+AWS ends a MicroVM at the end of its `maximumDurationInSeconds`, or when its suspended time under the idle policy runs out. A process running at that moment is cut: its handle exits with code 137 and a note on stderr. The VM's local disk goes with it.
+
+The sandbox then forgets the VM. Its next call starts a new one, and `onStart` runs again. A command, spawn, or file operation that finds the VM ended is retried once on the new VM, because nothing of it ran yet.
+
+## Background processes
+
+`LambdaMicrovmSandbox` includes a process manager. A spawned process runs in the VM, and its handle reads its output with long polls until it exits:
+
+```typescript
+const handle = await sandbox.processes.spawn('node server.js', {
+  env: { PORT: '3000' },
+  onStdout: data => console.log(data),
+})
+
+await handle.sendStdin('reload\n')
+await handle.kill()
+```
+
+`sandboxd` keeps a process's output until the process is released, up to 2 MiB per process. It keeps the 64 most recently finished processes that weren't released, and forgets older ones. A handle that reattaches with `processes.get(pid)`, for example after your server restarts, reads the output from the start.
+
+A command returns when its main process exits, even if a child it started in the background still holds its output open, and that child is killed with it.
+
+Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to everything the command started, background jobs included, then `SIGKILL` 2 seconds later, and the command exits with code 124 and `timedOut: true`. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
+
+A handle reads its process's output with long polls through the VM's endpoint, and that traffic counts for the idle policy. The VM's own CPU doesn't count. An attached handle of a running process keeps the VM from being suspended as idle. A long build therefore runs to its time limit. Release the handle with `processes.release(pid)`, or kill the process, to let the VM idle. A process that nothing reads, such as one started with `setsid`, doesn't keep the VM awake: it's suspended with the VM and runs on when the VM resumes. `stop()` pauses every handle's polls until the next `start()`, and a handle never resumes a VM that was suspended: it waits until the VM runs again.
+
+See [`SandboxProcessManager` reference](/reference/workspace/process-manager) for the full API.
+
+## Storage
+
+The VM's disk lasts as long as the VM. For files that must outlast it, the provider mounts storage in two ways, and mounts it again after every resume:
+
+- **S3 Files volumes** (`volumes`): an [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html) file system, a POSIX file system kept in sync with an S3 bucket. Use it for a workspace where tools do most of their work: git, package installs, builds, editors, many small files.
+- **Workspace mounts** (`mounts`): Mastra's portable mounts, the same S3, GCS, and Azure Blob filesystems that the E2B provider mounts, through FUSE. Use them to share a bucket with other sandbox providers or to read data sets.
+
+Both need an image created with `additionalOsCapabilities: ["ALL"]`, and both run as root in the VM.
+
+### Volumes
+
+```typescript
+import { fromTemporaryCredentials } from '@aws-sdk/credential-providers'
+import { LambdaMicrovmSandbox } from '@mastra/lambda-microvms'
+
+// A role with the S3 Files permissions below
+const mountRoleArn = 'arn:aws:iam::111122223333:role/my-sandbox-mount'
+
+const sandbox = new LambdaMicrovmSandbox({
+  image: 'arn:aws:lambda:us-east-1:111122223333:microvm-image:my-sandbox-image',
+  workingDirectory: '/mnt/workspace',
+  volumes: [
+    {
+      fileSystemId: 'fs-0123456789abcdef0',
+      accessPointId: 'fsap-0123456789abcdef0',
+      mountPath: '/mnt/workspace',
+    },
+  ],
+  volumeCredentials: fromTemporaryCredentials({ params: { RoleArn: mountRoleArn } }),
+})
+```
+
+`fromTemporaryCredentials` comes from the `@aws-sdk/credential-providers` package, which you install alongside the provider.
+
+At every start and resume, before `onStart` runs, the sandbox mounts each volume that isn't mounted, mounts again any whose connection was lost while the VM was suspended, and unmounts volumes that are no longer listed. A resume that a call makes, after the idle policy suspended the VM, does the same before the call goes on. A volume that can't be mounted fails the start or the call with a `VolumeMountError` that names it, and the next call tries again. `getInstructions()` tells the agent how many volumes are attached.
+
+`volumes` can be a function, called at every start and resume, for volumes that change over a sandbox's life. Call `refreshVolumes()` to apply a change to a running VM: it returns the paths it unmounted. An unmount doesn't stop a process in the VM that already holds files open on the volume. When a removed volume must be out of reach at once, set `replaceVmOnVolumeRemoval: true`: the sandbox then ends a VM instead of unmounting a volume from it, whenever it finds a volume on the VM that `volumes` no longer lists, or lists with another configuration. A start launches a new VM in its place. A resume or `refreshVolumes()` throws a `VolumesRemovedError` that names the paths, and the next call starts a new VM.
+
+`volumeCredentials` takes fixed credentials or a credential provider, as any AWS SDK client does. The sandbox writes them to a profile in root's AWS credentials file, passed to the mount helper on stdin rather than on a command line. It renews credentials from a provider before they expire, early enough that they're still valid after the longest idle suspend: the mount reads the profile again each time it reconnects. A live mount picks up renewed credentials without remounting. Without `volumeCredentials`, the mount helper uses the VM's execution role (`executionRoleArn`), which then needs the permissions below.
+
+The VM has no network path into the file system's VPC, so it mounts through S3 Files' regional endpoints over port 443 (see [Mounting with S3 Files Endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-networking.html)). The image needs:
+
+- `amazon-efs-utils` 4.0.0 or later, which provides the `s3files` mount type, `efs-proxy`, and `amazon-efs-mount-watchdog`. The sandbox starts the watchdog itself, once per VM, since `sandboxd` isn't an init system.
+- `connection_mode = endpoint` in `/etc/amazon/efs/s3files-utils.conf`. The default, `auto`, tries the file system's mount targets first, which the VM can't reach.
+
+The identity that mounts needs `s3files:CreateMountSession`, `s3files:ClientMount`, and `s3files-endpoint:ClientMount` on the file system, `s3files:ClientWrite` and `s3files-endpoint:ClientWrite` unless every volume is `readOnly`, and `s3files:GetAccessPoint` on an access point that it mounts through.
+
+S3 Files exports changes to the bucket after about a minute without writes to a file. Keep one writer per file: read the bucket from elsewhere, but write through the mount.
+
+### Workspace mounts
+
+The provider implements `mount()`, so a workspace's `mounts` config works as it does with E2B:
+
+```typescript
+import { S3Filesystem } from '@mastra/s3'
+
+const workspace = new Workspace({
+  sandbox,
+  mounts: {
+    '/data': new S3Filesystem({
+      bucket: 'my-bucket',
+      region: 'us-east-1',
+      accessKeyId,
+      secretAccessKey,
+      sessionToken,
+    }),
+  },
+})
+```
+
+| Filesystem | `getMountConfig()` type | Tool in the image |
+| - | - | - |
+| S3 and S3-compatible (R2, MinIO) | `s3` | `s3fs` |
+| Google Cloud Storage | `gcs` | `gcsfuse` |
+| Azure Blob Storage | `azure-blob` | `blobfuse2` |
+
+The provider doesn't install the tools at mount time, since a VM's image is fixed. Install them in the image. On a Debian-based image:
+
+```dockerfile
+RUN apt-get update && apt-get install -y --no-install-recommends s3fs && rm -rf /var/lib/apt/lists/*
+```
+
+S3 mounts on AWS go to the bucket's regional endpoint, so set `region` to the bucket's region. A mount without credentials is read-only and works only for a public bucket.
+
+A mount whose tool is missing is marked `unavailable`, with an error that names the tool, and the sandbox starts without it. Each mount keeps a marker of its config, so a start that finds the same mount already in place leaves it alone, and one whose config changed or whose mount was lost mounts it again. The provider refuses to mount over a directory that isn't empty. Mounts with temporary credentials (`sessionToken`) don't renew them: give the filesystem credentials that last as long as the VM, or use an S3 Files volume.
+
+## Editor provider
+
+Register the provider with `MastraEditor` to hydrate stored sandbox configs into runtime instances:
+
+```typescript
+import { MastraEditor } from '@mastra/editor'
+import { lambdaMicrovmSandboxProvider } from '@mastra/lambda-microvms'
+
+const editor = new MastraEditor({
+  sandboxes: { [lambdaMicrovmSandboxProvider.id]: lambdaMicrovmSandboxProvider },
+})
+```
+
+Sandboxes created from stored configs use the process's in-memory registry. See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.
+
+## Limitations
+
+- **8-hour lifetime**: A VM lives for at most 28,800 seconds, suspended time included.
+- **Local disk only by default**: Files on the VM's disk are lost when the VM ends. Use an S3 Files volume or a workspace mount for anything that must last.
+- **FUSE tools in the image**: Workspace mounts use the tools in the image, which the provider doesn't install.
+- **No checkpoints**: `clone()` ignores checkpoint options.
+- **Image-dependent tools**: Commands can use only the tools installed in the image.
+
+## Related
+
+- [WorkspaceSandbox interface](/reference/workspace/sandbox)
+- [Workspace class](/reference/workspace/workspace-class)
+- [Sandbox overview](/docs/sandbox/overview)
+- [Lambda MicroVMs developer guide](https://docs.aws.amazon.com/lambda/latest/dg/lambda-microvms-guide.html)
