@@ -70,6 +70,8 @@ const dropBareBuiltinImports = {
 const browserSafeEntries = [
   'storage/dashboards.js',
   'storage/dashboards.cjs',
+  'storage/trace-query-text.js',
+  'storage/trace-query-text.cjs',
   'llm/reasoning/index.js',
   'llm/reasoning/index.cjs',
   'memory/om-events/index.js',
@@ -111,6 +113,7 @@ export default defineConfig({
     'src/workflows/constants.ts',
     'src/storage/constants.ts',
     'src/storage/dashboards.ts',
+    'src/storage/trace-query-text.ts',
     'src/workflows/builder/index.ts',
     'src/workflows/evented/index.ts',
     'src/loop/server.ts',
