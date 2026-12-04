@@ -9,6 +9,8 @@ export interface ChatModelsApi {
   modelPacks: readonly ModelPack[];
   defaultModelPack: ModelPack | undefined;
   selectedPack: ModelPack | undefined;
+  /** Whether a pack falls back through its models after the first. Off where a send runs one model. */
+  modelFallback: boolean;
   selection: ModelSelectionRequest;
   selectedThinkingLevel: ThinkingLevelSetting | undefined;
   switching: boolean;

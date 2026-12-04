@@ -161,6 +161,7 @@ function renderSession(
   onActivityChange?: (threadId: string, status: string | undefined) => void,
   beforeFirstSend?: () => Promise<void>,
   sessionHost: SessionHost = host,
+  modelFallback?: boolean,
 ) {
   return renderWithProviders(
     <SessionHostContext.Provider value={sessionHost}>
@@ -173,6 +174,7 @@ function renderSession(
             baseUrl={TEST_BASE_URL}
             onActivityChange={onActivityChange}
             beforeFirstSend={beforeFirstSend}
+            modelFallback={modelFallback}
           >
             {children}
           </ManagedAgentSessionProvider>
@@ -761,10 +763,11 @@ describe('ManagedAgentSessionProvider', () => {
         location: { pathname: '/sessions/new', search: '', state: null },
       };
 
-      function servePersonalDefaults(thinkingLevel: string | null = null) {
+      function servePersonalDefaults(thinkingLevel: string | null = null, loaded?: Promise<void>) {
         server.use(
-          http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
-            HttpResponse.json({
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, async () => {
+            await loaded;
+            return HttpResponse.json({
               modelId: null,
               thinkingLevel,
               modelPacks: [
@@ -772,8 +775,8 @@ describe('ManagedAgentSessionProvider', () => {
                 { id: 'deep', name: 'Deep', models: [{ modelId: GPT, thinkingLevel: 'high' }] },
               ],
               defaultModelPackId: 'everyday',
-            }),
-          ),
+            });
+          }),
           http.get(`${TEST_BASE_URL}/web/config/models`, () =>
             HttpResponse.json({
               models: [
@@ -794,6 +797,15 @@ describe('ManagedAgentSessionProvider', () => {
           }),
         );
         return created;
+      }
+
+      function serveThreadModel(sessionModel: Record<string, string>, loaded?: Promise<void>) {
+        server.use(
+          http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async () => {
+            await loaded;
+            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: { sessionModel } });
+          }),
+        );
       }
 
       const sentBody = (requests: Array<{ path: string; body: unknown }>) =>
@@ -868,6 +880,91 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('waits for slow model defaults, then sends on the pack the thread picked', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        const defaults = Promise.withResolvers<void>();
+        servePersonalDefaults(null, defaults.promise);
+        serveThreadModel({ packId: 'deep' });
+        renderSession();
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+        defaults.resolve();
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).toContain(`"model":"${GPT}"`);
+      });
+
+      it("shows the failure and sends nothing when the model defaults can't be read", async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () => new HttpResponse(null, { status: 500 })),
+        );
+        serveThreadModel({ packId: 'deep' });
+        renderSession();
+        await thread.ready();
+
+        expect(await screen.findByLabelText('Model unavailable')).toBeTruthy();
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        expect(await screen.findByText('Unable to load your model defaults. Try again.')).toBeTruthy();
+        expect(thread.requests.map(request => request.path)).not.toContain('send-message');
+      });
+
+      it('pins the thread to its pack model when the thinking level resets before the thread has loaded', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        const threadLoaded = Promise.withResolvers<void>();
+        serveThreadModel({ packId: 'deep' }, threadLoaded.promise);
+        const patches: Array<{ metadata: Record<string, unknown> }> = [];
+        server.use(
+          http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+            const body = (await request.json()) as { metadata: Record<string, unknown> };
+            patches.push(body);
+            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+          }),
+        );
+        renderSession();
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, '/think default{Enter}');
+        threadLoaded.resolve();
+
+        await waitFor(() => expect(patches).toHaveLength(1));
+        expect(patches[0].metadata).toEqual({ sessionModel: { modelId: GPT } });
+      });
+
+      it.each([
+        ['says only the first model of a pack runs on a host without model fallback', false, true],
+        ['leaves that out on a host whose server falls back through the pack', true, false],
+      ])('%s', async (_, modelFallback, noted) => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        renderSession(undefined, undefined, undefined, host, modelFallback);
+        await thread.ready();
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const packs = await screen.findByRole('region', { name: 'Packs' });
+        expect(within(packs).queryByText('Only the first model in each pack runs here.') !== null).toBe(noted);
       });
 
       it('pins the model a handoff starts the thread on', async () => {

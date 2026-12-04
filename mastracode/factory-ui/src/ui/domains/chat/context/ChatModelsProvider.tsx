@@ -56,6 +56,7 @@ function useDraftModels(
     modelPacks: defaults.modelPacks,
     defaultModelPack: defaultModelPack(defaults),
     selectedPack,
+    modelFallback: true,
     selection,
     selectedThinkingLevel:
       selectedPack?.models[0]?.thinkingLevel ?? (selection.kind === 'model' ? selection.thinkingLevel : undefined),
@@ -114,6 +115,7 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
+    modelFallback: true,
     selectedThinkingLevel:
       selectedPack?.models[0]?.thinkingLevel ?? pendingModel?.thinkingLevel ?? phaseModel?.thinkingLevel,
     switching: pending !== undefined,

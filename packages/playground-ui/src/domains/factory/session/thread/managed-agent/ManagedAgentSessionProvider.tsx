@@ -1,12 +1,22 @@
 import { defaultModelPack } from '@internal/factory-contract';
-import type { ModelPack, ModelPackSet, ModelSelectionRequest } from '@internal/factory-contract';
+import type {
+  ModelPack,
+  ModelPackSet,
+  ModelSelectionRequest,
+  PersonalModelDefaultsResponse,
+} from '@internal/factory-contract';
 import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/llm/reasoning';
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
-import { useChatModelCatalogRead, useDefaultModelQuery } from '@mastra/react/hooks/factory';
+import {
+  defaultModelQueryOptions,
+  useChatModelCatalogRead,
+  useDefaultModelQuery,
+  useFactoryWeb,
+} from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -97,6 +107,9 @@ function resolveThreadModel(model: ThreadModel, packs: ModelPackSet): ResolvedTh
   };
 }
 
+const personalPacks = (personal: PersonalModelDefaultsResponse | undefined) =>
+  routedModelDefaults('user', undefined, personal);
+
 const managedAgentThreadsKey = (agentId: string, resourceId: string) =>
   ['managed-agent-session', agentId, resourceId, 'threads'] as const;
 
@@ -115,6 +128,7 @@ export function ManagedAgentSessionProvider({
   threadId,
   baseUrl,
   activeModelId,
+  modelFallback = false,
   onActivityChange,
   beforeFirstSend,
   children,
@@ -125,6 +139,11 @@ export function ManagedAgentSessionProvider({
   threadId?: string;
   baseUrl: string;
   activeModelId?: string;
+  /**
+   * Whether the host's server falls back through a pack's models after the first. Off by default: a managed agent
+   * runs one model per send, so the picker says that only a pack's first model runs.
+   */
+  modelFallback?: boolean;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
   onActivityChange?: (threadId: string, status: ActivityStatus | undefined) => void;
   /** Runs before the message that creates the thread, e.g. to tie the new thread to a board card. A rejection stops the send. */
@@ -170,9 +189,21 @@ export function ManagedAgentSessionProvider({
   );
   const personalDefaults = useDefaultModelQuery();
   const personal = personalDefaults.data;
-  const packs = useMemo(() => routedModelDefaults('user', undefined, personal), [personal]);
+  const defaultsError = personalDefaults.error ?? undefined;
+  const packs = useMemo(() => personalPacks(personal), [personal]);
   const resolvedModel = useMemo(() => resolveThreadModel(storedModel, packs), [storedModel, packs]);
-  const modelId = resolvedModel.modelId ?? activeModelId;
+  // Without the person's defaults, a thread on a pack has no known model; the picker shows the read's failure instead.
+  const modelId = resolvedModel.modelId ?? (defaultsError ? undefined : activeModelId);
+  const web = useFactoryWeb();
+  // Packs and the thinking default live in the person's defaults. A send or a pin that needs them waits for them,
+  // and fails rather than guess a model when they can't be read.
+  const loadPersonalDefaults = useCallback(
+    () =>
+      queryClient.ensureQueryData(defaultModelQueryOptions(web)).catch((cause: unknown) => {
+        throw new Error('Unable to load your model defaults. Try again.', { cause });
+      }),
+    [queryClient, web],
+  );
   const saveThreadModel = useMutation({
     // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
     mutationFn: async (change: (current: ThreadModel) => ThreadModel) => {
@@ -199,6 +230,16 @@ export function ManagedAgentSessionProvider({
       setDraftModel(change);
     },
     [threadId, saveModel],
+  );
+  // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
+  // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
+  // The pack is resolved from the thread as saved, not as rendered: another tab may have picked one since.
+  const detachFromPack = useCallback(
+    async (thinkingLevel: ThinkingLevelSetting | undefined) => {
+      const latestPacks = personalPacks(await loadPersonalDefaults());
+      return changeModel(current => ({ modelId: resolveThreadModel(current, latestPacks).modelId, thinkingLevel }));
+    },
+    [loadPersonalDefaults, changeModel],
   );
 
   const [omState, dispatchOm] = useReducer(runtimeReducer, initialChatRuntime);
@@ -233,20 +274,17 @@ export function ManagedAgentSessionProvider({
       draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       // A message sent before the thread or the person's defaults load still goes out on the thread's own model.
-      const sendPersonal = personalDefaults.isPending
-        ? (await personalDefaults.refetch({ cancelRefetch: false })).data
-        : personal;
-      const sendModel = resolveThreadModel(
+      const [sendPersonal, sendStored] = await Promise.all([
+        loadPersonalDefaults(),
         threadId
-          ? readThreadModel(
-              (await queryClient.ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) }))
-                .metadata ?? undefined,
-            )
+          ? queryClient
+              .ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) })
+              .then(thread => readThreadModel(thread.metadata ?? undefined))
           : draftModel,
-        sendPersonal === personal ? packs : routedModelDefaults('user', undefined, sendPersonal),
-      );
+      ]);
+      const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));
       const sendModelId = sendModel.modelId ?? activeModelId;
-      const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
+      const sendLevel = sendModel.thinkingLevel ?? sendPersonal.thinkingLevel ?? undefined;
       await chat.sendMessage({
         message: outgoing.text,
         ...browserTimeZoneAttributes(),
@@ -436,23 +474,26 @@ export function ManagedAgentSessionProvider({
       modelPacks: packs.modelPacks,
       defaultModelPack: defaultModelPack(packs),
       selectedPack: resolvedModel.pack,
+      modelFallback,
       selection: threadSelection(storedModel),
       selectedThinkingLevel: resolvedModel.thinkingLevel,
       switching: saveThreadModel.isPending,
       isLoading: (Boolean(threadId) && threadQuery.isPending) || personalDefaults.isPending,
-      error: undefined,
+      error: defaultsError,
       select: selectModel,
     }),
     [
       catalog,
       modelId,
       packs,
+      modelFallback,
       resolvedModel,
       storedModel,
       saveThreadModel.isPending,
       threadId,
       threadQuery.isPending,
       personalDefaults.isPending,
+      defaultsError,
       selectModel,
     ],
   );
@@ -465,16 +506,13 @@ export function ManagedAgentSessionProvider({
     return {
       level: override ? { level: override, origin: 'session' } : thinkingDefault,
       thinkingDefault,
-      loadError: undefined,
+      loadError: defaultsError,
       override,
-      // A level of its own detaches the thread from its pack onto the pack's model, as standalone Factory does, so the
-      // override reads as the session's and a reset falls back to the person's default rather than the pack's level.
-      setLevel: level =>
-        changeModel(current => ({ modelId: current.modelId ?? resolvedModel.modelId, thinkingLevel: level })),
-      resetLevel: () => changeModel(current => ({ modelId: current.modelId ?? resolvedModel.modelId })),
+      setLevel: detachFromPack,
+      resetLevel: () => detachFromPack(undefined),
       sessionLevel: { loaded: threadsLoaded, level: sessionLevel, load: async () => sessionLevel },
     };
-  }, [personal, resolvedModel, storedModel, changeModel, threadsLoaded]);
+  }, [personal, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
 
   const threadList = threadsQuery.data?.threads;
   const actions: ChatSessionActionsApi = {
