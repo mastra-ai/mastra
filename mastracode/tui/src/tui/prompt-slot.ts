@@ -7,8 +7,9 @@
  * Every menu still opens with `showModalOverlay` and closes with `tui.hideOverlay()`; `MastraTUI` routes
  * both to the slot.
  *
- * Layout: nothing here edits the rendered frame. Whatever opens under or around the input (menus in the
- * slot, the prompt's `/` and `@` suggestions, approval prompts at the end of the chat) is part of the frame,
+ * Layout: nothing here edits the rendered frame. Whatever opens under or around the input (menus, the
+ * prompt's `/` and `@` suggestions, and the choices of approvals and ask_user questions, which open here
+ * through openPromptChoices) is part of the frame,
  * and one rule lays all of it out: the renderer scrolls when the frame grows and keeps the screen where it
  * was when it shrinks. So the input stays on its row while something under it narrows or closes, and the
  * freed rows stay empty under the status line until the conversation grows into them. This mirrors pi:

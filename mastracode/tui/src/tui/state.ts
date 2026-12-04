@@ -44,8 +44,8 @@ import type { TaskProgressComponent } from './components/task-progress.js';
 import type { TemporalGapComponent } from './components/temporal-gap.js';
 import type { IToolExecutionComponent } from './components/tool-execution-interface.js';
 import type { UserMessageComponent } from './components/user-message.js';
-
 import { showError, showInfo } from './display.js';
+
 import type { FooterAnimationRenderer } from './footer-animation-renderer.js';
 import { GoalManager } from './goal-manager.js';
 import { MouseController } from './mouse/controller.js';
@@ -324,13 +324,6 @@ export interface TUIState {
   /** Queue of pending inline questions waiting to be shown (when one is already active) */
   pendingInlineQuestions: Array<() => void>;
   activeInlinePlanApproval?: PlanApprovalInlineComponent;
-  /**
-   * Focus deferred because a command overlay was open when a plan approval
-   * arrived. Handed off (setFocus) when the overlay stack empties, guarded by
-   * `pendingFocus === activeInlinePlanApproval` so a stale value never steals
-   * focus. See installOverlayFocusHandoff in setup.ts.
-   */
-  pendingFocus?: Component;
   activeOnboarding?: OnboardingInlineComponent;
   lastSubmitPlanComponent?: Component;
   pendingSubmitPlanComponents: Map<string, PlanApprovalInlineComponent>;
