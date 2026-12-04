@@ -107,13 +107,11 @@ function item(
     writtenAt: HOURS_AGO(hoursAgo),
     editedAt: null,
     deletedAt: null,
-    author: { sourceId: `U-${name}`, name },
-    externalParentId: null,
     type: null,
     title: null,
     body,
     links: [],
-    properties: null,
+    properties: { author: name },
     pageId: null,
     version: 1,
     writtenBy: SLACK,
@@ -124,7 +122,7 @@ function item(
 const ITEMS = [
   item('1700000400.000100', 1, 'Ana', 'Release notes for 1.84 are drafted; please read them before 3pm.'),
   item('1700000300.000200', 2, 'Ben', 'Looks good. One fix: the memory section should mention the new TTL.', {
-    externalParentId: '1700000100.000100',
+    type: 'thread-reply',
     editedAt: HOURS_AGO(1.5),
     version: 2,
   }),
@@ -139,7 +137,7 @@ const ITEMS = [
   item('1700000200.000300', 3, 'Cleo', '', {
     body: null,
     deletedAt: HOURS_AGO(2.5),
-    externalParentId: '1700000100.000100',
+    type: 'thread-reply',
   }),
   item('1700000100.000100', 5, 'Ana', 'Thread for 1.84 release notes review.'),
   item('1699990000.000100', 30, 'Dev', 'CI is green again after the lease TTL flake fix.'),
@@ -217,7 +215,6 @@ function runbookFor(request: KnowledgeExplorerSequenceRequest) {
 function sequenceFor(request: KnowledgeExplorerSequenceRequest) {
   let items = ITEMS.filter(
     item =>
-      (!request.parent || item.externalParentId === request.parent || item.externalId === request.parent) &&
       (!request.since || (item.occurredAt ?? '') >= request.since) &&
       (!request.until || (item.occurredAt ?? '') < request.until) &&
       (!request.types ||

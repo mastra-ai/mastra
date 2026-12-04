@@ -76,10 +76,7 @@ export function KnowledgeSequenceItemLine({
           {item.type}
         </Badge>
       ) : null}
-      <span className={cn('min-w-0 flex-1 truncate', item.externalParentId && 'text-muted-foreground')}>
-        {item.externalParentId ? 'Nested: ' : ''}
-        {sequenceItemText(item)}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{sequenceItemText(item)}</span>
     </>
   );
 }

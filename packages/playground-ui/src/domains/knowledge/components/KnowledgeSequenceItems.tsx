@@ -58,15 +58,12 @@ function propertyText(value: unknown, type: string | undefined): string {
 function ItemRow({
   item,
   info,
-  onShowNested,
   onOpenPage,
 }: {
   item: KnowledgeExplorerSequenceItem;
   info?: KnowledgeExplorerSequenceInfo;
-  onShowNested?: () => void;
   onOpenPage?: (pageId: string) => void;
 }) {
-  const author = item.author?.name ?? item.author?.sourceId;
   const typeLabel = item.type ? (info?.itemSchema?.resolved?.types?.[item.type]?.label ?? item.type) : null;
   const properties = item.properties
     ? orderedProperties(item.properties, propertiesSchemaFor(info, item.type)?.properties)
@@ -80,11 +77,6 @@ function ItemRow({
             {typeLabel}
           </Badge>
         ) : null}
-        {author ? (
-          <Txt as="span" variant="body-sm" tone="ink">
-            {author}
-          </Txt>
-        ) : null}
         {item.occurredAt ? (
           <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
             <time dateTime={item.occurredAt}>{timeFormat.format(new Date(item.occurredAt))}</time>
@@ -94,11 +86,6 @@ function ItemRow({
           <Txt as="span" variant="caption" tone="muted">
             (edited)
           </Txt>
-        ) : null}
-        {item.externalParentId ? (
-          <Badge variant="neutral" size="sm">
-            Nested
-          </Badge>
         ) : null}
       </div>
       {item.deletedAt ? (
@@ -156,19 +143,13 @@ function ItemRow({
           ) : null}
         </>
       )}
-      {onShowNested ? (
-        <Button variant="ghost" size="sm" className="self-start" onClick={onShowNested}>
-          Show nested items
-        </Button>
-      ) : null}
     </li>
   );
 }
 
 /**
  * A sequence page's items in the sequence's order, paged with a cursor, narrowed to a date range
- * (timeline sequences), one item and the items nested under it, or an item type, or searched by
- * keyword. Data comes from the host's `useSequence`, one result per request.
+ * (timeline sequences) or an item type, or searched by keyword. Data comes from the host's `useSequence`, one result per request.
  */
 export function KnowledgeSequenceItems({
   pageId,
@@ -186,7 +167,6 @@ export function KnowledgeSequenceItems({
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [reversed, setReversed] = useState(false);
-  const [parent, setParent] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<TypeFilter>({ kind: 'all' });
   const [draft, setDraft] = useState('');
   const [query, setQuery] = useState('');
@@ -195,19 +175,17 @@ export function KnowledgeSequenceItems({
 
   const filters = useMemo<Filters>(() => {
     const next: Filters = {};
-    // Nested items read oldest first, like a conversation; otherwise the sequence's own order unless reversed.
-    if (parent) next.order = 'asc';
-    else if (reversed) next.order = position ? 'desc' : 'asc';
+    // The sequence's own order unless reversed.
+    if (reversed) next.order = position ? 'desc' : 'asc';
     const since = position ? undefined : isoFromLocal(from);
     const until = position ? undefined : isoFromLocal(to);
     if (since) next.since = since;
     if (until) next.until = until;
-    if (parent) next.parent = parent;
     if (typeFilter.kind === 'type') next.types = [typeFilter.type];
     if (typeFilter.kind === 'untyped') next.untyped = true;
     if (query) next.q = query;
     return next;
-  }, [from, to, reversed, parent, typeFilter, query, position]);
+  }, [from, to, reversed, typeFilter, query, position]);
   const requests = useMemo(() => [filters, ...cursors.map(cursor => ({ ...filters, cursor }))], [filters, cursors]);
   const results = useSequence(pageId, requests);
   // Polling can move the boundary of any loaded page. Reanchor the following request before
@@ -255,7 +233,6 @@ export function KnowledgeSequenceItems({
           onSubmit={event => {
             event.preventDefault();
             refilter(setQuery)(draft.trim());
-            if (draft.trim()) setParent(null);
           }}
         >
           <SearchInput
@@ -297,11 +274,9 @@ export function KnowledgeSequenceItems({
             </label>
           </>
         )}
-        {parent ? null : (
-          <Button variant="ghost" size="sm" onClick={() => refilter(setReversed)(!reversed)}>
-            {orderLabel}
-          </Button>
-        )}
+        <Button variant="ghost" size="sm" onClick={() => refilter(setReversed)(!reversed)}>
+          {orderLabel}
+        </Button>
       </div>
       {declaredTypes.length ? (
         <div role="group" aria-label="Item type" className="flex flex-wrap gap-1">
@@ -331,16 +306,6 @@ export function KnowledgeSequenceItems({
           })}
         </div>
       ) : null}
-      {parent ? (
-        <div className="flex items-center gap-2">
-          <Txt as="span" variant="caption" tone="muted">
-            Under {parent}
-          </Txt>
-          <Button variant="ghost" size="sm" onClick={() => refilter(setParent)(null)}>
-            All items
-          </Button>
-        </div>
-      ) : null}
       {results[0]?.isPending ? (
         <div aria-label="Loading items" className="flex flex-col gap-2">
           <SkeletonText className="w-3/4" />
@@ -358,21 +323,7 @@ export function KnowledgeSequenceItems({
       ) : (
         <ol aria-label="Sequence items" className="flex flex-col gap-3">
           {items.map(item => (
-            <ItemRow
-              key={item.id}
-              item={item}
-              info={info}
-              onOpenPage={onOpenPage}
-              onShowNested={
-                parent || item.deletedAt || position
-                  ? undefined
-                  : () => {
-                      setQuery('');
-                      setDraft('');
-                      refilter(setParent)(item.externalParentId ?? item.externalId);
-                    }
-              }
-            />
+            <ItemRow key={item.id} item={item} info={info} onOpenPage={onOpenPage} />
           ))}
         </ol>
       )}

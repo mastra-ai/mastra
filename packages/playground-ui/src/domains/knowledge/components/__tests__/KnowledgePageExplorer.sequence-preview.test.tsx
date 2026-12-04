@@ -41,8 +41,6 @@ function item(id: string, extra: Partial<KnowledgeExplorerSequenceItem> = {}): K
     editedAt: null,
     deletedAt: null,
     position: id,
-    author: null,
-    externalParentId: null,
     type: null,
     title: id,
     body: null,

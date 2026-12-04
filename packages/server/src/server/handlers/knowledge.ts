@@ -422,7 +422,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
   responseSchema: knowledgeSequenceResponseSchema,
   summary: "Read a sequence page's items",
   description:
-    "Returns a sequence page's items in the sequence's order (newest first on a timeline, first position first on a position sequence), paged with cursor, narrowed to a since/until range (timeline sequences only), one parent item, or item types. With q, returns the items matching those keywords instead, best first and not paged. 400 for a date range on a position sequence or a cursor of the other order; 404 when the page is not a sequence the caller can read; 501 when the store has no sequences.",
+    "Returns a sequence page's items in the sequence's order (newest first on a timeline, first position first on a position sequence), paged with cursor, narrowed to a since/until range (timeline sequences only) or item types. With q, returns the items matching those keywords instead, best first and not paged. 400 for a date range on a position sequence or a cursor of the other order; 404 when the page is not a sequence the caller can read; 501 when the store has no sequences.",
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({
@@ -433,7 +433,6 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
     since,
     until,
     order,
-    parent,
     type,
     untyped,
     includeDeleted,
@@ -473,7 +472,6 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
         ...range,
         ...filter,
         order,
-        externalParentId: parent,
         cursor: cursor || undefined,
         includeDeleted: includeDeleted ?? true,
         limit: limit ?? 50,

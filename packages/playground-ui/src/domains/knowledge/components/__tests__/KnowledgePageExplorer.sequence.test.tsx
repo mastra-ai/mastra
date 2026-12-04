@@ -47,13 +47,11 @@ function item(
     editedAt: null,
     deletedAt: null,
     position: null,
-    author: { sourceId: 'U1', name: 'Ada' },
-    externalParentId: null,
     type: null,
     title: null,
     body,
     links: [],
-    properties: null,
+    properties: { author: 'Ada' },
     pageId: null,
     version: 1,
     writtenBy: 'importer:slack',
@@ -68,8 +66,8 @@ const runbook = page('runbook', 'org', { name: 'Runbook', key: 'runbook' });
 
 const root = item('e1', '2026-11-01T09:00:00.000Z', 'Deploy is starting');
 const reply = item('e2', '2026-11-01T09:05:00.000Z', 'Deploy finished', {
-  externalParentId: 'e1',
-  author: { sourceId: 'U2', name: 'Grace' },
+  type: 'thread-reply',
+  properties: { author: 'Grace' },
   editedAt: '2026-11-01T09:06:00.000Z',
 });
 const removed = item('e3', '2026-11-01T10:00:00.000Z', '', { body: null, deletedAt: '2026-11-01T10:01:00.000Z' });
@@ -123,7 +121,6 @@ const steps: KnowledgeExplorerSequenceInfo = { orderBy: 'position', itemSchema: 
 
 function respond(request: KnowledgeExplorerSequenceRequest): KnowledgeExplorerSequence {
   if (request.q) return { items: [reply, root].filter(item => /deploy/i.test(item.body ?? '')), nextCursor: null };
-  if (request.parent) return { items: [reply, root], nextCursor: null };
   if (request.cursor === 'older') return { items: [older], nextCursor: null };
   return { items: [removed, reply, root], nextCursor: 'older' };
 }
@@ -236,35 +233,11 @@ describe('KnowledgePageExplorer sequence', () => {
     expect(itemTexts()).toHaveLength(4);
   });
 
-  it('leaves the nested view when searching the whole sequence', async () => {
-    const { source, calls } = setup();
-    renderPage(source, 'general');
-    const nested = screen.getAllByRole('button', { name: 'Show nested items' })[0];
-    expect(nested).toBeDefined();
-    if (nested) await userEvent.click(nested);
-    await userEvent.type(screen.getByRole('searchbox', { name: 'Search items' }), 'deploy{Enter}');
-    expect(calls.at(-1)?.requests[0]).not.toHaveProperty('parent');
-    expect(screen.queryByText(/^Under /)).toBeNull();
-  });
-
   it('labels ascending pagination as newer items', async () => {
     const { source } = setup();
     renderPage(source, 'general');
     await userEvent.click(screen.getByRole('button', { name: 'Oldest first' }));
     expect(screen.getByRole('button', { name: 'Load newer items' })).toBeTruthy();
-  });
-
-  it('opens the nested items from a nested one and goes back to every item', async () => {
-    const { source, calls } = setup();
-    renderPage(source, 'general');
-    const replyItem = screen.getAllByRole('listitem').find(item => item.textContent?.includes('Deploy finished'));
-    expect(replyItem).toBeDefined();
-    expect(replyItem?.textContent).toContain('Nested');
-    await userEvent.click(within(replyItem as HTMLElement).getByRole('button', { name: 'Show nested items' }));
-    expect(calls.at(-1)?.requests).toEqual([{ order: 'asc', parent: 'e1' }]);
-    expect(screen.getByText('Under e1')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: 'All items' }));
-    expect(calls.at(-1)?.requests).toEqual([{}]);
   });
 
   it('reads a date range as ISO times and oldest first when asked', async () => {
@@ -365,7 +338,6 @@ describe('KnowledgePageExplorer sequence', () => {
     expect(itemTexts()[0]).toContain('Check the order');
     expect(screen.queryByLabelText('From')).toBeNull();
     expect(screen.queryByLabelText('To')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Show nested items' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Load more items' })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Last first' }));
     expect(calls.at(-1)?.requests).toEqual([{ order: 'desc' }]);

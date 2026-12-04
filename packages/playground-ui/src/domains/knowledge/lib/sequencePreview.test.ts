@@ -15,7 +15,7 @@ const row = (id: string, depth: number, expanded = false): KnowledgePageTreeRow 
   expanded,
 });
 const item = (id: string, extra: Partial<KnowledgeExplorerSequenceItem> = {}) =>
-  ({ id, title: id, pageId: null, externalParentId: null, ...extra }) as KnowledgeExplorerSequenceItem;
+  ({ id, title: id, pageId: null, ...extra }) as KnowledgeExplorerSequenceItem;
 const preview = (
   items: KnowledgeExplorerSequenceItem[],
   itemCount: number,

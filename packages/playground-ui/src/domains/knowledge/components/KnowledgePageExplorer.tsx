@@ -115,9 +115,6 @@ export interface KnowledgeExplorerSequenceItem {
   writtenAt: string;
   editedAt: string | null;
   deletedAt: string | null;
-  author: { sourceId: string; name?: string } | null;
-  /** The `externalId` of the item this one sits under. */
-  externalParentId: string | null;
   type: string | null;
   title: string | null;
   body: string | null;
@@ -142,7 +139,6 @@ export interface KnowledgeExplorerSequenceRequest {
   order?: 'desc' | 'asc';
   since?: string;
   until?: string;
-  parent?: string;
   types?: string[];
   untyped?: boolean;
   q?: string;

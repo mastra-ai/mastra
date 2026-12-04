@@ -47,20 +47,20 @@ async function setup(propertySchemas?: ConstructorParameters<typeof Knowledge>[0
   const refunds = await store.createPage({ parentId: support.id, name: 'Refunds', provenance });
   await sequences.markSequence({ pageId: channel.id });
   await sequences.markSequence({ pageId: engChannel.id });
-  const post = (sequenceId: string, externalId: string, day: number, body: string, thread?: string) =>
+  const post = (sequenceId: string, externalId: string, day: number, body: string, type?: string) =>
     sequences.upsertItem({
       sequenceId,
       externalId,
       occurredAt: new Date(Date.UTC(2026, 10, day, 12)),
       body,
+      ...(type ? { type } : {}),
+      properties: { author: 'Dana' },
       writtenBy,
-      author: { sourceId: 'U1', name: 'Dana' },
-      externalParentId: thread ?? null,
       resolvedSchema: null,
     });
   await post(channel.id, 'm1', 1, 'refund request from Globex');
-  await post(channel.id, 'm2', 2, 'looking into it', 'm1');
-  await post(channel.id, 'm3', 3, 'refund approved', 'm1');
+  await post(channel.id, 'm2', 2, 'looking into it', 'thread-reply');
+  await post(channel.id, 'm3', 3, 'refund approved', 'thread-reply');
   await post(channel.id, 'm4', 4, 'unrelated standup notes');
   await post(engChannel.id, 'e1', 2, 'refund service deploy');
   const mastra = new Mastra({ logger: false, knowledge: { main: knowledge } });
@@ -76,14 +76,14 @@ describe('Knowledge sequence route', () => {
     const args = { mastra, knowledgeKey: 'main', pageId: channel.id };
     const first = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, limit: 3 });
     expect(ids(first)).toEqual(['m4', 'm3', 'm2']);
-    expect(first.items[0]).toMatchObject({ body: 'unrelated standup notes', author: { name: 'Dana' } });
+    expect(first.items[0]).toMatchObject({ body: 'unrelated standup notes', properties: { author: 'Dana' } });
     expect(first.nextCursor).toEqual(expect.any(String));
     const rest = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, limit: 3, cursor: first.nextCursor });
     expect(ids(rest)).toEqual(['m1']);
     expect(rest.nextCursor).toBeNull();
   });
 
-  it('reads a date range oldest first, and one thread', async () => {
+  it('reads a date range oldest first, and one item type', async () => {
     const { mastra, channel } = await setup();
     const args = { mastra, knowledgeKey: 'main', pageId: channel.id };
     const range = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, {
@@ -93,8 +93,8 @@ describe('Knowledge sequence route', () => {
       order: 'asc',
     });
     expect(ids(range)).toEqual(['m2', 'm3']);
-    const thread = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, parent: 'm1', order: 'asc' });
-    expect(ids(thread)).toEqual(['m1', 'm2', 'm3']);
+    const replies = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, type: ['thread-reply'], order: 'asc' });
+    expect(ids(replies)).toEqual(['m2', 'm3']);
   });
 
   it("searches one sequence's items by keyword, inside the date range", async () => {
@@ -116,12 +116,6 @@ describe('Knowledge sequence route', () => {
     expect(ids(preview)).toEqual(['m3', 'm2', 'm1']);
     expect(preview.nextCursor).toBeNull();
     expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, args))).toEqual(['m4', 'm3', 'm2']);
-  });
-
-  it('rejects keyword search combined with a parent instead of silently ignoring the parent', () => {
-    expect(knowledgeSequenceQuerySchema.safeParse({ q: 'refund', parent: 'm4' }).success).toBe(false);
-    expect(knowledgeSequenceQuerySchema.safeParse({ q: 'refund' }).success).toBe(true);
-    expect(knowledgeSequenceQuerySchema.safeParse({ parent: 'm4' }).success).toBe(true);
   });
 
   it('rejects malformed sequence cursors at the HTTP boundary', () => {
@@ -214,12 +208,9 @@ describe('Knowledge sequence route', () => {
       'i1',
       'd1',
     ]);
-    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, untyped: true }))).toEqual(['m4', 'm3', 'm2', 'm1']);
+    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, untyped: true }))).toEqual(['m4', 'm1']);
     expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, q: 'refund', type: ['incident'] }))).toEqual(['i1']);
-    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, q: 'refund', untyped: true }))).toEqual([
-      'm3',
-      'm1',
-    ]);
+    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, q: 'refund', untyped: true }))).toEqual(['m1']);
     expect(knowledgeSequenceQuerySchema.parse({ type: 'deploy', untyped: 'true' })).toMatchObject({
       type: ['deploy'],
       untyped: true,
