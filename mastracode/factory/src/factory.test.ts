@@ -2719,15 +2719,6 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
-  it('forwards platform.github.rules to the Platform GitHub integration it installs', async () => {
-    const issueOpened = () => undefined;
-
-    await prepareWithPlatformToken({ storage: fakeStorage(), platform: { github: { rules: { issueOpened } } } });
-
-    expect(platformGithubOptions).toHaveLength(1);
-    expect(platformGithubOptions[0]?.rules).toEqual({ issueOpened });
-  });
-
   it('falls back to platform.githubAppSlug for the installed GitHub integration slug', async () => {
     await prepareWithPlatformToken({ storage: fakeStorage(), platform: { githubAppSlug: 'platform-app' } });
 
@@ -2754,7 +2745,7 @@ describe('MastraFactory.prepare', () => {
     try {
       await prepareWithPlatformToken({
         storage: fakeStorage(),
-        platform: { github: { rules: { issueClosed: null } } },
+        platform: { github: { slug: 'factory-app' } },
         integrations: [fakeIntegration({ id: 'github' })],
       });
 
@@ -2768,7 +2759,7 @@ describe('MastraFactory.prepare', () => {
   it('warns when platform.github config is set but no Platform credentials or explicit github integration exist', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      await prepareFactory({ storage: fakeStorage(), platform: { github: { rules: { issueClosed: null } } } });
+      await prepareFactory({ storage: fakeStorage(), platform: { github: { slug: 'factory-app' } } });
 
       expect(platformGithubOptions).toHaveLength(0);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("'platform.github' config was provided"));
@@ -2777,20 +2768,15 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
-  it('rejects invalid platform.github rules at boot through the integration constructor', async () => {
-    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-token');
-    try {
-      await expect(
-        prepareFactory({
+  it('rejects the removed platform.github rules option, pointing at intake rules', () => {
+    // A deploy that filtered intake in code must not boot and quietly start filing every item.
+    expect(
+      () =>
+        new MastraFactory({
           storage: fakeStorage(),
-          // A JavaScript caller can pass an unknown event name; the integration
-          // constructor must reject it rather than dropping the override silently.
-          platform: { github: { rules: { notARealEvent: () => undefined } as never } },
+          platform: { github: { rules: { issueOpened: () => undefined } } } as never,
         }),
-      ).rejects.toThrow('Unknown GitHub rule event: notARealEvent.');
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    ).toThrow("MastraFactory platform.github: 'rules' was removed. Intake rules decide");
   });
 
   it('registers only a 404 /auth/me when auth is explicitly disabled (auth: null)', async () => {

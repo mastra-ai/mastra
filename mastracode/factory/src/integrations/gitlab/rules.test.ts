@@ -17,8 +17,8 @@ import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } f
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
-import { resolveGitLabRules } from './default-rules.js';
-import type { GitLabRuleOverrides } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
+import type { GitLabEventRules } from './default-rules.js';
 import { encodeIssueReference, encodeSourceId } from './integration.js';
 import { GitLabRules, updateEventFor } from './rules.js';
 import type { GitLabRulesIntegration } from './rules.js';
@@ -126,7 +126,7 @@ async function setup(
     platformOnly?: boolean;
     boards?: ReturnType<typeof createBoardRegistry>;
     storage?: FactoryStorage;
-    rules?: GitLabRuleOverrides;
+    rules?: Partial<GitLabEventRules>;
     /** The user Factory's GitLab connection acts as. */
     factoryUsername?: string;
   } = {},
@@ -190,7 +190,7 @@ async function setup(
   });
 
   const gitlab: GitLabRulesIntegration = {
-    rules: resolveGitLabRules(options.rules),
+    rules: { ...defaultGitLabRules, ...options.rules },
     getProjectMemberAccessLevel: vi.fn().mockResolvedValue(options.accessLevel ?? 40),
     getWorkItemAuthorUsername: vi.fn().mockResolvedValue('maintainer'),
     getCurrentUsername: vi.fn().mockResolvedValue(options.factoryUsername ?? 'factory-bot'),
@@ -1517,12 +1517,12 @@ describe('GitLab board events', () => {
     const record = (context: FactoryGitLabRuleContext) => {
       seen.push({ event: context.event, boardEvent: context.boardEvent });
     };
-    gitlab.rules = resolveGitLabRules({
+    gitlab.rules = { ...defaultGitLabRules, ...{
       issueOpened: record,
       issueClosed: record,
       issueReopened: record,
       issueUpdated: record,
-    });
+    } };
     for (const action of ['open', 'close', 'reopen', 'update'] as const) {
       await service.ingest(issueHook(`board-event-${action}`, action));
     }
@@ -1564,7 +1564,7 @@ describe('GitLab board events', () => {
   it('lets an override of issueReopened apply without changing how opens are handled', async () => {
     const { gitlab, seeded, project, service } = await harness();
     const reopened = vi.fn(() => undefined);
-    gitlab.rules = resolveGitLabRules({ issueReopened: reopened });
+    gitlab.rules = { ...defaultGitLabRules, ...{ issueReopened: reopened } };
     await service.ingest(issueHook('override-open', 'open'));
     await service.ingest(issueHook('override-reopen', 'reopen'));
     expect(reopened).toHaveBeenCalledTimes(1);

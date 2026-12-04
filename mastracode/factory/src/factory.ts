@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -19,9 +20,8 @@
  * and the storage domains those capabilities require.
  */
 
-import { existsSync } from 'node:fs';
-
 import { MastraAuthStudio } from '@mastra/auth-studio';
+
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
@@ -89,7 +89,6 @@ import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
-import type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import {
   SEED_GITHUB_ISSUE_SOURCES_MIGRATION,
@@ -176,6 +175,7 @@ import {
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
+import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
@@ -548,8 +548,6 @@ export interface MastraFactoryConfig {
      * be used together.
      */
     github?: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /**
        * GitHub App slug used to recognize Factory's own webhook writes. Falls
        * back to `githubAppSlug` when omitted.
@@ -796,6 +794,7 @@ export class MastraFactory {
           'rules on the owning board (`tools`).',
       );
     }
+    if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
         "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
@@ -1032,12 +1031,10 @@ export class MastraFactory {
       if (!explicitGithub) {
         // Forward `platform.github` to the integration the factory installs
         // itself. `slug` falls back to the sibling `githubAppSlug` so existing
-        // deploys keep working; the constructor validates and freezes `rules`,
-        // so invalid ones fail boot.
+        // deploys keep working.
         const { PlatformGithubIntegration } = await import('./integrations/platform/github/integration.js');
         integrations.push(
           new PlatformGithubIntegration({
-            rules: this.#config.platform?.github?.rules,
             slug: this.#config.platform?.github?.slug ?? this.#config.platform?.githubAppSlug,
           }),
         );
