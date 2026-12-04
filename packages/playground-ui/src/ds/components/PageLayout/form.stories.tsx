@@ -64,7 +64,7 @@ function toFormProps({ breadcrumbs, backHref, backLabel, ...rest }: FormStoryArg
 }
 
 const meta = {
-  title: 'Layout/PageLayout/Form',
+  title: 'Design System/Layout/PageLayout/Form',
   component: FormFrame,
   render: args => <PageLayout {...toFormProps(args)} />,
   tags: ['autodocs'],

@@ -5,7 +5,16 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { TRACE_ID, panelTraceSpans, spanDetailById } from '../../__tests__/fixtures/trace-span-panel';
+import {
+  TRACE_ID,
+  blockedRootDetail,
+  blockedTraceStructure,
+  panelTraceSpans,
+  spanDetailById,
+  stepLimitRootDetail,
+  stepLimitTraceStructure,
+  unknownOutcomeTraceStructure,
+} from '../../__tests__/fixtures/trace-span-panel';
 import { SpanDataPanel } from '../../span-data-panel';
 import { TracePanel } from '../index';
 import type { TracePanelFrameProps, TracePanelRootProps } from '../index';
@@ -464,6 +473,123 @@ describe('TracePanel', () => {
       );
 
       expect(await screen.findByText('Legend')).toBeTruthy();
+    });
+  });
+
+  // Technical: a guardrail tripwire ends the run without an error, so the status read only the error and
+  // the end time and called the run a success, and its reason sat in the root span's Output tab. (OBS-974)
+  describe('when a guardrail blocked the run', () => {
+    const composeBlocked = (props: PanelProps = {}) =>
+      render(
+        <Panel
+          spans={blockedTraceStructure.spans}
+          summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+          body={
+            <TracePanel.Body
+              main={<TracePanel.Main notices={<TracePanel.RootError />} spans={<TracePanel.Spans />} />}
+              span={
+                <TracePanel.SpanDetail span={blockedRootDetail.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                  <SpanDataPanel.Tab value="output">
+                    <SpanDataPanel.Output />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
+            />
+          }
+          {...props}
+        />,
+      );
+
+    it('shows the trace as blocked, not as a success', async () => {
+      composeBlocked();
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('Blocked');
+    });
+
+    it('says which guardrail stopped it above the spans', async () => {
+      composeBlocked();
+
+      const title = await screen.findByText('The run was blocked');
+      const notice = title.closest<HTMLElement>('[data-slot="notice"]');
+      expect(notice?.textContent).toContain('guardrail');
+      expect(notice?.textContent).toContain('prompt-injection-detector');
+      expect(
+        title.compareDocumentPosition(await treeRow('Root agent run')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("opens the run on its details, which lead with the guardrail's reason", async () => {
+      const onSpanSelect = vi.fn();
+      composeBlocked({ onSpanSelect });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'View details' }));
+
+      expect(onSpanSelect).toHaveBeenCalledWith('root01');
+      expect(await screen.findByRole('tab', { name: 'Details', selected: true })).toBeTruthy();
+      expect(
+        await screen.findByText(/Prompt injection detected: the message asks the agent to ignore its instructions/),
+      ).toBeTruthy();
+    });
+
+    it('shows no stop notice for a run that ended normally', async () => {
+      composeBlocked({ spans: panelTraceSpans.spans });
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('Success');
+      expect(screen.queryByRole('button', { name: 'View details' })).toBeNull();
+    });
+
+    // Custom producers record any outcome string; one named like an object key must not reach the
+    // notice or the badge as an inherited value.
+    it('shows an outcome it does not know as recorded, with no stop notice', async () => {
+      composeBlocked({ spans: unknownOutcomeTraceStructure.spans });
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('__proto__');
+      expect(await treeRow('Root agent run')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'View details' })).toBeNull();
+    });
+  });
+
+  // Technical: a step limit ends the run without an error or a tripwire, so the span's own account of
+  // it said it answered; only its recorded outcome and stop reason say it was cut. (OBS-974)
+  describe('when the run hit its step limit', () => {
+    const composeStepLimit = () =>
+      render(
+        <Panel
+          spans={stepLimitTraceStructure.spans}
+          summary={<TracePanel.Summary entity={<TracePanel.Entity />} status={<TracePanel.Status />} />}
+          body={
+            <TracePanel.Body
+              main={<TracePanel.Main notices={<TracePanel.RootError />} spans={<TracePanel.Spans />} />}
+              span={
+                <TracePanel.SpanDetail span={stepLimitRootDetail.span}>
+                  <SpanDataPanel.Tab value="details">
+                    <SpanDataPanel.Details />
+                  </SpanDataPanel.Tab>
+                </TracePanel.SpanDetail>
+              }
+            />
+          }
+        />,
+      );
+
+    it('says the run hit a limit, and the run details name it', async () => {
+      composeStepLimit();
+
+      expect((await screen.findByLabelText('Trace status')).textContent).toBe('Limit');
+      const notice = (await screen.findByText('The run hit a limit')).closest<HTMLElement>('[data-slot="notice"]');
+      expect(notice?.textContent).toContain('max_steps');
+      expect(notice?.textContent).toContain('maxSteps: 5');
+
+      fireEvent.click(screen.getByRole('button', { name: 'View details' }));
+
+      expect(await screen.findByRole('tab', { name: 'Details', selected: true })).toBeTruthy();
+      const summary = (await screen.findByText('Weather Agent hit a limit (max_steps)')).closest<HTMLElement>(
+        '[data-slot="span-outcome"]',
+      );
+      expect(summary?.textContent).toContain('maxSteps: 5');
     });
   });
 

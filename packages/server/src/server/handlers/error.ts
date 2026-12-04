@@ -224,8 +224,13 @@ export function handleError(error: unknown, defaultMessage: string): never {
     });
   }
 
-  // A Knowledge list cursor the store cannot decode is a bad request, not a store fault.
-  if (isSchemaValidationError(error) || (error instanceof Error && error.name === 'KnowledgeInvalidCursorError')) {
+  // A Knowledge list cursor the store cannot decode, or a search word over the length cap, is a
+  // bad request, not a store fault.
+  if (
+    isSchemaValidationError(error) ||
+    (error instanceof Error &&
+      (error.name === 'KnowledgeInvalidCursorError' || error.name === 'KnowledgeInvalidSearchError'))
+  ) {
     throw new HTTPException(400, {
       message: error.message,
       stack: error.stack,

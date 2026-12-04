@@ -499,7 +499,7 @@ new OtelExporter({
   provider: {
     custom: {
       endpoint: 'https://your-collector.example.com/v1/traces',
-      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc'
+      protocol: 'http/protobuf', // 'http/json' | 'http/protobuf' | 'grpc' | 'zipkin'
       headers: {
         'x-api-key': process.env.API_KEY,
       },
@@ -516,6 +516,8 @@ The exporter sends two OpenTelemetry signals:
 - Logs: Mastra log events, exported via `BatchLogRecordProcessor`. Logs that carry `traceId` and `spanId` are correlated with traces using both the OTEL log record's native trace context and `mastra.traceId` / `mastra.spanId` attributes, so backends like Datadog, Grafana, and Honeycomb can join logs to traces automatically.
 
 Both signals are enabled by default and share the same provider configuration. The log endpoint is derived from the trace endpoint by replacing the `/v1/traces` suffix with `/v1/logs`.
+
+With `protocol: 'zipkin'`, only traces are exported. Zipkin has no OTLP log support. The exporter disables log export and logs a warning. To export logs, use `http/json`, `http/protobuf`, or `grpc`.
 
 To disable a signal, set the `signals` option:
 

@@ -12,9 +12,11 @@ import {
 import { routedModelDefaults } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/chatDefaultModel';
 import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
 import type { ChatModelsApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+import { useChatModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelFallback';
 import { useChatConnection } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatConnection';
-import { useChatModelScope } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelScope';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
+
+import { useChatModelScope } from '../hooks/useChatModelScope';
 
 /** One provider for a draft and its thread, so a Start keeps the picked model on screen. */
 export function ChatModelsProvider({
@@ -39,7 +41,7 @@ function useDraftModels(
   selection: ModelSelectionRequest,
   setSelection: (selection: ModelSelectionRequest) => void,
 ): ChatModelsApi {
-  const { projectQuery, modelScope, catalogTarget } = useChatModelScope();
+  const { projectQuery, modelScope, catalogTarget, catalog } = useChatModelScope();
   const defaultModelQuery = useDefaultModelQuery();
   const fallbackModelQuery = useFallbackModelQuery(catalogTarget);
   const defaults = routedModelDefaults(modelScope, projectQuery.data, defaultModelQuery.data);
@@ -49,6 +51,7 @@ function useDraftModels(
   const usesFallback = !selectedPack && !exactModelId;
   const activeModelId = selectedPack?.models[0]?.modelId ?? exactModelId ?? fallbackModelQuery.data;
   return {
+    catalog,
     activeModelId,
     modelPacks: defaults.modelPacks,
     defaultModelPack: defaultModelPack(defaults),
@@ -75,7 +78,7 @@ function useDraftModels(
 function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 'selection'> {
   const { sessionId, resourceId, sessionThreadId } = useChatSessionContext();
   const { state } = useChatConnection();
-  const { catalogTarget, sessionModelsQuery } = useChatModelScope();
+  const { catalogTarget, sessionModelsQuery, catalog: modelCatalog } = useChatModelScope();
   const catalog = sessionModelsQuery.data;
   const packSet: ModelPackSet = {
     modelPacks: catalog?.modelPacks ?? [],
@@ -98,8 +101,16 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
   const phaseModel = !pending && stored?.kind === 'model' ? stored : undefined;
   const activeModelId =
     selectedPack?.models[0]?.modelId ?? pendingModel?.modelId ?? phaseModel?.modelId ?? state?.modelId ?? draftModelId;
-  return {
+  const { fallbackModelId, select } = useChatModelFallback({
+    selectedPack,
     activeModelId,
+    pending: pending !== undefined,
+    select: setSessionModel,
+  });
+  return {
+    catalog: modelCatalog,
+    activeModelId,
+    fallbackModelId,
     modelPacks: packSet.modelPacks,
     defaultModelPack: defaultModelPack(packSet),
     selectedPack,
@@ -108,8 +119,6 @@ function useLiveModels(draftModelId: string | undefined): Omit<ChatModelsApi, 's
     switching: pending !== undefined,
     isLoading: sessionModelsQuery.isPending,
     error: sessionModelsQuery.error ?? undefined,
-    select: async next => {
-      await setSessionModel(next);
-    },
+    select,
   };
 }

@@ -40,6 +40,22 @@ export type ProviderCredentialSource =
   | 'stored-user'
   | 'stored-org';
 
+/** How many subscriptions a provider can hold at one scope: a user's own, or the org's. */
+export const MAX_OAUTH_ACCOUNTS_PER_PROVIDER = 10;
+
+/** One subscription signed in for a provider. Never carries its tokens. */
+export interface ProviderAccountInfo {
+  id: string;
+  /** The account's name: who it belongs to unless someone renamed it. */
+  label?: string;
+  /** Who the subscription belongs to (an email, or a GitHub login), when the provider tells us. */
+  owner?: string;
+  /** Tenant mode: whose subscription it is. */
+  scope?: StoredCredentialScope;
+  /** Tenant mode: its sign-in could not be renewed and must be redone. */
+  expired?: true;
+}
+
 /** A model provider with the current source of its credentials. */
 export interface ProviderInfo {
   provider: string;
@@ -59,14 +75,19 @@ export interface ProviderInfo {
    * when one shadows the other.
    */
   userCredential?: 'oauth' | 'api_key';
-  /** Tenant mode: the caller's personal sign-in could not be renewed and must be redone. */
+  /** Tenant mode: none of the caller's personal subscriptions can renew its sign-in, so requests fail until one is redone. */
   userCredentialExpired?: true;
   /** Tenant mode: the shared org credential for this provider, if any. */
   orgCredential?: 'oauth' | 'api_key';
-  /** Tenant mode: the shared org sign-in could not be renewed and must be redone. */
+  /** Tenant mode: none of the org's subscriptions can renew its sign-in, so requests fail until one is redone. */
   orgCredentialExpired?: true;
   /** Web OAuth sign-in capability, when the provider supports it. */
   oauth?: { supported: true; modes: LoginSessionKind[] };
+  /**
+   * The provider's signed-in subscriptions in sign-in order: in tenant mode the caller's, then the org's.
+   * A request rotates through one scope's subscriptions only, starting where the last request ended.
+   */
+  accounts?: ProviderAccountInfo[];
   /** The provider is a stored custom OpenAI-compatible endpoint. */
   custom?: true;
   /** Tenant mode: Factory can mint this provider's key with the caller's Mastra account (the Mastra Gateway). */
@@ -247,9 +268,18 @@ export interface OAuthStartResponse {
   nextPollMs?: number;
 }
 
+/**
+ * A finished sign-in. `alreadySignedIn`: the subscription was already held, so
+ * that account took the fresh sign-in and nothing was added; `label` names it.
+ */
+export interface OAuthCompleteResponse {
+  status: 'complete';
+  alreadySignedIn?: { label?: string };
+}
+
 export type OAuthPollResponse =
   | { status: 'pending'; nextPollMs: number }
-  | { status: 'complete' }
+  | OAuthCompleteResponse
   | { status: 'failed'; error: string };
 
 /** `GET /web/config/models` for a scope or Factory project. */

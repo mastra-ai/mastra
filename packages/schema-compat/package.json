@@ -1,6 +1,6 @@
 {
   "name": "@mastra/schema-compat",
-  "version": "1.4.2",
+  "version": "1.4.3-alpha.0",
   "description": "Tool schema compatibility layer for Mastra.ai",
   "type": "module",
   "main": "dist/index.js",
@@ -70,6 +70,36 @@
         "default": "./dist/standard-schema/adapters/json-schema.cjs"
       }
     },
+    "./validation-runtime": {
+      "workerd": {
+        "import": {
+          "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+          "default": "./dist/standard-schema/adapters/validation-runtime.workerd.js"
+        },
+        "require": {
+          "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+          "default": "./dist/standard-schema/adapters/validation-runtime.workerd.cjs"
+        }
+      },
+      "import": {
+        "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+        "default": "./dist/standard-schema/adapters/validation-runtime.js"
+      },
+      "require": {
+        "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+        "default": "./dist/standard-schema/adapters/validation-runtime.cjs"
+      }
+    },
+    "./validation-runtime/workerd": {
+      "import": {
+        "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+        "default": "./dist/standard-schema/adapters/validation-runtime.workerd.js"
+      },
+      "require": {
+        "types": "./dist/standard-schema/adapters/validation-runtime.d.ts",
+        "default": "./dist/standard-schema/adapters/validation-runtime.workerd.cjs"
+      }
+    },
     "./adapters/zod-v3": {
       "import": {
         "types": "./dist/standard-schema/adapters/zod-v3.d.ts",
@@ -109,6 +139,7 @@
     "@ai-sdk/anthropic": "^3.0.137",
     "@ai-sdk/google": "^3.0.140",
     "@ai-sdk/openai": "^3.0.135",
+    "@cfworker/json-schema": "^4.1.4",
     "@internal/ai-sdk-v4": "workspace:*",
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/ai-v6": "workspace:*",

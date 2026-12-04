@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { RelativeTimestamp } from './relative-timestamp';
 
 const meta: Meta<typeof RelativeTimestamp> = {
-  title: 'Elements/RelativeTimestamp',
+  title: 'Design System/Elements/RelativeTimestamp',
   component: RelativeTimestamp,
   parameters: {
     layout: 'centered',

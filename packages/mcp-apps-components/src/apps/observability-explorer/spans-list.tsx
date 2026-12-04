@@ -7,11 +7,10 @@ import {
   resolveSpansSupport,
   useSpansListRequest,
 } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
-import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import { useSpanFilterSuggestions, useSpansListSource, useTraceColumnsSupport } from '@mastra/react/hooks/traces';
 import { SpansHistogram } from './spans-histogram';
 import { TraceErrorHoverDetails } from './trace-error-hover-details';
 
@@ -31,8 +30,9 @@ export function SpansList({
   const columns = useTraceColumnPreferences({ scope: 'spans' });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
+  const fields = useSpansFilterBarFields({ capabilities, suggestions, withTokenSearch });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'spans' });
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
   // The rows loaded before a failed page stay above its retry.

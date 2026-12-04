@@ -10,7 +10,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 import { SettingsContainer } from '@/ds/new/settings';
 
 const meta: Meta<typeof Collapsible> = {
-  title: 'Layout/Collapsible',
+  title: 'Design System/Layout/Collapsible',
   component: Collapsible,
   parameters: {
     layout: 'centered',
