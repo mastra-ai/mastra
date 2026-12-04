@@ -74,7 +74,9 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
   });
 
   test.describe('when auth is still in flight on cold load', () => {
-    test('holds the layout behind a spinner until auth resolves (no cold-load layout jump)', async ({ page }) => {
+    test('shows the shell while auth resolves, and the real sidebar takes its place (no cold-load layout jump)', async ({
+      page,
+    }) => {
       // ARRANGE: Stall the auth routes so the page renders its first paint with auth
       // still in flight. Auth disabled so the gate resolves to children without an
       // RBAC permission-patterns request.
@@ -83,11 +85,12 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
 
       const sidebar = page.locator('.sidebar-layout').first();
 
-      // ASSERT 1 (pre-resolution): The gate is showing its spinner and the sidebar
-      // has NOT been mounted yet. This is the boundary that prevents a half-resolved
-      // layout from painting and then snapping.
-      await expect(page.getByRole('status', { name: 'Loading' })).toBeVisible({ timeout: 5000 });
-      await expect(sidebar).toHaveCount(0);
+      // ASSERT 1 (pre-resolution): The boot shell is up, with the sidebar already in its final place and its nav
+      // as skeleton rows. The shell renders from the first frame and never goes away; only its contents fill in.
+      await expect(page.getByRole('status', { name: 'Loading Studio' }).first()).toBeVisible({ timeout: 5000 });
+      await expect(sidebar).toBeVisible();
+      const bootBox = await sidebar.boundingBox();
+      expect(bootBox).not.toBeNull();
 
       // ACT: Release the auth response. Register the waiter BEFORE calling release()
       // so the response cannot be flushed before we are listening for it.
@@ -102,6 +105,9 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
       const boxBefore = await sidebar.boundingBox();
       expect(boxBefore).not.toBeNull();
       expect(boxBefore!.width).toBeGreaterThan(100);
+      // The real sidebar took the boot shell's place exactly.
+      expect(Math.abs(boxBefore!.x - bootBox!.x)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
+      expect(Math.abs(boxBefore!.width - bootBox!.width)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
 
       // Flush one frame so any subsequent React commit has been painted before we
       // re-measure, then prove the sidebar position/width is unchanged within

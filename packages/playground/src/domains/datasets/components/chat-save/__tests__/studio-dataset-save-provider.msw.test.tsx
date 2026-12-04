@@ -45,7 +45,7 @@ const renderTestChat = (requestContext?: Record<string, unknown>) =>
 const pickDataset = async (name: string) => {
   const dialog = screen.getByRole('dialog');
   // The field waits for the datasets Studio loads.
-  await waitFor(() => expect(within(dialog).queryByText('Loading datasets...')).toBeNull());
+  await waitFor(() => expect(within(dialog).getByRole('combobox').getAttribute('aria-busy')).toBeNull());
   fireEvent.click(within(dialog).getByRole('combobox'));
   const option = within(await screen.findByRole('listbox')).getByRole('option', { name });
   await act(async () => {
@@ -139,7 +139,7 @@ describe('StudioDatasetSaveProvider', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save to dataset' }));
 
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByText('Loading datasets...')).toBeTruthy();
+      expect(within(dialog).getByRole('combobox').getAttribute('aria-busy')).toBe('true');
       expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save item' }).disabled).toBe(true);
     });
   });
