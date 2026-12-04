@@ -14,6 +14,7 @@ import { SidebarNavList } from './nav/sidebar-nav-list';
 import { SidebarNavSection } from './nav/sidebar-nav-section';
 import { SidebarNavSeparator } from './nav/sidebar-nav-separator';
 import { SidebarNavShowMore } from './nav/sidebar-nav-show-more';
+import { SidebarNavSkeleton, SidebarNavSkeletonRow } from './nav/sidebar-nav-skeleton';
 import { SidebarNavStack } from './nav-stack/sidebar-nav-stack';
 import { SidebarMobileTrigger } from './root/sidebar-mobile-trigger';
 import { SidebarProvider } from './root/sidebar-provider';
@@ -39,6 +40,8 @@ export const Sidebar = Object.assign(SidebarRoot, {
   NavSection: SidebarNavSection,
   NavSeparator: SidebarNavSeparator,
   NavShowMore: SidebarNavShowMore,
+  NavSkeleton: SidebarNavSkeleton,
+  NavSkeletonRow: SidebarNavSkeletonRow,
   NavStack: SidebarNavStack,
   Provider: SidebarProvider,
   SearchTrigger: SidebarSearchTrigger,

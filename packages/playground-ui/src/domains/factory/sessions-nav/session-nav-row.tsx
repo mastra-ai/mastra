@@ -11,7 +11,6 @@ import type { ActivityStatus } from '@/ds/components/Activity';
 import { ContextMenu } from '@/ds/components/ContextMenu';
 import { HoverCard, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Sidebar, useMaybeSidebar } from '@/ds/components/Sidebar';
-import { Spinner } from '@/ds/components/Spinner';
 import { IconPin } from '@/ds/icons/central/IconPin';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/lib/utils';
@@ -147,7 +146,7 @@ export function SessionNavRow({
     <SessionMenuItems menu={kind} url={url} pinned={pinned} onPinChange={onPinChange} {...menu} />
   );
   const belt = loading ? undefined : status;
-  const trailingShown = loading || badge !== undefined;
+  const trailingShown = !loading && badge !== undefined;
   const action = (
     <>
       <span ref={anchor} aria-hidden className="pointer-events-none absolute inset-0" />
@@ -155,7 +154,8 @@ export function SessionNavRow({
       {actions}
       <span className={cn(trailingSlot, trailingShown ? 'grid' : revealedSlot)}>
         {loading ? (
-          <Spinner size="sm" aria-label={`Opening ${name}`} className="text-muted-foreground" />
+          // The row is blocked while the session opens; the open page shows its own loading.
+          <span role="status" aria-label={`Opening ${name}`} />
         ) : (
           <>
             {badge === undefined ? null : <span className={cn('flex', yieldsToActions)}>{badge}</span>}

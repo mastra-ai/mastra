@@ -59,6 +59,8 @@ const builderEnabledWithoutAgent: BuilderSettingsResponse = {
 };
 
 beforeEach(() => {
+  // The sidebar remembers the nav it settled on; each test starts as a first visit.
+  localStorage.clear();
   // ensure MASTRA_CLOUD_API_ENDPOINT isn't set — keeps useMastraPlatform off so
   // mainNav items aren't filtered out unexpectedly.
   (window as unknown as Record<string, unknown>).MASTRA_CLOUD_API_ENDPOINT = '';

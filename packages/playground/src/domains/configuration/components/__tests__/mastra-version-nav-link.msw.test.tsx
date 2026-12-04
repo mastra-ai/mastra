@@ -3,7 +3,7 @@ import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { MastraVersionNavLink } from '../mastra-version-nav-link';
@@ -40,9 +40,31 @@ const mockRegistry = (responses: Record<string, NpmRegistryResponse>) =>
     return HttpResponse.json(responses[packageName]);
   });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 describe('MastraVersionNavLink', () => {
+  describe('while the packages load', () => {
+    it('shows the version this browser saw last, so the footer does not move on reload', async () => {
+      server.use(
+        http.get(`${BASE_URL}/api/system/packages`, async () => {
+          await delay('infinite');
+          return HttpResponse.json(systemPackagesWithUpdates);
+        }),
+      );
+      const first = renderVersionNavLink();
+      expect(screen.queryByRole('button', { name: /Version/ })).toBeNull();
+      first.unmount();
+
+      localStorage.setItem('mastra:studio::version', JSON.stringify('1.0.0'));
+      renderVersionNavLink();
+
+      expect(screen.getByRole('button', { name: /Version 1\.0\.0/ })).toBeTruthy();
+    });
+  });
+
   describe('when installed packages include outdated and deprecated versions', () => {
     it('flags the row and lists both in the popover with an update command', async () => {
       server.use(
