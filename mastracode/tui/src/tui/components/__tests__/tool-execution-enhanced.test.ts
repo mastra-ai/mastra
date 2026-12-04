@@ -1156,6 +1156,37 @@ describe('ToolExecutionComponentEnhanced compact display', () => {
     second.stopLiveUpdates();
   });
 
+  // A box taller than the screen keeps its top in the terminal's scrollback. If a running command
+  // changed a row up there, pi-tui would clear the scrollback and redraw the whole chat for every line
+  // of output: the view jumps to the bottom (you can't scroll up) and the screen flickers.
+  it('streams output into the bottom of a tall box, leaving the rows above the running call as they were', () => {
+    const calls = Array.from(
+      { length: 12 },
+      (_, i) =>
+        new ToolExecutionComponentEnhanced(
+          'execute_command',
+          { command: `echo step ${i + 1}`, description: `Running step ${i + 1}`, cwd: '/tmp/w' },
+          { collapsedByDefault: true, previewLineLimit: 2 },
+          ui,
+        ),
+    );
+    calls.slice(0, -1).forEach((call, i) => {
+      call.updateResult({ content: [{ type: 'text', text: `step ${i + 1}` }], isError: false }, false);
+    });
+    const running = calls.at(-1)!;
+    running.appendStreamingOutput('build line 1\n');
+    const before = renderInChat(calls);
+
+    running.appendStreamingOutput('build line 2\nbuild line 3\n');
+    const after = renderInChat(calls);
+
+    expect(after).toHaveLength(before.length);
+    const runningRow = before.findIndex(line => line.includes('Running step 12'));
+    expect(after.slice(0, runningRow)).toEqual(before.slice(0, runningRow));
+    expect(after.slice(runningRow + 1).join('\n')).toContain('build line 3');
+    running.stopLiveUpdates();
+  });
+
   it('never shrinks the preview, so rows below it do not jump', () => {
     const make = (description: string) =>
       new ToolExecutionComponentEnhanced(
