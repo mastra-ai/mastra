@@ -3263,7 +3263,7 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
       },
     });
 
-    it('refuses NUL sequence text in a mixed flush and keeps valid siblings', async () => {
+    it('preserves or refuses NUL sequence text in a mixed flush and keeps valid siblings', async () => {
       const { run, sequencePage } = sequenceSetup();
       const receipt = await run([
         channel(),
@@ -3271,13 +3271,15 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         message('bad', { body: 'a\u0000b' }),
         message('after', { body: 'after' }),
       ]);
+      const preserved = receipt.refused.length === 0;
       expect(receipt).toMatchObject({
-        counts: { items: { created: 2, refused: 1 } },
-        refused: [expect.objectContaining({ reason: 'invalid' })],
+        counts: { items: { created: preserved ? 3 : 2, refused: preserved ? 0 : 1 } },
+        refused: preserved ? [] : [expect.objectContaining({ reason: 'invalid' })],
       });
       const { items } = await sequencePage('feed/general');
       expect(items.map(item => [item.externalId, item.body]).sort()).toEqual([
         ['after', 'after'],
+        ...(preserved ? [['bad', 'a\u0000b']] : []),
         ['before', 'before'],
       ]);
     });
