@@ -1,5 +1,9 @@
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
-import type { AgentControllerEvent, PermissionRules } from '@mastra/core/agent-controller';
+import type {
+  AgentControllerEvent,
+  PermissionRules,
+  SessionBeforeAgentEndListener,
+} from '@mastra/core/agent-controller';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
 import { RequestContext } from '@mastra/core/request-context';
@@ -91,12 +95,14 @@ function fakeController(calls: string[], onSessionCreated: (session: FakeSession
     let state: Record<string, unknown> = {};
     const settings = new Map<string, unknown>();
     const listeners = new Set<(event: AgentControllerEvent) => void>();
+    const beforeEnd = new Set<SessionBeforeAgentEndListener>();
     // As core numbers runs: a new id after each run end, the same one across a parked run's resume.
     let run = 1;
     return {
       identity: { getId: () => id, getResourceId: () => id },
       run: { getRunId: () => `run-${run}` },
       emit: (event: AgentControllerEvent) => {
+        if (event.type === 'agent_end') beforeEnd.forEach(listener => void listener(event, { runId: `run-${run}` }));
         listeners.forEach(listener => listener(event));
         if (event.type === 'agent_end' && event.reason !== 'suspended') run++;
       },
@@ -104,6 +110,10 @@ function fakeController(calls: string[], onSessionCreated: (session: FakeSession
       subscribe: (listener: (event: AgentControllerEvent) => void) => {
         listeners.add(listener);
         return () => void listeners.delete(listener);
+      },
+      onBeforeAgentEnd: (listener: SessionBeforeAgentEndListener) => {
+        beforeEnd.add(listener);
+        return () => void beforeEnd.delete(listener);
       },
       permissions: { setForTool: vi.fn(async () => undefined) },
       state: {
