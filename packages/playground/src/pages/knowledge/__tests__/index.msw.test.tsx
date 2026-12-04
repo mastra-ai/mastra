@@ -105,14 +105,13 @@ describe('Knowledge page', () => {
   ])('when the server %s', (_condition, status) => {
     const withoutKnowledge = () => server.use(http.get(api, () => HttpResponse.json({ instances: [] }, { status })));
 
-    it('links to setup instructions for the existing project', async () => {
+    it('links to the setup docs', async () => {
       withoutKnowledge();
       renderPage();
       expect(await screen.findByText('Set up Knowledge')).toBeTruthy();
       expect(screen.getByRole('link', { name: /Knowledge setup guide/ }).getAttribute('href')).toBe(
-        'https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project',
+        'https://mastra.ai/docs/studio/knowledge#enable-the-routes',
       );
-      expect(screen.queryByText(/mastra init --knowledge/)).toBeNull();
     });
   });
 

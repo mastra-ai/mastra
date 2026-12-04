@@ -2,7 +2,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 
-const SETUP_GUIDE = 'https://mastra.ai/docs/knowledge/overview#enable-in-an-existing-project';
+const SETUP_GUIDE = 'https://mastra.ai/docs/studio/knowledge#enable-the-routes';
 
 export function KnowledgeSetup() {
   return (
