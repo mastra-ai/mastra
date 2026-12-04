@@ -1,5 +1,14 @@
 # @mastra/stagehand
 
+## 0.4.2-alpha.0
+
+### Patch Changes
+
+- dependencies updates: ([#32460](https://github.com/mastra-ai/mastra/pull/32460))
+  - Updated dependency [`@browserbasehq/stagehand@^3.7.4` ↗︎](https://www.npmjs.com/package/@browserbasehq/stagehand/v/3.7.4) (from `^3.7.3`, in `dependencies`)
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+
 ## 0.4.1
 
 ### Patch Changes

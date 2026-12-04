@@ -3,13 +3,6 @@
 @import '@mastra/playground-ui/sources.css';
 @import '@mastra/playground-ui/fonts.css';
 
-/* The session panel's one animated value: registered to interpolate, not inherited so animating it never restyles the transcript. */
-@property --panel-reveal {
-  syntax: '<number>';
-  inherits: false;
-  initial-value: 0;
-}
-
 /* Keyframes must live inside @theme so Tailwind emits them alongside the
  * `--animate-*` utility that references them. */
 @theme inline {

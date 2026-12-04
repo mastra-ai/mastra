@@ -1,5 +1,6 @@
 import { MastraBase } from '../base';
 import type { IMastraLogger } from '../logger';
+import { keepSetupPromise } from '../utils/setup-cache';
 
 import type {
   AgentsStorage,
@@ -589,16 +590,21 @@ export class MastraCompositeStore extends MastraBase {
     if (!knowledge) return;
     let initialization = knowledgeInitializations.get(knowledge);
     if (!initialization) {
-      initialization = Promise.resolve()
+      const attempt: Promise<void> = Promise.resolve()
         .then(() => this.init())
         .then(() => knowledge.init())
         // Importer tables go with the pages, on the same explicit or automatic activation.
         .then(() => knowledge.importers?.init())
         .catch(error => {
-          knowledgeInitializations.delete(knowledge);
+          // On Workers another caller's attempt may have finished and been kept; leave it in place.
+          if (knowledgeInitializations.get(knowledge) === attempt) {
+            knowledgeInitializations.delete(knowledge);
+          }
           throw error;
         });
-      knowledgeInitializations.set(knowledge, initialization);
+      initialization = keepSetupPromise(attempt, promise => {
+        knowledgeInitializations.set(knowledge, promise);
+      });
     }
     await initialization;
   }
@@ -686,8 +692,9 @@ export class MastraCompositeStore extends MastraBase {
       }
       throw error;
     });
-    this.hasInitialized = initPromise;
-    await initPromise;
+    await keepSetupPromise(initPromise, promise => {
+      this.hasInitialized = promise;
+    });
   }
 
   async #runInit(): Promise<boolean> {

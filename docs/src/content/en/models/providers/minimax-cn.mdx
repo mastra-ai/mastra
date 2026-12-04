@@ -7,7 +7,7 @@ description: "Browse MiniMax (minimax.cn) model IDs, capabilities, context windo
 
 # <img src="https://models.dev/logos/minimax-cn.svg" alt="MiniMax (minimax.cn) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />MiniMax (minimax.cn)
 
-Access 8 MiniMax (minimax.cn) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
+Access 9 MiniMax (minimax.cn) models through Mastra's model router. Authentication is handled automatically using the `MINIMAX_API_KEY` environment variable.
 
 Learn more in the [MiniMax (minimax.cn) documentation](https://platform.minimax.cn/docs/guides/quickstart-preparation).
 
@@ -68,6 +68,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 524288,
     "inputCost": 0.1494,
     "outputCost": 0.5976
+  },
+  {
+    "model": "minimax-cn/MiniMax-M4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 262144,
+    "inputCost": 0.7491,
+    "outputCost": 2.9963
   }
 ]}
 />
@@ -108,7 +120,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "minimax-cn/MiniMax-M3.1-Flash"
+      ? "minimax-cn/MiniMax-M4"
       : "minimax-cn/MiniMax-M2";
   }
 });
