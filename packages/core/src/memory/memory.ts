@@ -18,6 +18,7 @@ import type {
 } from '../processors';
 import { isProcessorWorkflow, TokenLimiterProcessor } from '../processors';
 import { MemoryInputFilter, MessageHistory, WorkingMemory, SemanticRecall } from '../processors/memory';
+import type { WorkingMemoryInstructionArgs } from '../processors/memory';
 import { assertEmbeddingDimension } from '../processors/memory/embedding-dimension';
 import type { RequestContext } from '../request-context';
 import type {
@@ -579,6 +580,41 @@ https://mastra.ai/en/docs/memory/overview`,
   }): Promise<StorageThreadType>;
 
   /**
+   * Updates a thread's metadata from its latest stored state. `update` receives the latest thread
+   * and returns the metadata patch, or `undefined` to skip the write. The patch is merged shallowly
+   * at the top level, as the storage adapters do.
+   *
+   * The default reads the thread with {@link getThreadById} and saves it whole with
+   * {@link saveThread}. It works for any memory, including one that keeps its threads behind an
+   * API, but it is not atomic: a write made between the read and the save is lost. A memory whose
+   * threads live in its storage overrides this to use the storage's `updateThreadMetadata`.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist (or belongs to another `resourceId`).
+   * @experimental
+   */
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const thread = await this.getThreadById({ threadId });
+    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+    const patch = update(thread);
+    if (!patch) return thread;
+    return this.saveThread({
+      thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+      memoryConfig,
+    });
+  }
+
+  /**
    * Saves messages to a thread
    * @param messages - Array of messages to save
    * @returns Promise resolving to the saved messages
@@ -779,6 +815,14 @@ https://mastra.ai/en/docs/memory/overview`,
     memoryConfig?: MemoryConfigInternal;
   }): Promise<WorkingMemoryTemplate | null>;
 
+  /**
+   * Renders the working memory instruction that the `WorkingMemory` input processor adds to an agent's
+   * system prompt. Return `undefined` to use the processor's built-in instruction, or an empty string to add none.
+   */
+  getWorkingMemoryInstruction(_args: WorkingMemoryInstructionArgs): string | undefined {
+    return undefined;
+  }
+
   abstract updateWorkingMemory({
     threadId,
     resourceId,
@@ -925,6 +969,7 @@ https://mastra.ai/en/docs/memory/overview`,
               'version' in effectiveConfig.workingMemory &&
               effectiveConfig.workingMemory.version === 'vnext',
             templateProvider: this,
+            instructionProvider: this,
             readOnly: effectiveConfig.readOnly,
             agentManaged:
               typeof effectiveConfig.workingMemory === 'object'

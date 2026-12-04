@@ -87,7 +87,7 @@ const text = await voice.listen(audioStream, {
             type: 'SarvamTTSLanguage',
             description:
               'Target language for speech synthesis. Available options: hi-IN, bn-IN, kn-IN, ml-IN, mr-IN, od-IN, pa-IN, ta-IN, te-IN, en-IN, gu-IN',
-            isOptional: false,
+            isOptional: true,
             defaultValue: "'en-IN'",
           },
           {
@@ -156,9 +156,9 @@ const text = await voice.listen(audioStream, {
     name: 'speaker',
     type: 'SarvamVoiceId',
     description:
-      "The speaker to be used for the output audio. Defaults to 'shubh'. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
+      "The speaker to be used for the output audio. Defaults to 'shubh' for bulbul:v3 and 'anushka' for bulbul:v2. bulbul:v3 supports 39 voices (shubh, aditya, ritu, priya, neha, rahul, pooja, rohan, simran, kavya, amit, dev, ishita, shreya, ratan, varun, manan, sumit, roopa, kabir, aayan, ashutosh, advait, amelia, sophia, anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham, rupali). bulbul:v2 supports 7 voices (anushka, manisha, vidya, arya, abhilash, karun, hitesh). Speakers are not interchangeable between model versions.",
     isOptional: true,
-    defaultValue: "'shubh'",
+    defaultValue: "'shubh' (bulbul:v3) or 'anushka' (bulbul:v2)",
   },
   {
     name: 'listeningModel',

@@ -1,6 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import type { RunFenceScope, WorkflowsStorage, WorkflowRun, WorkflowRunHeader } from '@mastra/core/storage';
+import type {
+  RunFenceScope,
+  StateVersion,
+  WorkflowsStorage,
+  WorkflowRun,
+  WorkflowRunHeader,
+} from '@mastra/core/storage';
 import {
   getSnapshotMemoryInfo,
   isRunFenceConflictError,
@@ -632,19 +638,24 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect(await load({ lastSeq: appended.lastSeq, runToken: recreated.runToken })).toEqual({ a: ok(3) });
       });
 
-      it('loads the latest result of each step up to a seq', async () => {
+      it('loads the latest result of each step up to a seq, leaving out steps written again since', async () => {
         const id = runId();
         const run = { workflowName, runId: id };
         const header = makeHeader(id);
         const { lastSeq: first } = (await store.writeWorkflowRunCheckpoint({ ...run, header, steps: { a: ok(1) } }))!;
         const { lastSeq: second } = (await store.appendWorkflowRunEntries({ ...run, header, steps: { b: ok(2) } }))!;
-        await store.appendWorkflowRunEntries({ ...run, header, steps: { a: ok(10), b: ok(20) } });
 
         const steps = (upToSeq?: number) => store.loadWorkflowRunSteps({ ...run, stepIds: ['a', 'b'], upToSeq });
         expect(await steps(first)).toEqual({ a: ok(1) });
         expect(await steps(second)).toEqual({ a: ok(1), b: ok(2) });
-        expect(await steps()).toEqual({ a: ok(10), b: ok(20) });
         expect(await steps(0)).toEqual({});
+
+        // Writing a again deletes its earlier entry, so as of an earlier seq a has none.
+        await store.appendWorkflowRunEntries({ ...run, header, steps: { a: ok(10) } });
+        expect(await steps(second)).toEqual({ b: ok(2) });
+        await store.appendWorkflowRunEntries({ ...run, header, steps: { b: ok(20) } });
+        expect(await steps(second)).toEqual({});
+        expect(await steps()).toEqual({ a: ok(10), b: ok(20) });
       });
 
       it('loads the header without the entries, and only for v2 runs', async () => {
@@ -666,6 +677,57 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect(await store.loadWorkflowRunHeader({ workflowName, runId: 'nope' })).toBeNull();
         expect(await store.loadWorkflowRun({ workflowName, runId: 'v1', successfulSteps: 'full' })).toBeNull();
         expect(await store.loadWorkflowRunSteps({ workflowName, runId: 'v1', stepIds: ['a'] })).toBeNull();
+      });
+
+      it('loads the header and one step together, as one version of the run', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(1), b: ok(2) } }));
+
+        expect(await store.loadWorkflowRunStep({ workflowName, runId: id, stepId: 'a' })).toEqual({
+          header: makeHeader(id),
+          lastSeq: 3,
+          runToken: token,
+          startStateSeq: 3,
+          stateSeq: 3,
+          statePatchCount: 0,
+          statePatchBytes: 0,
+          stateBytes: 2,
+          steps: { a: ok(1) },
+        });
+        // A step with no entry loads the header with no steps.
+        expect(await store.loadWorkflowRunStep({ workflowName, runId: id, stepId: 'missing' })).toMatchObject({
+          lastSeq: 3,
+          steps: {},
+        });
+        expect(await store.loadWorkflowRunStep({ workflowName, runId: 'nope', stepId: 'a' })).toBeNull();
+        await store.persistWorkflowSnapshot({ workflowName, runId: 'v1', snapshot: makeSnapshot('v1') });
+        expect(await store.loadWorkflowRunStep({ workflowName, runId: 'v1', stepId: 'a' })).toBeNull();
+      });
+
+      it('keeps loading one step while the run is written to, as one version of the run', async () => {
+        // The engine reads one step of a live run (a nested run start reads its parent's step), so
+        // concurrent appends must not fail the read, and the header and step it returns must come
+        // from the same version of the run. Every write stamps the same marker on both, so a read
+        // stitched from two versions returns mismatched markers. A composed header read + step
+        // read used to give up after enough writes landed in between.
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(0) }, timestamp: 0 }));
+
+        const writes = Array.from({ length: 20 }, (_, i) =>
+          store.appendWorkflowRunEntries({
+            workflowName,
+            runId: id,
+            header: makeHeader(id, { timestamp: i + 1 }),
+            steps: { a: ok(i + 1) },
+          }),
+        );
+        const reads = Array.from({ length: 20 }, () =>
+          store.loadWorkflowRunStep({ workflowName, runId: id, stepId: 'a' }),
+        );
+        const [results] = await Promise.all([Promise.all(reads), Promise.all(writes)]);
+        for (const stored of results) {
+          expect(stored!.steps.a).toEqual(ok(stored!.header.timestamp));
+        }
       });
     });
 
@@ -707,6 +769,35 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         const edited: any = (await loadRun(id))!.steps;
         edited.each.metadata.foreachProgress[2] = { output: 30 };
         expect((await loadRun(id))!.steps).toEqual({ a: ok(1), each });
+      });
+
+      it('keeps a step where it was first written when a new entry replaces it and its patches, on every reader', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(1), each: running({}), z: ok(9) } }));
+        await patch(id, { each: [progress(0, 10)] });
+        const { lastSeq: patched } = (await patch(id, { each: [progress(1, 20)] }))!;
+        // each is replaced twice, so its place carries through an entry that itself replaced others.
+        await append(id, makeSnapshot(id, { context: { each: running({ 0: { output: 10 } }) } }), ['each']);
+        await append(id, makeSnapshot(id, { context: { each: running({ 0: { output: 10 } }), late: ok(3) } }), [
+          'late',
+        ]);
+        await append(id, makeSnapshot(id, { context: { each: running({ 0: { output: 10 }, 1: { output: 20 } }) } }), [
+          'each',
+        ]);
+        await append(id, makeSnapshot(id, { context: { a: ok(2) } }), ['a']);
+        await patch(id, { each: [{ op: 'set', path: ['status'], value: 'success' }] });
+
+        const each = { ...running({ 0: { output: 10 }, 1: { output: 20 } }), status: 'success' };
+        expect(await stepsOf(id)).toEqual({ a: ok(2), each, z: ok(9), late: ok(3) });
+        const byId = await store.getWorkflowRunById({ workflowName, runId: id });
+        const readers = [(await loadRun(id))!.steps, (await loadRun(id, 'summary'))!.steps];
+        for (const context of [...readers, (await load(id))!.context, parsed(byId!).context]) {
+          expect(Object.keys(context)).toEqual(['a', 'each', 'z', 'late']);
+        }
+        // Their earlier entries are gone, so as of an earlier seq neither has a result.
+        expect(
+          await store.loadWorkflowRunSteps({ workflowName, runId: id, stepIds: ['a', 'each'], upToSeq: patched }),
+        ).toEqual({});
       });
 
       it('summarizes a step that is successful once patched, from its patched result', async () => {
@@ -1198,6 +1289,88 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         expect((await statesOf(child)).state).toEqual({ list: ['a'], c: 1 });
         expect((await statesOf(sibling)).state).toEqual({ list: ['a', 'b'] });
       });
+
+      // A parent drive: full states and patches, a draft no run built on, and a chain of drafts a
+      // child built on; then a resumed drive starting from `driveStart`.
+      async function parentWithDrafts() {
+        const { run, parent, child, header, childOf } = family();
+        const write = async (extra: Record<string, any>) =>
+          (await store.appendWorkflowRunEntries({ ...parent, header, steps: {}, ...extra }))!.lastSeq;
+        await store.writeWorkflowRunCheckpoint({ ...parent, header, steps: {}, state: { a: 1 } });
+        await write({ statePatch: [set(['b'], 1)] });
+        await write({ state: { a: 2 } });
+        const driveStart = await write({ statePatch: [set(['c'], 1)] });
+        const unused = await store.appendWorkflowRunStateDraft({
+          ...parent,
+          on: { seq: driveStart },
+          ops: [set(['d'], 1)],
+        });
+        const chained = await store.appendWorkflowRunStateDraft({
+          ...parent,
+          on: { seq: driveStart },
+          ops: [set(['e'], 1)],
+        });
+        const used = await store.appendWorkflowRunStateDraft({
+          ...parent,
+          on: { ...chained, draft: true },
+          ops: [set(['f'], 1)],
+        });
+        await store.writeWorkflowRunCheckpoint({
+          ...child,
+          header: childOf('parent'),
+          steps: {},
+          stateBase: { ...parent, seq: used.seq, draft: true },
+        });
+        const lastSeq = await write({ startStateSeq: driveStart, statePatch: [set(['g'], 1)] });
+        const buildOn = (base: StateVersion) =>
+          store.writeWorkflowRunCheckpoint({
+            ...run(`late-${base.seq}`),
+            header: childOf('parent'),
+            steps: {},
+            stateBase: { ...parent, ...base },
+          });
+        return { parent, child, run, driveStart, unused, lastSeq, buildOn };
+      }
+
+      it('drops the state entries no version in use reads, keeping every version that is', async () => {
+        const { parent, child, driveStart, unused, lastSeq, buildOn } = await parentWithDrafts();
+
+        await store.dropUnusedStateEntries({ ...parent, expectedLastSeq: lastSeq });
+
+        expect((await statesOf(parent)).state).toEqual({ a: 2, c: 1, g: 1 });
+        expect(await store.loadWorkflowRunState({ ...parent, seq: driveStart })).toEqual({ a: 2, c: 1 });
+        expect((await statesOf(child)).state).toEqual({ a: 2, c: 1, e: 1, f: 1 });
+        expect((await store.loadWorkflowRunHeader(parent))!.lastSeq).toBe(lastSeq);
+        // A run starting on the dropped draft after the drive ended fails instead of reading other state.
+        await expect(buildOn({ seq: unused.seq, draft: true })).rejects.toThrow();
+        await buildOn({ seq: driveStart });
+      });
+
+      it('keeps a protected draft until a later cleanup judges it by its links', async () => {
+        // A child links the draft it was handed with its own first write, which can land after the
+        // parent's drive closed: the closing drive protects the drafts it minted this drive.
+        const { parent, run, unused, lastSeq, buildOn } = await parentWithDrafts();
+
+        await store.dropUnusedStateEntries({ ...parent, expectedLastSeq: lastSeq, protectDraftSeqs: [unused.seq] });
+        await buildOn({ seq: unused.seq, draft: true });
+        expect((await statesOf(run(`late-${unused.seq}`))).state).toEqual({ a: 2, c: 1, d: 1 });
+
+        // Linked, the draft survives the next, unprotected cleanup as a real reference.
+        await store.dropUnusedStateEntries({ ...parent, expectedLastSeq: lastSeq });
+        expect((await statesOf(run(`late-${unused.seq}`))).state).toEqual({ a: 2, c: 1, d: 1 });
+      });
+
+      it('drops nothing when the run was written since, or is another run under the same id', async () => {
+        const { parent, unused, lastSeq, buildOn } = await parentWithDrafts();
+        const { runToken } = (await store.loadWorkflowRunHeader(parent))!;
+
+        await store.dropUnusedStateEntries({ ...parent, expectedLastSeq: lastSeq - 1 });
+        await store.dropUnusedStateEntries({ ...parent, expectedLastSeq: lastSeq, expectedRunToken: `${runToken}-x` });
+        await store.dropUnusedStateEntries({ workflowName: 'missing', runId: parent.runId, expectedLastSeq: lastSeq });
+
+        await buildOn({ seq: unused.seq, draft: true });
+        expect((await statesOf(parent)).state).toEqual({ a: 2, c: 1, g: 1 });
+      });
     });
 
     describe('concurrent writers', () => {
@@ -1261,6 +1434,35 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         const stored = await loadRun(id);
         expect(stored!.steps).toEqual(Object.fromEntries(ids.map(i => [`s${i}`, ok(i)])));
         expect(stored!.state).toEqual(Object.fromEntries(ids.map(i => [`k${i}`, i])));
+      });
+
+      it('keeps one result per step, where it was first written, when appends of the same steps race', async () => {
+        const id = runId();
+        const run = { workflowName, runId: id };
+        const header = makeHeader(id);
+        await store.writeWorkflowRunCheckpoint({ ...run, header, steps: { a: ok(-1), b: ok(-1) }, state: {} });
+        const ids = Array.from({ length: 20 }, (_, i) => i);
+        // Both append paths (with and without a header) replace a, and every third write b too.
+        const written = await Promise.all(
+          ids.map(i =>
+            store.appendWorkflowRunEntries({
+              ...run,
+              ...(i % 2 ? { header } : {}),
+              steps: i % 3 ? { a: ok(i) } : { b: ok(i), a: ok(i) },
+            }),
+          ),
+        );
+
+        // The append with the highest `lastSeq` that wrote a step is the one whose result the run keeps.
+        const winner = (step: 'a' | 'b') =>
+          ids
+            .filter(i => step === 'a' || i % 3 === 0)
+            .reduce((best, i) => (written[i]!.lastSeq > written[best]!.lastSeq ? i : best));
+        const steps = (await loadRun(id))!.steps as Record<string, { output: number }>;
+        expect(Object.keys(steps)).toEqual(['a', 'b']);
+        expect(steps.a!.output).toBe(winner('a'));
+        expect(steps.b!.output).toBe(winner('b'));
+        expect(await store.loadWorkflowRunSteps({ ...run, stepIds: ['a', 'b'] })).toEqual(steps);
       });
 
       it('merges concurrent foreach iterations into the latest result, each seeing the others', async () => {
@@ -1680,6 +1882,189 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
       });
     });
 
+    // The evented engine's "step running" write, which carries the run's header claim.
+    describe('header patch on append', () => {
+      beforeEach(ctx => {
+        if (!store.supportsAppendHeaderPatch()) ctx.skip();
+      });
+
+      const running = (startedBy?: string) =>
+        ({
+          status: 'running',
+          startedAt: 3,
+          payload: {},
+          ...(startedBy && { metadata: { startedBy } }),
+        }) as StepResult<any, any, any, any>;
+      const claim = { status: 'running' as const, activePaths: [1], activeStepsPath: { b: [1] } };
+      const appendStep = (id: string, stepId: string, extra: Record<string, any> = {}) =>
+        store.appendWorkflowRunEntries({
+          workflowName,
+          runId: id,
+          steps: { [stepId]: running() },
+          requestContext: { user: 'u' },
+          ...extra,
+        });
+
+      it('appends the step and patches the header in one write when the status matches', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(1) } }));
+
+        const written = await appendStep(id, 'b', { headerPatch: { ...claim, expectedStatus: 'running' } });
+
+        const stored = (await store.loadWorkflowRunHeader({ workflowName, runId: id }))!;
+        expect(stored.header).toEqual(makeHeader(id, { ...claim, requestContext: { user: 'u' } }));
+        expect(written).toEqual({ lastSeq: 3, runToken: token, headerApplied: true, header: stored.header });
+        expect((await loadRun(id))!.steps).toEqual({ a: ok(1), b: running() });
+      });
+
+      it('merges the request context as the append and a header update after it would', async () => {
+        // A key set to undefined is where a patched merge could differ from the store's own.
+        const requestContext = { tenant: undefined, extra: 'x' };
+        const [patched, separate] = [runId(), runId()];
+        for (const id of [patched, separate]) {
+          await checkpoint(id, makeSnapshot(id, { requestContext: { user: 'u', tenant: 't' } }));
+        }
+
+        await appendStep(patched, 'b', { requestContext, headerPatch: { ...claim, expectedStatus: 'running' } });
+        await appendStep(separate, 'b', { requestContext });
+        await store.updateWorkflowRunHeader({
+          workflowName,
+          runId: separate,
+          opts: { ...claim, expectedStatus: 'running' },
+        });
+
+        const claimed = async (id: string) => {
+          const { requestContext, status, activePaths, activeStepsPath } = (await store.loadWorkflowRunHeader({
+            workflowName,
+            runId: id,
+          }))!.header;
+          return { requestContext, status, activePaths, activeStepsPath };
+        };
+        expect(await claimed(patched)).toEqual(await claimed(separate));
+      });
+
+      it('appends the step but leaves the header when the status does not match, returning the stored one', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { status: 'canceled', context: { a: ok(1) } }));
+
+        const written = await appendStep(id, 'b', { headerPatch: { ...claim, expectedStatus: 'running' } });
+
+        const stored = (await store.loadWorkflowRunHeader({ workflowName, runId: id }))!;
+        expect(stored.header).toEqual(makeHeader(id, { status: 'canceled', requestContext: { user: 'u' } }));
+        expect(written).toEqual({ lastSeq: 3, runToken: token, headerApplied: false, header: stored.header });
+        expect((await loadRun(id))!.steps).toEqual({ a: ok(1), b: running() });
+      });
+
+      it("writes nothing when the append's own expectedStatus or the missing run rejects it", async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { status: 'suspended' }));
+        const before = await loadRun(id);
+
+        expect(
+          await appendStep(id, 'b', {
+            expectedStatus: 'running',
+            headerPatch: { ...claim, expectedStatus: 'suspended' },
+          }),
+        ).toBeNull();
+        expect(await loadRun(id)).toEqual(before);
+        expect(await appendStep(runId(), 'b', { headerPatch: claim })).toBeNull();
+      });
+
+      it('patches without a request context, and the status filter follows the patched status', async () => {
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { status: 'pending' }));
+        const other = runId();
+        await checkpoint(other, makeSnapshot(other, { status: 'pending' }));
+        const ids = async (status: 'pending' | 'running') =>
+          (await store.listWorkflowRuns({ workflowName, status })).runs.map(run => run.runId).sort();
+
+        const appendBare = (runId: string, expectedStatus: 'pending' | 'running') =>
+          store.appendWorkflowRunEntries({
+            workflowName,
+            runId,
+            steps: { b: running() },
+            headerPatch: { ...claim, expectedStatus },
+          });
+        const refused = await appendBare(other, 'running');
+        const applied = await appendBare(id, 'pending');
+
+        const stored = (await store.loadWorkflowRunHeader({ workflowName, runId: id }))!;
+        expect(stored.header).toEqual(makeHeader(id, claim));
+        expect(applied).toEqual({ lastSeq: 2, runToken: token, headerApplied: true, header: stored.header });
+        const otherStored = (await store.loadWorkflowRunHeader({ workflowName, runId: other }))!;
+        expect(otherStored.header).toEqual(makeHeader(other, { status: 'pending' }));
+        expect(refused).toEqual({ lastSeq: 2, runToken: token, headerApplied: false, header: otherStored.header });
+        expect(await ids('running')).toEqual([id]);
+        expect(await ids('pending')).toEqual([other]);
+      });
+
+      it('refuses a header patch together with a full header', async () => {
+        const id = runId();
+        await expect(append(id, makeSnapshot(id), [], false, { headerPatch: claim })).rejects.toThrow(
+          'A header patch applies to header-less appends',
+        );
+        expect(await load(id)).toBeNull();
+      });
+
+      it('writes neither the step nor the header with a stale fence', async ctx => {
+        if (!(await store.supportsRunFencing())) return ctx.skip();
+        const id = runId();
+        await checkpoint(id, makeSnapshot(id, { context: { a: ok(1) } }));
+        const claimed = await store.claimRunOwnership({ runId: id, ownerId: 'a', leaseMs: 60_000 });
+        await store.claimRunOwnership({ runId: id, ownerId: 'b', leaseMs: 60_000, force: true });
+        const fence = { runId: id, ownerId: 'a', generation: claimed.record!.generation };
+        const before = await loadRun(id);
+
+        await expect(
+          appendStep(id, 'b', { fence, headerPatch: { ...claim, status: 'canceled', expectedStatus: 'running' } }),
+        ).rejects.toSatisfy(isRunFenceConflictError);
+        expect(await loadRun(id)).toEqual(before);
+      });
+
+      describe('with step guards', () => {
+        beforeEach(ctx => {
+          if (!store.supportsWorkflowStepGuards()) ctx.skip();
+        });
+
+        it('patches the header when the guards accept the step', async () => {
+          const id = runId();
+          await checkpoint(id, makeSnapshot(id));
+
+          const written = await store.appendWorkflowRunEntries({
+            workflowName,
+            runId: id,
+            steps: { b: running('first') },
+            requestContext: {},
+            startGuard: { eventId: 'first' },
+            headerPatch: { ...claim, expectedStatus: 'running' },
+          });
+
+          const stored = (await store.loadWorkflowRunHeader({ workflowName, runId: id }))!;
+          expect(stored.header).toEqual(makeHeader(id, { ...claim, requestContext: {} }));
+          expect(written).toEqual({ lastSeq: 2, runToken: token, headerApplied: true, header: stored.header });
+          expect((await loadRun(id))!.steps).toEqual({ b: running('first') });
+        });
+
+        it('writes neither the step nor the header when the guards reject the step', async () => {
+          const id = runId();
+          await checkpoint(id, makeSnapshot(id, { context: { b: running('first') } }));
+          const before = await loadRun(id);
+
+          await expect(
+            store.appendWorkflowRunEntries({
+              workflowName,
+              runId: id,
+              steps: { b: running('competing') },
+              requestContext: { user: 'u' },
+              startGuard: { eventId: 'competing', expectedStartedBy: 'first' },
+              headerPatch: { ...claim, expectedStatus: 'running' },
+            }),
+          ).rejects.toMatchObject({ code: 'WORKFLOW_STEP_CONFLICT', reason: 'stale' });
+          expect(await loadRun(id)).toEqual(before);
+        });
+      });
+    });
+
     describe('reads, lists and deletes', () => {
       it('finds runs of either version, unless a version is given', async () => {
         await store.persistWorkflowSnapshot({
@@ -1804,6 +2189,63 @@ export function createRunJournalTests({ getStore }: { getStore: () => WorkflowsS
         await store.deleteWorkflowRunById({ ...run, storageVersion: 2 });
         expect(await loadRun(run.runId)).toBeNull();
         expect(await store.loadWorkflowSnapshot({ ...run, storageVersion: 1 })).toEqual(snapshot);
+      });
+
+      it('deletes a run only while its status matches the guard', async ctx => {
+        if (!store.supportsGuardedRunDeletes()) ctx.skip();
+        for (const storageVersion of [1, 2] as const) {
+          const run = { workflowName, runId: `guarded-delete-v${storageVersion}` };
+          const running = makeSnapshot(run.runId, { status: 'running' });
+          const write = (snapshot: WorkflowRunState) =>
+            storageVersion === 1
+              ? store.persistWorkflowSnapshot({ ...run, snapshot })
+              : checkpoint(run.runId, snapshot);
+          await write(running);
+          await (storageVersion === 1
+            ? store.updateWorkflowState({ ...run, storageVersion, opts: { status: 'canceled' } })
+            : store.updateWorkflowRunHeader({ ...run, opts: { status: 'canceled' } }));
+
+          await store.deleteWorkflowRunById({ ...run, storageVersion, expectedStatus: 'running' });
+          expect(await store.loadWorkflowSnapshot({ ...run, storageVersion })).toMatchObject({ status: 'canceled' });
+
+          await write(running);
+          await store.deleteWorkflowRunById({ ...run, storageVersion, expectedStatus: ['running'] });
+          expect(await store.loadWorkflowSnapshot({ ...run, storageVersion })).toBeNull();
+        }
+      });
+
+      it('keeps a newer running record stored under the same run id as the guarded one', async ctx => {
+        if (!store.supportsGuardedRunDeletes()) ctx.skip();
+        for (const storageVersion of [1, 2] as const) {
+          const run = { workflowName, runId: `guarded-replaced-v${storageVersion}` };
+          const write = (snapshot: WorkflowRunState) =>
+            storageVersion === 1
+              ? store.persistWorkflowSnapshot({ ...run, snapshot })
+              : checkpoint(run.runId, snapshot);
+          const guarded = {
+            storageVersion,
+            expectedStatus: 'running' as const,
+            expectedGuardedOnlySnapshotId: 'first',
+          };
+          // A later execution's record, with its own id or none, is not the one the guard names.
+          for (const replacement of ['second', undefined]) {
+            await write(
+              makeSnapshot(run.runId, {
+                status: 'running',
+                guardedOnlySnapshot: replacement !== undefined,
+                guardedOnlySnapshotId: replacement,
+              }),
+            );
+            await store.deleteWorkflowRunById({ ...run, ...guarded });
+            expect(await store.loadWorkflowSnapshot({ ...run, storageVersion })).toMatchObject({ status: 'running' });
+          }
+
+          await write(
+            makeSnapshot(run.runId, { status: 'running', guardedOnlySnapshot: true, guardedOnlySnapshotId: 'first' }),
+          );
+          await store.deleteWorkflowRunById({ ...run, ...guarded });
+          expect(await store.loadWorkflowSnapshot({ ...run, storageVersion })).toBeNull();
+        }
       });
 
       it('rejects a stale fence when deleting a v1 snapshot', async ctx => {

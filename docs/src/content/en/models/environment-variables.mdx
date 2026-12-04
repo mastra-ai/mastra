@@ -26,7 +26,6 @@ List of required environment variables for each model provider and gateway suppo
 | [AI-ROUTER](/models/providers/ai-router)  | `ai-router/*` | `AI_ROUTER_API_KEY` |
 | [AI/ML API](/models/providers/aimlapi)  | `aimlapi/*` | `AIMLAPI_API_KEY` |
 | [ai&](/models/providers/aiand)  | `aiand/*` | `AIAND_API_KEY` |
-| [AI21 Labs](/models/providers/ai21)  | `ai21/*` | `AI21_API_KEY` |
 | [AIGROW](/models/providers/aigrow)  | `aigrow/*` | `AIGROW_API_KEY` |
 | [ainetcafe](/models/providers/ainetcafe)  | `ainetcafe/*` | `AINETCAFE_API_KEY` |
 | [Aixy](/models/providers/aixy)  | `aixy/*` | `AIXY_API_KEY` |
@@ -39,6 +38,7 @@ List of required environment variables for each model provider and gateway suppo
 | [Alibaba Token Plan (China)](/models/providers/alibaba-token-plan-cn)  | `alibaba-token-plan-cn/*` | `ALIBABA_TOKEN_PLAN_API_KEY` |
 | [Ambient](/models/providers/ambient)  | `ambient/*` | `AMBIENT_API_KEY` |
 | [AMD](/models/providers/amd)  | `amd/*` | `AMD_API_KEY` |
+| [AMD Token Lab](/models/providers/amd-tokenlab)  | `amd-tokenlab/*` | `AMD_TOKENLAB_API_KEY` |
 | [AnonRouter](/models/providers/anonrouter)  | `anonrouter/*` | `ANONROUTER_API_KEY` |
 | [Anthropic](/models/providers/anthropic)  | `anthropic/*` | `ANTHROPIC_API_KEY` |
 | [AnyAPI](/models/providers/anyapi)  | `anyapi/*` | `ANYAPI_API_KEY` |
@@ -64,13 +64,14 @@ List of required environment variables for each model provider and gateway suppo
 | [CheapestToken](/models/providers/cheapest-token)  | `cheapest-token/*` | `CHEAPEST_TOKEN_API_KEY` |
 | [cheapllm.shop](/models/providers/cheapllm)  | `cheapllm/*` | `CHEAPLLM_API_KEY` |
 | [Chutes](/models/providers/chutes)  | `chutes/*` | `CHUTES_API_KEY` |
-| [Clarifai](/models/providers/clarifai)  | `clarifai/*` | `CLARIFAI_PAT` |
 | [Claudinio](/models/providers/claudinio)  | `claudinio/*` | `CLAUDINIO_API_KEY` |
 | [ClinePass](/models/providers/cline-pass)  | `cline-pass/*` | `CLINE_API_KEY` |
 | [CloudCode.ONE](/models/providers/cloudcode)  | `cloudcode/*` | `CLOUDCODE_API_KEY` |
 | [CloudFerro Sherlock](/models/providers/cloudferro-sherlock)  | `cloudferro-sherlock/*` | `CLOUDFERRO_SHERLOCK_API_KEY` |
 | [Cloudflare Workers AI](/models/providers/cloudflare-workers-ai)  | `cloudflare-workers-ai/*` | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_KEY` |
+| [Cohere](/models/providers/cohere)  | `cohere/*` | `COHERE_API_KEY` |
 | [CommandCode](/models/providers/commandcode)  | `commandcode/*` | `CMD_API_KEY` |
+| [Concentrate](/models/providers/concentrate)  | `concentrate/*` | `CONCENTRATE_API_KEY` |
 | [Confidential AI](/models/providers/confidential-ai)  | `confidential-ai/*` | `CONFIDENTIAL_API_KEY` |
 | [CoralBricks](/models/providers/coralbricks)  | `coralbricks/*` | `CORAL_API_KEY` |
 | [CoreWeave](/models/providers/wandb)  | `wandb/*` | `WANDB_API_KEY` |
@@ -133,7 +134,6 @@ List of required environment variables for each model provider and gateway suppo
 | [IO.NET](/models/providers/io-net)  | `io-net/*` | `IOINTELLIGENCE_API_KEY` |
 | [Isoquant](/models/providers/isoquant)  | `isoquant/*` | `ISOQUANT_API_KEY` |
 | [IteraCompute](/models/providers/iteracompute)  | `iteracompute/*` | `ITERACOMPUTE_API_KEY` |
-| [Jad AI](/models/providers/jad-ai)  | `jad-ai/*` | `JAD_API_KEY` |
 | [Jalapeno Cloud](/models/providers/jalapeno)  | `jalapeno/*` | `JALAPENO_API_KEY` |
 | [Jiekou.AI](/models/providers/jiekou)  | `jiekou/*` | `JIEKOU_API_KEY` |
 | [JoinGonka](/models/providers/joingonka)  | `joingonka/*` | `JOINGONKA_API_KEY` |
@@ -141,6 +141,7 @@ List of required environment variables for each model provider and gateway suppo
 | [Keln](/models/providers/keln)  | `keln/*` | `KELN_API_KEY` |
 | [Kenari](/models/providers/kenari)  | `kenari/*` | `KENARI_API_KEY` |
 | [Kilo Gateway](/models/providers/kilo)  | `kilo/*` | `KILO_API_KEY` |
+| [Kimchi Inference](/models/providers/kimchi)  | `kimchi/*` | `KIMCHI_API_KEY` |
 | [Kimi For Coding (kimi.ai)](/models/providers/kimi-code-plan-global)  | `kimi-code-plan-global/*` | `KIMI_API_KEY` |
 | [Kimi For Coding (kimi.com)](/models/providers/kimi-code-plan-cn)  | `kimi-code-plan-cn/*` | `KIMI_API_KEY` |
 | [Kitani](/models/providers/kitani)  | `kitani/*` | `KITANI_API_KEY` |
@@ -153,7 +154,6 @@ List of required environment variables for each model provider and gateway suppo
 | [Liquid Inference](/models/providers/liquid)  | `liquid/*` | `LIQUID_API_KEY` |
 | [LithosAI](/models/providers/lithosai)  | `lithosai/*` | `LITHOSAI_API_KEY` |
 | [LLM Gateway](/models/providers/llmgateway-providers)  | `llmgateway-providers/*` | `LLMGATEWAY_API_KEY` |
-| [LLM Tech](/models/providers/llmtech)  | `llmtech/*` | `LLMTECH_API_KEY` |
 | [LLMTR](/models/providers/llmtr)  | `llmtr/*` | `LLMTR_API_KEY` |
 | [LMStudio](/models/providers/lmstudio)  | `lmstudio/*` | `LMSTUDIO_API_KEY` |
 | [Logits](/models/providers/logits)  | `logits/*` | `LOGITS_API_KEY` |
@@ -221,8 +221,9 @@ List of required environment variables for each model provider and gateway suppo
 | [Poe](/models/providers/poe)  | `poe/*` | `POE_API_KEY` |
 | [Poolside](/models/providers/poolside)  | `poolside/*` | `POOLSIDE_API_KEY` |
 | [Powerspring](/models/providers/powerspring)  | `powerspring/*` | `POWERSPRING_API_KEY` |
+| [PrimaLabs](/models/providers/primalabs)  | `primalabs/*` | `PRIMALABS_API_KEY` |
 | [Prime Inference](/models/providers/prime)  | `prime/*` | `PRIME_API_KEY` |
-| [Privatemode AI](/models/providers/privatemode-ai)  | `privatemode-ai/*` | `PRIVATEMODE_API_KEY` |
+| [Privatemode](/models/providers/privatemode-ai)  | `privatemode-ai/*` | `PRIVATEMODE_API_KEY` |
 | [ProxyStacks Relay](/models/providers/proxystacks)  | `proxystacks/*` | `RELAY_API_KEY` |
 | [QiHang](/models/providers/qihang-ai)  | `qihang-ai/*` | `QIHANG_API_KEY` |
 | [Qiniu](/models/providers/qiniu-ai)  | `qiniu-ai/*` | `QINIU_API_KEY` |
@@ -265,6 +266,7 @@ List of required environment variables for each model provider and gateway suppo
 | [Teapot Router](/models/providers/teapot-router)  | `teapot-router/*` | `TEAPOT_ROUTER_API_KEY` |
 | [Tencent Coding Plan (China)](/models/providers/tencent-coding-plan)  | `tencent-coding-plan/*` | `TENCENT_CODING_PLAN_API_KEY` |
 | [Tencent Token Plan](/models/providers/tencent-token-plan)  | `tencent-token-plan/*` | `TENCENT_TOKEN_PLAN_API_KEY` |
+| [Tencent Token Plan (International)](/models/providers/tencent-token-plan-intl)  | `tencent-token-plan-intl/*` | `TENCENT_TOKEN_PLAN_API_KEY` |
 | [Tencent TokenHub](/models/providers/tencent-tokenhub)  | `tencent-tokenhub/*` | `TENCENT_TOKENHUB_API_KEY` |
 | [TensorX](/models/providers/tensorx)  | `tensorx/*` | `TENSORX_API_KEY` |
 | [Tenstorrent](/models/providers/tenstorrent)  | `tenstorrent/*` | `TENSTORRENT_API_KEY` |
@@ -274,6 +276,7 @@ List of required environment variables for each model provider and gateway suppo
 | [Tinfoil](/models/providers/tinfoil)  | `tinfoil/*` | `TINFOIL_API_KEY` |
 | [ToAPIs](/models/providers/toapis)  | `toapis/*` | `TOAPIS_API_KEY` |
 | [Together AI](/models/providers/togetherai)  | `togetherai/*` | `TOGETHER_API_KEY` |
+| [Token Harbor](/models/providers/tokenharbor)  | `tokenharbor/*` | `TOKENHARBOR_API_KEY` |
 | [TokenGo](/models/providers/tokengo)  | `tokengo/*` | `TOKENGO_API_KEY` |
 | [Tokenify](/models/providers/tokenify)  | `tokenify/*` | `TOKENIFY_API_KEY` |
 | [TokenLab](/models/providers/tokenlab)  | `tokenlab/*` | `TOKENLAB_API_KEY` |
@@ -316,6 +319,7 @@ List of required environment variables for each model provider and gateway suppo
 | [Zhipu AI Coding Plan](/models/providers/zhipuai-coding-plan)  | `zhipuai-coding-plan/*` | `ZHIPU_API_KEY` |
 | [Zro](/models/providers/zro)  | `zro/*` | `ZRO_API_KEY` |
 | [Azure OpenAI](/models/gateways/azure-openai) (Gateway) | `azure-openai/*` | `AZURE_API_KEY`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SUBSCRIPTION_ID` |
+| [Cloudflare AI Gateway](/models/gateways/cloudflare-ai-gateway) (Gateway) | `cloudflare-ai-gateway/*` | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_GATEWAY_ID`, `CLOUDFLARE_API_TOKEN` |
 | [Mastra](/models/gateways/mastra) (Gateway) | `mastra/*` | `MASTRA_GATEWAY_API_KEY` |
 | [Merge Gateway](/models/gateways/merge-gateway) (Gateway) | `merge-gateway/*` | `MERGE_GATEWAY_API_KEY` |
 | [Neon](/models/gateways/neon) (Gateway) | `neon/*` | `NEON_AI_GATEWAY_BASE_URL`, `NEON_AI_GATEWAY_TOKEN` |

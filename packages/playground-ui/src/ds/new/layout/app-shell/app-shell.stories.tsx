@@ -62,8 +62,8 @@ const crumbs = (
 
 function MainContent({ withHeader = true }: { withHeader?: boolean }) {
   return (
-    <PageLayout breadcrumbs={withHeader ? crumbs : undefined}>
-      <div className="grid gap-4">
+    <PageLayout variant="page" breadcrumbs={withHeader ? crumbs : undefined}>
+      <div className="grid gap-6">
         <PageHeader>
           <PageHeader.Icon>
             <IconRobot />
@@ -99,7 +99,7 @@ function FrameWithPanel({ children }: { children: ReactNode }) {
 }
 
 const meta = {
-  title: 'Layout/AppShell',
+  title: 'Design System/Layout/AppShell',
   component: AppShell,
   parameters: { layout: 'fullscreen' },
   args: { children: null },

@@ -87,6 +87,11 @@ describe('slackRunErrorCard', () => {
 
     expect(card).toContain('Provider rate limit reached');
     expect(card).toContain('Runs on Claude Pro/Max · Shared by the organization');
+    // The card must offer a way past the limit, not just waiting it out, while keeping Continue and Change model.
+    expect(card).toContain('reduce the context');
+    expect(card).toContain('start a new session');
+    expect(card).toContain('Continue');
+    expect(card).toContain('Change model');
   });
 
   it('says a rate limit hit a personal subscription when the session runs on one', async () => {
@@ -210,8 +215,21 @@ describe('slackRunErrorCard', () => {
     const card = rendered(slackRunErrorCard(new Error('Request timed out.'), slackRun()));
 
     expect(card).toContain('Request timed out');
+    expect(card).toContain('"id":"run_continue"');
+    expect(card).toContain('Click Continue or send a message to try again.');
     expect(card).toContain('Open session');
     expect(card).toContain(SLACK_SESSION_URL);
+  });
+
+  it('offers Continue only for a failure continuing the run can fix', () => {
+    const timeout = rendered(
+      slackRunErrorCard(new Error('Request timed out.'), { requestContext: new RequestContext() }),
+    );
+    const refused = rendered(slackRunErrorCard(codexPlanRefusal(), slackRun()));
+
+    expect(timeout).toContain('run_continue');
+    expect(refused).not.toContain('run_continue');
+    expect(refused).not.toContain('Continue');
   });
 
   it('still explains the failure when the run has no session or no public URL', () => {

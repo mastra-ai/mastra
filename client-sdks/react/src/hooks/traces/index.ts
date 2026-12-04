@@ -7,6 +7,7 @@ export { useSpanDetail } from './use-span-detail';
 export { useTags } from './use-tags';
 export { useThreadHasOtherTraces } from './use-thread-has-other-traces';
 export { useTraceLightSpans } from './use-trace-light-spans';
+export { useTraceTrajectory } from './use-trace-trajectory';
 export {
   useTraceOrBranchSpans,
   type UseTraceOrBranchSpansArgs,
@@ -27,3 +28,14 @@ export * from './use-trace-feedback';
 export * from './types';
 export * from './use-trace-metadata-filter-fields';
 export * from './use-trace-column-preferences-storage-key';
+export * from './use-open-trace-usage';
+export * from './use-span-filter-suggestions';
+export * from './use-spans-histogram';
+export * from './use-spans-list-source';
+export * from './use-thread-trace-spans';
+export * from './use-trace-as-item-data';
+export * from './use-trace-columns-support';
+export * from './use-trace-filter-suggestions';
+export * from './use-traces-capabilities';
+export * from './use-traces-histogram';
+export * from './use-traces-list-source';

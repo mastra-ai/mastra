@@ -1,10 +1,12 @@
+import { mergeRequestNumberFromBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
+import type { IntegrationConnection } from '../capabilities/connection.js';
 import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
@@ -14,6 +16,7 @@ import {
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
 import { normalizedVerdictLine } from '../review-verdict.js';
+import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -23,9 +26,10 @@ import type {
   SourceControlSession,
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
-import { mergeRequestNumberFromBranch } from '../work-item-branch.js';
+import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
+import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
 
 type RepositorySessionState = {
@@ -182,11 +186,11 @@ async function resolveSessionTarget(
  * then describe the default without naming it.
  */
 async function describeSessionRepositories(
-  sessionId: string,
-  providers: readonly SourceControlToolProvider[],
+  match: { provider: SourceControlToolProvider; session: SourceControlSession } | undefined,
 ): Promise<{ slugs: string[]; own: string | undefined } | undefined> {
+  if (!match) return undefined;
+  const { provider, session } = match;
   try {
-    const { provider, session } = await resolveProviderSession(sessionId, providers);
     const repositories = await resolveSessionRepositories({ sourceControl: provider.storage, session });
     const own = repositories.find(candidate => candidate.link.id === session.projectRepositoryId);
     return { slugs: environmentSlugs(repositories), own: own?.repository.slug };
@@ -241,11 +245,13 @@ export async function createSourceControlTools({
   requestContext,
   providers,
   audit,
+  workItems,
   workItem,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
+  workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
@@ -257,6 +263,15 @@ export async function createSourceControlTools({
     selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /**
+     * The connection a brokered review must be authored with, resolved for the
+     * session at call time. Only GitHub consults it: a verdict posted in an
+     * active Review session must come from the configured reviewer credential,
+     * while a missing binding or credential returns `undefined` and the review
+     * goes out as the App. A binding or credential lookup that fails throws, so
+     * a review is never silently published as the wrong identity.
+     */
+    reviewConnection?(input: { providerId: string; orgId: string }): Promise<IntegrationConnection | undefined>;
   };
 }): Promise<IntegrationTools> {
   if (!requestContext || typeof (requestContext as { get?: unknown }).get !== 'function') return {};
@@ -266,9 +281,37 @@ export async function createSourceControlTools({
   const identity = authIdentity(requestContext);
   if (!controller?.sessionId || !identity.orgId || !identity.userId || providers.length === 0) return {};
 
-  const repositoryArgument = repositoryArgumentDescription(
-    await describeSessionRepositories(controller.sessionId, providers),
-  );
+  // Resolved once for the tool descriptions and to decide which tools to offer;
+  // execute re-resolves, so a failure here only drops the descriptions' detail.
+  const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
+  const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
+  const creatorUserIds = async (): Promise<string[]> => {
+    if (!workItems) return [];
+    try {
+      const binding = await findSessionRunBinding(requestContext, workItems);
+      if (!binding) return [];
+      const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+      return item?.factoryProjectId === binding.factoryProjectId ? [item.createdBy] : [];
+    } catch {
+      return [];
+    }
+  };
+  const requester = slackPullRequestRequester(requestContext);
+  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(await creatorUserIds())])];
+  const logins =
+    guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
+      ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
+      : [];
+  const assignmentGuidance = logins.length
+    ? ' Verified linked GitHub participants: ' +
+      logins.join(', ') +
+      '. When using gh pr create, include --assignee ' +
+      logins.join(',') +
+      '; for an existing PR add these assignees without removing others. Do not infer other accounts from names.'
+    : '';
+  // Checkout refresh only works in a GitLab merge-request review session.
+  const offersCheckoutRefresh =
+    sessionMatch?.provider.id === 'gitlab' && mergeRequestNumberFromBranch(sessionMatch.session.branch) !== undefined;
   const withTarget = (options?: { repository?: string }) => resolveSessionTarget(requestContext, providers, options);
   const targetFor = (input: { repository?: string }) =>
     withTarget(input.repository !== undefined ? { repository: input.repository } : undefined);
@@ -279,9 +322,9 @@ export async function createSourceControlTools({
     })),
     actingUserId: target.userId,
   });
-
-  return {
-    source_control_refresh_change_request_checkout: createTool({
+  // Gated by `offersCheckoutRefresh`; execute still checks the binding it resolves at call time.
+  const createRefreshCheckoutTool = () =>
+    createTool({
       id: 'source_control_refresh_change_request_checkout',
       description:
         'Refresh the active GitLab review session checkout to its current MR head. The MR, repository, branch, and credential are resolved server-side; no provider credentials enter the agent workspace.',
@@ -306,15 +349,17 @@ export async function createSourceControlTools({
           orgId: target.orgId,
           repositoryId: target.repository.id,
         });
-        const result = await refreshMergeRequestCheckout(sandbox, workdir, {
+        return refreshMergeRequestCheckout(sandbox, workdir, {
           branch: target.session.branch,
           mergeRequestNumber,
           expectedHeadSha: mergeRequest.headSha,
           access,
         });
-        return result;
       },
-    }),
+    });
+
+  return {
+    ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
       description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
@@ -386,7 +431,7 @@ export async function createSourceControlTools({
     }),
     source_control_create_change_request: createTool({
       id: 'source_control_create_change_request',
-      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}`,
+      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}${assignmentGuidance}`,
       inputSchema: repositorySchema.extend({
         title: z.string().trim().min(1),
         body: z.string().optional(),
@@ -403,8 +448,11 @@ export async function createSourceControlTools({
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
+        const additionalAssigneeUserIds = await creatorUserIds();
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
+          assigneeUserId: pullRequestAssigneeUserId(requestContext),
+          ...(additionalAssigneeUserIds.length ? { additionalAssigneeUserIds } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,
@@ -640,7 +688,7 @@ export async function createSourceControlTools({
     }),
     source_control_review_change_request: createTool({
       id: 'source_control_review_change_request',
-      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. ${repositoryArgument}`,
+      description: `Submit an approve, request-changes, or comment review to a change request. Provider limitations are returned explicitly. Submit only findings you checked yourself against the change request's current diff: a side session's report is not a check. ${repositoryArgument}`,
       inputSchema: changeRequestSchema
         .extend({
           event: z.enum(['approve', 'request-changes', 'comment']),
@@ -686,8 +734,17 @@ export async function createSourceControlTools({
             );
           }
         }
+        // GitHub only: an active Review session signs its verdict with the
+        // configured reviewer credential, resolved after the head check so a
+        // stale review never consults it. A throw here means the binding or
+        // credential could not be resolved, and nothing is posted.
+        const reviewConnection =
+          target.provider.id === 'github' && workItem?.reviewConnection
+            ? await workItem.reviewConnection({ providerId: target.provider.id, orgId: target.orgId })
+            : undefined;
         const base = {
           ...(await reference(target)),
+          ...(reviewConnection ? { connection: reviewConnection } : {}),
           pullRequestId: changeRequestId(input.changeRequestId),
           ...(input.commitId !== undefined
             ? { commitId: input.commitId }

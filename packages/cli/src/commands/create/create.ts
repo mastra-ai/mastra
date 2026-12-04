@@ -5,6 +5,8 @@ import color from 'picocolors';
 import type { PosthogAnalytics } from '../../analytics/index';
 import { getAnalytics } from '../../analytics/index';
 import { cloneTemplate, installDependencies } from '../../utils/clone-template';
+import { parseTemplateInput, toRepositoryUrl } from '../../utils/github-template-source';
+import type { GitHubTemplateSource } from '../../utils/github-template-source';
 import { findTemplateByName, loadTemplates, selectTemplate } from '../../utils/template-utils';
 import type { Template } from '../../utils/template-utils';
 import { getToken, LoginCancelledError } from '../auth/credentials.js';
@@ -789,72 +791,66 @@ const postCreate = ({ projectName, packageManager }: { projectName: string; pack
   `);
 };
 
-function parseGitHubRepositoryUrl(value: string): string | undefined {
-  try {
-    const parsedUrl = new URL(value.startsWith('github.com/') ? `https://${value}` : value);
-    const pathParts = parsedUrl.pathname.split('/').filter(Boolean);
-    if (
-      parsedUrl.protocol !== 'https:' ||
-      parsedUrl.hostname !== 'github.com' ||
-      parsedUrl.username ||
-      parsedUrl.password ||
-      parsedUrl.search ||
-      parsedUrl.hash ||
-      pathParts.length !== 2
-    ) {
-      return undefined;
+const MONOREPO_SPECIFIER_PREFIXES = ['workspace:', 'catalog:', 'link:', 'file:'];
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'overrides',
+  'resolutions',
+] as const;
+
+function findMonorepoOnlyDependencies(packageJson: Record<string, unknown>): string[] {
+  const found: string[] = [];
+  const pnpmOverrides = (packageJson.pnpm as { overrides?: unknown } | undefined)?.overrides;
+  const dependencyMaps = [...DEPENDENCY_FIELDS.map(field => packageJson[field]), pnpmOverrides];
+  for (const dependencies of dependencyMaps) {
+    if (!dependencies || typeof dependencies !== 'object') continue;
+    for (const [name, specifier] of Object.entries(dependencies)) {
+      if (typeof specifier === 'string' && MONOREPO_SPECIFIER_PREFIXES.some(prefix => specifier.startsWith(prefix))) {
+        found.push(`${name}@${specifier}`);
+      }
     }
-
-    const [owner, repoPart] = pathParts;
-    const repo = repoPart?.replace(/\.git$/, '');
-    if (!owner || !repo) return undefined;
-    return `https://github.com/${owner}/${repo}`;
-  } catch {
-    return undefined;
   }
+  return found;
 }
 
-function looksLikeGitHubUrl(value: string): boolean {
-  try {
-    return new URL(value.startsWith('github.com/') ? `https://${value}` : value).hostname === 'github.com';
-  } catch {
-    return false;
-  }
-}
-
-async function validateGitHubProject(githubUrl: string): Promise<{ isValid: boolean; errors: string[] }> {
+async function validateGitHubProject(
+  source: GitHubTemplateSource,
+): Promise<{ isValid: boolean; errors: string[]; ref?: string }> {
   const errors: string[] = [];
+  const { owner, repo } = source;
+  const refs = source.ref ? [source.ref] : ['main', 'master'];
+  const prefix = source.path ? `${source.path}/` : '';
+  const packageJsonPath = `${prefix}package.json`;
+  const indexPath = `${prefix}src/mastra/index.ts`;
+  const checkedRefs = refs.join(' or ');
 
   try {
-    const urlParts = new URL(githubUrl).pathname.split('/').filter(Boolean);
-    const owner = urlParts[0];
-    const repo = urlParts[1]?.replace('.git', '');
-
-    if (!owner || !repo) throw new Error('Invalid GitHub URL format');
-
     let packageJsonContent: string | null = null;
     let indexContent: string | null = null;
+    let validatedRef: string | undefined;
 
-    for (const branch of ['main', 'master']) {
+    for (const ref of refs) {
       try {
         const packageJsonResponse = await fetch(
-          `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/package.json`,
+          `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${packageJsonPath}`,
         );
         if (!packageJsonResponse.ok) continue;
 
         packageJsonContent = await packageJsonResponse.text();
-        const indexResponse = await fetch(
-          `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/src/mastra/index.ts`,
-        );
+        validatedRef = ref;
+        const indexResponse = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${indexPath}`);
         if (indexResponse.ok) indexContent = await indexResponse.text();
         break;
       } catch {
-        // Try the next branch.
+        // Try the next ref.
       }
     }
 
     if (!packageJsonContent) {
-      errors.push('Could not fetch package.json from repository');
+      errors.push(`Could not fetch ${packageJsonPath} from ${owner}/${repo} at ${checkedRefs}`);
       return { isValid: false, errors };
     }
 
@@ -864,36 +860,42 @@ async function validateGitHubProject(githubUrl: string): Promise<{ isValid: bool
         packageJson.dependencies?.['@mastra/core'] ||
         packageJson.devDependencies?.['@mastra/core'] ||
         packageJson.peerDependencies?.['@mastra/core'];
-      if (!hasMastraCore) errors.push('Missing @mastra/core dependency in package.json');
+      if (!hasMastraCore) errors.push(`Missing @mastra/core dependency in ${packageJsonPath}`);
+
+      const monorepoOnly = findMonorepoOnlyDependencies(packageJson);
+      if (monorepoOnly.length > 0) {
+        errors.push(
+          `${packageJsonPath} uses monorepo-only dependency specifiers: ${monorepoOnly.join(', ')}. The template must be a standalone project.`,
+        );
+      }
     } catch {
-      errors.push('Invalid package.json format');
+      errors.push(`Invalid ${packageJsonPath} format`);
     }
 
     if (!indexContent) {
-      errors.push('Missing src/mastra/index.ts file');
+      errors.push(`Missing ${indexPath} file`);
     } else if (
       !indexContent.includes('export') ||
       (!indexContent.includes('new Mastra') && !indexContent.includes('Mastra('))
     ) {
-      errors.push('src/mastra/index.ts does not export a Mastra instance');
+      errors.push(`${indexPath} does not export a Mastra instance`);
     }
 
-    return { isValid: errors.length === 0, errors };
+    return { isValid: errors.length === 0, errors, ref: validatedRef };
   } catch (error) {
     errors.push(`Failed to validate GitHub repository: ${error instanceof Error ? error.message : 'Unknown error'}`);
     return { isValid: false, errors };
   }
 }
 
-function createFromGitHubUrl(url: string): Template {
-  const urlParts = new URL(url).pathname.split('/').filter(Boolean);
-  const owner = urlParts[0] || 'unknown';
-  const repo = urlParts[1] || 'unknown';
+function createFromGitHubSource(source: GitHubTemplateSource): Template {
+  const { owner, repo, path: templatePath } = source;
 
   return {
-    githubUrl: url,
-    title: `${owner}/${repo}`,
-    slug: repo,
+    githubUrl: toRepositoryUrl(source),
+    source,
+    title: templatePath ? `${owner}/${repo}/${templatePath}` : `${owner}/${repo}`,
+    slug: templatePath ? templatePath.split('/').at(-1)! : repo,
     agents: [],
     mcp: [],
     tools: [],
@@ -916,11 +918,11 @@ async function resolveTemplate(mode: Exclude<CreateMode, 'empty'>, template?: st
     throw new Error('No template selected');
   }
 
-  const githubUrl = parseGitHubRepositoryUrl(template);
-  if (githubUrl) {
+  const parsed = parseTemplateInput(template);
+  if (parsed.kind === 'github') {
     const spinner = p.spinner();
-    spinner.start('Validating GitHub repository...');
-    const validation = await validateGitHubProject(githubUrl);
+    spinner.start('Validating GitHub template...');
+    const validation = await validateGitHubProject(parsed.source);
     if (!validation.isValid) {
       spinner.stop('Validation failed');
       p.log.error('This does not appear to be a valid Mastra project:');
@@ -928,14 +930,13 @@ async function resolveTemplate(mode: Exclude<CreateMode, 'empty'>, template?: st
       throw new Error('Invalid Mastra project');
     }
     spinner.stop('Valid Mastra project ✓');
-    return createFromGitHubUrl(githubUrl);
-  }
-  if (looksLikeGitHubUrl(template)) {
-    throw new Error('Invalid GitHub repository URL. Use https://github.com/<owner>/<repository>.');
+    // degit clones the default branch when no ref is given, so pin a subfolder to the ref that was validated.
+    const source = parsed.source.path && !parsed.source.ref ? { ...parsed.source, ref: validation.ref } : parsed.source;
+    return createFromGitHubSource(source);
   }
 
   const templates = await loadTemplates();
-  const found = findTemplateByName(templates, template);
+  const found = findTemplateByName(templates, parsed.name);
   if (!found) {
     p.log.error(`Template "${template}" not found. Available templates:`);
     templates.forEach(availableTemplate =>

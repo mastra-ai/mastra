@@ -14,7 +14,7 @@ import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
 const names = Object.keys(sceneByName).filter((name): name is EmptyStateArtName => name in sceneByName);
 
 const meta: Meta<typeof EmptyStateArt> = {
-  title: 'Feedback/EmptyStateArt',
+  title: 'Design System/Feedback/EmptyStateArt',
   component: EmptyStateArt,
   parameters: { layout: 'centered' },
   args: { name: 'knowledge', state: 'idle' },
@@ -74,8 +74,7 @@ export const SettingUp: Story = {
       descriptionSlot="Creating a dedicated Postgres database for this project. This page updates when it’s ready."
       iconSlot={<EmptyStateArt name="knowledge" state="working" />}
       actionSlot={
-        <Button variant="primary" disabled>
-          <Spinner />
+        <Button icon={<Spinner />} variant="primary" disabled>
           Setting up
         </Button>
       }

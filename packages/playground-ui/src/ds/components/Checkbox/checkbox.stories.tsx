@@ -39,7 +39,7 @@ function CheckboxStateGrid({ idPrefix }: { idPrefix: string }) {
 }
 
 const meta: Meta<typeof Checkbox> = {
-  title: 'Elements/Checkbox',
+  title: 'Design System/Elements/Checkbox',
   component: Checkbox,
   parameters: {
     layout: 'centered',

@@ -35,6 +35,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'gateways/cloudflare-ai-gateway',
+          label: 'Cloudflare AI Gateway',
+        },
+        {
+          type: 'doc',
           id: 'gateways/mastra',
           label: 'Mastra',
         },
@@ -191,11 +196,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/ai21',
-          label: 'AI21 Labs',
-        },
-        {
-          type: 'doc',
           id: 'providers/aigrow',
           label: 'AIGROW',
         },
@@ -263,6 +263,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/amd',
           label: 'AMD',
+        },
+        {
+          type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
         },
         {
           type: 'doc',
@@ -391,11 +396,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/clarifai',
-          label: 'Clarifai',
-        },
-        {
-          type: 'doc',
           id: 'providers/claudinio',
           label: 'Claudinio',
         },
@@ -416,11 +416,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/cloudflare-ai-gateway',
-          label: 'Cloudflare AI Gateway',
-        },
-        {
-          type: 'doc',
           id: 'providers/cloudflare-workers-ai',
           label: 'Cloudflare Workers AI',
         },
@@ -433,6 +428,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/commandcode',
           label: 'CommandCode',
+        },
+        {
+          type: 'doc',
+          id: 'providers/concentrate',
+          label: 'Concentrate',
         },
         {
           type: 'doc',
@@ -736,11 +736,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/jad-ai',
-          label: 'Jad AI',
-        },
-        {
-          type: 'doc',
           id: 'providers/jalapeno',
           label: 'Jalapeno Cloud',
         },
@@ -773,6 +768,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kilo',
           label: 'Kilo Gateway',
+        },
+        {
+          type: 'doc',
+          id: 'providers/kimchi',
+          label: 'Kimchi Inference',
         },
         {
           type: 'doc',
@@ -833,11 +833,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/llmgateway-providers',
           label: 'LLM Gateway',
-        },
-        {
-          type: 'doc',
-          id: 'providers/llmtech',
-          label: 'LLM Tech',
         },
         {
           type: 'doc',
@@ -1171,13 +1166,18 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/primalabs',
+          label: 'PrimaLabs',
+        },
+        {
+          type: 'doc',
           id: 'providers/prime',
           label: 'Prime Inference',
         },
         {
           type: 'doc',
           id: 'providers/privatemode-ai',
-          label: 'Privatemode AI',
+          label: 'Privatemode',
         },
         {
           type: 'doc',
@@ -1396,6 +1396,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/tencent-token-plan-intl',
+          label: 'Tencent Token Plan (International)',
+        },
+        {
+          type: 'doc',
           id: 'providers/tencent-tokenhub',
           label: 'Tencent TokenHub',
         },
@@ -1438,6 +1443,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/togetherai',
           label: 'Together AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tokenharbor',
+          label: 'Token Harbor',
         },
         {
           type: 'doc',

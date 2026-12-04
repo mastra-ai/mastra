@@ -9,4 +9,4 @@ export {
   type ScoreDataPanelDatasetDialogArgs,
   type ScoreDataPanelViewProps,
 } from './score-data-panel-view';
-export { ScoreAsItemDialog, type ScoreAsItemDialogProps } from './score-as-item-dialog';
+export { scoreAsDatasetItemValues } from './score-as-dataset-item';

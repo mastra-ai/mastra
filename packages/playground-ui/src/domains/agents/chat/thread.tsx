@@ -1,6 +1,6 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { MessageFactoryPart } from '@mastra/react/ui';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AttachFileMenu } from './attachments/attach-file-menu';
 import { ComposerAttachments as ChatComposerAttachments } from './attachments/attachment';
@@ -8,7 +8,7 @@ import { ComposerAttachmentsProvider, useComposerAttachments } from './attachmen
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
 import { FallbackThreadInputProvider, useAgentChatFeatures, useResolvedThreadInput } from './features';
-import type { AgentChatSlots } from './features';
+import type { AgentChatFeatures, AgentChatSlots } from './features';
 import { SuggestedPromptList } from './suggested-prompt-list';
 import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
@@ -32,6 +32,7 @@ import { ChatShell } from '@/ds/components/ChatShell';
 import {
   Composer,
   ComposerActions,
+  ComposerActionsDetail,
   ComposerActionsEnd,
   ComposerActionsStart,
   ComposerBox,
@@ -88,6 +89,7 @@ const ThreadRailLayer = ({ turns }: { turns: ThreadRailTurn[] }) => {
 export interface ThreadProps {
   mcpAppTools?: ComponentProps<typeof MessageRow>['mcpAppTools'];
   agentName?: string;
+  agentAvatarUrl?: string;
   agentId?: string;
   threadId?: string;
   suggestedPrompts?: string[];
@@ -109,8 +111,17 @@ export interface ThreadProps {
   isLoadingPrevious?: boolean;
 }
 
+function landingDockClasses(landing: AgentChatFeatures['landing']) {
+  // Eases with the side panels' slide, so opening one carries the landing down instead of snapping it there.
+  const base =
+    'static flex flex-1 flex-col justify-end pt-12 before:hidden transition-[padding] duration-slow ease-in-out-custom motion-reduce:transition-none';
+  if (landing === 'bottom') return `${base} pb-(--chat-gutter)`;
+  return `${base} pb-[max(--spacing(12),30dvh)]`;
+}
+
 const ThreadContent = ({
   agentName,
+  agentAvatarUrl,
   agentId,
   threadId,
   suggestedPrompts,
@@ -219,6 +230,7 @@ const ThreadContent = ({
                 >
                   <BracketOverlay containerRef={messagesContainerRef} />
                   <TranscriptAnnotations />
+                  {features.slots?.transcriptStart}
                   {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
                   <ArrivalScope>
                     {turnGroups.map((group, index) => {
@@ -261,13 +273,17 @@ const ThreadContent = ({
             </ChatShell.Content>
             <ChatShell.Dock
               data-testid={landingShown ? 'thread-landing' : undefined}
-              className={landingShown ? 'static flex flex-1 flex-col justify-center py-12 before:hidden' : undefined}
+              className={landingShown ? landingDockClasses(features.landing) : undefined}
             >
-              {landingShown ? null : <ChatShell.ScrollButton />}
+              {landingShown ? null : <ChatShell.ScrollButton busy={isRunning} />}
               <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>
                 {landingShown ? (
                   <>
-                    <ThreadWelcome agentName={agentName} />
+                    <ThreadWelcome
+                      agentName={agentName}
+                      avatarUrl={agentAvatarUrl}
+                      nameSlot={features.slots?.welcomeAgentName}
+                    />
                     {agentId ? features.slots?.channelsCard?.(agentId) : null}
                   </>
                 ) : (
@@ -304,11 +320,19 @@ export const Thread = (props: ThreadProps) => (
   </ChatAnnotationsProvider>
 );
 
-const ThreadWelcome = ({ agentName }: { agentName?: string }) => {
+const ThreadWelcome = ({
+  agentName,
+  avatarUrl,
+  nameSlot,
+}: {
+  agentName?: string;
+  avatarUrl?: string;
+  nameSlot?: ReactNode;
+}) => {
   return (
     <div data-testid="thread-welcome" className="flex w-full flex-col items-center gap-4">
       <div className="starter-heading">
-        <Avatar name={agentName || 'Agent'} size="lg" />
+        <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />
       </div>
       <Txt
         as="h1"
@@ -316,7 +340,8 @@ const ThreadWelcome = ({ agentName }: { agentName?: string }) => {
         tone="muted"
         className="starter-heading mx-auto max-w-2xl text-center font-normal text-balance"
       >
-        What can <span className="font-medium text-foreground">{agentName || 'this agent'}</span> do for you today?
+        What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
+        you today?
       </Txt>
     </div>
   );
@@ -488,6 +513,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
           </ComposerRing>
         </Composer>
       </ComposerFileDrop>
+      {features.slots?.composerStatus}
     </div>
   );
 };
@@ -527,17 +553,17 @@ const ComposerActionRow = ({
     <>
       <ComposerActionsStart>
         {canExecute && <AttachFileMenu />}
-        {runOptionsSlot}
+        <ComposerActionsDetail>{runOptionsSlot}</ComposerActionsDetail>
       </ComposerActionsStart>
       <ComposerActionsEnd>
         {showModelSwitcher && agentId && (
           <>
             {modelSwitcher}
-            {modelSettings?.(agentId)}
+            <ComposerActionsDetail>{modelSettings?.(agentId)}</ComposerActionsDetail>
           </>
         )}
         {canExecute && speechInput?.({ agentId, onTranscript: onSetText })}
-        {canExecute && agentId && voiceCallButton}
+        {canExecute && agentId && <ComposerActionsDetail>{voiceCallButton}</ComposerActionsDetail>}
         <ComposerSendButton
           canExecute={canExecute}
           isEmpty={isEmpty}

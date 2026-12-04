@@ -40,7 +40,7 @@ const turns: ThreadRailTurn[] = [
 ];
 
 const meta: Meta<typeof ThreadRail> = {
-  title: 'Navigation/ThreadRail',
+  title: 'Design System/Navigation/ThreadRail',
   component: ThreadRail,
   parameters: { layout: 'centered' },
   args: {

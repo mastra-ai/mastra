@@ -11,9 +11,11 @@ export default defineConfig([
     clean: true,
     dts: false,
     treeshake: true,
-    sourcemap: true,
     deps: {
-      alwaysBundle: ['@mastra/schema-compat'],
+      // `@mastra/schema-compat/validation-runtime` stays an import so export conditions can pick the Workers
+      // implementation when the app is bundled. Every other schema-compat entry is bundled.
+      neverBundle: ['@mastra/schema-compat/validation-runtime'],
+      alwaysBundle: [/^@mastra\/schema-compat(?:$|\/(?!validation-runtime$))/],
     },
     onSuccess: async () => {
       await generateTypes(process.cwd(), new Set(['hono', 'hono-mcp-server-sse-transport']));
@@ -26,8 +28,7 @@ export default defineConfig([
     fixedExtension: false,
     clean: false,
     dts: false,
-    sourcemap: true,
-    deps: { neverBundle: ['@mastra/mcp', '@mastra/core/logger', 'tsx/esm/api', 'json-schema-to-typescript'] },
+    deps: { neverBundle: ['@mastra/mcp', '@mastra/core/logger', 'tsx/esm/api', 'json-schema-to-typescript-lite'] },
     onSuccess: async () => {
       await chmod('dist/cli/index.js', 0o755);
     },

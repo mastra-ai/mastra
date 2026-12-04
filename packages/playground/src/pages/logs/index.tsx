@@ -20,7 +20,7 @@ import {
 } from '@mastra/playground-ui/domains/logs/log-filters';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
 import { useLogs } from '@mastra/react/hooks/logs';
-import { useEntityNames, useEnvironments, useServiceNames, useTags, useTraceSpans } from '@mastra/react/hooks/traces';
+import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
@@ -110,11 +110,6 @@ export default function LogsPage() {
     url.featuredTraceId,
   );
 
-  const { data: traceSpansData, isLoading: isLoadingTraceSpans } = useTraceSpans({
-    traceId: url.featuredTraceId ?? null,
-    queryOptions: { enabled: !!url.featuredTraceId },
-  });
-
   const handleClear = useCallback(
     () => url.applyFilterTokens(neutralizeLogsFilterTokens(filterFields, url.filterTokens)),
     [filterFields, url],
@@ -172,7 +167,7 @@ export default function LogsPage() {
 
   if (logsError) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <div className="flex h-full items-center justify-center">
           <LogsErrorContent error={logsError} resource="logs" errorTitle="Failed to load logs" />
@@ -185,7 +180,7 @@ export default function LogsPage() {
 
   if (logs.length === 0 && !isLoadingLogs && !contentFiltersApplied) {
     return (
-      <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
         <h1 className="sr-only">Logs</h1>
         <NoLogsInfo datePreset={url.datePreset} dateFrom={url.selectedDateFrom} dateTo={url.selectedDateTo} />
       </PageLayout>
@@ -193,7 +188,7 @@ export default function LogsPage() {
   }
 
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
+    <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} actionRow={actionRow}>
       <h1 className="sr-only">Logs</h1>
       <LogsListView
         logs={logs}
@@ -218,8 +213,6 @@ export default function LogsPage() {
       <TraceSpanPanel
         depth={2}
         traceId={featuredLog ? (url.featuredTraceId ?? undefined) : undefined}
-        spans={traceSpansData?.spans}
-        isLoadingSpans={isLoadingTraceSpans}
         selectedSpanId={url.featuredSpanId ?? null}
         onSpanSelect={handleSpanSelect}
         onClose={handleTraceClose}

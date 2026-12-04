@@ -1,11 +1,10 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { DisclosureChevron } from '../../../ds/components/DisclosureChevron';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../../ds/components/Tooltip';
 import { Txt } from '../../../ds/components/Txt';
 import { IconChatBubble7 } from '../../../ds/icons/central/IconChatBubble7';
-import { IconChevronDownMedium } from '../../../ds/icons/central/IconChevronDownMedium';
-import { IconChevronTopMedium } from '../../../ds/icons/central/IconChevronTopMedium';
 import { IconEyeOpen } from '../../../ds/icons/central/IconEyeOpen';
 import { IconMagnifyingGlass } from '../../../ds/icons/central/IconMagnifyingGlass';
 import { IconWrite } from '../../../ds/icons/central/IconWrite';
@@ -33,7 +32,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
         <span
           className={cn(
             'inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 transition-colors duration-normal',
-            enabled ? 'border-border bg-muted text-foreground' : 'border-border text-muted-foreground/50',
+            enabled ? 'border-border bg-muted text-foreground' : 'border-border text-subtle-foreground',
           )}
         >
           <Icon className="size-3 shrink-0" />
@@ -143,9 +142,7 @@ export function MemorySidebarView({
             data-testid="memory-sidebar-overlay"
             className={cn(
               'memory-sidebar-overlay absolute inset-x-0 bottom-0 z-10 box-border flex min-h-0 flex-col overflow-hidden',
-              showMemory
-                ? cn(raisedSurfaceStyle, 'top-1 m-1 rounded-xl')
-                : 'm-1 rounded-xl border border-surface-rim bg-muted state-layer',
+              showMemory ? cn(raisedSurfaceStyle, 'top-1 m-1 rounded-xl') : 'm-1 rounded-xl bg-nested state-layer',
             )}
             style={{ height: showMemory ? undefined : collapsedCardSize.height || undefined }}
           >
@@ -164,11 +161,7 @@ export function MemorySidebarView({
                     Memory
                   </Txt>
                 </span>
-                {showMemory ? (
-                  <IconChevronDownMedium className="size-icon-md shrink-0 text-muted-foreground" />
-                ) : (
-                  <IconChevronTopMedium className="size-icon-md shrink-0 text-muted-foreground" />
-                )}
+                <DisclosureChevron direction="up" open={showMemory} className="size-icon-md text-muted-foreground" />
               </span>
 
               {!showMemory ? (

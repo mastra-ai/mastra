@@ -16,7 +16,7 @@ import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
 import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 
 const meta: Meta<typeof Breadcrumb> = {
-  title: 'Navigation/Breadcrumb',
+  title: 'Design System/Navigation/Breadcrumb',
   component: Breadcrumb,
   parameters: {
     layout: 'centered',

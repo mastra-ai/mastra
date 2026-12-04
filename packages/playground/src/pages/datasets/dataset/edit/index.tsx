@@ -1,104 +1,70 @@
-import { Card } from '@mastra/playground-ui/components/Card';
-import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { MainHeader } from '@mastra/playground-ui/components/MainHeader';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
+import type { DatasetRecord } from '@mastra/client-js';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { IconServer1 } from '@mastra/playground-ui/icons/central/IconServer1';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
-import { useDataset } from '@mastra/react/hooks/datasets';
-import type { ReactNode } from 'react';
+import { DatasetPageError, EditDatasetForm, EditDatasetPageLayout } from '@mastra/playground-ui/domains/datasets';
+import { useDataset, useDatasetMutations } from '@mastra/react/hooks/datasets';
 import { useNavigate, useParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { EditDatasetForm } from '@/domains/datasets/components/edit-dataset-form';
+import {
+  EditDatasetSchemasField,
+  EditDatasetScorersField,
+} from '@/domains/datasets/components/edit-dataset/edit-dataset-fields';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
-const crumbs = [navCrumb('/datasets'), datasetCrumb, { id: 'dataset-edit', label: 'Edit dataset' }];
+const crumbs = [navCrumb('/datasets'), datasetCrumb, { id: 'edit-dataset', label: 'Edit dataset' }];
 
-function EditDatasetPageShell({ children }: { children?: ReactNode }) {
+function EditDatasetFormSection({ dataset, onDone }: { dataset: DatasetRecord; onDone: () => void }) {
+  const { updateDataset } = useDatasetMutations();
   return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-      <h1 className="sr-only">Edit dataset</h1>
-      <div />
-      <div className="flex h-full items-center justify-center">{children}</div>
-    </PageLayout>
+    <EditDatasetForm
+      dataset={dataset}
+      onSave={async changes => {
+        await updateDataset.mutateAsync({ datasetId: dataset.id, ...changes });
+      }}
+      onDone={onDone}
+    >
+      <EditDatasetScorersField />
+      <EditDatasetSchemasField />
+    </EditDatasetForm>
+  );
+}
+
+/** Loads the dataset and picks what the edit page shows for each state. */
+function EditDatasetRoute({ datasetId }: { datasetId: string }) {
+  const navigate = useNavigate();
+  const { data: dataset, isPending, error } = useDataset({ datasetId });
+  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
+
+  if (isPending) {
+    return (
+      <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={<EditDatasetPageLayout.NameSkeleton />}>
+        <EditDatasetPageLayout.FormSkeleton />
+      </EditDatasetPageLayout>
+    );
+  }
+  if (error && !dataset) {
+    return (
+      <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={datasetId}>
+        <DatasetPageError
+          error={error}
+          datasetId={datasetId}
+          datasetsHref="/datasets"
+          sessionExpired={<SessionExpired />}
+        />
+      </EditDatasetPageLayout>
+    );
+  }
+  if (!dataset) return null;
+  return (
+    <EditDatasetPageLayout breadcrumbs={breadcrumbs} name={dataset.name}>
+      <EditDatasetFormSection dataset={dataset} onDone={() => void navigate(`/datasets/${datasetId}`)} />
+    </EditDatasetPageLayout>
   );
 }
 
 function EditDatasetPage() {
-  const { datasetId } = useParams() as { datasetId: string };
-  const navigate = useNavigate();
-  const {
-    data: dataset,
-    error,
-    isLoading,
-  } = useDataset({ datasetId: datasetId, queryOptions: { enabled: Boolean(datasetId) } });
-
-  const goToDataset = () => void navigate(`/datasets/${datasetId}`);
-
-  if (isLoading) return null;
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <EditDatasetPageShell>
-        <SessionExpired />
-      </EditDatasetPageShell>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <EditDatasetPageShell>
-        <PermissionDenied resource="datasets" />
-      </EditDatasetPageShell>
-    );
-  }
-
-  if (error || !dataset) {
-    return (
-      <EditDatasetPageShell>
-        <EmptyState
-          tone="error"
-          titleSlot="Failed to load dataset"
-          descriptionSlot={error instanceof Error ? error.message : 'An unexpected error occurred. Please try again.'}
-        />
-      </EditDatasetPageShell>
-    );
-  }
-
-  return (
-    <PageLayout breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-      <h1 className="sr-only">Edit dataset</h1>
-      <div />
-      <div className="flex h-full items-center justify-center">
-        <div className="w-full max-w-2xl overflow-y-auto px-4 py-5">
-          <MainHeader className="mb-6 p-0">
-            <MainHeader.Column>
-              <MainHeader.Title>
-                <IconServer1 /> Edit dataset
-              </MainHeader.Title>
-              <MainHeader.Description>{dataset.name}</MainHeader.Description>
-            </MainHeader.Column>
-          </MainHeader>
-          <Card className="p-4">
-            <EditDatasetForm
-              dataset={{
-                id: dataset.id,
-                name: dataset.name,
-                description: dataset.description || '',
-                inputSchema: dataset.inputSchema,
-                groundTruthSchema: dataset.groundTruthSchema,
-                requestContextSchema: dataset.requestContextSchema,
-                scorerIds: dataset.scorerIds,
-              }}
-              onSuccess={goToDataset}
-              onCancel={goToDataset}
-            />
-          </Card>
-        </div>
-      </div>
-    </PageLayout>
-  );
+  const { datasetId } = useParams<{ datasetId: string }>();
+  if (!datasetId) return null;
+  return <EditDatasetRoute datasetId={datasetId} />;
 }
 
 export { EditDatasetPage };

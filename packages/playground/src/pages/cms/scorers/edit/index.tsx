@@ -1,10 +1,10 @@
 import type { StoredScorerResponse, UpdateStoredScorerParams } from '@mastra/client-js';
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { IconEyeOpen } from '@mastra/playground-ui/icons/central/IconEyeOpen';
 import { IconRocket } from '@mastra/playground-ui/icons/central/IconRocket';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
@@ -12,7 +12,7 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import { useMastraClient } from '@mastra/react';
 import { useScorerVersions, useScorerVersion } from '@mastra/react/hooks/scores';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { AgentEditLayout } from '@/domains/agents/components/agent-edit-page/agent-edit-layout';
@@ -68,7 +68,6 @@ function CmsScorersEditForm({
   const { updateStoredScorer } = useStoredScorerMutations({ scorerId: scorerId });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
-  const formRef = useRef<HTMLFormElement | null>(null);
 
   const { data: versionData } = useScorerVersion({
     scorerId,
@@ -187,7 +186,6 @@ function CmsScorersEditForm({
           onSaveDraft={handleSaveDraft}
           isSubmitting={isSubmitting}
           isSavingDraft={isSavingDraft}
-          formRef={formRef}
           mode="edit"
         />
       }
@@ -205,14 +203,15 @@ function CmsScorersEditForm({
               variant="default"
               size="sm"
               onClick={handlePublishVersion}
-              disabled={selectedVersionId === activeVersionId || isSubmitting}
+              disabled={selectedVersionId === activeVersionId}
+              loading={isSubmitting}
             >
-              {isSubmitting ? 'Publishing...' : 'Publish this version'}
+              Publish this version
             </Button>
           </div>
         </Notice>
       )}
-      <Form ref={formRef} className="h-full">
+      <Form className="h-full">
         <ScorerEditMain form={form} />
       </Form>
     </AgentEditLayout>
@@ -256,18 +255,16 @@ function CmsScorersEditPage() {
 
   if (isLoading) {
     return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scorerId}</h1>
-        <AgentEditLayout leftSlot={<Spinner fill size="lg" />}>
-          <Spinner fill size="lg" />
-        </AgentEditLayout>
+        <BrandLoader fill />
       </PageLayout>
     );
   }
 
   if (!scorer || !scorerId) {
     return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
+      <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">{scorerId}</h1>
         <AgentEditLayout leftSlot={<EmptyState variant="fill" titleSlot="Scorer not found" />}>
           <EmptyState variant="fill" titleSlot="Scorer not found" />
@@ -289,7 +286,7 @@ function CmsScorersEditPage() {
   );
 
   return (
-    <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>
+    <PageLayout variant="page" body="fixed" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />} headerActions={actions}>
       <h1 className="sr-only">{scorerId}</h1>
       <CmsScorersEditForm
         scorer={scorer}

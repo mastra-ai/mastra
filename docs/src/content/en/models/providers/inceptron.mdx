@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -66,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.1,
-    "outputCost": 0.6
+    "inputCost": 0.17,
+    "outputCost": 0.8
   },
   {
     "model": "inceptron/moonshotai/Kimi-K2.6",
@@ -78,8 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.546,
-    "outputCost": 3.15
+    "inputCost": 0.6825,
+    "outputCost": 3.6
   },
   {
     "model": "inceptron/moonshotai/Kimi-K2.7-Code",
@@ -90,7 +90,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 262144,
-    "inputCost": 0.65,
+    "inputCost": 0.63,
     "outputCost": 3.5
   },
   {
@@ -102,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 1.05,
-    "outputCost": 3
+    "inputCost": 1,
+    "outputCost": 2.961
   },
   {
     "model": "inceptron/zai-org/GLM-5.3-Flash",
@@ -114,7 +114,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 0.16,
+    "inputCost": 0.14,
     "outputCost": 0.5
   }
 ]}
@@ -132,6 +132,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.inceptron.io/v1",
     id: "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -151,8 +152,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "inceptron/zai-org/GLM-5.3-Flash"
       : "inceptron/deepseek-ai/DeepSeek-V4-Flash-0731";

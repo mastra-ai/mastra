@@ -44,24 +44,22 @@ export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, o
   const operatorList = operators ?? OPERATORS;
 
   return (
-    <div className={cn('relative', className)}>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="bg-muted text-foreground" size="sm">
-          <SelectValue placeholder="Select operator" />
-        </SelectTrigger>
-        <SelectContent>
-          {operatorList.map(operator => (
-            <SelectItem key={operator} value={operator}>
-              <span className="flex items-center gap-2">
-                <Icon size="xs" className="text-muted-foreground">
-                  {OPERATOR_ICONS[operator]}
-                </Icon>
-                {OPERATOR_LABELS[operator]}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger size="sm" aria-label="Operator" className={cn('w-fit max-w-full min-w-0', className)}>
+        <SelectValue placeholder="Select operator" />
+      </SelectTrigger>
+      <SelectContent>
+        {operatorList.map(operator => (
+          <SelectItem key={operator} value={operator}>
+            <span className="flex items-center gap-2">
+              <Icon size="xs" className="text-muted-foreground">
+                {OPERATOR_ICONS[operator]}
+              </Icon>
+              {OPERATOR_LABELS[operator]}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 };

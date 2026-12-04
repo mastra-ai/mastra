@@ -23,6 +23,8 @@ type Props = WidgetKindProps<TimeseriesOptions>;
 type ViewProps = Props & {
   view: ResolvedView<TimeseriesOptions>;
   heading: ViewHeading;
+  /** What the card calls the view, naming its alert. */
+  name: string;
   page: DashboardPageContext;
 };
 
@@ -35,7 +37,7 @@ export function TimeseriesWidget(props: Props) {
     i => onStateChange({ ...state, view: i }),
     props.expand,
   );
-  const { view } = menu;
+  const { view, name } = menu;
   const { expand } = props;
   const expandHref = expand?.href(props.widget);
   const heading = withAction(
@@ -53,17 +55,17 @@ export function TimeseriesWidget(props: Props) {
     return (
       <PendingChartCard
         gate={gate.gate}
-        heading={pendingHeading(heading, gate.gate, props.alert, props.widget, view)}
+        heading={pendingHeading(heading, gate.gate, props.alert, props.widget, view, name)}
       />
     );
-  return <TimeseriesView {...props} view={view} heading={heading} page={gate.page} />;
+  return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
 }
 
-function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, results, onRetry }: ViewProps) {
+function TimeseriesView({ widget, view, heading: own, name, page, onDrilldown, alert, results, onRetry }: ViewProps) {
   // Drilldown, then the alert, then the expand link and the host's actions.
   const heading = withAction(
     own,
-    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }),
+    alertAction(alert, widget, view, { page, values: timeseriesAlertValues(view.options) }, name),
   );
   const { options } = view;
   const sent = results.filter(r => r !== undefined);
@@ -77,8 +79,8 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
       view.queries,
       results.map(r => r?.data),
     ),
+    queries: view.queries,
     window: page.window,
-    hasTraceQueries,
   });
   const format = FORMATTERS[options.format];
   const lines: MetricsLineChartSeries[] = shaped.series.map(s => ({
@@ -110,9 +112,11 @@ function TimeseriesView({ widget, view, heading: own, page, onDrilldown, alert, 
     // failed, so no total sits beside the error.
     total: !withRangeTotals || failed.length ? undefined : rangeTotals.length ? rangeTotals : format.value(0),
     isLoading,
-    toolbar: lines.length > 0 && (
+    // The view tabs on the left, the legend on the right: one row, so the plot starts where its neighbours' do.
+    toolbar: (heading.toolbar || lines.length > 0) && (
       <MetricsCard.Toolbar>
-        <MetricsLineChartLegend series={lines} />
+        {heading.toolbar}
+        {lines.length > 0 && <MetricsLineChartLegend series={lines} />}
       </MetricsCard.Toolbar>
     ),
   };
