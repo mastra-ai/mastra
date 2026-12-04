@@ -140,6 +140,20 @@ function trimParent(parent: Record<string, any>, keepInput: boolean): Record<str
 const NESTED_START_EVENTS = new Set(['workflow.start', 'workflow.resume']);
 
 /**
+ * Each step's `startedBy` in `stepResults`. A `workflow.step.run` carries it for the step it runs:
+ * its dispatch loads that step as stored when it arrives, and a later occurrence stored meanwhile
+ * (a copy of this message that already ran it) must not pass as the one this message continues.
+ */
+function startedByOf(stepResults: Record<string, any>): Record<string, string> {
+  const startedBy: Record<string, string> = {};
+  for (const [stepId, result] of Object.entries(stepResults)) {
+    const id = stepId === '__state' ? undefined : result?.metadata?.startedBy;
+    if (typeof id === 'string') startedBy[stepId] = id;
+  }
+  return startedBy;
+}
+
+/**
  * `stepResults` without the stubs a step message's dispatch loads (see `stubStepResult`). The
  * receiving dispatch loads those steps as stored, while a stub sent on would replace them: a
  * serializing pubsub turns it into a plain result without its output.
@@ -152,7 +166,11 @@ function withoutStubs(stepResults: Record<string, unknown>): Record<string, unkn
 function scopedEvent(topic: string, event: Omit<Event, 'id' | 'createdAt'>): Omit<Event, 'id' | 'createdAt'> {
   const scope = scopes.getStore();
   if (topic !== 'workflows' || scope?.storageVersion !== 2 || !event.data) return event;
-  const data = STEP_MESSAGES.has(event.type) ? trimStepEventData(event.data, scope) : { ...event.data };
+  const { startedByAtPublish: _carried, ...eventData } = event.data;
+  const data = STEP_MESSAGES.has(event.type) ? trimStepEventData(eventData, scope) : eventData;
+  if (event.type === 'workflow.step.run' && eventData.stepResults) {
+    data.startedByAtPublish = startedByOf(eventData.stepResults);
+  }
   if (data.stepResults && event.type !== 'workflow.start') data.stepResults = withoutStubs(data.stepResults);
   if (data.parentWorkflow) data.parentWorkflow = trimParent(data.parentWorkflow, NESTED_START_EVENTS.has(event.type));
   if (data.parentContext) data.parentContext = trimParent(data.parentContext, false);

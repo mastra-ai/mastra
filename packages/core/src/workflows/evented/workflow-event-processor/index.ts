@@ -149,6 +149,12 @@ export type ProcessorArgs = {
    * record carries; its suspend deletes the record only while it still carries this id.
    */
   guardedOnlySnapshotId?: string;
+  /**
+   * Storage v2: on a `workflow.step.run`, each step id's `startedBy` as its publisher saw it (see
+   * `scopedEvent`). Its start guard expects the occurrence the publisher saw, as a v1 message's
+   * own step results give it, not the one stored when it arrives.
+   */
+  startedByAtPublish?: Record<string, string>;
 };
 
 type StoredParentWorkflow = Omit<ParentWorkflow, 'stepGraph' | 'stepResults' | 'input' | 'parentWorkflow'> &
@@ -2983,6 +2989,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     // It stays a declarative entry - the step executor interprets it per kind.
     const leaf: SingleStepEntry = step.type === 'loop' || step.type === 'foreach' ? step.step : step;
     const leafId = getEntryId(leaf);
+    const expectedStartedBy = args.startedByAtPublish
+      ? args.startedByAtPublish[leafId]
+      : stepResults[leafId]?.metadata?.startedBy;
 
     if (!isExecutableStep(step)) {
       return this.errorWorkflow(
@@ -3034,7 +3043,7 @@ export class WorkflowEventProcessor extends EventProcessor {
               stepId: leafId,
               startGuard: {
                 eventId: args.eventId!,
-                expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
+                expectedStartedBy,
                 ...(isResumedEntry ? { resumeClaim: true } : {}),
               },
             });
@@ -3262,7 +3271,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                   ...(continuedStep && { continued: { stepId: continuedStep[0], eventId: previousEventId } }),
                   startGuard: {
                     eventId: args.eventId!,
-                    expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
+                    expectedStartedBy,
                     ...(retiredStep && {
                       previousStep: {
                         stepId: retiredStep[0],
@@ -3298,10 +3307,9 @@ export class WorkflowEventProcessor extends EventProcessor {
         // the step with the same resume data instead of re-suspending it
         // (#25365). With step guards the claim is guarded and stamps this
         // delivery, whatever the stored status: a retry finds its own failed
-        // attempt. On storage v1 a repeated resume finds the step already
-        // claimed and is refused before the step runs; on v2 its expected
-        // occurrence is read from the stored step, so only the trigger check in
-        // the start handler stops it (COR-1666). Without guards only a still-suspended
+        // attempt. A repeated resume finds the step already claimed and is
+        // refused before the step runs: it expects the occurrence its
+        // publisher saw. Without guards only a still-suspended
         // record is claimed, and like the guard above, read-then-write narrows
         // the race window rather than closing it — closing it needs an
         // expectedStatus compare-and-set on `updateWorkflowResults` across all
@@ -3364,7 +3372,7 @@ export class WorkflowEventProcessor extends EventProcessor {
                 ? {
                     startGuard: {
                       eventId: args.eventId!,
-                      expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
+                      expectedStartedBy,
                       resumeClaim: true,
                     },
                   }
