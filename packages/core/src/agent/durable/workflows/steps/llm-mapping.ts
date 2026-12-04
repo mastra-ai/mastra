@@ -20,7 +20,7 @@ import { DurableStepIds } from '../../constants';
 import { assertExecutionOwned, isExecutionFenceError } from '../../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import { getRunRegistryEntry } from '../../run-registry';
-import { segmentOwnsStep, segmentSpanData } from '../../segment-spans';
+import { liveSegmentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
 import type {
   DurableLLMStepOutput,
   DurableToolCallOutput,
@@ -68,6 +68,7 @@ const durableLLMMappingOutputSchema = z.object({
   tracingTermination: z.custom<SpanTermination>().optional(),
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   runAborted: z.boolean().optional(),
+  threadTripwire: z.boolean().optional(),
   processorRetryCount: z.number().optional(),
   processorRetryFeedback: z.string().optional(),
   releasedToolResultIds: z.array(z.string()).optional(),
@@ -231,10 +232,12 @@ export function createDurableLLMMappingStep() {
       if (llmOutput.stepSpanData) {
         try {
           const initData = getInitData() as DurableAgenticWorkflowInput;
-          const segment = segmentSpanData(requestContext, _runId, initData, getRunRegistryEntry(_runId, mastra));
+          const reg = getRunRegistryEntry(_runId, mastra);
+          const segment = segmentSpanData(requestContext, _runId, initData, reg);
           if (segmentOwnsStep(segment, llmOutput.stepSpanData)) {
             const observability = mastra?.observability?.getSelectedInstance({ requestContext });
-            stepSpan = observability?.rebuildSpan(llmOutput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>);
+            const stepSpanData = llmOutput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+            stepSpan = liveSegmentSpan(stepSpanData, reg?.openStepSpan) ?? observability?.rebuildSpan(stepSpanData);
           } else {
             // A suspension ended the step. It reported no usage when the tool calls ran side by side.
             suspensionReportedUsage = !toolCallsRunSideBySide({
@@ -529,6 +532,10 @@ export function createDurableLLMMappingStep() {
         ...(suspensionReportedUsage ? { suspensionReportedUsage } : {}),
         ...(deadlineTimeout ? { deadlineTimeout } : {}),
         ...(runAborted ? { runAborted } : {}),
+        // The model step or a tool call of this iteration closed the produced thread stream with a tripwire part.
+        ...(llmOutput.threadTripwire || toolResults.some(result => result?.threadTripwire === true)
+          ? { threadTripwire: true }
+          : {}),
         deferredStepFinishChunk,
         completionStartTime: llmOutput.completionStartTime,
         timeToFirstTokenMs: llmOutput.timeToFirstTokenMs,

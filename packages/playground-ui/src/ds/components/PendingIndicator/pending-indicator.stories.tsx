@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { PendingIndicator } from './pending-indicator';
 
 const meta: Meta<typeof PendingIndicator> = {
-  title: 'Feedback/PendingIndicator',
+  title: 'Design System/Feedback/PendingIndicator',
   component: PendingIndicator,
   parameters: { layout: 'centered' },
 };

@@ -5,8 +5,10 @@ import { useState } from 'react';
 import { MemoryRouter, useSearchParams } from 'react-router';
 import { logsView, spansView, threadsView, tracesView } from '../__tests__/fixtures/saved-view-pages';
 import { createInMemorySavedViewsSource } from './__tests__/fixtures/in-memory-source';
+import { SavedViewsHost } from './__tests__/fixtures/saved-views-host';
+import { useHostSavedViewRecords } from './__tests__/fixtures/use-host-saved-view-records';
 import { ObservabilitySavedViews } from './observability-saved-views';
-import { SavedViewsProvider } from './saved-views-provider';
+import { useObservabilitySavedViews } from './use-observability-saved-views';
 import { TRACE_COLUMN_CATALOGS } from '@/domains/traces/trace-list-columns';
 import { Txt } from '@/ds/components/Txt';
 
@@ -21,14 +23,18 @@ function PageUrl({ page }: { page: SavedViewPage }) {
     setPreferences,
     resetColumns: () => setPreferences(TRACE_COLUMN_CATALOGS[page === 'logs' ? 'traces' : page].defaults),
   };
+  // The story plays the host: it loads the views from its store and hands them to the bar.
+  const store = useHostSavedViewRecords(page);
+  const views = useObservabilitySavedViews({
+    page,
+    store,
+    searchParams,
+    setSearchParams,
+    columns: page === 'logs' ? undefined : columns,
+  });
   return (
     <div className="flex flex-col gap-4">
-      <ObservabilitySavedViews
-        page={page}
-        searchParams={searchParams}
-        setSearchParams={setSearchParams}
-        columns={page === 'logs' ? undefined : columns}
-      />
+      {views && <ObservabilitySavedViews page={page} views={views} />}
       <Txt variant="caption" tone="muted" className="font-mono break-all">
         ?{searchParams.toString()}
       </Txt>
@@ -46,7 +52,7 @@ function HostedSavedViews({ page, readOnly = false }: { page: SavedViewPage; rea
   );
   return (
     <QueryClientProvider client={queryClient}>
-      <SavedViewsProvider
+      <SavedViewsHost
         source={source}
         queryKeyScope={['story', page]}
         canEdit={readOnly ? () => false : undefined}
@@ -55,7 +61,7 @@ function HostedSavedViews({ page, readOnly = false }: { page: SavedViewPage; rea
         <MemoryRouter>
           <PageUrl page={page} />
         </MemoryRouter>
-      </SavedViewsProvider>
+      </SavedViewsHost>
     </QueryClientProvider>
   );
 }
@@ -68,7 +74,7 @@ const meta: Meta<typeof HostedSavedViews> = {
     docs: {
       description: {
         component: [
-          'Saved views of an observability list page, stored by the host. Wrap the page in a `SavedViewsProvider` with a `SavedViewsSource` (list, create, update, remove); without one the bar renders nothing.',
+          'Saved views of an observability list page, stored by the host. The host loads them with `useSavedViewRecords` (`@mastra/react/hooks/observability`) over its `SavedViewsSource` (list, create, update, remove) and wraps the page in a `SavedViewsProvider`; without one the bar renders nothing.',
           '',
           'The page URL is the draft: picking a view writes it to the URL, and the view shows unsaved changes while the URL differs. A source rejects a duplicate name with `SavedViewNameTakenError`. This story keeps views in memory.',
         ].join('\n'),

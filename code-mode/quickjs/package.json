@@ -1,6 +1,6 @@
 {
   "name": "@mastra/quickjs",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "In-process WebAssembly Code Mode transport for Mastra, backed by QuickJS — no native binaries and no Node flags required",
   "type": "module",
   "main": "dist/index.js",
@@ -42,10 +42,11 @@
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
+    "wrangler": "^4.152.0",
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.55.0-0 <2.0.0-0"
+    "@mastra/core": ">=1.87.0-alpha.8 <2.0.0-0"
   },
   "files": [
     "dist",

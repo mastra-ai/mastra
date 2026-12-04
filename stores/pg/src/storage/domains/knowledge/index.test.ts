@@ -1,6 +1,8 @@
 import {
   createKnowledgeImporterHostTests,
   createKnowledgeHostedImporterHostTests,
+  createKnowledgeHeldScopeTests,
+  createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgeImporterExportDDLTests,
   createKnowledgeImportersStorageTests,
@@ -8,6 +10,7 @@ import {
   createKnowledgePageStoreTests,
   createKnowledgeSearchSnippetTests,
   createKnowledgeTransactionTests,
+  createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { Pool } from 'pg';
@@ -116,6 +119,9 @@ beforeAll(async () => {
 
 createKnowledgePageStoreTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 createKnowledgeHostWriteTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeHeldScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgePersonaScopeTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
+createKnowledgeUnicodeCaseSearchTests(() => new KnowledgePG({ pool, schemaName: 'knowledge_contract_test' }));
 
 beforeAll(async () => {
   await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_snippet_test');
@@ -128,6 +134,9 @@ describe('through transaction views', () => {
     await pool.query('CREATE SCHEMA IF NOT EXISTS knowledge_contract_tx_test');
   });
   createKnowledgePageStoreTests(() =>
+    knowledgeStoreThroughTransactions(new KnowledgePG({ pool, schemaName: 'knowledge_contract_tx_test' })),
+  );
+  createKnowledgeUnicodeCaseSearchTests(() =>
     knowledgeStoreThroughTransactions(new KnowledgePG({ pool, schemaName: 'knowledge_contract_tx_test' })),
   );
 });

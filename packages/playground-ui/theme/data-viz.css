@@ -10,6 +10,8 @@
   --chart-green: oklch(0.72 0.13 160);
   --chart-cyan: oklch(0.72 0.11 205);
   --chart-purple: var(--purple-400);
+  /* The database usage chart keeps the purple it had before the ramp retune. */
+  --chart-database: oklch(0.7 0.195 304);
   --chart-orange: var(--orange-400);
   --chart-pink: var(--pink-300);
   --chart-red: oklch(0.68 0.17 20);
@@ -66,6 +68,7 @@ html.light {
   --chart-green: var(--green-500);
   --chart-cyan: var(--cyan-500);
   --chart-purple: var(--purple-600);
+  --chart-database: oklch(0.55 0.23 304);
   --chart-orange: var(--orange-600);
   --chart-pink: var(--pink-500);
   --chart-red: var(--red-700);
@@ -105,6 +108,7 @@ html.light {
   --color-chart-green: var(--chart-green);
   --color-chart-cyan: var(--chart-cyan);
   --color-chart-purple: var(--chart-purple);
+  --color-chart-database: var(--chart-database);
   --color-chart-orange: var(--chart-orange);
   --color-chart-pink: var(--chart-pink);
   --color-chart-red: var(--chart-red);

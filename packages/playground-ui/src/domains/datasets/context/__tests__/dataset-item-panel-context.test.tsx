@@ -42,7 +42,7 @@ function RoutedProvider() {
   const currentItemId = useMatch('/datasets/:datasetId/items/:itemId')?.params.itemId;
   return (
     <TestLinkProvider navigate={path => void navigate(path)}>
-      <DatasetItemPanelProvider datasetId="ds-1" items={items} isLoadingItems={false} currentItemId={currentItemId}>
+      <DatasetItemPanelProvider datasetId="ds-1" items={items} currentItemId={currentItemId}>
         <Probe />
         <Outlet />
       </DatasetItemPanelProvider>

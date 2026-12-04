@@ -70,7 +70,7 @@ function PlaygroundDialog({ size, paragraphCount, withDescription, withFooter }:
 }
 
 const meta = {
-  title: 'Feedback/Dialog',
+  title: 'Design System/Feedback/Dialog',
   component: PlaygroundDialog,
   parameters: {
     layout: 'centered',

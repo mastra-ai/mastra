@@ -9,10 +9,13 @@ function stripInlineSourceMap(code: string): string {
   return code.replace(/\n\/\/# sourceMappingURL=data:application\/json[^\n]*\n?$/, '');
 }
 
-async function transform(source: string): Promise<string> {
+async function transform(source: string, siblingFiles: Record<string, string> = {}): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), 'temporal-workflow-transform-'));
   const inputPath = path.join(directory, 'weather-workflow.mjs');
   await writeFile(inputPath, source);
+  for (const [fileName, contents] of Object.entries(siblingFiles)) {
+    await writeFile(path.join(directory, fileName), contents);
+  }
 
   const { outputPath } = await buildTemporalWorkflowModule(inputPath, directory, 'workflow.mjs');
   return stripInlineSourceMap(await readFile(outputPath, 'utf-8'));
@@ -312,5 +315,132 @@ describe('workflow transform', () => {
     `);
 
     expect(output).toMatch(/createWorkflow\('weather-workflow',\s*\{\s*startToCloseTimeout: '5 minutes'\s*\}\)/);
+  });
+
+  // Regression for #31830: a `.sleepUntil(jan1)` identifier was emitted as the bare string "jan1",
+  // which the runtime then parsed as a literal date and never invoked as a deadline activity.
+  it('rewrites a sleepUntil activity identifier to the activity-reference wrapper', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const jan1 = async () => new Date(Date.now() + 250);
+
+      export const parent = createWorkflow({ id: 'parent' }).sleepUntil(jan1).commit();
+    `);
+
+    expect(output).toMatch(/\.sleepUntil\(\s*\{\s*fn:\s*['"]jan1['"]\s*\}\s*\)/);
+    expect(output).not.toMatch(/\.sleepUntil\(\s*['"]jan1['"]\s*\)/);
+  });
+
+  it.each([
+    ["'2099-01-01T00:00:00.000Z'", /\.sleepUntil\(\s*'2099-01-01T00:00:00\.000Z'\s*\)/],
+    ["new Date('2099-01-01T00:00:00.000Z')", /\.sleepUntil\(\s*new Date\('2099-01-01T00:00:00\.000Z'\)\s*\)/],
+    ['4070908800000', /\.sleepUntil\(\s*4070908800000\s*\)/],
+  ])('keeps the literal sleepUntil argument %s as a direct deadline', async (argument, expected) => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      export const parent = createWorkflow({ id: 'parent' }).sleepUntil(${argument}).commit();
+    `);
+
+    expect(output).toMatch(expected);
+    expect(output).not.toMatch(/\.sleepUntil\(\s*\{/);
+  });
+
+  // Regression for #31056: the options argument (and its custom step id) was dropped for every
+  // accepted `.sleep()` / `.sleepUntil()` argument form.
+  it.each([
+    ['sleep', '5000', /\.sleep\(\s*5000,\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/],
+    ['sleep', 'getDelay', /\.sleep\(\s*['"]getDelay['"],\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/],
+    [
+      'sleepUntil',
+      "'2099-01-01T00:00:00.000Z'",
+      /\.sleepUntil\(\s*'2099-01-01T00:00:00\.000Z',\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/,
+    ],
+    [
+      'sleepUntil',
+      "new Date('2099-01-01T00:00:00.000Z')",
+      /\.sleepUntil\(\s*new Date\('2099-01-01T00:00:00\.000Z'\),\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/,
+    ],
+    ['sleepUntil', '4070908800000', /\.sleepUntil\(\s*4070908800000,\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/],
+    ['sleepUntil', 'jan1', /\.sleepUntil\(\s*\{\s*fn:\s*['"]jan1['"]\s*\},\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/],
+  ])('forwards .%s(%s) options to the runtime builder', async (method, argument, expected) => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const getDelay = async () => 10;
+      const jan1 = async () => new Date(Date.now() + 250);
+
+      export const parent = createWorkflow({ id: 'parent' }).${method}(${argument}, { id: 'delay' }).commit();
+    `);
+
+    expect(output).toMatch(expected);
+  });
+
+  it('forwards the id of a local const options binding to the runtime builder', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      const delayOptions = { id: 'delay' };
+
+      export const parent = createWorkflow({ id: 'parent' }).sleep(5000, delayOptions).commit();
+    `);
+
+    expect(output).toMatch(/\.sleep\(\s*5000,\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/);
+  });
+
+  it('forwards only the static id when other options reference imported bindings', async () => {
+    const output = await transform(
+      `
+      import { createWorkflow } from '@mastra/core/workflows';
+      import { OWNERS } from './owners.mjs';
+
+      export const parent = createWorkflow({ id: 'parent' })
+        .sleep(5000, { id: 'delay', metadata: { owner: OWNERS.dialer } })
+        .commit();
+    `,
+      { 'owners.mjs': "export const OWNERS = { dialer: 'dialer-team' };\n" },
+    );
+
+    expect(output).toMatch(/\.sleep\(\s*5000,\s*\{\s*id:\s*['"]delay['"]\s*\}\s*\)/);
+    expect(output).not.toMatch(/OWNERS/);
+  });
+
+  // The generated module does not keep exports of other modules, so an imported id cannot be
+  // forwarded; the build keeps the generated id instead of failing.
+  it.each([
+    ['sleep', '300000'],
+    ['sleepUntil', '4070908800000'],
+  ])('builds .%s() whose options id is imported from another module', async (method, argument) => {
+    const output = await transform(
+      `
+      import { createWorkflow } from '@mastra/core/workflows';
+      import { SLEEP_IDS, SLEEP_OPTIONS } from './ids.mjs';
+
+      export const parent = createWorkflow({ id: 'parent' })
+        .${method}(${argument}, { id: SLEEP_IDS.redial })
+        .${method}(${argument}, SLEEP_OPTIONS)
+        .commit();
+    `,
+      {
+        'ids.mjs':
+          "export const SLEEP_IDS = { redial: 'wait-five-minutes-before-redial' };\n" +
+          "export const SLEEP_OPTIONS = { id: 'wait-again' };\n",
+      },
+    );
+
+    expect(output).toContain(`.${method}(${argument}).${method}(${argument})`);
+    expect(output).not.toMatch(/SLEEP_IDS|SLEEP_OPTIONS/);
+  });
+
+  it('emits no options argument when .sleep() and .sleepUntil() are called without options', async () => {
+    const output = await transform(`
+      import { createWorkflow } from '@mastra/core/workflows';
+
+      export const parent = createWorkflow({ id: 'parent' }).sleep(5000).sleepUntil(4070908800000).commit();
+    `);
+
+    expect(output).toMatch(/\.sleep\(\s*5000\s*\)/);
+    expect(output).toMatch(/\.sleepUntil\(\s*4070908800000\s*\)/);
   });
 });

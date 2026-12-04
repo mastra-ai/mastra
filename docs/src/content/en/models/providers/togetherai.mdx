@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -39,18 +39,6 @@ for await (const chunk of stream) {
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "togetherai/deepseek-ai/DeepSeek-V4-Pro-0813",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 384000,
-    "inputCost": 1.32,
-    "outputCost": 3.96
-  },
   {
     "model": "togetherai/deepseek-ai/DeepSeek-V4.1-Flash",
     "imageInput": true,
@@ -131,7 +119,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.15,
     "outputCost": 0.6
   },
@@ -170,30 +158,6 @@ for await (const chunk of stream) {
     "maxOutput": 262144,
     "inputCost": 0.15,
     "outputCost": 0.5
-  },
-  {
-    "model": "togetherai/openai/gpt-oss-120b",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": 0.15,
-    "outputCost": 0.6
-  },
-  {
-    "model": "togetherai/Prism-ML/Ternary-Bonsai-27B",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
   },
   {
     "model": "togetherai/Qwen/Qwen3.5-9B",
@@ -239,7 +203,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 64000,
+    "maxOutput": 131072,
     "inputCost": 0.32,
     "outputCost": 1.28
   },
@@ -292,6 +256,18 @@ for await (const chunk of stream) {
     "outputCost": 0.6
   },
   {
+    "model": "togetherai/stepfun-ai/Step-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1,
+    "outputCost": 2.7
+  },
+  {
     "model": "togetherai/tencent/Hy4",
     "imageInput": true,
     "audioInput": false,
@@ -311,7 +287,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
+    "maxOutput": 262144,
     "inputCost": 0.3,
     "outputCost": 1
   },
@@ -366,6 +342,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     id: "togetherai/MiniMaxAI/MiniMax-M3.1-Flash",
     apiKey: process.env.TOGETHER_API_KEY,
@@ -384,8 +361,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "togetherai/zai-org/GLM-5.3-Flash"
       : "togetherai/MiniMaxAI/MiniMax-M3.1-Flash";

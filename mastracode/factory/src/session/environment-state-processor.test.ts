@@ -7,6 +7,7 @@ import {
   FactoryEnvironmentStateProcessor,
   peekSessionEnvironmentTeardown,
   recordSessionEnvironment,
+  setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
   updateSessionEnvironmentRepository,
 } from './environment-state-processor.js';
@@ -99,6 +100,45 @@ describe('FactoryEnvironmentStateProcessor', () => {
     expect(contents).toContain("A directory's AGENTS.md loads after you open a file there with view or an edit tool");
     expect(contents).toContain(
       'Before your first change in a directory, read any AGENTS.md in it or its parent directories you have not seen yet.',
+    );
+  });
+
+  it('says the commit setup ran at, and warns when the checkout is at another one', async () => {
+    recordSessionEnvironment('sess-1', {
+      ...environment,
+      repositories: [
+        { ...environment.repositories[0]!, builtCommit: 'a'.repeat(40), checkoutCommit: 'c'.repeat(40) },
+        { ...environment.repositories[1]!, setupStatus: 'ok', builtCommit: 'b'.repeat(40) },
+      ],
+    });
+    const processor = new FactoryEnvironmentStateProcessor();
+
+    const contents = ((await processor.computeStateSignal(stateArgs(requestContext()))) as { contents: string })
+      .contents;
+
+    expect(contents).toContain(
+      '1. acme/template-docs-expert at /home/user/template-docs-expert on factory/issue-7 (default main, setup ok), setup ran at aaaaaaaaaaaa; the checkout is at cccccccccccc, so build output and installed dependencies may be out of date',
+    );
+    expect(contents).toContain(
+      '2. acme/mastra at /home/user/mastra on (detached) (default main, setup ok), setup ran at bbbbbbbbbbbb\n',
+    );
+  });
+
+  it("tells the agent why the build couldn't provide a repository, under that repository", async () => {
+    const buildError =
+      "The environment build couldn't clone this repository, so its setup command didn't run: no access";
+    recordSessionEnvironment('sess-1', {
+      ...environment,
+      repositories: [
+        environment.repositories[0]!,
+        { ...environment.repositories[1]!, setupStatus: 'failed', buildError },
+      ],
+    });
+
+    const signal = await new FactoryEnvironmentStateProcessor().computeStateSignal(stateArgs(requestContext()));
+
+    expect((signal as { contents: string }).contents).toContain(
+      `2. acme/mastra at /home/user/mastra on (detached) (default main, setup failed)\n   ${buildError}\n`,
     );
   });
 
@@ -244,6 +284,30 @@ describe('FactoryEnvironmentStateProcessor', () => {
     expect(cleared.cacheKey).toBe(first.cacheKey);
     expect(cleared.contents).not.toContain('GH_TOKEN');
     expect('note' in environment).toBe(false);
+  });
+
+  it('keeps the build note across a new boot record, renders it before the boot note, and drops it when cleared', async () => {
+    recordSessionEnvironment('sess-1', environment);
+    const processor = new FactoryEnvironmentStateProcessor();
+    const first = (await processor.computeStateSignal(stateArgs(requestContext()))) as { cacheKey: string };
+
+    setSessionEnvironmentBuildNote('sess-1', 'This sandbox runs the previous build.');
+    // A boot records the environment afresh; the build note is not part of it.
+    recordSessionEnvironment('sess-1', { ...environment, note: 'Boot note.' });
+    const noted = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(noted.contents.endsWith('\nThis sandbox runs the previous build.\nBoot note.')).toBe(true);
+
+    recordSessionEnvironment('sess-1', environment);
+    setSessionEnvironmentBuildNote('sess-1', null);
+    const cleared = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(cleared.cacheKey).toBe(first.cacheKey);
+    expect(cleared.contents).not.toContain('previous build');
   });
 
   it('never renders a token or a clone URL: the state only carries slugs, paths, branches and statuses', async () => {
