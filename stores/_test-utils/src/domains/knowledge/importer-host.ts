@@ -3271,7 +3271,8 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         message('bad', { body: 'a\u0000b' }),
         message('after', { body: 'after' }),
       ]);
-      const preserved = receipt.refused.length === 0;
+      if (!('outcome' in receipt)) throw new Error(`run did not finish: ${receipt.status}`);
+      const preserved = (receipt.refused ?? []).length === 0;
       expect(receipt).toMatchObject({
         counts: { items: { created: preserved ? 3 : 2, refused: preserved ? 0 : 1 } },
         refused: preserved ? [] : [expect.objectContaining({ reason: 'invalid' })],
