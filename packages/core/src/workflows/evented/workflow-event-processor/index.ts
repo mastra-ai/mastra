@@ -2989,8 +2989,11 @@ export class WorkflowEventProcessor extends EventProcessor {
     // It stays a declarative entry - the step executor interprets it per kind.
     const leaf: SingleStepEntry = step.type === 'loop' || step.type === 'foreach' ? step.step : step;
     const leafId = getEntryId(leaf);
+    // Own keys only: a step id like `constructor` must not read the prototype.
     const expectedStartedBy = args.startedByAtPublish
-      ? args.startedByAtPublish[leafId]
+      ? Object.hasOwn(args.startedByAtPublish, leafId)
+        ? args.startedByAtPublish[leafId]
+        : undefined
       : stepResults[leafId]?.metadata?.startedBy;
 
     if (!isExecutableStep(step)) {
