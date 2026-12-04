@@ -1,9 +1,4 @@
-import { FactoryRequestError } from '@mastra/client-js';
-import type { Factory } from '@mastra/client-js';
-
-import { readSSE } from './read-sse';
-import { parseMoveAnswer } from './submitted-moves';
-import type { MoveAnswer } from './submitted-moves';
+import type { Factory, FactoryFeedEvent, FactoryMoveAnswer } from '@mastra/client-js';
 
 /** The server pings every 25 s, so a stream this quiet has nobody on the other end and never ends on its own. */
 const FEED_SILENCE_LIMIT_MS = 60_000;
@@ -12,10 +7,10 @@ export interface FeedEventHandlers {
   /** The board changed. */
   onEvent: () => void;
   onConnected: () => void;
-  onMove?: (answer: MoveAnswer) => void;
+  onMove?: (answer: FactoryMoveAnswer) => void;
 }
 
-/** Reads one project's feed until it ends, falls silent or `signal` aborts. A refusal throws a {@link FactoryRequestError}. */
+/** Reads one project's feed until it ends, falls silent or `signal` aborts. A refusal throws a `FactoryRequestError`. */
 export async function streamFeedEvents(
   factory: Factory,
   handlers: FeedEventHandlers,
@@ -30,24 +25,22 @@ export async function streamFeedEvents(
   heard();
   const closedOrSilent = AbortSignal.any([signal, silence.signal]);
   try {
-    const response = await factory.feedEvents({ signal: closedOrSilent });
-    if (!response.body) {
-      throw new FactoryRequestError(response.status, response.statusText, 'The feed stream has no body.');
-    }
+    const events = await factory.feedEvents({ signal: closedOrSilent });
     handlers.onConnected();
-    const heardBytes = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
+    // Every event, pings included, says the server is still there.
+    const heardEvents = new TransformStream<FactoryFeedEvent, FactoryFeedEvent>({
+      transform(event, controller) {
         heard();
-        controller.enqueue(chunk);
+        controller.enqueue(event);
       },
     });
-    await readSSE(response.body.pipeThrough(heardBytes, { signal: closedOrSilent }), (event, data) => {
-      if (event === 'feed') handlers.onEvent();
-      if (event === 'move') {
-        const answer = parseMoveAnswer(data);
-        if (answer) handlers.onMove?.(answer);
-      }
-    });
+    const reader = events.pipeThrough(heardEvents, { signal: closedOrSilent }).getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      if (value.type === 'feed') handlers.onEvent();
+      else if (value.type === 'move') handlers.onMove?.(value.answer);
+    }
   } finally {
     clearTimeout(silenceTimer);
   }

@@ -46,7 +46,6 @@
         "default": "./dist/chat/index.cjs"
       }
     },
-    "./hooks/shared": null,
     "./hooks/*": {
       "import": {
         "types": "./dist/hooks/*/index.d.ts",

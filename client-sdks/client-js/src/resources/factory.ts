@@ -51,8 +51,11 @@ import type {
 } from '@internal/factory-contract';
 import type { ClientOptions } from '../types';
 import { MastraClientError } from '../types';
+import { createSseTransform } from '../utils/stream-transforms';
+import type { SseFrame } from '../utils/stream-transforms';
 
 import { BaseResource } from './base';
+import type { KnowledgeChangeNotice } from './knowledge';
 
 export type {
   BoardCatalogResponse,
@@ -167,6 +170,48 @@ export interface FactoryOptions {
 
 interface Read {
   signal?: AbortSignal;
+}
+
+/** How a move the server answered `202` for ended, as the feed's `move` frame tells it. */
+export type FactoryMoveAnswer =
+  | { inputId: string; status: 'accepted' }
+  | { inputId: string; status: 'rejected'; code: string; reason: string };
+
+/**
+ * One frame of a project's feed: `feed` says the board changed, `move` answers a move, and `ping` is the
+ * server's keep-alive, so a reader can tell a quiet feed from a dead one.
+ */
+export type FactoryFeedEvent = { type: 'feed' } | { type: 'move'; answer: FactoryMoveAnswer } | { type: 'ping' };
+
+/** A `move` frame's answer; nothing for one this client can't make sense of. */
+function parseMoveAnswer(data: string): FactoryMoveAnswer | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { inputId, status, code, reason } = value as Record<string, unknown>;
+  if (typeof inputId !== 'string') return undefined;
+  if (status === 'accepted') return { inputId, status };
+  if (status === 'rejected' && typeof code === 'string' && typeof reason === 'string') {
+    return { inputId, status, code, reason };
+  }
+  return undefined;
+}
+
+function readFeedFrame({ event, data }: SseFrame): FactoryFeedEvent | undefined {
+  // A frame with no data, such as `: ping`, dispatches no event: it only says the server is there.
+  if (data === undefined) return { type: 'ping' };
+  if (event === 'feed') return { type: 'feed' };
+  if (event !== 'move') return undefined;
+  const answer = parseMoveAnswer(data);
+  return answer && { type: 'move', answer };
+}
+
+function readKnowledgeChange({ event, data }: SseFrame): KnowledgeChangeNotice | undefined {
+  return event === 'change' && data !== undefined ? (JSON.parse(data) as KnowledgeChangeNotice) : undefined;
 }
 
 type BoardFlow = NonNullable<InstalledBoardInfo['flow']>;
@@ -421,15 +466,35 @@ export class Factory extends BaseResource {
   }
 
   /**
-   * The project's live feed, an open `text/event-stream` response: `feed` frames say the board changed and
-   * `move` frames answer moves. A refusal fails as a {@link FactoryRequestError}.
+   * The project's live feed until it ends or `signal` aborts: whether the board changed, how a move ended,
+   * and the server's keep-alive pings. A refusal fails as a {@link FactoryRequestError}.
    */
-  feedEvents({ signal }: Read = {}): Promise<Response> {
-    return this.request(`${this.project}/feed-events`, {
+  feedEvents({ signal }: Read = {}): Promise<ReadableStream<FactoryFeedEvent>> {
+    return this.eventStream(`${this.project}/feed-events`, readFeedFrame, signal);
+  }
+
+  /**
+   * The project's Knowledge writes the caller can read, from when it opens until it ends or `signal` aborts.
+   * Re-read what each one names. A refusal fails as a {@link FactoryRequestError}.
+   */
+  knowledgeChanges({ signal }: Read = {}): Promise<ReadableStream<KnowledgeChangeNotice>> {
+    return this.eventStream(`${this.project}/knowledge/events`, readKnowledgeChange, signal);
+  }
+
+  private async eventStream<T>(
+    path: string,
+    read: (frame: SseFrame) => T | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<ReadableStream<T>> {
+    const response = await this.request<Response>(path, {
       stream: true,
       headers: { Accept: 'text/event-stream' },
       signal,
     });
+    if (!response.body) {
+      throw new FactoryRequestError(response.status, response.statusText, 'The stream has no body.');
+    }
+    return response.body.pipeThrough(createSseTransform(read));
   }
 
   /** The boards the project has installed, with each board's phases. */

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { FactoryMoveAnswer } from '@mastra/client-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -8,18 +9,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraReactProvider } from '../../../mastra-react-provider';
 import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL, waitForMutationsIdle } from '../../../test/render';
+import { HIDDEN_STREAM_GRACE_MS } from '../../shared/use-document-visible';
 import { FactoryBasePathProvider } from '../context';
 import { FeedEventsProvider } from '../feed-events-provider';
-import { HIDDEN_STREAM_GRACE_MS } from '../use-document-visible';
+import { awaitMoveAnswer } from '../submitted-moves';
 import { useSessionCardsQuery } from '../use-work-items';
 
 const PROJECT_ID = 'project-1';
 /** The provider's retry delay, plus room for the request to land. */
 const PAST_ONE_RETRY_MS = 5_000;
+/** How often the server pings a quiet feed. */
+const PING_MS = 25_000;
 
 const projectUrl = (basePath = '/web/factory') => `${TEST_BASE_URL}${basePath}/projects/${PROJECT_ID}`;
 
-/** A feed stream a test writes to: `push` writes a `feed` frame and `close` ends the stream. */
+/** A feed stream a test writes to: `push` writes a `feed` frame, `ping` the server's keep-alive, and `close` ends the stream. */
 function pushableFeedStream(basePath?: string) {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -48,6 +52,12 @@ function pushableFeedStream(basePath?: string) {
     },
     push() {
       controller?.enqueue(encoder.encode('event: feed\ndata: {}\n\n'));
+    },
+    ping() {
+      controller?.enqueue(encoder.encode(': ping\n\n'));
+    },
+    move(answer: FactoryMoveAnswer) {
+      controller?.enqueue(encoder.encode(`event: move\ndata: ${JSON.stringify(answer)}\n\n`));
     },
     close() {
       controller?.close();
@@ -179,6 +189,73 @@ describe('FeedEventsProvider', () => {
       await act(() => vi.advanceTimersByTimeAsync(1_000));
       await waitFor(() => expect(cardReads).toBeGreaterThan(before));
       await waitForMutationsIdle(rendered.queryClient);
+    });
+  });
+
+  describe('when the feed goes quiet', () => {
+    it('stays on one stream while the server pings', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const stream = pushableFeedStream();
+      server.use(
+        stream.handler,
+        countCardReads(() => {}),
+      );
+
+      renderBoard();
+      await waitFor(() => expect(stream.open).toBe(true));
+
+      // Four pings carry the feed well past the silence limit with no frame in between.
+      for (let ping = 0; ping < 4; ping += 1) {
+        await act(() => vi.advanceTimersByTimeAsync(PING_MS));
+        act(() => stream.ping());
+      }
+      await act(() => vi.advanceTimersByTimeAsync(PAST_ONE_RETRY_MS));
+      expect(stream.opens).toBe(1);
+      expect(stream.open).toBe(true);
+    });
+
+    it('drops a stream that falls silent and opens a new one', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const stream = pushableFeedStream();
+      server.use(
+        stream.handler,
+        countCardReads(() => {}),
+      );
+
+      renderBoard();
+      await waitFor(() => expect(stream.open).toBe(true));
+
+      await act(() => vi.advanceTimersByTimeAsync(55_000));
+      expect(stream.opens).toBe(1);
+      // Past the silence limit with not even a ping: nobody is on the other end.
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      await act(() => vi.advanceTimersByTimeAsync(PAST_ONE_RETRY_MS));
+      expect(stream.opens).toBe(2);
+    });
+  });
+
+  describe('when the feed answers a move', () => {
+    it('hands the answer to the move waiting for it', async () => {
+      const stream = pushableFeedStream();
+      let cardReads = 0;
+      server.use(
+        stream.handler,
+        countCardReads(() => (cardReads += 1)),
+      );
+
+      const rendered = renderBoard();
+      await waitFor(() => expect(rendered.result.current.isSuccess).toBe(true));
+      // The connection's own refresh: from here a waiting move is not told the stream reconnected.
+      await waitFor(() => expect(cardReads).toBe(2));
+
+      const answer = awaitMoveAnswer('input-1', 5_000);
+      stream.move({ inputId: 'input-1', status: 'rejected', code: 'blocked', reason: 'Not yet.' });
+      await expect(answer).resolves.toEqual({
+        inputId: 'input-1',
+        status: 'rejected',
+        code: 'blocked',
+        reason: 'Not yet.',
+      });
     });
   });
 

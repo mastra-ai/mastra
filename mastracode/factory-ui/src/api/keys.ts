@@ -111,8 +111,6 @@ export const queryKeys = {
   workItemStarters: factoryKeys.workItemStarters,
   workItemActivity: factoryKeys.workItemActivity,
   workItemFilterOptions: factoryKeys.workItemFilterOptions,
-  sidebarPullRequestSubscriptionsAll: factoryWebKeys.sidebarPullRequestSubscriptionsAll,
-  sidebarPullRequestSubscriptions: factoryWebKeys.sidebarPullRequestSubscriptions,
   knowledgeGraph: (factoryProjectId: string | undefined) =>
     ['factory', 'knowledge-graph', factoryProjectId ?? null] as const,
   knowledgePage: (factoryProjectId: string | undefined, pageId: string | null, noteCursor?: string) =>

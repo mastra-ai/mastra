@@ -290,6 +290,62 @@ describe('Factory resource', () => {
     });
   });
 
+  describe('when it reads a live stream', () => {
+    const streamFetch = (frames: string) => {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(frames, { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      return fetchMock;
+    };
+    const readAll = async <T>(stream: ReadableStream<T>) => {
+      const values: T[] = [];
+      for (const reader = stream.getReader(); ;) {
+        const { done, value } = await reader.read();
+        if (done) return values;
+        values.push(value);
+      }
+    };
+
+    it("reads the feed's frames as typed events, keeping its pings and dropping a move it can't read", async () => {
+      const fetchMock = streamFetch(
+        [
+          'event: feed\ndata: {}\n\n',
+          ': ping\n\n',
+          'event: move\ndata: {"inputId":"in-1","status":"accepted"}\n\n',
+          'event: move\ndata: {"inputId":"in-2","status":"rejected","code":"blocked","reason":"Not yet."}\n\n',
+          'event: move\ndata: {"inputId":"in-3","status":"rejected"}\n\n',
+          'event: move\ndata: not json\n\n',
+          'event: other\ndata: {}\n\n',
+        ].join(''),
+      );
+      const events = await readAll(await client.getFactory('fp-1').feedEvents());
+      expect(events).toEqual([
+        { type: 'feed' },
+        { type: 'ping' },
+        { type: 'move', answer: { inputId: 'in-1', status: 'accepted' } },
+        { type: 'move', answer: { inputId: 'in-2', status: 'rejected', code: 'blocked', reason: 'Not yet.' } },
+      ]);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/feed-events');
+    });
+
+    it("reads the project's Knowledge changes, skipping pings", async () => {
+      const fetchMock = streamFetch(
+        ': ping\n\nevent: change\ndata: {"kind":"page","op":"update","pageId":"p1","at":"2026-12-04T00:00:00.000Z"}\n\n',
+      );
+      const changes = await readAll(await client.getFactory('fp-1').knowledgeChanges());
+      expect(changes).toEqual([{ kind: 'page', op: 'update', pageId: 'p1', at: '2026-12-04T00:00:00.000Z' }]);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe('http://localhost:4111/web/factory/projects/fp-1/knowledge/events');
+    });
+
+    it('rejects a refused stream with a Factory error', async () => {
+      mockFetch({ status: 404, body: { error: 'not_found', message: 'No such project.' } });
+      await expect(client.getFactory('fp-1').feedEvents()).rejects.toMatchObject({
+        name: 'FactoryRequestError',
+        status: 404,
+        message: 'No such project.',
+      });
+    });
+  });
+
   describe('when Factory does not answer', () => {
     it('rejects a write it never reached with a Factory error that says so', async () => {
       vi.stubGlobal(

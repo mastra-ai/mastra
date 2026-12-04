@@ -5,11 +5,11 @@ import type { Query, QueryKey } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 
+import { useRecentlyVisible } from '../shared/use-document-visible';
 import { useFactory } from './context';
 import { streamFeedEvents } from './feed-events';
 import { factoryKeys } from './keys';
 import { moveAnswered, moveAnswersMayBeMissed } from './submitted-moves';
-import { useRecentlyVisible } from './use-document-visible';
 import { factoryWebKeys } from './web-keys';
 
 const RETRY_MS = 3_000;
@@ -44,7 +44,7 @@ export function FeedEventsProvider({ factoryProjectId, children }: { factoryProj
     const cardsKey = factoryKeys.workItems(factoryProjectId);
     const factsKey = factoryKeys.boardFacts(factoryProjectId);
     // The server settles a pull request's subscription on the event that settles its card.
-    const subscriptionsKey = factoryWebKeys.sidebarPullRequestSubscriptionsAll();
+    const subscriptionsKey = factoryWebKeys.pullRequestSubscriptionsAll();
     const boardKeys = [
       cardsKey,
       factsKey,
