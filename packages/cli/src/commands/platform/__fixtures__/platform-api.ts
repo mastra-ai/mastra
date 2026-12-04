@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execa } from 'execa';
+import { shellQuote } from '../shared.js';
 
 export const TOKEN = 'user-session';
 export const ORG_ID = 'org_1';
@@ -739,9 +740,44 @@ export async function mastraCli(platformUrl: string) {
     });
   }
 
+  /** Runs a command line the CLI printed (starting with `mastra`) through `sh`, as a user pasting it would. */
+  function shell(commandLine: string, input?: string) {
+    if (!commandLine.startsWith('mastra ')) throw new Error(`Not a mastra command: ${commandLine}`);
+    const line = `${shellQuote(TSX)} ${shellQuote(ENTRY)} ${commandLine.slice('mastra '.length)}`;
+    return execa('sh', ['-c', line], {
+      cwd,
+      ...(input === undefined ? {} : { input }),
+      env,
+      extendEnv: false,
+      reject: false,
+      timeout: 60_000,
+    });
+  }
+
+  /**
+   * Runs with stdin on a pseudo-terminal and stdout redirected to a file, like `mastra … > out.txt`
+   * typed at a terminal. `CI` is unset so the CLI could prompt. Returns what landed in the file.
+   */
+  async function runAtTerminalWithRedirectedStdout(args: string[], input: string) {
+    const out = join(cwd, 'redirected-stdout.txt');
+    const line = `${[TSX, ENTRY, ...args].map(shellQuote).join(' ')} > ${shellQuote(out)}`;
+    // Python's pty.spawn copies piped input into a pseudo-terminal on both macOS and Linux.
+    const result = await execa('python3', ['-c', 'import pty, sys; pty.spawn(["sh", "-c", sys.argv[1]])', line], {
+      cwd,
+      input,
+      env: { ...env, CI: '' },
+      extendEnv: false,
+      reject: false,
+      timeout: 60_000,
+    });
+    return { exitCode: result.exitCode, stdout: await readFile(out, 'utf8').catch(() => '') };
+  }
+
   return {
     env,
     run,
+    shell,
+    runAtTerminalWithRedirectedStdout,
     /** Removes the CLI's home and working directories. */
     async cleanup() {
       await Promise.all([home, cwd].map(dir => rm(dir, { recursive: true, force: true })));

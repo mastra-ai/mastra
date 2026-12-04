@@ -116,6 +116,11 @@ export async function confirmDelete(opts: { yes?: boolean; json?: boolean }, wha
   return true;
 }
 
+/** Quotes an argument for a POSIX shell, leaving plain words as they are. */
+export function shellQuote(arg: string) {
+  return /^[\w./=:@-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
 /** Option parser for counts and durations: rejects anything but a whole number before the command runs. */
 export function wholeNumber(value: string): number {
   if (!/^\d+$/.test(value)) throw new InvalidArgumentError('Expected a whole number.');

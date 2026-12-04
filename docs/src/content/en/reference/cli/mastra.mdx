@@ -1257,7 +1257,7 @@ mastra agents messages <agentId> <threadId> --resource user-1
 
 ### `mastra agents delete`
 
-Deletes a managed agent with its stored files. A deleted agent can't be restored, so the command asks you to confirm unless you pass `--yes`.
+Deletes a managed agent with its stored files. A deleted agent can't be restored. The command asks you to confirm unless you pass `--yes`.
 
 ```bash
 mastra agents delete <agentId> [--yes]
@@ -1281,13 +1281,13 @@ Conversation thread to continue or start. When set, the conversation is saved to
 
 ### `mastra agents chat`
 
-Chats with a managed agent. Each line you type is sent as a message, and the replies stream back. The whole conversation stays in one memory thread. Type `/exit` or press Ctrl+D to leave, and the CLI prints the command to continue the same conversation later.
+Chats with a managed agent. Each line you type is sent as a message, and the replies stream back. The whole conversation stays in one memory thread. Type `/exit` or press Ctrl+D to leave, and the CLI prints the command to continue the same conversation later. That command keeps the `--org` and `--project` you passed.
 
 ```bash
 mastra agents chat <agentId> --resource user-1
 ```
 
-Without a terminal, `chat` reads one message per line from stdin and prints only the replies:
+Without a terminal, `chat` reads one message per line from stdin and prints only the replies. It also prints only the replies when stdout is redirected:
 
 ```bash
 printf 'Where is my invoice?\nIt was for March\n' | mastra agents chat <agentId> --resource user-1

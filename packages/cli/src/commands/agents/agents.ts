@@ -5,8 +5,17 @@ import { noopLogger } from '@mastra/core/logger';
 import type { PlatformAgent } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
+import { isInteractive } from '../../utils/interactive.js';
 import { collect } from '../api/index.js';
-import { confirmDelete, options, platformCommand, print, projectClient, table } from '../platform/shared.js';
+import {
+  confirmDelete,
+  options,
+  platformCommand,
+  print,
+  projectClient,
+  shellQuote,
+  table,
+} from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerAgentsCommand(program: Command) {
@@ -203,8 +212,8 @@ export function registerAgentsCommand(program: Command) {
         console.error(
           pc.dim(`Chatting with ${agentId} as ${resource} in thread ${thread}. Type /exit or press Ctrl+D to leave.`),
         );
-        // Show a prompt only to a person at a terminal.
-        const interactive = Boolean(process.stdin.isTTY);
+        // Show a prompt only to a person at a terminal, never into redirected output.
+        const interactive = isInteractive();
         const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: interactive });
         let closed = false;
         rl.on('close', () => (closed = true));
@@ -224,9 +233,19 @@ export function registerAgentsCommand(program: Command) {
           prompt();
         }
         rl.close();
-        console.error(
-          pc.dim(`\nContinue later: mastra agents chat ${agentId} --resource ${resource} --thread ${thread}`),
-        );
+        const resume = [
+          'mastra',
+          'agents',
+          'chat',
+          agentId,
+          ...(opts.org ? ['--org', opts.org] : []),
+          ...(opts.project ? ['--project', opts.project] : []),
+          '--resource',
+          resource,
+          '--thread',
+          thread,
+        ];
+        console.error(pc.dim(`\nContinue later: ${resume.map(shellQuote).join(' ')}`));
       }),
     );
 

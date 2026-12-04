@@ -69,6 +69,35 @@ describe('mastra agents', () => {
     expect(chat.stdout).toContain('You asked: Hello');
   }, 120_000);
 
+  it('writes only the replies to redirected stdout when typed at a terminal', async () => {
+    const agent = await cli.json<{ id: string }>(['agents', 'create', '--name', 'Support', '--instructions', 'Hi']);
+    const chat = await cli.runAtTerminalWithRedirectedStdout(
+      ['agents', 'chat', agent.id, '--resource', 'user-1'],
+      'Hello\n/exit\n',
+    );
+    expect(chat.exitCode).toBe(0);
+    expect(chat.stdout).toBe('Support here. You asked: Hello\n\n');
+  }, 120_000);
+
+  it('prints a resume command that works outside a linked project', async () => {
+    const projectId = cli.env.MASTRA_PROJECT_ID!;
+    const agent = await cli.json<{ id: string }>(['agents', 'create', '--name', 'Support', '--instructions', 'Hi']);
+    delete cli.env.MASTRA_PROJECT_ID;
+
+    const chat = await cli.run(
+      ['agents', 'chat', agent.id, '--project', projectId, '--resource', 'Jane Doe'],
+      {},
+      'It was for March\n',
+    );
+    expect(chat.exitCode, chat.stderr).toBe(0);
+    const resume = plain(chat.stderr).match(/Continue later: (.+)/)?.[1];
+    expect(resume).toContain(`--project ${projectId} --resource 'Jane Doe' --thread `);
+
+    const resumed = await cli.shell(resume!, 'Thanks\n');
+    expect(resumed.exitCode, resumed.stderr).toBe(0);
+    expect(resumed.stdout).toContain('(earlier you said: It was for March)');
+  }, 120_000);
+
   it('sets every agent option from flags', async () => {
     const agent = await cli.json<{ id: string }>([
       'agents',

@@ -8,6 +8,7 @@ import {
   platformCommand,
   print,
   projectClient,
+  shellQuote,
   table,
   wholeNumber,
 } from '../platform/shared.js';
@@ -129,8 +130,4 @@ export function registerSandboxesCommand(program: Command) {
     );
 
   return sandboxes;
-}
-
-function shellQuote(arg: string) {
-  return /^[\w./=:@-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
