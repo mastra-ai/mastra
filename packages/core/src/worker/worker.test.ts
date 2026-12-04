@@ -103,6 +103,56 @@ describe('OrchestrationWorker', () => {
     });
   });
 
+  it('subscribes once when start() is called concurrently (#29085)', async () => {
+    let releaseSubscribe!: () => void;
+    deps._pubsub.subscribe.mockImplementationOnce(() => new Promise<void>(r => (releaseSubscribe = r)));
+    const mastra = mastraStub();
+    deps.mastra = mastra;
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    const first = worker.start();
+    const second = worker.start();
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    releaseSubscribe();
+    await Promise.all([first, second]);
+
+    expect(deps._pubsub.subscribe).toHaveBeenCalledTimes(1);
+    expect(mastra.__registerWorkflowEventConsumer).toHaveBeenCalledTimes(1);
+    expect(worker.isRunning).toBe(true);
+  });
+
+  it('can start again after a failed start', async () => {
+    deps._pubsub.subscribe.mockRejectedValueOnce(new Error('broker down'));
+    deps.mastra = mastraStub();
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    await expect(worker.start()).rejects.toThrow('broker down');
+    expect(worker.isRunning).toBe(false);
+
+    await worker.start();
+    expect(worker.isRunning).toBe(true);
+    expect(deps._pubsub.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('stop() during an in-flight start() leaves the worker stopped', async () => {
+    let releaseSubscribe!: () => void;
+    deps._pubsub.subscribe.mockImplementationOnce(() => new Promise<void>(r => (releaseSubscribe = r)));
+    deps.mastra = mastraStub();
+    worker = new OrchestrationWorker();
+    await worker.init(deps);
+
+    const starting = worker.start();
+    await vi.waitFor(() => expect(releaseSubscribe).toBeDefined());
+    const stopping = worker.stop();
+    releaseSubscribe();
+    await Promise.all([starting, stopping]);
+
+    expect(worker.isRunning).toBe(false);
+    expect(deps._pubsub.unsubscribe).toHaveBeenCalled();
+  });
+
   it('renews the delivery lease while a long event is handled, then acks', async () => {
     vi.useFakeTimers();
     try {
@@ -172,12 +222,12 @@ describe('OrchestrationWorker', () => {
     async function startWith(resolveMastra: Config['resolveMastra'], config: Omit<Config, 'resolveMastra'> = {}) {
       const { WorkflowEventProcessor } = await import('../workflows/evented/workflow-event-processor');
       const handled: unknown[] = [];
-      const handleSpy = vi
-        .spyOn(WorkflowEventProcessor.prototype, 'handle')
-        .mockImplementation(async function (this: any) {
-          handled.push(this);
-          return { ok: true };
-        });
+      const handleSpy = vi.spyOn(WorkflowEventProcessor.prototype, 'handle').mockImplementation(async function (
+        this: any,
+      ) {
+        handled.push(this);
+        return { ok: true };
+      });
       worker = new OrchestrationWorker({ ...config, resolveMastra });
       await worker.init(deps);
       await worker.start();
