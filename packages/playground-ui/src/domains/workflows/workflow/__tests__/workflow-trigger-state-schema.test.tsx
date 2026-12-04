@@ -17,6 +17,12 @@ const BASE_URL = 'http://localhost:4111';
 
 afterEach(cleanup);
 
+/** The loaded form's Run button; the loading skeleton shows a disabled one in its place. */
+async function findRunButton() {
+  await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading workflow' })).toBeNull());
+  return screen.getByRole('button', { name: 'Run' });
+}
+
 function TriggerPanel() {
   return <WorkflowTrigger {...useContext(WorkflowRunContext)} requestContext={{}} canExecute />;
 }
@@ -54,7 +60,7 @@ describe('WorkflowTrigger on a workflow with state but no input schema', () => {
         </MastraReactProvider>,
       );
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Run' }));
+      fireEvent.click(await findRunButton());
 
       await waitFor(() => expect(requests).toContain('stream'));
       expect(screen.queryByText('Required')).toBeNull();
@@ -97,7 +103,7 @@ describe('WorkflowTrigger on a workflow whose state has an object field that def
       </MastraReactProvider>,
     );
 
-    expect(await screen.findByRole('button', { name: 'Run' })).toBeTruthy();
+    expect(await findRunButton()).toBeTruthy();
     expect(screen.getByText(/Status/)).toBeTruthy();
   });
 });

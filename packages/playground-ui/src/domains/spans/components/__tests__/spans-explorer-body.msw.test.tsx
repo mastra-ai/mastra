@@ -521,11 +521,13 @@ describe('StudioSpansExplorer', () => {
       );
 
       renderBody();
-      const timeRange = await screen.findByRole('button', { name: 'Last 7 days', hidden: true });
-      expect(timeRange.hasAttribute('disabled')).toBe(true);
+      // The page skeleton's inert toolbar shows first; wait for the explorer's own one.
+      await waitFor(() => expect(screen.queryByTestId('traces-page-skeleton')).toBeNull());
+      const timeRange = () => screen.getByRole('button', { name: 'Last 7 days', hidden: true });
+      expect(timeRange().hasAttribute('disabled')).toBe(true);
 
       release();
-      await waitFor(() => expect(timeRange.hasAttribute('disabled')).toBe(false));
+      await waitFor(() => expect(timeRange().hasAttribute('disabled')).toBe(false));
     });
   });
 
