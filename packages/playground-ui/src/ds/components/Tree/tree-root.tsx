@@ -73,6 +73,8 @@ export function TreeRoot<Row extends TreeRow>({
   const revealed = useRef<string | undefined>(undefined);
   const activated = useRef<string | undefined>(undefined);
   const userMoved = useRef(false);
+  // Re-runs the reveal effect after every activation, even one that leaves the selection alone.
+  const [activations, setActivations] = useState(0);
   const smoothReveal = useRef(false);
   const typeahead = useRef({ query: '', at: 0 });
 
@@ -104,16 +106,18 @@ export function TreeRoot<Row extends TreeRow>({
   }, [treeElement, scrollElement, contentClassName]);
 
   useEffect(() => {
+    // Only the selection this activation made is exempt; a later one from elsewhere still reveals.
+    const activatedId = activated.current;
+    activated.current = undefined;
     if (selectedId === undefined) {
       revealed.current = undefined;
       return;
     }
     if (revealed.current !== selectedId) {
       revealed.current = selectedId;
-      userMoved.current = activated.current === selectedId;
+      userMoved.current = activatedId === selectedId;
       smoothReveal.current = true;
     }
-    activated.current = undefined;
     if (!scrollElement || selectedIndex < 0 || userMoved.current) return;
     const height = scrollElement.clientHeight;
     const start = selectedIndex * rowSize.height + scrollMargin;
@@ -122,7 +126,7 @@ export function TreeRoot<Row extends TreeRow>({
     const smooth = smoothReveal.current && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     smoothReveal.current = false;
     scrollElement.scrollTo({ top: Math.max(0, start - height * REVEAL_AT), behavior: smooth ? 'smooth' : 'auto' });
-  }, [scrollElement, selectedId, selectedIndex, scrollMargin, rowSize.height]);
+  }, [scrollElement, selectedId, selectedIndex, scrollMargin, rowSize.height, activations]);
 
   useEffect(() => {
     if (!treeElement) return;
@@ -159,6 +163,7 @@ export function TreeRoot<Row extends TreeRow>({
 
   const activate = (row: Row) => {
     activated.current = row.id;
+    setActivations(count => count + 1);
     onActivate(row);
   };
 
@@ -231,7 +236,7 @@ export function TreeRoot<Row extends TreeRow>({
     const found = row.id === foundId;
     return [
       <div
-        key={row.id}
+        key={`row:${row.id}`}
         role="treeitem"
         aria-level={row.level + 1}
         aria-posinset={row.posInSet}
@@ -261,7 +266,7 @@ export function TreeRoot<Row extends TreeRow>({
         <span
           aria-hidden
           data-tree-toggle={row.expanded === undefined ? undefined : ''}
-          className="flex size-3 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground flex size-3 shrink-0 items-center justify-center"
           onClick={event => {
             if (row.expanded === undefined) return;
             event.stopPropagation();

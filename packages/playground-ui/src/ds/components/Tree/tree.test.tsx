@@ -179,12 +179,57 @@ describe('Tree selection reveal', () => {
     expect(scrolls.scrolls()).toEqual([expect.objectContaining({ top: 20 * 28 - 100 })]);
   });
 
+  it('reveals a row selected elsewhere after a click on it that left the selection alone', () => {
+    const tree = (selectedId?: string) => (
+      <Tree
+        aria-label="Files"
+        rows={files(200)}
+        getRowLabel={row => row.id}
+        selectedId={selectedId}
+        onActivate={() => {}}
+        onExpandedChange={() => {}}
+        renderRow={row => <Tree.Label>{row.id}</Tree.Label>}
+      />
+    );
+    const { container, rerender } = render(tree());
+    const scrolls = revealScrolls(container, 300);
+    fireEvent.click(item('file-20'));
+    expect(item('file-20').getAttribute('aria-selected')).toBe('false');
+
+    rerender(tree('file-20'));
+
+    expect(scrolls.scrolls()).toEqual([expect.objectContaining({ top: 20 * 28 - 100 })]);
+  });
+
   it('scrolls once per selection, not on every render', () => {
     const { container, rerender } = render(<SelectedTree rows={files(200)} />);
     const scrolls = revealScrolls(container, 300);
     rerender(<SelectedTree rows={files(200)} selectedId="file-100" />);
     rerender(<SelectedTree rows={files(200)} selectedId="file-100" />);
     expect(scrolls.scrolls()).toHaveLength(1);
+  });
+});
+
+describe('Tree row keys', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps a row whose ID looks like a find helper key apart from that helper', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const rows = files(300).map((row, index) => (index === 5 ? { ...row, id: 'find-chunk:100' } : row));
+
+    render(
+      <Tree
+        aria-label="Files"
+        rows={rows}
+        getRowLabel={row => row.id}
+        onActivate={() => {}}
+        onExpandedChange={() => {}}
+        renderRow={row => <Tree.Label>{row.id}</Tree.Label>}
+      />,
+    );
+
+    expect(item('find-chunk:100')).toBeTruthy();
+    expect(consoleError.mock.calls.flat().join(' ')).not.toMatch(/same key/);
   });
 });
 

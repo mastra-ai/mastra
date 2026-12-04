@@ -103,7 +103,7 @@ function FileTree({
           <>
             <NodeIcon row={row} />
             <Tree.Label>{row.node.name}</Tree.Label>
-            {row.node.meta ? <span className="ml-auto text-meta text-muted-foreground">{row.node.meta}</span> : null}
+            {row.node.meta ? <span className="text-meta text-muted-foreground ml-auto">{row.node.meta}</span> : null}
           </>
         )}
       />
@@ -211,7 +211,7 @@ export const TenThousandFiles: Story = {
     <FileTree
       nodes={[project[0] ?? { name: 'src' }, logs(10_000), { name: 'README.md' }]}
       initialOpen={['src', 'logs']}
-      className="flex h-screen w-80 flex-col border-r border-border"
+      className="border-border flex h-screen w-80 flex-col border-r"
       contentClassName="p-2"
     />
   ),
