@@ -29,3 +29,4 @@ export * from './use-session-workspace';
 export * from './feed-events';
 export * from './feed-events-provider';
 export * from './use-session-run-observer';
+export { HIDDEN_STREAM_GRACE_MS, useDocumentVisible, useRecentlyVisible } from '../shared/use-document-visible';

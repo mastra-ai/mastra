@@ -2,8 +2,7 @@
 
 import { MastraClientError } from '@mastra/client-js';
 import type { KnowledgeExplorerTreeRequest } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
-import { useFactory } from '@mastra/react/hooks/factory';
-import { useDocumentVisible } from '@mastra/react/hooks/shared';
+import { useDocumentVisible, useFactory } from '@mastra/react/hooks/factory';
 import { keepPreviousData, skipToken, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryKey } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
