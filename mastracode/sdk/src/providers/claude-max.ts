@@ -86,12 +86,30 @@ const isCacheMarked = (message: any) =>
   hasCacheMark(message.providerOptions) ||
   (Array.isArray(message.content) && hasCacheMark(message.content.at(-1)?.providerOptions));
 
+const MAX_ANTHROPIC_CACHE_MARKS = 4;
+
+// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
+const countPromptMarks = (prompt: any[]) => {
+  let count = 0;
+  for (const message of prompt) {
+    if (!Array.isArray(message.content)) {
+      if (hasCacheMark(message.providerOptions)) count++;
+      continue;
+    }
+    count += message.content.filter((part: any) => hasCacheMark(part.providerOptions)).length;
+    if (!hasCacheMark(message.content.at(-1)?.providerOptions) && hasCacheMark(message.providerOptions)) count++;
+  }
+  return count;
+};
+
 /**
  * Prompt caching middleware for Anthropic, for model calls that run without the main agent's
  * `AnthropicCacheProcessor` (subagents, the goal judge, observer, reflector, thread titles).
  *
  * Marks the last system message and, in `conversation` scope, the latest message. A message
  * the processor already marked keeps its mark, so the main agent's marks and TTL are unchanged.
+ * Anthropic allows four marks per request, counting marks on the prompt, on tools and request-level
+ * caching (`providerOptions.anthropic.cacheControl`); a mark that would make a fifth is left out.
  */
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
   specificationVersion: 'v4',
@@ -133,15 +151,20 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
       return msg;
     };
 
+    const toolMarks = (params.tools ?? []).filter((tool: any) => hasCacheMark(tool.providerOptions)).length;
+    const requestMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
+    let budget = MAX_ANTHROPIC_CACHE_MARKS - toolMarks - requestMarks - countPromptMarks(prompt);
+    const markAt = (index: number) => {
+      if (budget <= 0 || isCacheMarked(prompt[index])) return;
+      prompt[index] = addCacheToMessage(prompt[index]);
+      budget--;
+    };
+
     const lastSystemIdx = prompt.findLastIndex((message: any) => message.role === 'system');
-    if (lastSystemIdx >= 0) {
-      prompt[lastSystemIdx] = addCacheToMessage(prompt[lastSystemIdx]);
-    }
+    if (lastSystemIdx >= 0) markAt(lastSystemIdx);
 
     const lastIdx = prompt.length - 1;
-    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) {
-      prompt[lastIdx] = addCacheToMessage(prompt[lastIdx]);
-    }
+    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) markAt(lastIdx);
 
     return { ...params, prompt };
   },
