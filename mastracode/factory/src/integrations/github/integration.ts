@@ -384,6 +384,37 @@ export class GithubIntegration implements FactoryIntegration {
         authorization: { scheme: 'bearer', token: await this.mintInstallationToken(installationId) },
       };
     },
+    getRepositoriesAccess: async ({ orgId, repositoryIds }) => {
+      const ids = [...new Set(repositoryIds)];
+      if (ids.length === 0) return undefined;
+      const repositories = await Promise.all(ids.map(id => this.sourceControlStorage.repositories.get({ orgId, id })));
+      if (repositories.some(repository => !repository)) throw new Error('Version-control repository not found.');
+      const found = repositories as NonNullable<(typeof repositories)[number]>[];
+      // One token covers one installation; a set spanning several returns
+      // undefined so the caller falls back to per-repository tokens.
+      if (new Set(found.map(repository => repository.installationId)).size !== 1) return undefined;
+      const installation = await this.sourceControlStorage.installations.get({
+        orgId,
+        id: found[0]!.installationId,
+      });
+      if (!installation) throw new Error('Version-control installation not found.');
+      const installationId = Number.parseInt(installation.externalId, 10);
+      if (!Number.isSafeInteger(installationId)) throw new Error('GitHub installation id is invalid.');
+      const token = await this.mintInstallationToken(installationId, {
+        repositoryNames: found.map(repository => repository.slug.split('/')[1]!),
+      });
+      const authorization = { scheme: 'bearer' as const, token };
+      return {
+        cloneUrl: `https://github.com/${found[0]!.slug}.git`,
+        authorization,
+        repositories: Object.fromEntries(
+          found.map(repository => [
+            repository.id,
+            { cloneUrl: `https://github.com/${repository.slug}.git`, authorization },
+          ]),
+        ),
+      };
+    },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
     createPullRequest: input => this.#createPullRequest(input),
@@ -582,10 +613,15 @@ export class GithubIntegration implements FactoryIntegration {
   /**
    * Mint a short-lived installation access token. Returned token is used only
    * server-side / inside the sandbox clone URL and never sent to the browser.
+   * `repositoryNames` narrows the token to those repositories of the installation.
    */
-  async mintInstallationToken(installationId: number): Promise<string> {
+  async mintInstallationToken(installationId: number, options?: { repositoryNames?: string[] }): Promise<string> {
     const auth = createAppAuth(this.#appAuth());
-    const installationAuth = await auth({ type: 'installation', installationId });
+    const installationAuth = await auth({
+      type: 'installation',
+      installationId,
+      ...(options?.repositoryNames ? { repositoryNames: options.repositoryNames } : {}),
+    });
     return installationAuth.token;
   }
 

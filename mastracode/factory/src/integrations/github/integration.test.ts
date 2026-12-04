@@ -1141,6 +1141,91 @@ describe('GithubIntegration FactoryIntegration surface', () => {
     ]);
   });
 
+  describe('getRepositoriesAccess', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function createGithubWithRepos() {
+      const { sourceControl } = await createFactoryStorageForTests();
+      const github = new GithubIntegration(validConfig());
+      github.versionControl.initialize({ storage: sourceControl.forIntegration(github.id) });
+      const register = async (externalId: string, repositories: Array<{ externalId: string; slug: string }>) => {
+        const installation = await github.versionControl.registerInstallation({
+          orgId: 'org-1',
+          userId: 'user-1',
+          installation: { externalId, accountName: 'octo', accountType: 'Organization' },
+        });
+        return github.versionControl.registerRepositories({
+          orgId: 'org-1',
+          installationId: installation.id,
+          repositories: repositories.map(repository => ({ ...repository, defaultBranch: 'main' })),
+        });
+      };
+      const [widgets, gadgets] = await register('42', [
+        { externalId: '101', slug: 'octo/widgets' },
+        { externalId: '102', slug: 'octo/gadgets' },
+      ]);
+      const [elsewhere] = await register('43', [{ externalId: '201', slug: 'other/elsewhere' }]);
+      // GitHub's token endpoint, stubbed at the wire: records which repositories each token was scoped to.
+      const mints: Array<{ url: string; repositories?: string[] }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          mints.push({ url, repositories: body.repositories });
+          return new Response(
+            JSON.stringify({
+              token: `ghs_${mints.length}`,
+              expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+              permissions: { contents: 'write' },
+              repository_selection: 'selected',
+            }),
+            { status: 201, headers: { 'content-type': 'application/json' } },
+          );
+        }),
+      );
+      return { github, widgets: widgets!, gadgets: gadgets!, elsewhere: elsewhere!, mints };
+    }
+
+    it('mints one token scoped to every repository of a multi-repository environment', async () => {
+      const { github, widgets, gadgets, mints } = await createGithubWithRepos();
+
+      const access = await github.versionControl.getRepositoriesAccess!({
+        orgId: 'org-1',
+        repositoryIds: [widgets.id, gadgets.id, widgets.id],
+      });
+
+      expect(mints).toEqual([
+        {
+          url: expect.stringMatching(/\/app\/installations\/42\/access_tokens$/),
+          repositories: ['widgets', 'gadgets'],
+        },
+      ]);
+      const authorization = { scheme: 'bearer', token: 'ghs_1' };
+      expect(access).toEqual({
+        cloneUrl: 'https://github.com/octo/widgets.git',
+        authorization,
+        repositories: {
+          [widgets.id]: { cloneUrl: 'https://github.com/octo/widgets.git', authorization },
+          [gadgets.id]: { cloneUrl: 'https://github.com/octo/gadgets.git', authorization },
+        },
+      });
+    });
+
+    it('declines a set that spans installations so the caller falls back to per-repository tokens', async () => {
+      const { github, widgets, elsewhere, mints } = await createGithubWithRepos();
+
+      await expect(
+        github.versionControl.getRepositoriesAccess!({ orgId: 'org-1', repositoryIds: [widgets.id, elsewhere.id] }),
+      ).resolves.toBeUndefined();
+      await expect(
+        github.versionControl.getRepositoriesAccess!({ orgId: 'org-1', repositoryIds: [] }),
+      ).resolves.toBeUndefined();
+      expect(mints).toEqual([]);
+    });
+  });
+
   it('diagnostics() exposes only non-secret config', () => {
     const github = new GithubIntegration(validConfig());
     expect(github.diagnostics()).toEqual({ slug: 'test-app', webhookSecretConfigured: true });

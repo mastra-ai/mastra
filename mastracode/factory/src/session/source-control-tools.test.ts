@@ -717,9 +717,16 @@ describe('createSourceControlTools', () => {
       expect(built.source_control_create_change_request!.description).toContain('acme/repo, acme/other');
       const pushSchema = built.source_control_push_branch!.inputSchema as any;
       expect(pushSchema.safeParse({}).success).toBe(true);
-      expect(Object.keys(pushSchema.shape)).toEqual(['repository']);
+      expect(Object.keys(pushSchema.shape).sort()).toEqual(['branch', 'repository']);
       const crSchema = built.source_control_create_change_request!.inputSchema as any;
-      expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'repository', 'title']);
+      expect(Object.keys(crSchema.shape).sort()).toEqual([
+        'baseBranch',
+        'body',
+        'draft',
+        'headBranch',
+        'repository',
+        'title',
+      ]);
     });
 
     it('reads, comments on and merges a change request in another environment repository', async () => {
@@ -927,6 +934,86 @@ describe('createSourceControlTools', () => {
           changeRequestUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17',
         },
       ]);
+    });
+
+    it('pushes a branch the agent names instead of the session branch', async () => {
+      const setup = await fixture();
+      const built = await tools(setup);
+      const { sandbox, pushes, executions } = fakeSandbox({ missingBranch: ['/home/user/repo'] });
+
+      const result = await (built.source_control_push_branch!.execute as any)(
+        { branch: 'fix/split-out' },
+        { workspace: { sandbox } },
+      );
+
+      expect(result).toMatchObject({ pushed: true, branch: 'fix/split-out', repository: 'acme/repo' });
+      expect(executions.map(entry => entry.args)).toContainEqual([
+        '-C',
+        '/home/user/repo',
+        'switch',
+        '-c',
+        'fix/split-out',
+      ]);
+      expect(pushes().map(entry => entry.args)).toEqual([
+        ['-C', '/home/user/repo', 'push', '--porcelain', '-u', 'origin', 'fix/split-out'],
+      ]);
+      await expect(setup.storage.sessionRepositories.listBySession({ sessionId: 'session-1' })).resolves.toMatchObject([
+        { projectRepositoryId: 'repo-link-1', branch: 'fix/split-out' },
+      ]);
+    });
+
+    it("refuses to push the repository's base branch or an invalid branch name", async () => {
+      const setup = await fixture();
+      const built = await tools(setup);
+      const { sandbox, pushes } = fakeSandbox();
+      const pushSchema = built.source_control_push_branch!.inputSchema as any;
+
+      expect(pushSchema.safeParse({ branch: 'bad..name' }).success).toBe(false);
+      await expect(
+        (built.source_control_push_branch!.execute as any)({ branch: 'main' }, { workspace: { sandbox } }),
+      ).rejects.toThrow("Refusing to push 'main', the base branch of acme/repo.");
+      await expect(
+        (built.source_control_push_branch!.execute as any)(
+          { branch: 'develop', repository: 'acme/other' },
+          { workspace: { sandbox } },
+        ),
+      ).rejects.toThrow("Refusing to push 'develop', the base branch of acme/other.");
+      expect(pushes()).toHaveLength(0);
+    });
+
+    it('opens a change request between branches the agent names', async () => {
+      const setup = await fixture();
+      const built = await tools(setup);
+
+      await (built.source_control_create_change_request!.execute as any)({
+        title: 'Split out',
+        headBranch: 'fix/split-out',
+        baseBranch: 'release/1.x',
+      });
+      await (built.source_control_create_change_request!.execute as any)({
+        title: 'Other',
+        repository: 'acme/other',
+        headBranch: 'fix/other',
+      });
+
+      expect(setup.createPullRequest).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ sourceId: 'acme/repo', baseBranch: 'release/1.x', headBranch: 'fix/split-out' }),
+      );
+      expect(setup.createPullRequest).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ sourceId: 'acme/other', baseBranch: 'develop', headBranch: 'fix/other' }),
+      );
+      await expect(setup.storage.sessionRepositories.listBySession({ sessionId: 'session-1' })).resolves.toMatchObject([
+        { projectRepositoryId: 'repo-link-1', branch: 'fix/split-out' },
+        { projectRepositoryId: 'repo-link-2', branch: 'fix/other' },
+      ]);
+      await expect(
+        (built.source_control_create_change_request!.execute as any)({ title: 'Same', headBranch: 'main' }),
+      ).rejects.toThrow("The head branch 'main' is the change request's base branch.");
+      const crSchema = built.source_control_create_change_request!.inputSchema as any;
+      expect(crSchema.safeParse({ title: 'x', headBranch: 'bad..name' }).success).toBe(false);
+      expect(crSchema.safeParse({ title: 'x', baseBranch: 'bad branch' }).success).toBe(false);
     });
   });
 

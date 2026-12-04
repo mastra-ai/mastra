@@ -17,6 +17,7 @@ import {
 } from '../integrations/github/sandbox.js';
 import { normalizedVerdictLine } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
+import { isValidGitRef } from '../sandbox/git-ref.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
@@ -236,7 +237,15 @@ function changeTarget(target: SessionTarget): ChangeTarget {
   return { slug: target.repository.slug, ownRepository: target.ownRepository };
 }
 
+/** The session's persisted base branch in its own repository, the linked or default branch elsewhere. */
+function targetBaseBranch(target: SessionTarget): string {
+  return target.ownRepository
+    ? target.session.baseBranch
+    : (target.projectRepository.branch ?? target.repository.defaultBranch);
+}
+
 const repositorySchema = z.object({ repository: z.string().trim().min(1).optional() });
+const branchNameSchema = z.string().trim().refine(isValidGitRef, 'Must be a valid git branch name.');
 const changeRequestSchema = repositorySchema.extend({
   changeRequestId: z.union([z.string().trim().min(1), z.number().int().positive()]),
 });
@@ -362,10 +371,14 @@ export async function createSourceControlTools({
     ...(offersCheckoutRefresh ? { source_control_refresh_change_request_checkout: createRefreshCheckoutTool() } : {}),
     source_control_push_branch: createTool({
       id: 'source_control_push_branch',
-      description: `Push the active Factory session branch to its connected source-control provider. Credentials are resolved and scrubbed server-side; this tool takes no token, remote, or branch arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
-      inputSchema: repositorySchema,
+      description: `Push the active Factory session branch to its connected source-control provider. Pass \`branch\` to push another branch instead: it is created at the current HEAD (or advanced to it) and checked out, and the repository's base branch is refused. Credentials are resolved and scrubbed server-side; this tool takes no token or remote arguments. Returns the pushed \`commit\`; \`upToDate: true\` means the remote already had it and nothing new was pushed, so check that commit is the one you meant to push. Commit before pushing, not in parallel with it. ${repositoryArgument}`,
+      inputSchema: repositorySchema.extend({ branch: branchNameSchema.optional() }),
       execute: async (input, { workspace }) => {
         const target = await targetFor(input);
+        const branch = input.branch ?? target.session.branch;
+        if (branch === targetBaseBranch(target)) {
+          throw new Error(`Refusing to push '${branch}', the base branch of ${target.repository.slug}.`);
+        }
         const sandbox = executableSandbox(workspace?.sandbox);
         const workdir = await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug);
         const access = await target.provider.versionControl.getRepositoryAccess({
@@ -378,9 +391,8 @@ export async function createSourceControlTools({
         if (!target.ownRepository && !(await isCheckoutOf(sandbox, workdir, access.cloneUrl))) {
           throw new Error(`There is no checkout of ${target.repository.slug} in this session.`);
         }
-        const branch = target.session.branch;
-        // Materialize the session branch at the active HEAD without discarding
-        // session-only commits, so the push includes the agent's current work.
+        // Materialize the branch at the active HEAD without discarding
+        // branch-only commits, so the push includes the agent's current work.
         await ensureLocalBranch(sandbox, workdir, branch);
         const { commit, upToDate } = await pushRepositoryBranch(
           sandbox,
@@ -431,23 +443,27 @@ export async function createSourceControlTools({
     }),
     source_control_create_change_request: createTool({
       id: 'source_control_create_change_request',
-      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Push the branch with source_control_push_branch first. ${repositoryArgument}${assignmentGuidance}`,
+      description: `Open a pull request or merge request from the active Factory session branch into the repository's base branch (the session's persisted base branch in its own repository, the linked or default branch elsewhere). Pass \`headBranch\` or \`baseBranch\` to open it between other branches. Push the head branch with source_control_push_branch first. ${repositoryArgument}${assignmentGuidance}`,
       inputSchema: repositorySchema.extend({
         title: z.string().trim().min(1),
         body: z.string().optional(),
         draft: z.boolean().optional(),
+        baseBranch: branchNameSchema.optional(),
+        headBranch: branchNameSchema.optional(),
       }),
       execute: async (input, execution) => {
         const target = await targetFor(input);
+        const baseBranch = input.baseBranch ?? targetBaseBranch(target);
+        const headBranch = input.headBranch ?? target.session.branch;
+        if (headBranch === baseBranch) {
+          throw new Error(`The head branch '${headBranch}' is the change request's base branch.`);
+        }
         const approvedHead = await workItem?.selfReviewApprovedHead(changeTarget(target));
         if (approvedHead === null) {
           throw new Error(
             'Self-review has not approved this branch. Move the work item to Self-review; the change request opens after it approves.',
           );
         }
-        const baseBranch = target.ownRepository
-          ? target.session.baseBranch
-          : (target.projectRepository.branch ?? target.repository.defaultBranch);
         const additionalAssigneeUserIds = await creatorUserIds();
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
@@ -456,7 +472,7 @@ export async function createSourceControlTools({
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,
-          headBranch: target.session.branch,
+          headBranch,
           ...(input.draft !== undefined ? { draft: input.draft } : {}),
         });
         if (approvedHead !== undefined && created.headSha.toLowerCase() !== approvedHead.toLowerCase()) {
@@ -473,7 +489,7 @@ export async function createSourceControlTools({
           projectRepositoryId: target.projectRepository.id,
           // Opening a change request pushes nothing: an existing row keeps its
           // `pushedAt`; the branch only seeds a row no push wrote yet.
-          fallbackBranch: target.session.branch,
+          fallbackBranch: headBranch,
           changeRequestId: changeRequestId(created.id),
           changeRequestUrl: created.url,
         });
