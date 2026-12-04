@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -45,18 +45,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
-  {
-    "model": "opencode/beam-free",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
-  },
   {
     "model": "opencode/big-pickle",
     "imageInput": false,
@@ -366,8 +354,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "opencode/gemini-4-carbon",
@@ -378,8 +366,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 65536,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 4,
+    "outputCost": 20
   },
   {
     "model": "opencode/gemini-4-hydrogen",
@@ -814,18 +802,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
-    "model": "opencode/kimi-k2.7-code",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.95,
-    "outputCost": 4
-  },
-  {
     "model": "opencode/kimi-k3",
     "imageInput": true,
     "audioInput": false,
@@ -1030,6 +1006,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
+    "model": "opencode/seaglass-alpha-free",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
     "model": "opencode/tidepool-alpha-free",
     "imageInput": false,
     "audioInput": false,
@@ -1056,6 +1044,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://opencode.ai/inference/openai/v1",
     id: "opencode/beam-free",
@@ -1075,8 +1064,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "opencode/x-preview-f-free"
       : "opencode/beam-free";

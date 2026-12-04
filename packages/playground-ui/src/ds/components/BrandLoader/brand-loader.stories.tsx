@@ -6,7 +6,7 @@ import { LogoWithoutText } from '../Logo/MastraLogo';
 import { BrandLoader } from './brand-loader';
 
 const meta: Meta<typeof BrandLoader> = {
-  title: 'Elements/BrandLoader',
+  title: 'Design System/Elements/BrandLoader',
   component: BrandLoader,
   parameters: {
     layout: 'centered',

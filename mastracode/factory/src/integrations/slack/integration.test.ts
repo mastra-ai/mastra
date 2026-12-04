@@ -1,4 +1,5 @@
 import { AgentChannels, AgentControllerChannels } from '@mastra/core/channels';
+import { RequestContext } from '@mastra/core/request-context';
 import { createSlackAdapter } from '@mastra/slack';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +7,8 @@ vi.mock('@mastra/slack', () => ({
   createSlackAdapter: vi.fn(() => ({ __adapter: true })),
 }));
 
+import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
+import { ALERT_SLACK_STATUS_KEY } from '../alerts/slack-status.js';
 import { SlackIntegration } from './integration.js';
 
 function ctxWith(overrides: Record<string, unknown> = {}) {
@@ -16,6 +19,12 @@ function ctxWith(overrides: Record<string, unknown> = {}) {
 }
 
 const createSlackAdapterMock = vi.mocked(createSlackAdapter);
+
+/** Slack's adapter settings as core's AgentChannels resolves them from Factory's options. */
+function resolved(integration: SlackIntegration) {
+  const channels = new AgentChannels({ adapters: integration.channels(ctxWith()).adapters as any });
+  return (channels as any).adapterConfigs.slack as ReturnType<SlackIntegration['channels']>['adapters']['slack'];
+}
 
 beforeEach(() => {
   createSlackAdapterMock.mockClear();
@@ -93,7 +102,7 @@ describe('SlackIntegration.channels', () => {
   it('uses concise progress statuses by default', () => {
     const integration = new SlackIntegration({ signingSecret: 'secret' });
 
-    const config = integration.channels(ctxWith());
+    const config = { adapters: { slack: resolved(integration) } };
     const typingStatus = config.adapters.slack.typingStatus;
 
     expect(typingStatus).toBeTypeOf('function');
@@ -132,7 +141,7 @@ describe('SlackIntegration.channels', () => {
 
   it('shows "is typing..." for streamed text when reply text is shown', () => {
     const integration = new SlackIntegration({ signingSecret: 'secret', adapterOptions: { textDisplay: 'show' } });
-    const typingStatus = integration.channels(ctxWith()).adapters.slack.typingStatus;
+    const typingStatus = resolved(integration).typingStatus;
     if (typeof typingStatus !== 'function') throw new Error('Expected a typing status function');
     const ctx = { currentStatus: undefined, channelTools: new Set<string>() } as any;
     expect(typingStatus({ type: 'text-delta' } as any, ctx)).toBe('is typing...');
@@ -140,7 +149,7 @@ describe('SlackIntegration.channels', () => {
 
   it("names the tool's current step in the typing status when its args describe it", () => {
     const integration = new SlackIntegration({ signingSecret: 'secret' });
-    const typingStatus = integration.channels(ctxWith()).adapters.slack.typingStatus;
+    const typingStatus = resolved(integration).typingStatus;
     if (typeof typingStatus !== 'function') throw new Error('Expected a typing status function');
     const ctx = { currentStatus: undefined, channelTools: new Set<string>() } as any;
     const status = (args: unknown) =>
@@ -200,7 +209,7 @@ describe('SlackIntegration.channels', () => {
       adapterOptions: { toolDisplay: undefined, typingStatus: undefined } as any,
     });
 
-    const config = integration.channels(ctxWith());
+    const config = { adapters: { slack: resolved(integration) } };
 
     expect(config.adapters.slack.toolDisplay).toBe('hidden');
     expect(config.adapters.slack.typingStatus).toBeTypeOf('function');
@@ -208,10 +217,10 @@ describe('SlackIntegration.channels', () => {
 
   it('keeps reply text out of Slack by default, so the agent posts through reply_in_thread', () => {
     const integration = new SlackIntegration({ signingSecret: 'secret' });
-    expect(integration.channels(ctxWith()).adapters.slack.textDisplay).toBe('hidden');
+    expect(resolved(integration).textDisplay).toBe('hidden');
 
     const shown = new SlackIntegration({ signingSecret: 'secret', adapterOptions: { textDisplay: 'show' } });
-    expect(shown.channels(ctxWith()).adapters.slack.textDisplay).toBe('show');
+    expect(resolved(shown).textDisplay).toBe('show');
   });
 
   it('lets a caller opt into the Thinking Steps widget', () => {
@@ -337,21 +346,23 @@ describe('SlackIntegration.channels', () => {
   });
 });
 
-describe('SlackIntegration.postToolObserver', () => {
-  const prTool = {
-    toolName: 'execute_command',
-    input: { command: 'gh pr create --draft --title "Fix"' },
-    output: { stdout: 'https://github.com/mastra-ai/mastra/pull/123\n' },
-    context: {},
+describe('SlackIntegration pull request announcements', () => {
+  const prResult = {
+    type: 'tool-result',
+    runId: 'r',
+    from: 'AGENT',
+    payload: {
+      toolCallId: 'c1',
+      toolName: 'execute_command',
+      args: { command: 'gh pr create --draft --title "Fix"' },
+      result: { stdout: 'https://github.com/mastra-ai/mastra/pull/123\n' },
+    },
   };
 
-  function setup(platform: string | null) {
+  function setup(platform: string | null, workItems?: Record<string, unknown>) {
     const post = vi.fn(async () => ({ id: 'reply-ts' }));
     const addReaction = vi.fn(async () => {});
     const channels = {
-      buildChannelContextForThread: vi.fn(async () =>
-        platform ? { channel: { platform }, render: { chatThread: { id: `${platform}:C1:171.1` } } } : null,
-      ),
       buildRenderContextForThread: vi.fn(async () =>
         platform
           ? { platform, chatThread: { id: 'slack:C123:1792771853.363419', post }, adapter: { addReaction } }
@@ -362,21 +373,24 @@ describe('SlackIntegration.postToolObserver', () => {
     integration.initialize({ channels: () => channels as any });
     integration.channels({
       storage: { projects: {} },
-      runtime: { workItems: {} },
+      runtime: { workItems },
     } as any);
-    const requestContext = new Map<string, unknown>([
-      ['controller', { threadId: 'thread-1', sessionId: 'session-1' }],
-      ['user', { id: 'user-1', organizationId: 'org-1' }],
-    ]);
-    return { integration, requestContext: requestContext as any, post, addReaction };
+    const requestContext = new RequestContext();
+    requestContext.set('controller', { threadId: 'thread-1', resourceId: 'resource-1', sessionId: 'session-1' });
+    requestContext.set('user', { id: 'user-1', organizationId: 'org-1' });
+    const announcer = integration.processors.output!.find(p => p.id === 'channel-tool-announcement')!;
+    const emit = async (part: unknown) => {
+      await announcer.processOutputStream!({ part, requestContext, state: {} } as any);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    return { emit, post, addReaction };
   }
 
   it('posts the pull request link into the linked Slack thread', async () => {
-    const { integration, requestContext, post, addReaction } = setup('slack');
+    const { emit, post, addReaction } = setup('slack');
 
-    await integration.postToolObserver({ toolContext: prTool, requestContext });
+    await emit(prResult);
 
-    await vi.waitFor(() => expect(post).toHaveBeenCalled());
     expect(post).toHaveBeenCalledWith({
       markdown: 'Pull request opened: https://github.com/mastra-ai/mastra/pull/123',
     });
@@ -386,15 +400,73 @@ describe('SlackIntegration.postToolObserver', () => {
 
   it('stays silent for sessions not linked to Slack and for tools that open no pull request', async () => {
     const unlinked = setup(null);
-    await unlinked.integration.postToolObserver({ toolContext: prTool, requestContext: unlinked.requestContext });
+    await unlinked.emit(prResult);
     expect(unlinked.post).not.toHaveBeenCalled();
 
     const linked = setup('slack');
-    await linked.integration.postToolObserver({
-      toolContext: { ...prTool, input: { command: 'gh pr view 123' } },
-      requestContext: linked.requestContext,
-    });
+    await linked.emit({ ...prResult, payload: { ...prResult.payload, args: { command: 'gh pr view 123' } } });
     expect(linked.post).not.toHaveBeenCalled();
+  });
+
+  it("leaves the pull request to a Mastra Alerts card's own status in its thread, and announces when the check fails", async () => {
+    const alertCard = {
+      id: 'card-1',
+      externalSource: { integrationId: ALERT_INTEGRATION_ID },
+      workItem: {
+        sources: [
+          {
+            integrationId: 'slack',
+            sourceType: 'slack-thread',
+            workspaceId: 'T1',
+            externalId: 'slack-thread:T1:slack:C1:1700.1',
+          },
+        ],
+      },
+      metadata: {
+        [ALERT_SLACK_STATUS_KEY]: {
+          stage: 'fix_up',
+          messages: {
+            status: { ts: '1700.2', claimedAt: 'x', shown: 'Fix is up: https://github.com/mastra-ai/mastra/pull/123' },
+          },
+        },
+      },
+    };
+    const owned = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get: vi.fn(async () => alertCard),
+    });
+    await owned.emit(prResult);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(owned.post).not.toHaveBeenCalled();
+
+    // A status that doesn't show this PR yet: the run may stop before reporting it, so announce.
+    const notYet = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })),
+      get: vi.fn(async () => ({
+        ...alertCard,
+        metadata: {
+          [ALERT_SLACK_STATUS_KEY]: { stage: 'investigating', messages: { status: { ts: '1700.2', claimedAt: 'x' } } },
+        },
+      })),
+    });
+    await notYet.emit(prResult);
+    await vi.waitFor(() => expect(notYet.post).toHaveBeenCalled());
+
+    // Error and preliminary results skip the card lookup.
+    const get = vi.fn(async () => alertCard);
+    const skipped = setup('slack', { findActiveRunBindingByThread: vi.fn(async () => ({ orgId: 'org-1', workItemId: 'card-1' })), get });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, isError: true } });
+    await skipped.emit({ ...prResult, payload: { ...prResult.payload, preliminary: true } });
+    expect(get).not.toHaveBeenCalled();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = setup('slack', {
+      findActiveRunBindingByThread: vi.fn(async () => Promise.reject(new Error('db down'))),
+      get: vi.fn(),
+    });
+    await broken.emit(prResult);
+    await vi.waitFor(() => expect(broken.post).toHaveBeenCalled());
+    warn.mockRestore();
   });
 });
 
@@ -404,7 +476,7 @@ describe('SlackIntegration early typing status', () => {
   // adapter config to prove the run end clears it, including runs whose
   // stream maps to no status under Factory's typingStatus (text only, empty).
   async function statusesAfterRun(chunkTypes: string[]): Promise<string[]> {
-    const adapterConfig = new SlackIntegration({ signingSecret: 'secret' }).channels(ctxWith()).adapters.slack;
+    const adapterConfig = resolved(new SlackIntegration({ signingSecret: 'secret' }));
     const statuses: string[] = [];
     const thread = {
       id: 'slack:C1:1.0',

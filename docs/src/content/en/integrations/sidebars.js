@@ -769,9 +769,21 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'tools/exa',
+          label: 'Exa',
+          customProps: { icon: 'https://app.nango.dev/images/template-logos/exa.svg' },
+        },
+        {
+          type: 'doc',
           id: 'tools/firecrawl',
           label: 'Firecrawl',
           customProps: { icon: '/img/integrations/firecrawl.svg' },
+        },
+        {
+          type: 'doc',
+          id: 'browsers/mastra-platform',
+          label: 'Mastra Platform',
+          customProps: { icon: '/img/integrations/mastra.svg', customCSS: 'dark:invert' },
         },
         {
           type: 'doc',

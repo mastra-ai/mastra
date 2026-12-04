@@ -79,7 +79,7 @@ const panels = (
 const slotArg = { control: false } as const;
 
 const meta = {
-  title: 'Layout/PageLayout',
+  title: 'Design System/Layout/PageLayout',
   component: PageLayout,
   tags: ['autodocs'],
   parameters: {
@@ -165,6 +165,37 @@ export const LongPage: Story = {
     if (!body) throw new Error('Missing the scrolling body');
     await expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
     await expect(getComputedStyle(body).maskImage).toBe('none');
+  },
+};
+
+export const PageWithFullHeightList: Story = {
+  args: {
+    children: (
+      <ul className="h-full overflow-auto rounded-lg border border-border">
+        {Array.from({ length: 40 }, (_, index) => (
+          <li key={index} className="border-b border-border px-3 py-2 last:border-b-0">
+            <Txt>Run {index + 1}</Txt>
+          </li>
+        ))}
+      </ul>
+    ),
+  },
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'A last child that fills the page height and scrolls on its own, like a traces or logs table. It ends on the same gutter as its sides, without the end space a scrolling page gets.',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const list = within(canvasElement).getByText('Run 1').closest('ul');
+    const body = list?.closest<HTMLElement>('[style*="overflow"]');
+    if (!list || !body) throw new Error('Missing the page parts');
+    // The side gutter is the body's padding: on wide screens the content also centers, which is not part of it.
+    const gutter = parseFloat(getComputedStyle(body).paddingLeft);
+    await expect(body.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom).toBeCloseTo(gutter, 0);
+    await expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
   },
 };
 

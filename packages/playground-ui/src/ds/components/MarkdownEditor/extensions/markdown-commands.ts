@@ -3,6 +3,7 @@ import { EditorSelection, Prec } from '@codemirror/state';
 import type { ChangeSpec, EditorState, SelectionRange, StateCommand } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { linePrefixEnd } from './blocks';
 
 type Span = { from: number; to: number };
 type InlineFormat = { node: string; marker: string };
@@ -10,9 +11,9 @@ type InlineFormat = { node: string; marker: string };
 const bold: InlineFormat = { node: 'StrongEmphasis', marker: '**' };
 const italic: InlineFormat = { node: 'Emphasis', marker: '*' };
 const code: InlineFormat = { node: 'InlineCode', marker: '`' };
+const strike: InlineFormat = { node: 'Strikethrough', marker: '~~' };
 
 const urlPattern = /^https?:\/\/\S+$/;
-const blockPrefix = /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|>\s?|#{1,6}\s+)*/;
 const codeBlock = /^(?:FencedCode|CodeBlock)$/;
 const proseBlock = /^(?:Paragraph|ATXHeading\d|SetextHeading\d|Task|TableCell)$/;
 const sides: readonly (-1 | 1)[] = [1, -1];
@@ -35,7 +36,7 @@ function closest(node: SyntaxNode, pattern: RegExp) {
   return null;
 }
 
-export const insideCodeBlock = (state: EditorState, pos: number) =>
+const insideCodeBlock = (state: EditorState, pos: number) =>
   sides.some(side => closest(syntaxTree(state).resolveInner(pos, side), codeBlock) !== null);
 
 const holdsProse = (state: EditorState, span: Span) => {
@@ -49,7 +50,7 @@ function textSegments(state: EditorState, range: SelectionRange): Span[] {
   const segments: Span[] = [];
   for (let pos = range.from; pos <= range.to;) {
     const line = state.doc.lineAt(pos);
-    const prefixEnd = line.from + (blockPrefix.exec(line.text)?.[0].length ?? 0);
+    const prefixEnd = linePrefixEnd(state, line);
     const from = Math.max(range.from, prefixEnd);
     const to = Math.min(range.to, line.to);
     const text = state.sliceDoc(from, to);
@@ -220,9 +221,10 @@ const toggleLink: StateCommand = ({ state, dispatch }) => {
 };
 
 export type FormattingAction = {
-  id: 'bold' | 'italic' | 'code' | 'link';
+  id: 'bold' | 'italic' | 'strike' | 'code' | 'link';
   label: string;
   key: string;
+  shift?: boolean;
   run: StateCommand;
   isActive: (state: EditorState) => boolean;
 };
@@ -230,10 +232,20 @@ export type FormattingAction = {
 export const formattingActions: readonly FormattingAction[] = [
   { id: 'bold', label: 'Bold', key: 'b', run: toggleInline(bold), isActive: state => isFormatted(state, bold) },
   { id: 'italic', label: 'Italic', key: 'i', run: toggleInline(italic), isActive: state => isFormatted(state, italic) },
+  {
+    id: 'strike',
+    label: 'Strikethrough',
+    key: 's',
+    shift: true,
+    run: toggleInline(strike),
+    isActive: state => isFormatted(state, strike),
+  },
   { id: 'code', label: 'Code', key: 'e', run: toggleInline(code), isActive: state => isFormatted(state, code) },
   { id: 'link', label: 'Link', key: 'k', run: toggleLink, isActive: isLinked },
 ];
 
 export const formattingKeymap = Prec.high(
-  keymap.of(formattingActions.map(action => ({ key: `Mod-${action.key}`, run: action.run }))),
+  keymap.of(
+    formattingActions.map(action => ({ key: `Mod-${action.shift ? 'Shift-' : ''}${action.key}`, run: action.run })),
+  ),
 );

@@ -10,7 +10,7 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { useTableKeydown } from '@/lib/keyboard';
 
 const meta: Meta<typeof DataList> = {
-  title: 'DataDisplay/DataList',
+  title: 'Design System/DataDisplay/DataList',
   parameters: {
     layout: 'padded',
   },

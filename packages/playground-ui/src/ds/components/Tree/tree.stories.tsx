@@ -13,7 +13,7 @@ import { IconScript } from '@/ds/icons/central/IconScript';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 const meta: Meta<typeof Tree> = {
-  title: 'DataDisplay/Tree',
+  title: 'Design System/DataDisplay/Tree',
   component: Tree,
   parameters: {
     layout: 'centered',

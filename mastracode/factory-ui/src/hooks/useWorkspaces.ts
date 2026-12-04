@@ -1,4 +1,4 @@
-import { isPersonSessionBranch } from '@mastra/factory/work-item-branch';
+import { isPersonSessionBranch } from '@internal/factory-contract';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { queryOptions, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient, UseQueryResult } from '@tanstack/react-query';
@@ -8,7 +8,7 @@ import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
 import type { SessionRowsResponse, SessionRowWire } from '../api/types';
 import { AGENT_CONTROLLER_ID } from '../ui/domains/chat/services/constants';
-import { stripCachedSessionRefs } from './useWorkItems';
+import { stripCachedSessionRefs } from '@mastra/react/hooks/factory';
 import {
   createUserSession,
   deleteUserSession,
@@ -190,10 +190,7 @@ export function useUserSessionQuery(sessionId: string | undefined) {
   return useQuery(userSessionQueryOptions(baseUrl, sessionId));
 }
 
-export function sessionUnavailableError(query: UseQueryResult<FactoryUserSession>): Error | undefined {
-  if (!query.error) return undefined;
-  return query.isLoadingError || isSessionNotFound(query.error) ? query.error : undefined;
-}
+export { sessionUnavailableError } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionErrors';
 
 export function useCreateWorkspaceMutation(factoryId: string | undefined, projectRepositoryId: string | undefined) {
   const { baseUrl } = useApiConfig();

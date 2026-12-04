@@ -74,7 +74,7 @@ const SNAPSHOT_WORKFLOW_NAMES = [
   'durable-agentic-execution',
 ];
 
-async function createHarness(id: string, durable: boolean) {
+async function createHarness(id: string, durable: boolean, { slowSaves = false }: { slowSaves?: boolean } = {}) {
   const findUser = createTool({
     id: 'find-user',
     description: 'Look up a user by name.',
@@ -88,6 +88,15 @@ async function createHarness(id: string, durable: boolean) {
   });
 
   const storage = new InMemoryStore();
+  if (slowSaves) {
+    // A network-backed store takes longer than a few microtasks to write.
+    const memoryStore = (await storage.getStore('memory'))!;
+    const saveMessages = memoryStore.saveMessages.bind(memoryStore);
+    memoryStore.saveMessages = async args => {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      return saveMessages(args);
+    };
+  }
   let callCount = 0;
   const baseAgent = new Agent({
     id: `${id}-agent`,
@@ -193,14 +202,16 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
   });
 
   it('Given an approved tool parked in suspend(), When abort() is called, Then the parked suspension is retracted from the display state', async () => {
-    const { session, agent, events } = await createHarness('abort-suspension', durable);
+    // Technical: abort() stores the parked call's denial after it returns; a slow store must still be read
+    // consistently after `await session.abort()`.
+    const { session, agent, events } = await createHarness('abort-suspension', durable, { slowSaves: true });
 
     const ended = waitForAgentEnd(session, events);
     session.subscribe((event: AgentControllerEvent) => {
       if (event.type === 'tool_approval_required') {
         void session.respondToToolApproval({ decision: 'approve', toolCallId: event.toolCallId });
       }
-      if (!durable && event.type === 'agent_end' && event.reason === 'suspended') session.abort();
+      if (!durable && event.type === 'agent_end' && event.reason === 'suspended') void session.abort();
     });
 
     const sending = session.sendMessage({ content: 'find dero' });
@@ -216,8 +227,8 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
         },
         { timeout: 5000 },
       );
-      session.abort();
-      await vi.waitFor(() => expect(session.displayState.get().pendingSuspensions.size).toBe(0));
+      await session.abort();
+      expect(session.displayState.get().pendingSuspensions.size).toBe(0);
     } else {
       await ended;
     }
@@ -552,7 +563,7 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
 
 describe('deferred abort completion for suspended tool calls (#24735)', () => {
   async function abortParkedSuspension(id: string, localOnly: boolean) {
-    const { session } = await createHarness(id, false);
+    const { session, agent } = await createHarness(id, false);
     session.suspensions.register({
       toolCallId: 'call-a',
       runId: 'run-a',
@@ -582,7 +593,7 @@ describe('deferred abort completion for suspended tool calls (#24735)', () => {
       await barrier;
       await new Promise(resolve => setTimeout(resolve, 0));
     };
-    return { session, streamAbort, flush };
+    return { session, agent, streamAbort, flush };
   }
 
   it.each([true, false])(
@@ -603,6 +614,61 @@ describe('deferred abort completion for suspended tool calls (#24735)', () => {
       expect(session.run.isRunning()).toBe(true);
     },
   );
+
+  // Session delete waits on `abortSettled()` before it unbinds; an older abort's late completion must not end that
+  // wait while the newer gate's decline is still in flight (COR-1677).
+  it('Given a successor run aborted on its approval gate, When the older settlement lands, Then abortSettled waits for the newer decline', async () => {
+    const { session, agent, flush } = await abortParkedSuspension('deferred-successor-gated-settled', true);
+
+    await session.thread.create();
+    let releaseDecline!: () => void;
+    const declineBarrier = new Promise<void>(resolve => (releaseDecline = resolve));
+    const sendToolApproval = agent.sendToolApproval.bind(agent);
+    vi.spyOn(agent, 'sendToolApproval').mockImplementation(async (...args: Parameters<typeof sendToolApproval>) => {
+      await declineBarrier;
+      return sendToolApproval(...args);
+    });
+    const gated = new Promise<void>(resolve =>
+      session.subscribe((event: AgentControllerEvent) => {
+        if (event.type === 'tool_approval_required') resolve();
+      }),
+    );
+    void session.sendMessage({ content: 'find dero' }).catch(() => {});
+    await gated;
+
+    session.abort({ localOnly: true });
+    await vi.waitFor(() => expect(agent.sendToolApproval).toHaveBeenCalled());
+    let settled = false;
+    const waiting = session.abortSettled({ timeoutMs: 5_000 }).then(() => (settled = true));
+
+    await flush();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(settled).toBe(false);
+
+    releaseDecline();
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 2_000 });
+    await waiting;
+  });
+
+  // A stop whose decline fails has done all it will. A delete waiting on it must not sit out the whole timeout
+  // (COR-1677).
+  it('Given an aborted approval gate, When declining the gated call fails, Then abortSettled does not wait out its timeout', async () => {
+    const { session, agent } = await createHarness('deferred-decline-fails', false);
+    vi.spyOn(agent, 'sendToolApproval').mockRejectedValue(new Error('storage down'));
+    const gated = new Promise<void>(resolve =>
+      session.subscribe((event: AgentControllerEvent) => {
+        if (event.type === 'tool_approval_required') resolve();
+      }),
+    );
+    void session.sendMessage({ content: 'find dero' }).catch(() => {});
+    await gated;
+
+    session.abort({ localOnly: true });
+    const started = Date.now();
+    await session.abortSettled({ timeoutMs: 5_000 });
+
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
 
   it('Given a successor run that is itself aborted, When the stale settlement lands, Then it does not re-run teardown with the old mode', async () => {
     const { session, streamAbort, flush } = await abortParkedSuspension('deferred-successor-aborted', true);

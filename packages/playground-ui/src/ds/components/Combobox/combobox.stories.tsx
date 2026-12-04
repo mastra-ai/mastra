@@ -11,7 +11,7 @@ import { IconScript } from '@/ds/icons/central/IconScript';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 
 const meta: Meta<typeof Combobox> = {
-  title: 'Composite/Combobox',
+  title: 'Design System/Composite/Combobox',
   component: Combobox,
   parameters: {
     layout: 'centered',
@@ -301,6 +301,30 @@ export const Multiple: Story = {
           ))}
         </div>
       </div>
+    );
+  },
+};
+
+/**
+ * With `allowCustomValue`, typed text that matches no option is offered as a "Use" option. A picked value that no
+ * option lists, like `my-fine-tune` here, keeps a chip with the bare value and shows checked in the popup.
+ */
+export const MultipleWithCustomValues: Story = {
+  render: function MultipleWithCustomValuesStory() {
+    const [value, setValue] = useState<string[]>(['gpt-4', 'my-fine-tune']);
+
+    return (
+      <Field className="w-90">
+        <FieldLabel>Models</FieldLabel>
+        <Combobox
+          multiple
+          allowCustomValue
+          options={modelOptions}
+          value={value}
+          onValueChange={setValue}
+          placeholder="Pick or type model ids"
+        />
+      </Field>
     );
   },
 };

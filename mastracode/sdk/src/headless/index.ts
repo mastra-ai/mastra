@@ -49,6 +49,7 @@ export type {
   MCRun,
   RunMCGoalOptions,
   ResolutionPolicy,
+  SuspensionOutcome,
   RunMode,
   ThinkingLevel,
   PermissionMode,

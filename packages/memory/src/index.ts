@@ -35,7 +35,7 @@ import type {
 } from '@mastra/core/memory';
 import { SpanType, EntityType } from '@mastra/core/observability';
 import type { ObservabilityContext, MemoryOperationAttributes } from '@mastra/core/observability';
-import { TokenLimiterProcessor } from '@mastra/core/processors';
+import { isProcessorWorkflow, TokenLimiterProcessor } from '@mastra/core/processors';
 import type {
   ErrorProcessor,
   ErrorProcessorOrWorkflow,
@@ -130,6 +130,8 @@ export type {
  * Inlined here to avoid importing runtime exports that don't exist on older @mastra/core versions.
  */
 type MemoryObservationalMemoryOptions = Omit<ObservationalMemoryOptions, 'model' | 'observation' | 'reflection'> & {
+  /** Append live relative-date cues after observations. Defaults to true. */
+  liveDateHints?: ObservationalMemoryConfig['liveDateHints'];
   model?: ObservationalMemoryConfig['model'];
   observation?: ObservationalMemoryConfig['observation'];
   reflection?: ObservationalMemoryConfig['reflection'];
@@ -497,6 +499,63 @@ const invalidMerge = (text: string) =>
     text,
   });
 
+/** Same id and text as the error core storage adapters throw from their observational-memory methods. */
+const observationalMemoryNotSupportedError = (adapter: string) =>
+  new MastraError({
+    id: 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED',
+    domain: ErrorDomain.STORAGE,
+    category: ErrorCategory.USER,
+    text:
+      `Observational memory is enabled, but the storage adapter ${adapter} does not support it. ` +
+      'Use a storage adapter that supports observational memory, or disable observational memory.',
+    details: { adapter },
+  });
+
+type ProcessorGraphEntry = { type: string; step?: unknown; steps?: ProcessorGraphEntry[] };
+
+/**
+ * Whether a processor with `id` is configured, either at the top level or as a step
+ * anywhere inside a processor workflow (sequential, branch, parallel, loop, foreach, nested workflow).
+ * Workflow steps built with `createStep(processor)` carry `processorId`, which survives step id
+ * rewrites (the Editor renames graph steps to `processor:<graph step id>`); older core versions
+ * only carry the id `processor:<id>`.
+ * A step inside a branch counts even though it only runs when that branch is taken.
+ */
+function hasConfiguredProcessorId(processors: readonly unknown[], id: string): boolean {
+  const seen = new Set<unknown>();
+
+  const matchesStep = (step: unknown): boolean => {
+    if (!step || typeof step !== 'object' || seen.has(step)) return false;
+    seen.add(step);
+    const {
+      processorId,
+      id: stepId,
+      stepGraph,
+    } = step as {
+      processorId?: unknown;
+      id?: unknown;
+      stepGraph?: ProcessorGraphEntry[];
+    };
+    // A workflow counts only through its steps; its own id names the workflow, not a processor.
+    if (Array.isArray(stepGraph)) return stepGraph.some(matchesEntry);
+    // `processorId` is authoritative; older core versions only carry the step id `processor:<id>`.
+    return processorId !== undefined ? processorId === id : stepId === `processor:${id}`;
+  };
+
+  // `loop` and `foreach` wrap a nested graph entry in `step` rather than a step.
+  const isEntry = (value: unknown): value is ProcessorGraphEntry =>
+    !!value && typeof value === 'object' && 'type' in value && 'step' in value;
+
+  const matchesEntry = (entry: ProcessorGraphEntry): boolean =>
+    (isEntry(entry.step) ? matchesEntry(entry.step) : matchesStep(entry.step)) ||
+    (entry.steps ?? []).some(matchesEntry);
+
+  return processors.some(processor =>
+    // A workflow's own id names the workflow, not a processor; only its steps count.
+    isProcessorWorkflow(processor) ? matchesStep(processor) : (processor as { id?: unknown }).id === id,
+  );
+}
+
 export class Memory extends MastraMemory {
   protected override createMemoryTokenCounter() {
     return new TokenCounter();
@@ -543,8 +602,22 @@ export class Memory extends MastraMemory {
     await this.pendingVectorCleanup;
   }
 
-  /** The shared ObservationalMemory engine. Lazily created on first access. */
+  /**
+   * The shared ObservationalMemory engine. Lazily created on first access.
+   * Resolves to `null` when the memory store does not support observational memory, so
+   * callers outside an agent run (routes, recall, cloning) return empty results.
+   */
   get omEngine(): Promise<ObservationalMemory | null> {
+    return this.getOMEngineForProcessor().then(engine =>
+      engine?.getStorage().supportsObservationalMemory ? engine : null,
+    );
+  }
+
+  /**
+   * The engine the observational-memory processor runs on. Not gated on store support:
+   * `createOMProcessor()` throws for an unsupported store instead of history being dropped silently.
+   */
+  private getOMEngineForProcessor(): Promise<ObservationalMemory | null> {
     if (!this._omEngine) {
       this._omEngine = this._initOMEngine().then(engine => {
         this._omEngineInstance = engine;
@@ -1055,6 +1128,48 @@ export class Memory extends MastraMemory {
     }
 
     return savedThread;
+  }
+
+  /**
+   * Updates a thread's metadata from its latest stored state through the storage's
+   * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
+   * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
+   * When `getThreadById` or `saveThread` is not Memory's own (a subclass method, a class field, or a
+   * method assigned on the instance), it reads and saves the whole thread through them instead,
+   * which is not atomic.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist or belongs to another `resourceId`.
+   * @experimental
+   */
+  // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
+  // method on `MastraMemory`, and this source has to compile against them too.
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    // The update must land where this memory's own thread methods read and write. Replacing either
+    // may keep or save threads elsewhere, so it goes through them instead, as MastraMemory's default
+    // does (not called through `super`, which older cores lack).
+    if (this.getThreadById !== Memory.prototype.getThreadById || this.saveThread !== Memory.prototype.saveThread) {
+      const thread = await this.getThreadById({ threadId });
+      if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+      const patch = update(thread);
+      if (!patch) return thread;
+      return this.saveThread({
+        thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+        memoryConfig,
+      });
+    }
+    const memoryStore = await this.getMemoryStore();
+    return memoryStore.updateThreadMetadata({ id: threadId, resourceId, update });
   }
 
   /**
@@ -2280,7 +2395,7 @@ ${workingMemory}`;
     if (!omConfig) return null;
 
     const memoryStore = await this.storage.getStore('memory');
-    if (!memoryStore || !memoryStore.supportsObservationalMemory) return null;
+    if (!memoryStore) return null;
 
     const coreSupportsOM = coreFeatures.has('observationalMemory');
     if (!coreSupportsOM) {
@@ -2323,6 +2438,7 @@ ${workingMemory}`;
     return new OMClass({
       storage: memoryStore,
       memory: this,
+      liveDateHints: omConfig.liveDateHints,
       scope: omConfig.scope,
       retrieval: omConfig.retrieval,
       activateAfterIdle: omConfig.activateAfterIdle,
@@ -3257,9 +3373,13 @@ Notes:
    * @param args.resourceId - Resource ID for the new thread (defaults to source thread's resourceId)
    * @param args.title - Title for the new cloned thread
    * @param args.metadata - Additional metadata to merge with clone metadata
-   * @param args.options - Options for filtering which messages to include
+   * @param args.options - Options for filtering which messages to include. Without a filter or
+   *   limit, every message is copied.
    * @param args.options.messageLimit - Maximum number of messages to copy (from most recent)
    * @param args.options.messageFilter - Filter messages by date range or specific IDs
+   * @param args.options.contextWindowOnly - With observational memory, copy only the messages after
+   *   `lastObservedAt`, the ones still in the context window. Can't be combined with `messageFilter`
+   *   or `messageLimit`.
    * @param memoryConfig - Optional memory configuration override
    * @returns The newly created thread and the cloned messages
    *
@@ -3336,11 +3456,19 @@ Notes:
     const memoryStore = await this.getMemoryStore();
     const config = this.getMergedThreadConfig(memoryConfig);
 
-    const result = await memoryStore.copyThread(args);
-
-    // Fetch source thread once for working memory and OM cloning
+    // Fetch source thread once for the context-window filter, working memory and OM cloning
     const sourceThread = await this.getThreadById({ threadId: args.sourceThreadId });
     const sourceResourceId = sourceThread?.resourceId;
+
+    // The record the configured engine reads for context. One read sets both the message cutoff
+    // and the observations copied, so a concurrent change can't pair one with another's snapshot.
+    // Copied, because some stores hand back the live record and update it in place.
+    const omEngine = await this.omEngine;
+    const liveContextOM =
+      omEngine && sourceResourceId ? await omEngine.getRecord(args.sourceThreadId, sourceResourceId) : null;
+    const contextOM = liveContextOM ? structuredClone(liveContextOM) : null;
+
+    const result = await memoryStore.copyThread(this.withContextWindowFilter(args, contextOM));
 
     // Copy working memory from source thread to cloned thread.
     // Thread-scoped: always copy since each thread has its own working memory.
@@ -3379,7 +3507,7 @@ Notes:
     // Resource-scoped: only clone when the resourceId changes (same resourceId shares OM naturally).
     if (memoryStore.supportsObservationalMemory && sourceResourceId) {
       try {
-        await this.cloneObservationalMemory(memoryStore, args.sourceThreadId, sourceResourceId, result);
+        await this.cloneObservationalMemory(memoryStore, args.sourceThreadId, sourceResourceId, result, contextOM);
       } catch (error) {
         await this.rollbackCopiedThread(memoryStore, result.thread, 'OM clone', false, priorDestinationResourceWm);
         throw error;
@@ -3659,6 +3787,30 @@ Notes:
   }
 
   /**
+   * With observational memory, the context window is the observations plus the messages created
+   * after `lastObservedAt`, read from the record the configured engine reads (`contextOM`), as
+   * `getContext` does. When the caller asks for `contextWindowOnly`, copy only those messages: the
+   * observations carry the rest. Otherwise copy what the caller's filter or limit selects, or every
+   * message. `contextWindowOnly` is `Memory`'s own option and never reaches the storage copy.
+   */
+  private withContextWindowFilter(
+    args: StorageCloneThreadInput,
+    contextOM: ObservationalMemoryRecord | null,
+  ): StorageCloneThreadInput {
+    const { contextWindowOnly, ...options } = args.options ?? {};
+    if (contextWindowOnly && (options.messageFilter !== undefined || options.messageLimit !== undefined)) {
+      throw new Error(
+        'cloneThread: contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
+      );
+    }
+    const storageArgs = args.options ? { ...args, options } : args;
+    if (!contextWindowOnly || !contextOM?.lastObservedAt) return storageArgs;
+
+    const startDate = new Date(new Date(contextOM.lastObservedAt).getTime() + 1);
+    return { ...storageArgs, options: { ...options, messageFilter: { startDate } } };
+  }
+
+  /**
    * Clone observational memory records when cloning a thread.
    * Thread-scoped: always cloned to the new thread.
    * Resource-scoped: cloned only when the resourceId changes (same resourceId shares OM naturally).
@@ -3669,9 +3821,15 @@ Notes:
     sourceThreadId: string,
     sourceResourceId: string,
     result: StorageCopyThreadOutput,
+    contextOM: ObservationalMemoryRecord | null,
   ): Promise<void> {
-    // Look up OM for thread-scoped first (threadId + resourceId), then resource-scoped (null + resourceId)
-    let sourceOM = await memoryStore.getObservationalMemory(sourceThreadId, sourceResourceId);
+    // Copy the record that set the message cutoff, so the clone's observations match its messages
+    // even if the source changes during the copy. Without a configured engine, look up
+    // thread-scoped OM first (threadId + resourceId), then resource-scoped (null + resourceId).
+    let sourceOM = contextOM;
+    if (!sourceOM) {
+      sourceOM = await memoryStore.getObservationalMemory(sourceThreadId, sourceResourceId);
+    }
     if (!sourceOM) {
       sourceOM = await memoryStore.getObservationalMemory(null, sourceResourceId);
     }
@@ -4006,7 +4164,15 @@ Notes:
   ): Promise<ErrorProcessor[]> {
     const processors = await super.getErrorProcessors(configuredProcessors, context);
 
-    const om = await this.createOMProcessor(configuredProcessors, context);
+    // The error phase only calls `processAPIError`, which the runner skips for workflows,
+    // so an OM step inside an error workflow cannot stand in for Memory's OM here.
+    // On an unsupported store the input and output phases already refuse the run, unless explicit
+    // processors replace the config one there; the error phase then has no processor to fall back on.
+    const om = await this.createOMProcessor(
+      configuredProcessors.filter(p => !isProcessorWorkflow(p)),
+      context,
+      { skipUnsupportedStore: true },
+    );
     if (om) {
       processors.push(om as unknown as ErrorProcessor);
     }
@@ -4016,17 +4182,16 @@ Notes:
 
   /**
    * Creates an ObservationalMemory processor wrapping the shared engine.
-   * Returns null if OM is not configured, not supported, or already present
-   * in the user's configured processors.
+   * Returns null if OM is not configured or already present in the user's configured processors.
+   * Throws when the memory store does not support observational memory, or returns null with `skipUnsupportedStore`.
    */
   private async createOMProcessor(
     configuredProcessors: (InputProcessorOrWorkflow | OutputProcessorOrWorkflow | ErrorProcessorOrWorkflow)[] = [],
     context?: RequestContext,
+    { skipUnsupportedStore = false }: { skipUnsupportedStore?: boolean } = {},
   ): Promise<InputProcessor | null> {
-    const hasObservationalMemory = configuredProcessors.some(
-      p => !('workflow' in p) && p.id === 'observational-memory',
-    );
-    if (hasObservationalMemory) return null;
+    // The user's OM processor wins wherever they placed it, including inside a processor workflow.
+    if (hasConfiguredProcessorId(configuredProcessors, 'observational-memory')) return null;
 
     // Note: attachment is intentionally permissive — `MastraMemory` may not be
     // populated in the request context at discovery time (or at all, for direct
@@ -4049,8 +4214,15 @@ Notes:
     const effectiveConfig = normalizeObservationalMemoryConfig(threadConfig.observationalMemory);
     if (!effectiveConfig) return null;
 
-    const engine = await this.omEngine;
+    const engine = await this.getOMEngineForProcessor();
     if (!engine) return null;
+
+    // Refuse to build a processor that could never observe, so the agent run fails before the model is called.
+    const omStorage = engine.getStorage();
+    if (!omStorage.supportsObservationalMemory) {
+      if (skipUnsupportedStore) return null;
+      throw observationalMemoryNotSupportedError(omStorage.constructor.name);
+    }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
     return new ObservationalMemoryProcessor(engine, this, {

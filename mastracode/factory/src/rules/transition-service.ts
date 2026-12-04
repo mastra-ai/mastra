@@ -1,19 +1,11 @@
-import { BUSY_CARD_MOVE_REFUSAL, phaseMayStartRun } from '../boards/busy-card.js';
-import { DEFAULT_BOARD_ID, REVIEW_CONTEXT } from '../boards/index.js';
-import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
-import { autoApprovedExitTool, exitToolSucceeded } from '../boards/phase-automation.js';
-import { phaseRunDecision } from '../boards/phase-runner.js';
-import { toBoardSource } from '../boards/project-boards.js';
-import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
-import { boardTransitionPolicyResultSchema, immutablePolicySnapshot } from '../boards/transition-policy.js';
-import type { AuditActorProfileInput, AuditActorType, AuditContext } from '../storage/domains/audit/base.js';
-import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
-import { isAgentActor, REVISION_CONFLICT_REASON } from '../storage/domains/work-items/base.js';
-import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
-import { isRunBearingDecision } from './run-bearing.js';
+import {
+  BUSY_CARD_MOVE_REFUSAL,
+  factoryRuleSourceForWorkItem,
+  phaseMayStartRun,
+  workItemSource,
+} from '@internal/factory-contract';
 import type {
+  AuditContext,
   FactoryCommitDecision,
   FactoryRuleActor,
   FactoryRuleBoard,
@@ -23,8 +15,21 @@ import type {
   FactoryStageRuleContext,
   FactoryTransitionResult,
   FactoryTransitionResultRejected,
-} from './types.js';
-import { factoryRuleSourceForWorkItem, workItemSource } from './types.js';
+} from '@internal/factory-contract';
+import { DEFAULT_BOARD_ID, REVIEW_CONTEXT } from '../boards/index.js';
+import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
+import { autoApprovedExitTool, exitToolSucceeded } from '../boards/phase-automation.js';
+import { phaseRunDecision } from '../boards/phase-runner.js';
+import { toBoardSource } from '../boards/project-boards.js';
+import type { ProjectBoardSource } from '../boards/project-boards.js';
+import { boardFlow, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
+import { boardTransitionPolicyResultSchema, immutablePolicySnapshot } from '../boards/transition-policy.js';
+import type { AuditActorProfileInput, AuditActorType } from '../storage/domains/audit/base.js';
+import type { AuditRecorder } from '../storage/domains/audit/domain.js';
+import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
+import { isAgentActor, REVISION_CONFLICT_REASON } from '../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { isRunBearingDecision } from './run-bearing.js';
 import {
   MAX_FACTORY_RULE_CAUSAL_DEPTH,
   assertFactoryDecisionTarget,
@@ -71,12 +76,6 @@ export interface FactoryTransitionRequest {
   eventRoute?: {
     routeId: string;
   };
-  /**
-   * The move answers an outside author's pull request event. The move stands — a rule or a
-   * provider's default decided it — but any run the destination phase queues is compute and code
-   * execution on that author's say-so: it must wait for a person, however the phase starts.
-   */
-  untrustedPullRequestEvent?: boolean;
   /**
    * Internal: intake filing moves a fresh card from the board's first phase to the phase its
    * route names. Like `eventRoute` the target is admin-authored, so the first phase's next
@@ -316,6 +315,19 @@ function stageTransitionMessage(
     return `This work was moved from the ${fromStage} stage on the ${boards.from} board to the ${toStage} stage on the ${boards.to} board.`;
   }
   return `This work was moved from the ${fromStage} stage to the ${toStage} stage.`;
+}
+
+const interruptedRuns = new WeakSet<FactoryTransitionRequest>();
+
+/**
+ * Internal to Factory's board engines: marks this very request object as a person's move whose
+ * card's run the engine stopped for it, so the move isn't refused because the card is busy. The
+ * mark is no field of the request: nothing a caller writes on a request sets it, a copy of the
+ * request doesn't carry it, and it is stored nowhere.
+ */
+export function markRunInterrupted(request: FactoryTransitionRequest): FactoryTransitionRequest {
+  interruptedRuns.add(request);
+  return request;
 }
 
 function isHumanTransition(request: FactoryTransitionRequest): boolean {
@@ -651,6 +663,7 @@ export class FactoryTransitionService {
     if (
       isHumanTransition(request) &&
       !request.initialEntry &&
+      !(interruptedRuns.has(request) && !crossesBoards) &&
       // Leaving the board strands whatever run is queued or underway, so every cross-board move of
       // a busy card is refused — whatever cause it names, even into a phase sharing the old one's
       // name or a phase that starts nothing itself.
@@ -728,7 +741,7 @@ export class FactoryTransitionService {
               code: 'approval_required',
               reason:
                 exitTool.id === 'submit_plan'
-                  ? `${fromPhase!.name} ends when submit_plan comes back with an approved plan; until then the card stays here. Call submit_plan and wait for a person to approve the plan (or for it to be approved automatically), then move the card into ${board.phases[request.stage]?.name ?? request.stage} with factory_transition_work_item.`
+                  ? `${fromPhase!.name} ends when submit_plan comes back with an approved plan; until then the card stays here. Call submit_plan and wait for a person to approve the plan (or for it to be approved automatically); its approval is the outcome that moves the card into ${board.phases[request.stage]?.name ?? request.stage}.`
                   : `${fromPhase!.name} ends when ${exitTool.id} succeeds; until then the card stays here. A person can also move it from the Factory board or a chat they are signed in to.`,
             };
           }
@@ -760,19 +773,6 @@ export class FactoryTransitionService {
               return !(startsRun(decision) && runAlreadyUnderway(request, decision));
             },
           );
-          // An outside author's pull request event may move the card, but the run it queues is
-          // compute and code execution on that author's say-so: it waits for a person, even in a
-          // phase that starts on its own.
-          if (request.untrustedPullRequestEvent) {
-            for (const decision of validated) {
-              if (
-                decision.type === 'invokeSkill' ||
-                (decision.type === 'sendMessage' && decision.prepareBinding === true)
-              ) {
-                decision.untrustedPullRequestEvent = true;
-              }
-            }
-          }
           if (humanMove) {
             const message = stageTransitionMessage(
               fromStage,

@@ -3,12 +3,12 @@ import { Input } from '@mastra/playground-ui/components/Input';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { SectionRoot, SubSectionRoot } from '@mastra/playground-ui/components/Section';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
-import { Controller } from 'react-hook-form';
+import { useWatch } from 'react-hook-form';
 
 import { useAgentEditFormContext } from '../../context/agent-edit-form-context';
 import { SectionHeader } from '@/domains/cms';
 import { SubSectionHeader } from '@/domains/cms/components/section/section-header';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { ModelField } from '@/domains/llm';
 
 export function InformationPage() {
   const { form, readOnly } = useAgentEditFormContext();
@@ -17,6 +17,8 @@ export function InformationPage() {
     control,
     formState: { errors },
   } = form;
+  const provider = useWatch({ control, name: 'model.provider' });
+  const model = useWatch({ control, name: 'model.name' });
 
   return (
     <ScrollArea className="h-full">
@@ -38,39 +40,18 @@ export function InformationPage() {
         <div className="border-t border-border pt-8">
           <SubSectionRoot>
             <SubSectionHeader title="Model Configuration" />
-            <div className="grid grid-cols-2 gap-4">
-              <Field invalid={Boolean(errors.model?.provider?.message)}>
-                <FieldLabel required>Provider</FieldLabel>
-                <Controller
-                  name="model.provider"
-                  control={control}
-                  render={({ field }) => (
-                    <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                      <LLMProviders value={field.value} onValueChange={field.onChange} />
-                    </div>
-                  )}
-                />
-                <FieldError>{errors.model?.provider?.message}</FieldError>
-              </Field>
-
-              <Field invalid={Boolean(errors.model?.name?.message)}>
-                <FieldLabel required>Model</FieldLabel>
-                <Controller
-                  name="model.name"
-                  control={control}
-                  render={({ field }) => (
-                    <div className={readOnly ? 'pointer-events-none opacity-60' : ''}>
-                      <LLMModels
-                        value={field.value}
-                        onValueChange={field.onChange}
-                        llmId={form.watch('model.provider') || ''}
-                      />
-                    </div>
-                  )}
-                />
-                <FieldError>{errors.model?.name?.message}</FieldError>
-              </Field>
-            </div>
+            <Field invalid={Boolean(errors.model?.provider?.message || errors.model?.name?.message)}>
+              <FieldLabel required>Model</FieldLabel>
+              <ModelField
+                readOnly={readOnly}
+                value={{ provider: provider ?? '', model: model ?? '' }}
+                onValueChange={next => {
+                  form.setValue('model.provider', next.provider, { shouldDirty: true, shouldValidate: true });
+                  form.setValue('model.name', next.model, { shouldDirty: true, shouldValidate: true });
+                }}
+              />
+              <FieldError>{errors.model?.provider?.message ?? errors.model?.name?.message}</FieldError>
+            </Field>
           </SubSectionRoot>
         </div>
       </SectionRoot>

@@ -5,6 +5,8 @@ import { execa } from 'execa';
 import yoctoSpinner from 'yocto-spinner';
 
 import { getPackageManager } from '../commands/utils';
+import { toDegitSource, toRepositoryUrl } from './github-template-source';
+import type { GitHubTemplateSource } from './github-template-source';
 import type { PackageManager } from './package-manager';
 import type { Template } from './template-utils';
 
@@ -57,7 +59,7 @@ export async function cloneTemplate(options: CloneTemplateOptions): Promise<stri
     ownsProjectPath = true;
 
     // Clone the repository without git history
-    await cloneRepositoryWithoutGit(template.githubUrl, projectPath, branch, signal);
+    await cloneRepositoryWithoutGit(template, projectPath, branch, signal);
 
     // Update package.json with new project name
     await updatePackageJson(projectPath, projectName);
@@ -83,19 +85,23 @@ async function directoryExists(dirPath: string): Promise<boolean> {
 }
 
 async function cloneRepositoryWithoutGit(
-  repoUrl: string,
+  template: Template,
   targetPath: string,
   branch?: string,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
 
+  const source = template.source;
+  // A ref the user asked for always wins over the internal branch (e.g. beta).
+  const ref = source ? (source.ref ?? branch) : branch;
+  const repoUrl = source ? toRepositoryUrl(source) : template.githubUrl;
+  const degitSource = source
+    ? toDegitSource({ ...source, ref })
+    : `${template.githubUrl.replace('https://github.com/', '')}${branch ? `#${branch}` : ''}`;
+
   try {
-    // First try using degit if available (similar to Next.js)
-    const degitRepo = repoUrl.replace('https://github.com/', '');
-    // If branch is specified, append it to the degit repo (format: owner/repo#branch)
-    const degitRepoWithBranch = branch ? `${degitRepo}#${branch}` : degitRepo;
-    await execa('npx', ['degit', degitRepoWithBranch, targetPath], {
+    await execa('npx', ['degit', degitSource, targetPath], {
       cwd: process.cwd(),
       ...(signal ? { cancelSignal: signal } : {}),
     });
@@ -110,12 +116,15 @@ async function cloneRepositoryWithoutGit(
     // Degit can leave partial output behind, so reset only this clone-owned destination before the fallback.
     await fs.rm(targetPath, { recursive: true, force: true });
 
-    // Fallback to git clone + remove .git
     try {
+      if (source?.path) {
+        await cloneSubfolderWithGit(source, ref, targetPath, signal);
+        return;
+      }
+
       const gitArgs = ['clone'];
-      // Add branch flag if specified
-      if (branch) {
-        gitArgs.push('--branch', branch);
+      if (ref) {
+        gitArgs.push('--branch', ref);
       }
       gitArgs.push(repoUrl, targetPath);
 
@@ -125,7 +134,6 @@ async function cloneRepositoryWithoutGit(
       });
       signal?.throwIfAborted();
 
-      // Remove .git directory
       const gitDir = path.join(targetPath, '.git');
       if (await directoryExists(gitDir)) {
         await fs.rm(gitDir, { recursive: true, force: true });
@@ -134,6 +142,56 @@ async function cloneRepositoryWithoutGit(
       if (signal?.aborted) signal.throwIfAborted();
       throw new Error(`Failed to clone repository: ${gitError instanceof Error ? gitError.message : 'Unknown error'}`);
     }
+  }
+}
+
+async function cloneSubfolderWithGit(
+  source: GitHubTemplateSource,
+  ref: string | undefined,
+  targetPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const templatePath = source.path!;
+  // Keep the temporary clone beside the target so the final move stays on one filesystem.
+  const tempDir = await fs.mkdtemp(path.join(path.dirname(targetPath), '.mastra-template-'));
+
+  try {
+    const cloneDir = path.join(tempDir, 'repo');
+    const gitArgs = ['clone', '--depth', '1'];
+    if (ref) {
+      gitArgs.push('--branch', ref);
+    }
+    gitArgs.push(toRepositoryUrl(source), cloneDir);
+
+    await execa('git', gitArgs, {
+      cwd: process.cwd(),
+      ...(signal ? { cancelSignal: signal } : {}),
+    });
+    signal?.throwIfAborted();
+
+    const subfolder = path.join(cloneDir, ...templatePath.split('/'));
+    if (!(await isNonEmptyDirectoryInside(subfolder, cloneDir))) {
+      throw new Error(
+        `Template path "${templatePath}" was not found in ${source.owner}/${source.repo}${ref ? ` at ${ref}` : ''}`,
+      );
+    }
+
+    await fs.rename(subfolder, targetPath);
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function isNonEmptyDirectoryInside(dirPath: string, rootPath: string): Promise<boolean> {
+  try {
+    // Symlinks in the template path must not pull files from outside the clone.
+    const stat = await fs.lstat(dirPath);
+    if (!stat.isDirectory()) return false;
+    const [realDir, realRoot] = await Promise.all([fs.realpath(dirPath), fs.realpath(rootPath)]);
+    if (!realDir.startsWith(`${realRoot}${path.sep}`)) return false;
+    return (await fs.readdir(dirPath)).length > 0;
+  } catch {
+    return false;
   }
 }
 

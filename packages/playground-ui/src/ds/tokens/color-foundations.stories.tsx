@@ -12,7 +12,7 @@ import { SERIES_HUES } from '@/domains/metrics/lib/series-colors';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Foundations/Color',
+  title: 'Design System/Foundations/Color',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -345,6 +345,8 @@ const textRows: TokenRow[] = [
   },
 ];
 
+const lineRows: TokenRow[] = [{ token: 'canvas-link', use: 'Links between nodes on a board canvas' }];
+
 const productRoles = ['studio', 'server', 'observability', 'factory', 'workers', 'persistent-server'];
 
 const chartRows: TokenRow[] = [
@@ -354,6 +356,7 @@ const chartRows: TokenRow[] = [
   { token: 'chart-green', use: 'First scorer series, 2xx responses' },
   { token: 'chart-cyan', use: 'Standalone counts beside the status hues: cold starts' },
   { token: 'chart-purple', use: 'Cost, in tokens and currency' },
+  { token: 'chart-database', use: 'Database usage, pinned to its previous purple' },
   { token: 'chart-orange', use: 'Scorer datasets, fourth scorer series' },
   { token: 'chart-pink', use: 'Errors, stacked on chart-blue-deep' },
   { token: 'chart-red', use: 'Errors, stacked on chart-blue' },
@@ -456,13 +459,16 @@ export const Semantic: Story = {
       <FoundationPage
         eyebrow="Color"
         title="Semantic"
-        description="Surface and text roles. Status and badge roles live in Foundations/Status."
+        description="Surface, text and line roles. Status and badge roles live in Design System/Foundations/Status."
       >
         <FoundationSection label="Surfaces" description="Containers, outer to inner.">
           <TokenTable rows={surfaceRows} theme={theme} />
         </FoundationSection>
         <FoundationSection label="Text" description="Three tones. The distance between them is the hierarchy.">
           <TokenTable rows={textRows} theme={theme} />
+        </FoundationSection>
+        <FoundationSection label="Lines" description="Strokes that join things, never a container's edge.">
+          <TokenTable rows={lineRows} theme={theme} />
         </FoundationSection>
       </FoundationPage>
     );

@@ -20,6 +20,7 @@ import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
 import { mergePreflightEnvVars, preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
+import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
 import {
   fetchServerProjects,
@@ -427,7 +428,7 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   const { orgId, orgName } = await resolveOrg(token, projectConfig, opts.org);
 
   // Step 4: Resolve project
-  const { projectId, projectName, projectSlug } = await resolveProject(
+  const resolved = await resolveProject(
     token,
     orgId,
     projectConfig,
@@ -436,6 +437,11 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
     autoAccept,
     isFactoryProject,
   );
+  const { projectId, projectSlug } = resolved;
+  // Warn on a stale local name; show the platform name.
+  const projectName =
+    (await warnOnProjectNameMismatch({ token, orgId, projectId, projectConfig, targetDir, configFile: opts.config })) ??
+    resolved.projectName;
 
   // Step 5: Confirmation
   const isAlreadyLinked = projectConfig?.projectId === projectId && projectConfig?.organizationId === orgId;

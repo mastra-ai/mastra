@@ -268,6 +268,12 @@ export type StorageCloneThreadInput = {
   options?: {
     /** Maximum number of messages to copy (from most recent) */
     messageLimit?: number;
+    /**
+     * With observational memory, `Memory` copies only the messages after the observations (the ones
+     * still in the context window) instead of every message. Can't be combined with `messageLimit`
+     * or `messageFilter`.
+     */
+    contextWindowOnly?: boolean;
     /** Filter messages by date range or specific IDs */
     messageFilter?: {
       /** Only include messages created on or after this date */
@@ -2378,6 +2384,8 @@ export interface UpdateWorkflowStateOptions {
   resumeLeasedClaimAt?: number;
   /** What an agent resume claims this run with. See `WorkflowRunState.resumeClaimIntent`. */
   resumeClaimIntent?: WorkflowRunState['resumeClaimIntent'];
+  /** The `workflow.start` event that took this run from `pending`. See `WorkflowRunState.startEventId`. */
+  startEventId?: string;
   /**
    * Optional compare-and-set guard. When provided, the update is applied only if the
    * persisted snapshot's status matches one of these values. Otherwise the update is a
@@ -2600,7 +2608,7 @@ export type StorageBrowserRef = { type: 'inline'; config: StorageBrowserConfig }
 // Dataset Types
 // ============================================
 
-export type TargetType = 'agent' | 'workflow' | 'scorer' | 'processor';
+export type TargetType = 'agent' | 'agent-controller' | 'workflow' | 'scorer' | 'processor';
 
 export interface DatasetRecord {
   id: string;
@@ -3077,6 +3085,12 @@ export interface Experiment {
    * falls through to item-level then dataset-level scorer IDs.
    */
   scorerIds?: string[] | null;
+  /**
+   * Stored-scorer versions pinned at create time, keyed by scorer ID. Every item
+   * is scored by these versions even if the stored scorer is edited during the
+   * run. Code scorers have no entry. `null` resolves each scorer's current version.
+   */
+  scorerVersions?: Record<string, string> | null;
   status: ExperimentStatus;
   totalItems: number;
   succeededCount: number;
@@ -3161,6 +3175,8 @@ export interface CreateExperimentInput {
   targetId: string | null;
   /** Run-level scorer IDs pinned at create time. See {@link Experiment.scorerIds}. */
   scorerIds?: string[] | null;
+  /** Stored-scorer versions pinned at create time. See {@link Experiment.scorerVersions}. */
+  scorerVersions?: Record<string, string> | null;
   totalItems: number;
   /**
    * Multi-tenant organization/account scope. Should be hydrated from the parent
