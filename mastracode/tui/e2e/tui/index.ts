@@ -222,6 +222,7 @@ import { shellPassthroughNonpersistentScenario } from './shell-passthrough-nonpe
 import { skillTabAutocompleteScenario } from './skill-tab-autocomplete.js';
 import { skillsCommandActivationScenario } from './skills-command-activation.js';
 import { skillsSymlinkDedupeScenario } from './skills-symlink-dedupe.js';
+import { slashSuggestionsPromptRowScenario } from './slash-suggestions-prompt-row.js';
 import { startupInterruptedScenario } from './startup-interrupted.js';
 import { startupScenario } from './startup.js';
 import { stateCommandsScenario } from './state-commands.js';
@@ -286,6 +287,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'agent-connections-tool-flow': agentConnectionsToolFlowScenario,
   'agents-md-autoload': agentsMdAutoloadScenario,
   'autocomplete-wrapping-navigation': autocompleteWrappingNavigationScenario,
+  'slash-suggestions-prompt-row': slashSuggestionsPromptRowScenario,
   'api-key-delete-env': apiKeyDeleteEnvScenario,
   'api-key-multi-provider-delete': apiKeyMultiProviderDeleteScenario,
   'approval-overlay-focus': approvalOverlayFocusScenario,

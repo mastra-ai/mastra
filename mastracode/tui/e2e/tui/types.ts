@@ -22,6 +22,7 @@ export type ScenarioName =
   | 'agent-connections-notification-signal'
   | 'agents-md-autoload'
   | 'autocomplete-wrapping-navigation'
+  | 'slash-suggestions-prompt-row'
   | 'api-key-delete-env'
   | 'api-key-multi-provider-delete'
   | 'api-key-prompt'
