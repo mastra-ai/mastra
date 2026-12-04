@@ -312,7 +312,10 @@ function iconSizeFromParent(context) {
 const CHEVRON_NAME = /Chevron|^Caret(Up|Down|Left|Right)/;
 const isChevronName = name => CHEVRON_NAME.test(name) && !/^DisclosureChevron$/.test(name);
 // The state a disclosure follows: `open`, `expanded`, `collapsed`, `showDetails`, data-[state=open], aria-expanded.
-const DISCLOSURE_STATE = /open|expand|collaps|show|visible/i;
+const DISCLOSURE_STATE = /open|close|expand|collaps|show|visible/i;
+// A sort direction turns a chevron too, but that chevron isn't a disclosure: `sorted === 'desc'`, aria-[sort=…].
+const SORT_STATE = /sort|\basc|\bdesc|ascending|descending/i;
+const isDisclosureState = text => DISCLOSURE_STATE.test(text) && !SORT_STATE.test(text);
 const ROTATION = /(^|:)-?rotate-|rotate\(|^rotate$/;
 const DISCLOSURE_CHEVRON_MESSAGE =
   'Use <DisclosureChevron> from @mastra/playground-ui/components/DisclosureChevron for a chevron that moves as its trigger opens, not a chevron rotated or swapped by hand. It follows the trigger\'s aria-expanded on its own (or pass `open`); direction="right" for one that turns 90°.';
@@ -366,8 +369,18 @@ function disclosureChevron(context) {
         next(node.alternate, textOf(node.test), false);
         break;
       case 'LogicalExpression':
-        if (node.operator === '&&') next(node.right, textOf(node.left));
-        else [node.left, node.right].forEach(side => next(side));
+        // `open && sorted && 'rotate-180'`: each side of the chain is its own condition.
+        if (node.operator === '&&') {
+          const sides = [];
+          for (let left = node.left; ; left = left.left) {
+            if (left.type === 'LogicalExpression' && left.operator === '&&') sides.push(left.right);
+            else {
+              sides.push(left);
+              break;
+            }
+          }
+          staticParts(node.right, [...conditions, ...sides.map(side => ({ test: textOf(side), positive: true }))], out);
+        } else [node.left, node.right].forEach(side => next(side));
         break;
     }
     return out;
@@ -391,8 +404,9 @@ function disclosureChevron(context) {
     return parts.some(({ tokens, conditions }) =>
       tokens.some(token => {
         const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
-        if (DISCLOSURE_STATE.test(variants)) return true;
-        return conditions.some(condition => DISCLOSURE_STATE.test(condition.test) && !showsWithout(token, condition));
+        if (SORT_STATE.test(variants) || conditions.some(condition => SORT_STATE.test(condition.test))) return false;
+        if (isDisclosureState(variants)) return true;
+        return conditions.some(condition => isDisclosureState(condition.test) && !showsWithout(token, condition));
       }),
     );
   }
@@ -422,7 +436,7 @@ function disclosureChevron(context) {
         .map(name => /Left|Right|Up|Top|Down/.exec(name ?? '')?.[0])
         .sort()
         .join();
-      if (a && b && a !== b && directions !== 'Left,Right' && DISCLOSURE_STATE.test(textOf(node.test))) report(node);
+      if (a && b && a !== b && directions !== 'Left,Right' && isDisclosureState(textOf(node.test))) report(node);
     },
   };
 }

@@ -38,6 +38,14 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
       code: jsx("<IconChevronDownMedium className={cn(direction === 'asc' && 'rotate-180')} />"),
     },
     {
+      name: 'allows a sort rotation that only shows while a menu is open',
+      code: jsx("<IconChevronDownMedium className={cn(open && sortDirection === 'desc' && 'rotate-180')} />"),
+    },
+    {
+      name: 'allows a rotation from a sort variant',
+      code: jsx('<IconChevronDownMedium className="group-aria-[sort=descending]:rotate-180" />'),
+    },
+    {
       name: 'allows chevrons swapped by a sort direction',
       code: jsx("<>{direction === 'asc' ? <IconChevronTopMedium /> : <IconChevronDownMedium />}</>"),
     },
@@ -95,6 +103,16 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
     {
       name: "flags clsx's object syntax",
       code: jsx("<ChevronDownIcon className={clsx({ 'rotate-180': isExpanded })} />"),
+      errors: [error],
+    },
+    {
+      name: 'flags a chevron rotated while closed',
+      code: jsx("<ChevronDown className={cn(closed && '-rotate-90')} />"),
+      errors: [error],
+    },
+    {
+      name: 'flags a rotation from a closed variant',
+      code: jsx('<ChevronDown className="group-data-[panel-closed]:-rotate-90" />'),
       errors: [error],
     },
     {
