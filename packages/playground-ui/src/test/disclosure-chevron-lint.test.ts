@@ -70,6 +70,12 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
       code: jsx("<ChevronRight style={{ rotate: '90deg' }} />"),
     },
     {
+      name: 'allows a rotation the same on both sides of open inside another condition',
+      code: jsx(
+        "<ChevronRight className={cn(selected && (open ? 'rotate-90 text-red-500' : 'rotate-90 text-blue-500'))} />",
+      ),
+    },
+    {
       name: 'allows a rotated element that is not a chevron',
       code: jsx("<IconArrowDown className={cn(open && 'rotate-180')} />"),
     },

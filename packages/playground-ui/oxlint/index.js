@@ -395,18 +395,26 @@ function disclosureChevron(context) {
     }));
     // Another occurrence keeps the rotation when the condition flips only if it needs nothing else: no
     // condition, or only the other side of this one. `selected && 'rotate-90'` doesn't.
-    const showsWithout = (token, { test, positive }) =>
+    // Conditions both occurrences share (`selected && (open ? 'rotate-90 a' : 'rotate-90 b')`) don't count.
+    const same = (a, b) => a.test === b.test && a.positive === b.positive;
+    const showsWithout = (token, { test, positive }, around) =>
       parts.some(
         part =>
           part.tokens.includes(token) &&
-          part.conditions.every(condition => condition.test === test && condition.positive !== positive),
+          part.conditions.every(
+            condition =>
+              (condition.test === test && condition.positive !== positive) ||
+              around.some(other => same(other, condition) && other.test !== test),
+          ),
       );
     return parts.some(({ tokens, conditions }) =>
       tokens.some(token => {
         const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
         if (SORT_STATE.test(variants) || conditions.some(condition => SORT_STATE.test(condition.test))) return false;
         if (isDisclosureState(variants)) return true;
-        return conditions.some(condition => isDisclosureState(condition.test) && !showsWithout(token, condition));
+        return conditions.some(
+          condition => isDisclosureState(condition.test) && !showsWithout(token, condition, conditions),
+        );
       }),
     );
   }
