@@ -9,6 +9,8 @@ packages:
 
 The `.restart()` method restarts an active workflow run that lost connection to the server, allowing you to continue execution from the moment it lost connection (the last active step).
 
+On evented workflows with a pubsub that redelivers unacknowledged events, `restart()` is deprecated and logs a warning, because that pubsub redelivers the events of an interrupted run.
+
 ## Usage example
 
 ```typescript

@@ -1,3 +1,4 @@
+import { useBoardCatalog } from '@mastra/react/hooks/factory';
 /**
  * SPA route table (React Router v8, data mode).
  *
@@ -15,15 +16,14 @@ import { useState } from 'react';
 import { createBrowserRouter, Navigate, useLocation, useParams } from 'react-router';
 import type { DataRouter, RouteObject, ShouldRevalidateFunction } from 'react-router';
 
-import { continuesTranscript } from './domains/chat/context/transcriptKey';
-import { opensWithPrompt } from './domains/chat/services/promptHandoff';
+import { continuesTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/transcriptKey';
+import { opensWithPrompt } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/promptHandoff';
 import { FactoryBoardLanding } from './domains/factory/components/FactoryBoardLanding';
 import { boardConfigPath, newBoardPath } from './domains/boardConfig/boardConfigPaths';
 import { NEW_SKILL_PAGE, newSkillPath, settingsSectionPath, skillPath } from './domains/settings/settingsSections';
 import { AuthPendingSkeleton, RootGuards } from './domains/auth/components/RootGuards';
 import { CustomBoardPage, WorkBoardPage } from './pages/BoardPage';
 
-import { useBoardCatalog } from '../hooks/useBoardCatalog';
 import { useFactoriesQuery } from '../hooks/useFactories';
 import { useServerFeatures } from '../hooks/useServerFeatures';
 import { FactoryLayout } from './domains/workspaces/components/FactoryLayout';
@@ -36,6 +36,8 @@ import {
   createLoadOnEntry,
   prefetchAppLayout,
   prefetchBoard,
+  prefetchBoardConfig,
+  prefetchBoardIntake,
   prefetchCardDraft,
   prefetchComposer,
   prefetchDraft,
@@ -44,6 +46,7 @@ import {
   prefetchRuleDecisions,
   prefetchRetiredReviewBoard,
   prefetchSessionFrame,
+  prefetchSettingsSection,
   reloadOnAnotherThread,
   retiredReviewBoardSearch,
 } from './routeLoaders';
@@ -329,14 +332,17 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                           ...loadOnEntry(prefetchRetiredReviewBoard),
                         },
                         { path: 'boards/:boardId', element: <CustomBoardPage />, ...loadOnEntry(prefetchBoard) },
-                        { path: 'work/config/:phaseKey?', ...lazyRoute(BoardConfigPage) },
-                        { path: 'boards/:boardId/config/:phaseKey?', ...lazyRoute(BoardConfigPage) },
+                        { path: 'work/config/:phaseKey?', ...lazyRoute(BoardConfigPage, prefetchBoardConfig) },
+                        {
+                          path: 'boards/:boardId/config/:phaseKey?',
+                          ...lazyRoute(BoardConfigPage, prefetchBoardConfig),
+                        },
                         { path: 'work/skills/:skillName?', element: <LegacySkillsRedirect /> },
                         { path: 'boards/:boardId/skills/:skillName?', element: <LegacySkillsRedirect /> },
                         { path: 'work/new-skill', element: <LegacySkillsRedirect create /> },
                         { path: 'boards/:boardId/new-skill', element: <LegacySkillsRedirect create /> },
-                        { path: 'work/intake', ...lazyRoute(BoardIntakePage) },
-                        { path: 'boards/:boardId/intake', ...lazyRoute(BoardIntakePage) },
+                        { path: 'work/intake', ...lazyRoute(BoardIntakePage, prefetchBoardIntake) },
+                        { path: 'boards/:boardId/intake', ...lazyRoute(BoardIntakePage, prefetchBoardIntake) },
                         { path: 'work/rules', element: <LegacyRulesRedirect /> },
                         { path: 'boards/:boardId/rules', element: <LegacyRulesRedirect /> },
                         { path: 'work/moves', element: <LegacyRulesRedirect /> },
@@ -357,7 +363,7 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                             { path: 'board', element: <BoardSettingsRedirect /> },
                             { path: 'skills/:skillName', ...lazyRoute(FactorySkillPage) },
                             { path: NEW_SKILL_PAGE, ...lazyRoute(FactorySkillPage) },
-                            { path: ':section', ...lazyRoute(SettingsPage) },
+                            { path: ':section', ...lazyRoute(SettingsPage, prefetchSettingsSection) },
                           ],
                         },
                       ],

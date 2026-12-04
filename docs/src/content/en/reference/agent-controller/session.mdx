@@ -147,6 +147,15 @@ unsubscribe()
 
 Returns: `() => void`
 
+When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
+
+```typescript
+import { PROVIDER_FAILURE_KINDS, type ProviderFailureKind } from '@mastra/core/error'
+
+const isFailureKind = (value: string): value is ProviderFailureKind =>
+  (PROVIDER_FAILURE_KINDS as readonly string[]).includes(value)
+```
+
 #### `initialStateEvents()`
 
 Return what a subscriber joining mid-run is missing, as ordinary events the session never emits itself. The list holds a `message_start` for the reply in flight, the latest `om_status` for the active thread, and a `usage_update` whose `total` is the thread's token total. Deliver them to the joining subscriber right before calling `subscribe()`, in the same synchronous block, so no live event lands between the two.
@@ -157,6 +166,34 @@ const unsubscribe = session.subscribe(send)
 ```
 
 Returns: `AgentControllerEvent[]`
+
+### Memory
+
+#### `getMemory({ requestContext? }?)`
+
+Resolve the current mode agent's effective memory without starting an agent run. Dynamic memory factories receive the session's selected thread, resource, and current settings through the same request context as a turn.
+
+Use this method to prepare memory before the first message. Resolve memory again after changing the thread, mode, or memory settings. A memory implementation can perform its own model calls during preparation. `getMemory()` only resolves the instance.
+
+```typescript
+const memory = await session.getMemory()
+if (memory) {
+  console.log(memory.getMergedThreadConfig())
+}
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'requestContext',
+    type: 'RequestContext',
+    isOptional: true,
+    description: 'Additional context values merged with the session-bound context, as for sendMessage().',
+  },
+]}
+/>
+
+Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the current agent has no memory configured.
 
 ### Messages and run control
 
@@ -222,11 +259,13 @@ Returns: `string | null`
 
 #### `abort()`
 
-Abort the active run and clear pending suspension display state.
+Abort the active run and clear pending suspension display state. The returned promise resolves once tool calls that were waiting on approval or parked in `suspend()` are stored as denied, so you can read the thread right after awaiting it. It never rejects.
 
 ```typescript
-session.abort()
+await session.abort()
 ```
+
+Returns: `Promise<void>`
 
 ### Workspace
 
@@ -418,7 +457,7 @@ Rename the active stored thread.
 await session.thread.rename({ title: 'Fix login failure' })
 ```
 
-### `session.thread.clone({ sourceThreadId?, title?, resourceId?, requestContext? })`
+### `session.thread.clone({ sourceThreadId?, title?, resourceId?, metadata?, options?, requestContext? })`
 
 Clone an owned thread and its messages, then bind the session to the clone. Pass `requestContext` when memory is a function that reads the signed-in user.
 
@@ -426,6 +465,34 @@ Clone an owned thread and its messages, then bind the session to the clone. Pass
 const clone = await session.thread.clone({
   sourceThreadId: 'thread-7',
   title: 'Alternative approach',
+})
+```
+
+Pass `metadata` to set the clone's metadata. Pass `options` to choose which messages to copy: it takes the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `memory.cloneThread()`. The clone keeps the source thread's observational and working memory. Without `options`, the clone copies every message. Pass `options: { contextWindowOnly: true }` to copy only the messages after `lastObservedAt`, the ones still in the context window. A filter that keeps no messages clones the memory without the conversation.
+
+```typescript
+const clone = await session.thread.clone({
+  sourceThreadId: 'thread-7',
+  metadata: { clonedFrom: 'thread-7' },
+  options: { messageFilter: { startDate: new Date() } },
+})
+```
+
+Returns: `Promise<AgentControllerThread>`
+
+### `session.thread.cloneToCurrentResource({ threadId, expectedResourceId, expectedProjectPath, metadata?, options?, requestContext? })`
+
+Clone a thread from another resource into the session's resource, then bind the session to the clone. The clone keeps the source thread's title. The call throws `Thread not found` when the source thread is missing, doesn't belong to `expectedResourceId`, has a `projectPath` metadata value other than `expectedProjectPath`, or already belongs to the session's resource.
+
+Pass `metadata` to use it for the clone in place of the source thread's metadata. Pass `options` to choose which messages to copy, with the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `session.thread.clone()`.
+
+```typescript
+const clone = await session.thread.cloneToCurrentResource({
+  threadId: 'thread-7',
+  expectedResourceId: 'old-resource',
+  expectedProjectPath: '/projects/app',
+  metadata: { projectPath: '/projects/app-copy' },
+  options: { contextWindowOnly: true },
 })
 ```
 
@@ -443,7 +510,7 @@ await session.thread.switch({ threadId: 'thread-8' })
 
 ### `session.thread.delete({ threadId, requestContext? })`
 
-Delete an owned thread. Deleting the active thread also clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
+Delete an owned thread. Deleting the active thread first asks its run to stop and waits up to five seconds for the run to end, then clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
 
 ```typescript
 await session.thread.delete({ threadId: 'thread-8' })
@@ -720,7 +787,7 @@ const reflectorModel = session.om.reflector.resolvedModel()
 
 ## Permissions
 
-`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules aren't durable unless the host restores the corresponding session state.
+`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules are persisted to thread metadata and restored when the session loads that thread.
 
 ### `session.permissions.getRules()`
 

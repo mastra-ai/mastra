@@ -9,6 +9,7 @@ import {
   enforceThreadAccess,
   getEffectiveResourceId,
   getEffectiveThreadId,
+  getServerlessOptions,
   mergeBodyRequestContext,
   requireEffectiveResourceId,
   validateBody,
@@ -53,7 +54,7 @@ export const STREAM_WORKFLOW_BUILDER_ROUTE = createRoute({
   tags: ['Editor'],
   requiresAuth: true,
   requiresPermission: 'stored-workflows:write',
-  handler: async ({ mastra, abortSignal, requestContext: serverRequestContext, ...params }) => {
+  handler: async ({ mastra, abortSignal, waitUntil, requestContext: serverRequestContext, ...params }) => {
     try {
       const editor = mastra.getEditor();
       if (!editor?.hasEnabledWorkflowBuilderConfig?.() || typeof editor.resolveWorkflowBuilder !== 'function') {
@@ -106,6 +107,7 @@ export const STREAM_WORKFLOW_BUILDER_ROUTE = createRoute({
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal,
+        serverless: getServerlessOptions(waitUntil),
       };
       const result = structuredOutput
         ? await agent.stream(messages, { ...options, structuredOutput })

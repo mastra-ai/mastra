@@ -1,3 +1,4 @@
+import { isRestoredWorkerControllerContext } from '../agent-controller/worker-run-binding';
 import {
   RequestContext,
   MASTRA_AUTH_TOKEN_KEY,
@@ -20,6 +21,12 @@ export const MASTRA_DURABLE_EXECUTIONS_KEY = 'mastra__durableExecutions';
  * resumed or recovered execution reports under (see `durable/segment-spans.ts`).
  */
 export const MASTRA_DURABLE_SEGMENTS_KEY = 'mastra__durableSegments';
+
+/**
+ * Reserved request-context key carrying `Record<runId, boolean>`: the `autoResumeSuspendedTools` a resumed execution
+ * runs with, so a step that suspends persists it on whichever worker runs the step. (#30190)
+ */
+export const MASTRA_DURABLE_AUTO_RESUME_KEY = 'mastra__durableAutoResume';
 
 /**
  * JSON-safe snapshot of `requestContext.entries()`, for a run that continues
@@ -58,6 +65,7 @@ export function snapshotRequestContextEntries(
     if (key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
     // A segment's spans belong to the execution that carried them, not to the run's input.
     if (key === MASTRA_DURABLE_SEGMENTS_KEY) continue;
+    if (key === MASTRA_DURABLE_AUTO_RESUME_KEY) continue;
     // The channel render context holds live platform adapters, the chat-SDK
     // thread and bound driver callbacks (`wrapStream`, `post`, ...). It is
     // per-run state, not run input: JSON has no way to carry those methods, so a
@@ -112,6 +120,10 @@ export function restoreRequestContext(
       ...Object.entries(withoutLiveRequestKeys(entries)),
       ...liveRequestEntries(runLevel),
     ]);
+    const controller = runLevel?.get('controller');
+    if (isRestoredWorkerControllerContext(controller)) {
+      restored.set('controller', controller);
+    }
     restoreRunAgentScopes(restored);
     return restored;
   }

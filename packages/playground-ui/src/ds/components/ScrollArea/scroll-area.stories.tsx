@@ -4,7 +4,7 @@ import { ScrollArea, ScrollAreaViewport } from './scroll-area';
 import { Badge } from '@/ds/components/Badge';
 
 const meta: Meta<typeof ScrollArea> = {
-  title: 'Layout/ScrollArea',
+  title: 'Design System/Layout/ScrollArea',
   component: ScrollArea,
   parameters: {
     layout: 'centered',

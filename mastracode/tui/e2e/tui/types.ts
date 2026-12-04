@@ -52,6 +52,8 @@ export type ScenarioName =
   | 'browser-wizard-browserbase'
   | 'browser-wizard-export'
   | 'clipboard-image-paste'
+  | 'code-mode-nested-calls'
+  | 'code-mode-paused-calls'
   | 'connect-command'
   | 'commit-attribution-prompt'
   | 'codex-fast-model-picker'
@@ -231,6 +233,7 @@ export type ScenarioName =
   | 'task-prompt-context-next-turn'
   | 'resume-locked-thread'
   | 'resume-missing-thread'
+  | 'new-thread-flag'
   | 'thread-history'
   | 'tool-history-reload'
   | 'plugins-streaming-tool-output'
@@ -322,6 +325,7 @@ export type McE2eStartMastraCodeAppOptions = {
       | 'inlineQuestions'
       | 'processMemoryDiagnostics'
       | 'resumeThreadId'
+      | 'startNewThread'
       | 'verbose'
     >
   >;

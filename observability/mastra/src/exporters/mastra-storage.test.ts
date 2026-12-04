@@ -346,6 +346,32 @@ describe('MastraStorageExporter', () => {
         expect(mockStorage.getStore).toHaveBeenCalledTimes(2);
         expect(mockObservabilityStore.batchCreateSpans).toHaveBeenCalledTimes(2);
       });
+
+      it('should run a recovery attempt per caller on Cloudflare Workers', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+        try {
+          mockObservabilityStore.observabilityStrategy = {
+            preferred: 'realtime',
+            supported: ['realtime', 'batch-with-updates', 'insert-only'],
+          };
+          // The first caller's recovery never settles, as when the request that started it ends.
+          mockStorage.getStore
+            .mockResolvedValueOnce(undefined)
+            .mockReturnValueOnce(new Promise(() => {}))
+            .mockResolvedValueOnce(mockObservabilityStore);
+
+          const exporter = new MastraStorageExporter({ logger: mockLogger });
+          await exporter.init({ mastra: mockMastra });
+
+          void exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-1', 'span-1'));
+          await exporter.exportTracingEvent(createMockEvent(TracingEventType.SPAN_STARTED, 'trace-2', 'span-2'));
+
+          expect(mockStorage.getStore).toHaveBeenCalledTimes(3);
+          expect(mockObservabilityStore.batchCreateSpans).toHaveBeenCalledOnce();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
     });
 
     describe('Realtime strategy', () => {

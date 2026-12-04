@@ -59,7 +59,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
     return content;
   }
   if (Array.isArray(content)) {
-    const textParts = content.filter(p => p.type === 'text');
+    const textParts = content.filter(p => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   if (typeof content?.content === 'string' && content.content !== '') {
@@ -70,7 +70,7 @@ export function getTextContentFromMastraDBMessage(message: MastraDBMessage): str
   }
   if (content?.parts && Array.isArray(content.parts)) {
     // Return only the last text part like AI SDK does
-    const textParts = content.parts.filter((p: any) => p.type === 'text');
+    const textParts = content.parts.filter((p: any) => p?.type === 'text');
     return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
   }
   return '';
@@ -1353,7 +1353,11 @@ function stableStringify(value: unknown): string | undefined {
  * Matches by name, optionally by stepType, and auto-compares any variant-specific
  * fields that are present on the expected step.
  */
-function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): boolean {
+function expectedStepMatches(
+  actual: TrajectoryStep,
+  expected: ExpectedStep,
+  serialize: (value: unknown) => string | undefined = stableStringify,
+): boolean {
   if (actual.name !== expected.name) return false;
   if (expected.stepType && actual.stepType !== expected.stepType) return false;
 
@@ -1365,7 +1369,7 @@ function expectedStepMatches(actual: TrajectoryStep, expected: ExpectedStep): bo
       const actualVal = (actual as any)[field];
       if (actualVal === undefined) return false;
       try {
-        if (stableStringify(actualVal) !== stableStringify(expectedVal)) return false;
+        if (serialize(actualVal) !== serialize(expectedVal)) return false;
       } catch {
         return false;
       }
@@ -1383,23 +1387,84 @@ function compareUnorderedPresence(
   const actualNames: string[] = actual.steps.map((s: TrajectoryStep) => s.name);
   const expectedNames: string[] = expected.steps.map((s: ExpectedStep) => s.name);
 
-  let matchedSteps = 0;
-  const matchedExpectedIndices = new Set<number>();
-  const usedIndices = new Set<number>();
+  // The search below can compare the same steps many times, so serialize each value only once
+  const serialized = new Map<unknown, string | undefined>();
+  const serialize = (value: unknown) => {
+    if (!serialized.has(value)) serialized.set(value, stableStringify(value));
+    return serialized.get(value);
+  };
+  const matches = (step: TrajectoryStep, i: number) => expectedStepMatches(step, expected.steps[i]!, serialize);
+
+  // Give each expected step the first free actual step it matches
+  const expectedByActual = new Array<number>(actual.steps.length).fill(-1);
   for (let i = 0; i < expected.steps.length; i++) {
-    const expectedStep = expected.steps[i]!;
-    for (let j = 0; j < actual.steps.length; j++) {
-      if (!usedIndices.has(j) && expectedStepMatches(actual.steps[j]!, expectedStep)) {
-        matchedSteps++;
-        matchedExpectedIndices.add(i);
-        usedIndices.add(j);
-        break;
-      }
-    }
+    const j = actual.steps.findIndex((step, j) => expectedByActual[j] === -1 && matches(step, i));
+    if (j !== -1) expectedByActual[j] = i;
   }
 
+  // A loose expected step can take the only actual step a specific one matches. For each expected step
+  // still unmatched, move earlier ones to other actual steps they match when that frees one (augmenting
+  // paths), so the most expected steps match and their order does not change the score.
+  // Expected steps with the same name, type, and compared field values match the same actual steps,
+  // so they share one list of matches and one search
+  const groups: string[] = [];
+  const groupOf = (i: number): string => {
+    if (groups[i] === undefined) {
+      const step = expected.steps[i]!;
+      const fields = step.stepType ? (COMPARABLE_FIELDS_BY_TYPE[step.stepType] ?? []) : [];
+      try {
+        const values = fields.map(field =>
+          (step as any)[field] === undefined ? 0 : [serialize((step as any)[field])],
+        );
+        groups[i] = JSON.stringify([step.name, step.stepType, ...values]);
+      } catch {
+        groups[i] = `#${i}`;
+      }
+    }
+    return groups[i];
+  };
+  const matchesByGroup = new Map<string, number[]>();
+  const reassign = (i: number, tried: Set<number>, searched: Set<string>): boolean => {
+    const group = groupOf(i);
+    if (searched.has(group)) return false;
+    searched.add(group);
+    let candidates = matchesByGroup.get(group);
+    if (!candidates) {
+      candidates = actual.steps.flatMap((step, j) => (matches(step, i) ? [j] : []));
+      matchesByGroup.set(group, candidates);
+    }
+    const free = candidates.find(j => expectedByActual[j] === -1);
+    if (free !== undefined) {
+      expectedByActual[free] = i;
+      return true;
+    }
+    for (const j of candidates) {
+      if (tried.has(j)) continue;
+      tried.add(j);
+      if (reassign(expectedByActual[j]!, tried, searched)) {
+        expectedByActual[j] = i;
+        return true;
+      }
+    }
+    return false;
+  };
+  // A failed search changes no pairing, so what it tried cannot help until a search succeeds
+  let tried = new Set<number>();
+  let searched = new Set<string>();
+  for (let i = 0; i < expected.steps.length; i++) {
+    if (expectedByActual.includes(i)) continue;
+    // Every step on a reassignment path has this name, so the path must end at a free actual step with it
+    const name = expected.steps[i]!.name;
+    if (!actual.steps.some((step, j) => expectedByActual[j] === -1 && step.name === name)) continue;
+    if (reassign(i, tried, searched)) {
+      tried = new Set();
+      searched = new Set();
+    }
+  }
+  const matchedSteps = expectedByActual.filter(i => i !== -1).length;
+
   // Missing steps = expected steps that were not matched (accounts for stepType/data mismatches)
-  const missingSteps = expectedNames.filter((_, i) => !matchedExpectedIndices.has(i));
+  const missingSteps = expectedNames.filter((_, i) => !expectedByActual.includes(i));
   const expectedSet = new Set(expectedNames);
   const extraSteps = actualNames.filter(name => !expectedSet.has(name));
 

@@ -1,4 +1,7 @@
+import { externallyAuthoredWorkItem, isHumanActorId } from '@internal/factory-contract';
+import type { FactoryRuleActor, FactoryRuleStage, FactoryTransitionResult } from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
+
 import type { AgentController } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import type { FactorySandbox } from '@mastra/core/workspace';
@@ -18,7 +21,6 @@ import {
   resolveRunRepositoryFromIntake,
   runRepositoryInstruction,
 } from '../session/work-item-repository.js';
-import { isHumanActorId } from '../storage/domains/audit/actors.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
@@ -26,8 +28,6 @@ import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/dom
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { CreateWorkItemInput, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { FactoryDispatchError } from './dispatch-errors.js';
-import { externallyAuthoredWorkItem } from './types.js';
-import type { FactoryRuleActor, FactoryRuleStage, FactoryTransitionResult } from './types.js';
 
 export interface FactoryStartRequest {
   orgId: string;

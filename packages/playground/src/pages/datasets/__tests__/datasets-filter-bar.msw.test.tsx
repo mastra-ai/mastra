@@ -106,6 +106,72 @@ describe('Datasets page filter bar', () => {
     });
   });
 
+  describe('when the experiments span several pages', () => {
+    it('counts the experiments of the later pages too', async () => {
+      setupHandlers();
+      // Alpha's experiment comes on the first page, Beta's on the second.
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/experiments`, ({ request }) =>
+          new URL(request.url).searchParams.get('page') === '0'
+            ? HttpResponse.json({
+                ...buildListExperimentsResponse([experiments[0]]),
+                pagination: { total: 2, page: 0, perPage: 100, hasMore: true },
+              })
+            : HttpResponse.json(
+                buildListExperimentsResponse([{ ...experiments[0], id: 'exp-beta', datasetId: 'dataset-2' }]),
+              ),
+        ),
+      );
+      renderPage();
+      await screen.findByText('Beta');
+
+      await pickFilter('Experiments', 'Without experiments');
+
+      await waitFor(() => expect(screen.queryByText('Beta')).toBeNull());
+      expect(screen.queryByText('Alpha')).toBeNull();
+    });
+  });
+
+  describe('when a later page of experiments fails', () => {
+    it('lists no dataset as without experiments until the retry loads every page', async () => {
+      setupHandlers();
+      let failing = true;
+      // Alpha's experiment comes on the first page, Beta's on the second, which fails at first.
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/experiments`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') === '0') {
+            return HttpResponse.json({
+              ...buildListExperimentsResponse([experiments[0]]),
+              pagination: { total: 2, page: 0, perPage: 100, hasMore: true },
+            });
+          }
+          return failing
+            ? HttpResponse.json({ error: 'Storage offline' }, { status: 500 })
+            : HttpResponse.json(
+                buildListExperimentsResponse([{ ...experiments[0], id: 'exp-beta', datasetId: 'dataset-2' }]),
+              );
+        }),
+      );
+      renderPage();
+      // The client retries a failed read itself before the row reports it.
+      expect(
+        await screen.findByLabelText('Experiment summary unavailable for Beta', {}, { timeout: 3000 }),
+      ).toBeTruthy();
+
+      await pickFilter('Experiments', 'Without experiments');
+
+      expect(await screen.findByText('Failed to load datasets')).toBeTruthy();
+      expect(screen.queryByText('Beta')).toBeNull();
+
+      failing = false;
+      pressFilterKey('Escape');
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('No datasets match your filters')).toBeTruthy();
+      expect(screen.queryByText('Beta')).toBeNull();
+    });
+  });
+
   describe('when an Experiments chip is added', () => {
     it('only lists datasets without experiments when asked', async () => {
       setupHandlers();

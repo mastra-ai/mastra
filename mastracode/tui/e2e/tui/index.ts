@@ -52,6 +52,7 @@ import { browserWizardBrowserbaseScenario } from './browser-wizard-browserbase.j
 import { browserWizardExportScenario } from './browser-wizard-export.js';
 import { browserbaseStartupRestoreScenario } from './browserbase-startup-restore.js';
 import { clipboardImagePasteScenario } from './clipboard-image-paste.js';
+import { codeModeNestedCallsScenario, codeModePausedCallsScenario } from './code-mode-nested-calls.js';
 import { codexFastModelPickerScenario } from './codex-fast-model-picker.js';
 import { commitAttributionPromptScenario } from './commit-attribution-prompt.js';
 import { connectCommandScenario } from './connect-command.js';
@@ -137,6 +138,7 @@ import { modelsPackMemoryModelScenario } from './models-pack-memory-model.js';
 import { mouseInputModeScenario } from './mouse-input-mode.js';
 import { mouseModalAndAutocompleteScenario } from './mouse-modal-and-autocomplete.js';
 import { multiAccountLoginScenario } from './multi-account-login.js';
+import { newThreadFlagScenario } from './new-thread-flag.js';
 import { notificationInboxCrudFlowScenario } from './notification-inbox-crud-flow.js';
 import { notificationInboxReloadScenario } from './notification-inbox-reload.js';
 import { notificationInboxToolFlowScenario } from './notification-inbox-tool-flow.js';
@@ -320,6 +322,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'browser-wizard-browserbase': browserWizardBrowserbaseScenario,
   'browser-wizard-export': browserWizardExportScenario,
   'clipboard-image-paste': clipboardImagePasteScenario,
+  'code-mode-nested-calls': codeModeNestedCallsScenario,
+  'code-mode-paused-calls': codeModePausedCallsScenario,
   'connect-command': connectCommandScenario,
   'commit-attribution-prompt': commitAttributionPromptScenario,
   'codex-fast-model-picker': codexFastModelPickerScenario,
@@ -510,6 +514,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'thread-history': threadHistoryScenario,
   'resume-locked-thread': resumeLockedThreadScenario,
   'resume-missing-thread': resumeMissingThreadScenario,
+  'new-thread-flag': newThreadFlagScenario,
   'tool-history-reload': toolHistoryReloadScenario,
   'tool-schema-compat': toolSchemaCompatScenario,
   'tool-suspension-same-run-resume': toolSuspensionSameRunResumeScenario,

@@ -21,7 +21,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { ExperimentResultsList } from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
+import {
+  ExperimentResultsList,
+  inputColumn,
+  itemIdColumn,
+  scoresColumn,
+  tagsColumn,
+} from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
 import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
 import { IconDotGrid1x3Horizontal } from '@mastra/playground-ui/icons/central/IconDotGrid1x3Horizontal';
@@ -37,16 +43,12 @@ import { useInfiniteCompletedItems, useInfiniteReviewItems } from '@mastra/react
 import type { ReactNode } from 'react';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { ProposalTag } from './proposal-tag';
+import { useAgentModelChoice } from '@/domains/datasets/components/experiment-trigger/use-agent-model-choice';
 import { StudioExperimentResultDetail } from '@/domains/experiments/components/studio-experiment-result-detail';
-import { LLMProviders, LLMModels } from '@/domains/llm';
+import { ModelField, useDefaultModel } from '@/domains/llm';
 import { BulkTagPicker } from '@/domains/shared/components/bulk-tag-picker';
 
-const REVIEW_LIST_COLUMNS = [
-  { name: 'itemId', label: 'Item ID', size: 'auto' },
-  { name: 'input', label: 'Input', size: '20rem' },
-  { name: 'tags', label: 'Tags', size: 'auto' },
-  { name: 'scores', label: 'Scores', size: '6rem' },
-];
+const REVIEW_LIST_COLUMNS = [itemIdColumn('auto'), inputColumn(), tagsColumn(), scoresColumn()];
 
 const UNTAGGED = '__untagged__';
 const ALL_TAGS = 'all';
@@ -154,8 +156,9 @@ export function DatasetReview({
 
   const [showAnalyzeDialog, setShowAnalyzeDialog] = useState(false);
   const [analyzePrompt, setAnalyzePrompt] = useState('');
-  const [analyzeProvider, setAnalyzeProvider] = useState('');
-  const [analyzeModel, setAnalyzeModel] = useState('');
+  // Starts on the admin's default model, else a Mastra Gateway one, until another is picked.
+  const analyzeModelChoice = useAgentModelChoice(useDefaultModel());
+  const { provider: analyzeProvider, modelId: analyzeModel } = analyzeModelChoice;
 
   const [proposedAssignments, setProposedAssignments] = useState<
     Array<{ itemId: string; tags: string[]; reason: string; accepted: boolean }>
@@ -561,7 +564,7 @@ export function DatasetReview({
           ? paths.experimentItemLink(featuredItem.experimentId, featuredItem.itemId)
           : undefined
       }
-      onComplete={showCompleted || !featuredItem ? undefined : () => completeItem(featuredItem.id)}
+      onComplete={showCompleted ? undefined : async resultId => completeItem(resultId)}
       onPrevious={toPreviousItem}
       onNext={toNextItem}
       onClose={() => setFeaturedItemId(null)}
@@ -578,16 +581,13 @@ export function DatasetReview({
             <DialogDescription>Use an LLM to automatically suggest tags for the selected items.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            <div className="grid grid-cols-2 gap-2">
-              <Field className="gap-1">
-                <FieldLabel>Provider</FieldLabel>
-                <LLMProviders value={analyzeProvider} onValueChange={setAnalyzeProvider} />
-              </Field>
-              <Field className="gap-1">
-                <FieldLabel>Model</FieldLabel>
-                <LLMModels llmId={analyzeProvider} value={analyzeModel} onValueChange={setAnalyzeModel} />
-              </Field>
-            </div>
+            <Field className="gap-1">
+              <FieldLabel>Model</FieldLabel>
+              <ModelField
+                value={{ provider: analyzeProvider, model: analyzeModel }}
+                onValueChange={({ provider, model }) => analyzeModelChoice.setModel({ provider, modelId: model })}
+              />
+            </Field>
             <Txt variant="meta" tone="muted">
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>
@@ -701,17 +701,23 @@ export function DatasetReview({
           ) : (
             <ExperimentResultsList
               results={displayItems}
-              isLoading={false}
-              featuredResultId={featuredItemId}
-              onResultClick={handleRowClick}
               columns={REVIEW_LIST_COLUMNS}
-              selectedIds={showCompleted ? undefined : selectedItemIds}
-              onToggleSelect={showCompleted ? undefined : toggleSelect}
-              onToggleSelectAll={showCompleted ? undefined : toggleSelectAll}
-              setEndOfListElement={displayQuery.setEndOfListElement}
-              hasNextPage={displayQuery.hasNextPage}
-              isFetchingNextPage={displayQuery.isFetchingNextPage}
-            />
+              selection={
+                showCompleted
+                  ? undefined
+                  : { selectedIds: selectedItemIds, onToggle: toggleSelect, onToggleAll: toggleSelectAll }
+              }
+            >
+              <ExperimentResultsList.Header />
+              <ExperimentResultsList.Rows
+                featuredResultId={featuredItemId ?? undefined}
+                onResultClick={item => handleRowClick(item.id)}
+              />
+              {displayQuery.isFetchingNextPage && <ExperimentResultsList.LoadingMore />}
+              {displayQuery.hasNextPage && !displayQuery.isFetchingNextPage && (
+                <ExperimentResultsList.NextPage setEndOfListElement={displayQuery.setEndOfListElement} />
+              )}
+            </ExperimentResultsList>
           )}
         </div>
 

@@ -2,12 +2,13 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { BoardSettingsFocusPanel } from '../../../pages/board/BoardSettingsFocusPanel';
+import { RouterBoardSettingsHost } from '../../../pages/board/RouterBoardSettingsHost';
 import { describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../e2e/ui/render';
 import type { IntakeTestResponse } from '../../../../api/types';
-import { TestPanel } from '../components/testPanel/TestPanel';
 
 const PROJECT = `${TEST_BASE_URL}/web/factory/projects/fp-1`;
 const URL = 'https://github.com/mastra-ai/mastra/issues/12';
@@ -60,7 +61,15 @@ function serveTest(response: IntakeTestResponse | { status: number; message: str
 function renderPanel(subject: string, onEditRule = vi.fn()) {
   renderWithProviders(
     <MemoryRouter>
-      <TestPanel factoryId="fp-1" boardId="work" subject={subject} onEditRule={onEditRule} onClose={vi.fn()} />
+      <RouterBoardSettingsHost factoryId="fp-1">
+        <BoardSettingsFocusPanel
+          factoryId="fp-1"
+          boardId="work"
+          focus={{ test: subject }}
+          onFocus={focus => 'rule' in focus && onEditRule(focus.rule)}
+          onClose={vi.fn()}
+        />
+      </RouterBoardSettingsHost>
     </MemoryRouter>,
   );
   return onEditRule;
@@ -71,7 +80,8 @@ describe('TestPanel', () => {
     const bodies = serveTest(routed);
     renderPanel(URL);
 
-    expect(await screen.findByText('Goes to Work › intake')).toBeInTheDocument();
+    // The phase is named from the catalog, read alongside the test.
+    expect(await screen.findByText('Goes to Work › Intake')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Crash on start' })).toHaveAttribute('href', URL);
     expect(screen.getByText('mastra-ai/mastra #12')).toBeInTheDocument();
     expect(bodies).toEqual([{ url: URL }]);
@@ -87,7 +97,7 @@ describe('TestPanel', () => {
     const bodies = serveTest(routed);
     renderPanel(ITEM_ID);
 
-    await screen.findByText('Goes to Work › intake');
+    await screen.findByText('Goes to Work › Intake');
     expect(bodies).toEqual([{ itemId: ITEM_ID }]);
   });
 

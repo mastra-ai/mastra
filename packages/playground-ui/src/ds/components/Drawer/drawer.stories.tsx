@@ -24,7 +24,7 @@ import {
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof Drawer> = {
-  title: 'Feedback/Drawer',
+  title: 'Design System/Feedback/Drawer',
   component: Drawer,
   parameters: {
     layout: 'centered',

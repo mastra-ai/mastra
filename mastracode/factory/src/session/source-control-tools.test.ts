@@ -194,6 +194,46 @@ describe('createSourceControlTools', () => {
     });
   });
 
+  it.each(['card-creator', 'user-1', 'unlinked'])(
+    'derives creator %s from the persisted card for creation and guidance',
+    async creator => {
+      const seed = await createFactoryStorageForTests();
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
+      await seed.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: creator,
+        factoryProjectId: project.id,
+        workItem: { input: { board: 'work', title: 'A card', stages: ['execute'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: 'project-1',
+        kickoffKey: 'creator-test',
+        kickoffMessage: null,
+      });
+      const setup = await fixture();
+      const linkedLogins = vi.fn(async () => (creator === 'unlinked' ? [] : ['ada']));
+      const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins: linkedLogins };
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: 'github', storage: setup.storage, versionControl }],
+        audit: setup.audit,
+        workItems: seed.workItems,
+      });
+      expect(linkedLogins).toHaveBeenCalledWith([creator]);
+      expect(tools.source_control_create_change_request!.description.includes('--assignee ada')).toBe(
+        creator !== 'unlinked',
+      );
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: 'user-1',
+          additionalAssigneeUserIds: [creator],
+        }),
+      );
+    },
+  );
+
   it('creates a change request only for the active persisted session target', async () => {
     const setup = await fixture();
     const tools = await createSourceControlTools({
@@ -213,6 +253,7 @@ describe('createSourceControlTools', () => {
       connection: { type: 'oauth', accessToken: 'server-opaque-connection' },
       sourceId: 'acme/repo',
       actingUserId: 'user-1',
+      assigneeUserId: 'user-1',
       title: 'Ship it',
       body: 'Body',
       baseBranch: 'main',
@@ -224,6 +265,36 @@ describe('createSourceControlTools', () => {
       }),
     );
   });
+
+  it.each(['user-1', 'slack-requester'])(
+    'assigns linked Slack requester %s without changing credentials',
+    async senderId => {
+      const setup = await fixture();
+      const context = requestContext();
+      context.set('mastra__factorySlackSender', { userId: senderId, orgId: 'org-1' });
+      const getPullRequestAssigneeLogins = vi.fn(async () => ['grace']);
+      const tools = await createSourceControlTools({
+        requestContext: context,
+        providers: [
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, getPullRequestAssigneeLogins },
+          },
+        ],
+        audit: setup.audit,
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith([senderId]);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee grace');
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Slack request' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: senderId,
+        }),
+      );
+    },
+  );
 
   describe('self-review gate', () => {
     const approved = 'a'.repeat(40);
@@ -1075,6 +1146,131 @@ describe('createSourceControlTools', () => {
       const { setup, run } = await submit({ event: 'approve', body: `Verdict: approve\nReviewed head: ${head}\n` });
       await expect(run).resolves.toEqual({ id: 'review-1' });
       expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ commitId: head }));
+    });
+  });
+
+  describe('the review connection a brokered verdict is posted with', () => {
+    const head = 'cd1e5903851234567890abcdef1234567890abcd';
+    const body = `Verdict: approve\nReviewed head: ${head}\n`;
+    const repositoryConnection = { type: 'oauth', accessToken: 'server-opaque-connection' };
+    const reviewerConnection = { type: 'oauth', accessToken: 'ghp_reviewer' };
+    const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
+      selfReviewApprovedHead: async () => undefined,
+      recordRepository: async () => undefined,
+    };
+
+    async function reviewTools(
+      providerId: 'github' | 'gitlab',
+      workItem?: Parameters<typeof createSourceControlTools>[0]['workItem'],
+    ) {
+      const setup = await fixture(providerId);
+      const tools = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: providerId, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        ...(workItem ? { workItem } : {}),
+      });
+      return { setup, tools };
+    }
+
+    it('signs a GitHub verdict with the connection the session resolves, after checking the head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).toHaveBeenCalledWith({ providerId: 'github', orgId: 'org-1' });
+      // Head validation still reads the repository's own connection; only the
+      // final review carries the reviewer credential.
+      expect(setup.getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: repositoryConnection, pullRequestId: '17' }),
+      );
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'approve', commitId: head }),
+      );
+    });
+
+    it('posts as the repository connection when the session resolves no reviewer connection', async () => {
+      const reviewConnection = vi.fn(async () => undefined);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the session has no Work item', async () => {
+      const { setup, tools } = await reviewTools('github');
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts as the repository connection when the Work item offers no reviewer connection', async () => {
+      const { setup, tools } = await reviewTools('github', workItemWithoutReview);
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('never consults the reviewer connection for a non-GitHub provider', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('gitlab', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).toHaveBeenCalledWith(expect.objectContaining({ connection: repositoryConnection }));
+    });
+
+    it('posts nothing when resolving the reviewer connection fails', async () => {
+      const reviewConnection = vi.fn(async () => {
+        throw new Error('The active review binding could not be read.');
+      });
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({ changeRequestId: 17, event: 'approve', body }),
+      ).rejects.toThrow(/review binding could not be read/);
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('never consults the reviewer connection for a stale reviewed head', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'approve',
+          body: `Verdict: approve\nReviewed head: ${'c'.repeat(40)}\n`,
+        }),
+      ).rejects.toThrow(/current change-request head/);
+      expect(reviewConnection).not.toHaveBeenCalled();
+      expect(setup.createReview).not.toHaveBeenCalled();
+    });
+
+    it('signs a request-changes verdict with the resolved reviewer connection too', async () => {
+      const reviewConnection = vi.fn(async () => reviewerConnection);
+      const { setup, tools } = await reviewTools('github', { ...workItemWithoutReview, reviewConnection });
+
+      await expect(
+        (tools.source_control_review_change_request!.execute as any)({
+          changeRequestId: 17,
+          event: 'request-changes',
+          body: `Verdict: request changes\nReviewed head: ${head}\n\nFix it.`,
+        }),
+      ).resolves.toEqual({ id: 'review-1' });
+      expect(setup.createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: reviewerConnection, event: 'request-changes' }),
+      );
     });
   });
 

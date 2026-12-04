@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MastraFGAPermissions } from '../../../../auth/ee';
 import { executeAdoptedBackgroundOperation } from '../../../../background-tasks/adoption';
+import { sanitizeToolArguments } from '../../../../background-tasks/resolve-config';
 import type { ToolBackgroundConfig } from '../../../../background-tasks/types';
 import type { PubSub } from '../../../../events/pubsub';
 import { STEP_MODEL_MESSAGES_KEY } from '../../../../loop/run-scope-keys';
@@ -100,7 +101,13 @@ import {
   globalRunRegistry,
   markRunActive,
 } from '../../run-registry';
-import { claimSegmentEnd, liveSegmentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
+import {
+  claimSegmentEnd,
+  liveSegmentSpan,
+  segmentAutoResume,
+  segmentOwnsStep,
+  segmentSpanData,
+} from '../../segment-spans';
 import { emitSuspendedEvent, emitChunkEvent } from '../../stream-adapter';
 import type {
   DurableToolCallInput,
@@ -439,6 +446,21 @@ async function processChunkThroughOutputProcessors(
     // this pipeline, so end the spans opened for this chunk here.
     endSpansAfterProcessing: true,
   });
+}
+
+/**
+ * The run's `autoResumeSuspendedTools` for its current segment, persisted with each suspension: a resume can override
+ * the value the run started with, and a later resume in another process that leaves the option out reads the latest
+ * one back from the snapshot. The resume carries its value on the segment's request context, which reaches a step on
+ * any worker; this process's registry entry stands in when user code cleared it. (#30190)
+ */
+function runAutoResumeSuspendPayload(
+  carried: boolean | undefined,
+  registryEntry: Pick<RunRegistryEntry, 'autoResumeSuspendedTools'> | undefined,
+  startOptions: Pick<SerializableDurableOptions, 'autoResumeSuspendedTools'> | undefined,
+): { __autoResumeSuspendedTools?: boolean } {
+  const value = carried ?? registryEntry?.autoResumeSuspendedTools ?? startOptions?.autoResumeSuspendedTools;
+  return value === undefined ? {} : { __autoResumeSuspendedTools: value };
 }
 
 /**
@@ -867,7 +889,7 @@ export function createDurableToolCallStep() {
             type: 'tool-error',
             runId,
             from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
           });
         }
         return {
@@ -888,10 +910,23 @@ export function createDurableToolCallStep() {
             type: 'tool-error',
             runId,
             from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
           });
         }
         return { ...typedInput, error };
+      }
+
+      // Drop a `_background` override the resolved policy disallows (#31614, #31612) before the
+      // args reach schema validation, the approval checks, `beforeApproval`, and execute, so a
+      // stray model field cannot fail a strict schema or leak into the tool. An allowed override
+      // is left in place for the background dispatch extraction below.
+      if (typeof args === 'object' && args !== null) {
+        args = sanitizeToolArguments({
+          args,
+          toolName,
+          toolConfig: (tool as { backgroundConfig?: ToolBackgroundConfig } | undefined)?.backgroundConfig,
+          agentConfig: registryEntry?.backgroundTasksConfig,
+        });
       }
 
       // Get memory-related state for message persistence. Fall back to the
@@ -1432,6 +1467,11 @@ export function createDurableToolCallStep() {
             toolCallId,
             toolName,
             args,
+            ...runAutoResumeSuspendPayload(
+              segmentAutoResume(requestContext, runId),
+              getRunRegistryEntry(runId, mastra as Mastra | undefined),
+              agentOptions,
+            ),
           },
           {
             resumeLabel: toolCallId,
@@ -1719,6 +1759,8 @@ export function createDurableToolCallStep() {
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
+        runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
         getMessages: messageList ? () => messageList.get.all.db() : undefined,
         workspace,
@@ -1855,6 +1897,11 @@ export function createDurableToolCallStep() {
               // partitioned per tool call (resumeLabel = toolCallId), so the
               // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+              ...runAutoResumeSuspendPayload(
+                segmentAutoResume(requestContext, runId),
+                getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                agentOptions,
+              ),
             },
             { resumeLabel: toolCallId },
           );
@@ -1922,6 +1969,11 @@ export function createDurableToolCallStep() {
             // resume leg continues the delegate's suspended run instead of
             // restarting it (#20496; mirrors the approval branch above).
             ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+            ...runAutoResumeSuspendPayload(
+              segmentAutoResume(requestContext, runId),
+              getRunRegistryEntry(runId, mastra as Mastra | undefined),
+              agentOptions,
+            ),
           },
           { resumeLabel: toolCallId },
         );
@@ -2891,7 +2943,13 @@ export function createDurableToolCallStep() {
                 type: 'tool-error' as const,
                 runId,
                 from: ChunkFrom.AGENT,
-                payload: { toolCallId, toolName, args, error: toolError },
+                payload: {
+                  toolCallId,
+                  toolName,
+                  args,
+                  error: toolError,
+                  providerMetadata: typedInput.providerMetadata,
+                },
               },
               {
                 policy: toolPayloadTransform,

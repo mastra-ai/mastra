@@ -3694,6 +3694,196 @@ describe('Observer Agent Helpers', () => {
       }
     });
 
+    it('auto mode drops attachments when any model of a fallback list is text-only', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash' },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode ignores a disabled text-only model in a fallback list', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash', enabled: false },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).not.toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode leaves no unhandled rejection when an async fallback resolver fails', async () => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      const fallbackListFn = () => [
+        { id: 'primary', model: 'openai/gpt-4o' },
+        { id: 'broken', model: async () => Promise.reject(new Error('missing provider key')) },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      let capturedPrompt: any;
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi.spyOn(llmModule, 'modelSupportsAttachments').mockReturnValue(true);
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(unhandled).not.toHaveBeenCalled();
+        // A model it can't identify still counts as taking attachments.
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
     it('should keep skip-continuation task guidance separate from resolved output sections', async () => {
       let capturedPrompt: any;
 
@@ -9735,12 +9925,13 @@ describe('Resource Scope: other-conversation blocks after observation', () => {
     const omContent = omContents.join('\n\n');
 
     expect(omContents[0]).toContain(
-      'The following observations block contains your memory of past conversations with this user.',
+      'The following observations blocks contain your memory of past conversations with this user.',
     );
-    expect(omContents).toContain('<observations>');
-    expect(omContents).toContain(`<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>`);
     expect(omContents).toContain(
-      `<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>`,
+      `<observations>\n<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>\n</observations>`,
+    );
+    expect(omContents).toContain(
+      `<observations>\n<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>\n</observations>`,
     );
 
     // KEY ASSERTION: Thread A's already-observed messages (≤ lastObservedAt) should NOT
@@ -10718,6 +10909,62 @@ describe('Async Buffering Config Validation', () => {
     });
     expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
     expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
+  });
+
+  describe('tiny messageTokens with fractional bufferTokens', () => {
+    const createOM = (observation: Record<string, unknown>) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'thread',
+        model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
+        observation: observation as any,
+      });
+
+    it('allows messageTokens: 2 with default buffering', () => {
+      const om = createOM({ messageTokens: 2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
+    });
+
+    it('allows messageTokens: 3 with default buffering', () => {
+      const om = createOM({ messageTokens: 3 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('allows messageTokens: 2 with explicit bufferTokens: 0.2', () => {
+      const om = createOM({ messageTokens: 2, bufferTokens: 0.2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('names messageTokens and its minimum for messageTokens: 1 with default buffering', () => {
+      let error: Error | undefined;
+      try {
+        createOM({ messageTokens: 1 });
+      } catch (e) {
+        error = e as Error;
+      }
+      expect(error?.message).toContain('observation.messageTokens must be at least 2');
+      expect(error?.message).toContain('bufferTokens: false');
+      expect(error?.message).not.toContain('bufferTokens must be > 0');
+    });
+
+    it('allows messageTokens: 1 when buffering is disabled', () => {
+      const om = createOM({ messageTokens: 1, bufferTokens: false });
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
+    });
+
+    it('resolves memory.omEngine for messageTokens: 2', async () => {
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }) as any,
+            observation: { messageTokens: 2 },
+          },
+        },
+      });
+      await expect(memory.omEngine).resolves.toBeInstanceOf(ObservationalMemory);
+    });
   });
 
   it('should throw if bufferActivation is zero', () => {

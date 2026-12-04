@@ -78,7 +78,9 @@ describe('Opening board settings', () => {
     await user.click(await screen.findByRole('link', { name: 'Board settings' }));
     expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/boards/release/intake`);
 
-    const views = within(await screen.findByRole('navigation', { name: 'Board views' }));
+    // The loaded page replaces its skeleton, tabs included: read the tabs once the intake order shows.
+    await screen.findByRole('list', { name: 'Boards in intake order' });
+    const views = within(screen.getByRole('navigation', { name: 'Board views' }));
     await user.click(views.getByRole('link', { name: 'Board settings' }));
     await waitFor(() => expect(router.state.location.pathname).toBe(`/factories/${FACTORY_ID}/boards/release/config`));
     expect(await screen.findByRole('textbox', { name: 'Board name' })).toHaveValue('Release Preview');
@@ -257,7 +259,7 @@ describe('Who may change a board', () => {
 
     const planning = await openPhase('Planning', user);
     expect(planning.queryByRole('textbox', { name: 'Phase name' })).not.toBeInTheDocument();
-    expect(planning.getByRole('switch', { name: 'Planning: start on its own' })).toBeDisabled();
+    expect(planning.getByRole('switch', { name: 'Planning: start automatically' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
   });
 

@@ -19,7 +19,7 @@
  * `strict` — bad JSON with `errorStrategy: 'strict'`. Driven directly rather than through the helper,
  * because the helper's own `KNOWN_CHUNK_DIFFERENCES` entry for the `error` chunk
  * ("plain forwards the live `Error` under `type: 'error'`; durable and evented forward the serialised
- * error alone", COR-1390) stops reproducing for this scenario: the failure here is a structured-output
+ * error alone") stops reproducing for this scenario: the failure here is a structured-output
  * validation failure, so no engine carries a `type` key on the error payload and every engine forwards
  * the serialised error. `checkEngine` runs the stale check before any scenario declaration
  * (`parity.ts`, `staleKnownDifferences` returning early), so no per-scenario `differences`
@@ -31,7 +31,7 @@
  * carry `responseFormat: { type: 'json' }` with a plain JSON schema, never the raw Zod schema.
  *
  * Structured results and strict validation errors precede `finish` on every engine (COR-1499).
- * The remaining COR-1390 difference is their position relative to `step-finish`: plain emits them
+ * The remaining difference is their position relative to `step-finish`: plain emits them
  * before that chunk, while durable/evented emit them after. Plain also carries `output.object` in
  * `step-finish`, where the wrapped engines omit it.
  */
@@ -91,7 +91,7 @@ const STRUCTURED: Record<Variant, PublicStructuredOutputOptions<any>> = {
 };
 
 /**
- * COR-1390 (chunk order/content) — two `output`-envelope differences on the object-emitting variants:
+ * Two `output`-envelope differences on the object-emitting variants:
  *
  * 1. Order: plain emits the `object-result` chunk before `step-finish`/`finish`; durable and evented
  *    emit it after. The harness records the chunk `types` but pairs only the contract, so it never
@@ -138,7 +138,7 @@ function toWrappedChunkShape(turn: ParitySnapshot): ParitySnapshot {
 /** Only the object-emitting variants need the reshape; `warn` streams no `object-result`. */
 const OBJECT_RESULT_ORDER: EngineDifference = {
   reason:
-    'COR-1390: wrapped engines emit object-result after step-finish but before finish and omit the parsed object from step-finish.',
+    'wrapped engines emit object-result after step-finish but before finish and omit the parsed object from step-finish.',
   expect: plain => ({ ...plain, turns: plain.turns.map(toWrappedChunkShape) }),
 };
 
@@ -302,7 +302,7 @@ function moveErrorBeforeFinish(turn: ParitySnapshot): ParitySnapshot {
 
 const STRICT_ORDER: EngineDifference = {
   reason:
-    'COR-1390: wrapped engines validate after step-finish, retaining provider usage and stop reason; the error still precedes finish.',
+    'wrapped engines validate after step-finish, retaining provider usage and stop reason; the error still precedes finish.',
   expect: plain => ({ ...plain, turns: plain.turns.map(moveErrorBeforeFinish) }),
 };
 

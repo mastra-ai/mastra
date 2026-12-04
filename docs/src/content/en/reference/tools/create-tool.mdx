@@ -282,6 +282,13 @@ Mastra streams the tool call and returns `{ acknowledged: true }` as its result,
                         description: 'Resource ID for memory-enabled agents.',
                       },
                       {
+                        name: 'runId',
+                        type: 'string',
+                        isOptional: true,
+                        description:
+                          "ID of the agent run executing this tool. It matches the `runId` on the run's output chunks and stays the same when a durable or evented run moves to another process or resumes after an approval.",
+                      },
+                      {
                         name: 'writableStream',
                         type: 'WritableStream<any>',
                         isOptional: true,

@@ -25,6 +25,11 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "qwen3.5-397b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "gemma-4-31b-it": [
       {
         "type": "toggle"
@@ -33,6 +38,12 @@
     "gemma-4-26b-a4b-it": [
       {
         "type": "toggle"
+      }
+    ],
+    "glm-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
       }
     ],
     "deepseek-v4-flash": [
@@ -45,17 +56,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
-    "qwen3.5-397b": [
-      {
-        "type": "toggle"
       }
     ]
   }

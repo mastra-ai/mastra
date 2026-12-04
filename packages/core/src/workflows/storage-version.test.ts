@@ -449,7 +449,7 @@ describe('storageVersion per run', () => {
     expect(storedInNextStep?.steps.approve).toMatchObject({ status: 'success', output: { n: 1 } });
   });
 
-  it("stores a v1 run's resumed branch step with the next step's start, as before storage v2", async () => {
+  it("stores a v1 run's resumed branch step when it ends, before the next step runs", async () => {
     const storage = new MockStore();
     const store = storage.stores.workflows!;
     const workflow = createWorkflow({ id: 'branched', inputSchema: num, outputSchema: z.any() })
@@ -483,6 +483,9 @@ describe('storageVersion per run', () => {
     expect(resumed.status).toBe('success');
     expect(writes).toEqual([
       { status: 'running', steps: { approve: 'running' } },
+      // The resumed branch step now stores its own success when it ends, like storage v2,
+      // instead of only when the next step starts (issue #31873).
+      { status: 'running', steps: { approve: 'success' } },
       { status: 'running', steps: { approve: 'success', next: 'running' } },
       { status: 'running', steps: { approve: 'success', next: 'success' } },
       { status: 'success', steps: { approve: 'success', next: 'success' } },
