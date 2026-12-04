@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react';
 import { SpanDataPanel } from '../span-data-panel';
 import type { SpanDataPanelInputProps, SpanDataPanelOutputProps, SpanDataPanelProps } from '../span-data-panel';
+import { renderRecordedToolCall } from './recorded-tool-call';
 
 export type ComposedSpanPanelProps = Omit<SpanDataPanelProps, 'header' | 'children'> &
   SpanDataPanelInputProps &
-  SpanDataPanelOutputProps & {
+  Omit<SpanDataPanelOutputProps, 'renderToolCall'> & {
+    /** Draws the Output tab's tool calls; defaults to the recorded cards, as a host with only the trace draws them. */
+    renderToolCall?: SpanDataPanelOutputProps['renderToolCall'];
     /** The header's actions, e.g. `SpanDataPanel.CloseButton`. */
     actions?: ReactNode;
     /** The Feedback tab's content; no Feedback tab without it. */
@@ -17,7 +20,7 @@ export function ComposedSpanPanel({
   registeredTools,
   traceSpans,
   mcpAppTools,
-  renderToolCall,
+  renderToolCall = renderRecordedToolCall,
   actions,
   feedback,
   feedbackCount,
