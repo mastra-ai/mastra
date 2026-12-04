@@ -94,6 +94,7 @@
 }
 
 html.light {
+  /* Badge text takes a darker ramp step in light mode: the tone itself drops under 4.5:1 on a strong badge fill. */
   --destructive-subtle: color-mix(in oklab, var(--red-tone-bright) 10%, var(--card));
   --destructive-subtle-active: color-mix(in oklab, var(--red-tone-bright) 18%, var(--card));
   --destructive-edge: color-mix(in oklab, var(--red-tone-fill) 32%, var(--card));
@@ -103,7 +104,7 @@ html.light {
   --warning-subtle: color-mix(in oklab, var(--amber-tone-bright) 10%, var(--card));
   --warning-edge: color-mix(in oklab, var(--amber-tone-fill) 32%, var(--card));
   --warning-indicator: var(--amber-tone-fill);
-  --warning-foreground: var(--amber-tone);
+  --warning-foreground: var(--amber-800);
   --warning-subtle-foreground: var(--foreground);
   --success-subtle: color-mix(in oklab, var(--green-tone-bright) 10%, var(--card));
   --success-edge: color-mix(in oklab, var(--green-tone-fill) 32%, var(--card));
@@ -119,42 +120,42 @@ html.light {
   --badge-green-subtle: color-mix(in oklab, var(--green-tone-bright) 10%, transparent);
   --badge-green-edge: var(--green-300);
   --badge-green-indicator: var(--green-tone-fill);
-  --badge-green-foreground: var(--green-tone);
+  --badge-green-foreground: var(--green-700);
   --badge-red-strong: color-mix(in oklab, var(--red-tone-bright) 20%, transparent);
   --badge-red-subtle: color-mix(in oklab, var(--red-tone-bright) 10%, transparent);
   --badge-red-edge: var(--red-300);
   --badge-red-indicator: var(--red-tone-fill);
-  --badge-red-foreground: var(--red-tone);
+  --badge-red-foreground: var(--red-700);
   --badge-amber-strong: color-mix(in oklab, var(--amber-tone-bright) 20%, transparent);
   --badge-amber-subtle: color-mix(in oklab, var(--amber-tone-bright) 10%, transparent);
   --badge-amber-edge: var(--amber-300);
   --badge-amber-indicator: var(--amber-tone-fill);
-  --badge-amber-foreground: var(--amber-tone);
+  --badge-amber-foreground: var(--amber-800);
   --badge-blue-strong: color-mix(in oklab, var(--blue-tone-fill) 20%, transparent);
   --badge-blue-subtle: color-mix(in oklab, var(--blue-tone-fill) 12%, transparent);
   --badge-blue-edge: var(--blue-300);
   --badge-blue-indicator: var(--blue-tone-fill);
-  --badge-blue-foreground: var(--blue-tone);
+  --badge-blue-foreground: var(--blue-700);
   --badge-purple-strong: color-mix(in oklab, var(--purple-tone-fill) 20%, transparent);
   --badge-purple-subtle: color-mix(in oklab, var(--purple-tone-fill) 12%, transparent);
   --badge-purple-edge: var(--purple-300);
   --badge-purple-indicator: var(--purple-tone-fill);
-  --badge-purple-foreground: var(--purple-tone);
+  --badge-purple-foreground: var(--purple-700);
   --badge-orange-strong: color-mix(in oklab, var(--orange-tone-fill) 20%, transparent);
   --badge-orange-subtle: color-mix(in oklab, var(--orange-tone-fill) 12%, transparent);
   --badge-orange-edge: var(--orange-300);
   --badge-orange-indicator: var(--orange-tone-fill);
-  --badge-orange-foreground: var(--orange-tone);
+  --badge-orange-foreground: var(--orange-700);
   --badge-cyan-strong: color-mix(in oklab, var(--cyan-tone-fill) 20%, transparent);
   --badge-cyan-subtle: color-mix(in oklab, var(--cyan-tone-fill) 12%, transparent);
   --badge-cyan-edge: var(--cyan-300);
   --badge-cyan-indicator: var(--cyan-tone-fill);
-  --badge-cyan-foreground: var(--cyan-tone);
+  --badge-cyan-foreground: var(--cyan-700);
   --badge-pink-strong: color-mix(in oklab, var(--pink-tone-fill) 20%, transparent);
   --badge-pink-subtle: color-mix(in oklab, var(--pink-tone-fill) 12%, transparent);
   --badge-pink-edge: var(--pink-300);
   --badge-pink-indicator: var(--pink-tone-fill);
-  --badge-pink-foreground: var(--pink-tone);
+  --badge-pink-foreground: var(--pink-700);
 
   --product-studio-foreground: var(--cyan-tone);
   --product-studio: color-mix(in oklab, var(--cyan-tone-fill) 16%, var(--card));
