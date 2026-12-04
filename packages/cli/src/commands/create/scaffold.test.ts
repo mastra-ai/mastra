@@ -13,6 +13,7 @@ import {
   PNPM_WORKSPACE,
   publishStagedProject,
   writeEmptyScaffold,
+  writePreviewRegistryConfig,
 } from './utils';
 
 vi.mock('execa');
@@ -307,5 +308,41 @@ describe('owned staging publication', () => {
 
     expect(await fs.readFile(path.join(targetPath, 'sentinel.txt'), 'utf8')).toBe('preserve me');
     await expect(fs.stat(staging.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('preview registry config', () => {
+  const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
+
+  it('keeps the Mastra preview registry in the project .npmrc so later installs find snapshot versions', async () => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).resolves.toBe(true);
+
+    expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(`registry=${previewRegistry}\n`);
+  });
+
+  it('appends to a template .npmrc without dropping its settings', async () => {
+    const projectPath = await createInvocationDirectory();
+    await fs.writeFile(path.join(projectPath, '.npmrc'), 'engine-strict=true', 'utf8');
+
+    await writePreviewRegistryConfig(projectPath, previewRegistry);
+
+    expect(await fs.readFile(path.join(projectPath, '.npmrc'), 'utf8')).toBe(
+      `engine-strict=true\nregistry=${previewRegistry}\n`,
+    );
+  });
+
+  it.each([
+    ['no registry is set', undefined],
+    ['the public npm registry is set', 'https://registry.npmjs.org/'],
+    ['a private mirror is set', 'https://npm.internal.example.com/'],
+    ['another Artifact Registry project is set', 'https://us-central1-npm.pkg.dev/someone-else/npm/'],
+  ])('writes nothing when %s', async (_name, registry) => {
+    const projectPath = await createInvocationDirectory();
+
+    await expect(writePreviewRegistryConfig(projectPath, registry)).resolves.toBe(false);
+
+    expect(await listRelativeFiles(projectPath)).toEqual([]);
   });
 });

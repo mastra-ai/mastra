@@ -44,6 +44,27 @@ allowBuilds:
   utf-8-validate: true
 `;
 
+const PREVIEW_REGISTRY_PREFIX = 'https://us-central1-npm.pkg.dev/mastra-cloud/';
+
+/**
+ * Snapshot builds live only on Mastra's Google Artifact Registry. When create
+ * runs with `npm_config_registry` pointing there, persist it in the project's
+ * `.npmrc` so later installs still find those versions. Any other registry is
+ * left alone so a user's private mirror never ends up in a committed file.
+ */
+export async function writePreviewRegistryConfig(
+  projectPath: string,
+  registry = process.env.npm_config_registry ?? process.env.NPM_CONFIG_REGISTRY,
+): Promise<boolean> {
+  if (!registry?.startsWith(PREVIEW_REGISTRY_PREFIX)) return false;
+
+  const npmrcPath = path.join(projectPath, '.npmrc');
+  const existing = await fs.readFile(npmrcPath, 'utf8').catch(() => '');
+  const separator = existing && !existing.endsWith('\n') ? '\n' : '';
+  await fs.writeFile(npmrcPath, `${existing}${separator}registry=${registry}\n`, 'utf8');
+  return true;
+}
+
 export interface OwnedStagingDirectory {
   rootPath: string;
   projectPath: string;
