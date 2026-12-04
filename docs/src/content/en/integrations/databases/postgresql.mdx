@@ -1,9 +1,9 @@
 ---
-title: 'PostgreSQL | Database'
-description: 'Persist Mastra application data in PostgreSQL with PostgresStore, configure connections and pools, initialize schemas, and enable observability.'
+title: "PostgreSQL | Database"
+description: "Persist Mastra application data in PostgreSQL with PostgresStore, configure connections and pools, initialize schemas, and enable observability."
 packages:
-  - '@mastra/memory'
-  - '@mastra/pg'
+  - "@mastra/memory"
+  - "@mastra/pg"
 ---
 
 # PostgreSQL
@@ -19,122 +19,122 @@ npm install @mastra/pg@latest
 ## Usage
 
 ```typescript
-import { PostgresStore } from '@mastra/pg';
+import { PostgresStore } from '@mastra/pg'
 
 const storage = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
   pipeline: true,
-});
+})
 ```
 
 ## Parameters
 
 <PropertiesTable
   content={[
-    {
-      name: 'id',
-      type: 'string',
-      description: 'Unique identifier for this storage instance.',
-      isOptional: false,
-    },
-    {
-      name: 'connectionString',
-      type: 'string',
-      description:
-        'PostgreSQL connection string (e.g., postgresql://user:pass@host:5432/dbname). Required unless using `pool` or individual host-based parameters (`host`, `port`, `database`, `user`, `password`).',
-      isOptional: true,
-    },
-    {
-      name: 'host',
-      type: 'string',
-      description:
-        'Database server hostname or IP address. Used with other host-based parameters as an alternative to connectionString.',
-      isOptional: true,
-    },
-    {
-      name: 'port',
-      type: 'number',
-      description: 'Database server port number. Defaults to 5432 if not specified.',
-      isOptional: true,
-    },
-    {
-      name: 'database',
-      type: 'string',
-      description: 'Name of the database to connect to.',
-      isOptional: true,
-    },
-    {
-      name: 'user',
-      type: 'string',
-      description: 'Database user for authentication.',
-      isOptional: true,
-    },
-    {
-      name: 'password',
-      type: 'string',
-      description: 'Password for the database user.',
-      isOptional: true,
-    },
-    {
-      name: 'pool',
-      type: 'pg.Pool',
-      description:
-        'Pre-configured pg.Pool instance. Use this to reuse an existing connection pool. When provided, Mastra will not create its own pool and will not close it when `store.close()` is called.',
-      isOptional: true,
-    },
-    {
-      name: 'schemaName',
-      type: 'string',
-      description: "The name of the schema you want the storage to use. Defaults to 'public'.",
-      isOptional: true,
-    },
-    {
-      name: 'ssl',
-      type: 'boolean | ConnectionOptions',
-      description:
-        'SSL configuration for the connection; set to true to use default SSL or provide a ConnectionOptions object for custom SSL settings.',
-      isOptional: true,
-    },
-    {
-      name: 'max',
-      type: 'number',
-      description: 'Maximum number of connections in the pool. Defaults to 20.',
-      isOptional: true,
-    },
-    {
-      name: 'idleTimeoutMillis',
-      type: 'number',
-      description: 'How long a connection can sit idle before being closed. Defaults to 30000 (30 seconds).',
-      isOptional: true,
-    },
-    {
-      name: 'pipeline',
-      type: 'boolean',
-      description:
-        "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on the memory writes a durable agent run makes in a transaction (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
-      isOptional: true,
-    },
-    {
-      name: 'disableInit',
-      type: 'boolean',
-      description:
-        'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations are run separately.',
-      isOptional: true,
-    },
-    {
-      name: 'skipDefaultIndexes',
-      type: 'boolean',
-      description: 'When true, default indexes will not be created during initialization.',
-      isOptional: true,
-    },
-    {
-      name: 'indexes',
-      type: 'CreateIndexOptions[]',
-      description: 'Custom indexes to create during initialization.',
-      isOptional: true,
-    },
-  ]}
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for this storage instance.',
+    isOptional: false,
+  },
+  {
+    name: 'connectionString',
+    type: 'string',
+    description:
+      'PostgreSQL connection string (e.g., postgresql://user:pass@host:5432/dbname). Required unless using `pool` or individual host-based parameters (`host`, `port`, `database`, `user`, `password`).',
+    isOptional: true,
+  },
+  {
+    name: 'host',
+    type: 'string',
+    description:
+      'Database server hostname or IP address. Used with other host-based parameters as an alternative to connectionString.',
+    isOptional: true,
+  },
+  {
+    name: 'port',
+    type: 'number',
+    description: 'Database server port number. Defaults to 5432 if not specified.',
+    isOptional: true,
+  },
+  {
+    name: 'database',
+    type: 'string',
+    description: 'Name of the database to connect to.',
+    isOptional: true,
+  },
+  {
+    name: 'user',
+    type: 'string',
+    description: 'Database user for authentication.',
+    isOptional: true,
+  },
+  {
+    name: 'password',
+    type: 'string',
+    description: 'Password for the database user.',
+    isOptional: true,
+  },
+  {
+    name: 'pool',
+    type: 'pg.Pool',
+    description:
+      'Pre-configured pg.Pool instance. Use this to reuse an existing connection pool. When provided, Mastra will not create its own pool and will not close it when `store.close()` is called.',
+    isOptional: true,
+  },
+  {
+    name: 'schemaName',
+    type: 'string',
+    description: "The name of the schema you want the storage to use. Defaults to 'public'.",
+    isOptional: true,
+  },
+  {
+    name: 'ssl',
+    type: 'boolean | ConnectionOptions',
+    description:
+      'SSL configuration for the connection; set to true to use default SSL or provide a ConnectionOptions object for custom SSL settings.',
+    isOptional: true,
+  },
+  {
+    name: 'max',
+    type: 'number',
+    description: 'Maximum number of connections in the pool. Defaults to 20.',
+    isOptional: true,
+  },
+  {
+    name: 'idleTimeoutMillis',
+    type: 'number',
+    description: 'How long a connection can sit idle before being closed. Defaults to 30000 (30 seconds).',
+    isOptional: true,
+  },
+  {
+    name: 'pipeline',
+    type: 'boolean',
+    description:
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on the memory writes a durable agent run makes in a transaction (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
+    isOptional: true,
+  },
+  {
+    name: 'disableInit',
+    type: 'boolean',
+    description:
+      'When true, automatic table creation/migrations are disabled. Useful for CI/CD pipelines where migrations are run separately.',
+    isOptional: true,
+  },
+  {
+    name: 'skipDefaultIndexes',
+    type: 'boolean',
+    description: 'When true, default indexes will not be created during initialization.',
+    isOptional: true,
+  },
+  {
+    name: 'indexes',
+    type: 'CreateIndexOptions[]',
+    description: 'Custom indexes to create during initialization.',
+    isOptional: true,
+  },
+]}
 />
 
 ## Constructor examples
@@ -142,15 +142,15 @@ const storage = new PostgresStore({
 You can instantiate `PostgresStore` in the following ways:
 
 ```ts
-import { PostgresStore } from '@mastra/pg';
-import { Pool } from 'pg';
+import { PostgresStore } from '@mastra/pg'
+import { Pool } from 'pg'
 
 // Using a connection string
 const store1 = new PostgresStore({
   id: 'pg-storage-1',
   connectionString: 'postgresql://user:password@localhost:5432/mydb',
   pipeline: true,
-});
+})
 
 // Using a connection string with pool options
 const store2 = new PostgresStore({
@@ -160,7 +160,7 @@ const store2 = new PostgresStore({
   max: 30, // Max pool connections
   idleTimeoutMillis: 60000, // Idle timeout
   ssl: { rejectUnauthorized: false },
-});
+})
 
 // Using individual connection parameters
 const store3 = new PostgresStore({
@@ -171,20 +171,20 @@ const store3 = new PostgresStore({
   user: 'user',
   password: 'password',
   pipeline: true,
-});
+})
 
 // Using a pre-configured pg.Pool (recommended for pool reuse)
 const existingPool = new Pool({
   connectionString: 'postgresql://user:password@localhost:5432/mydb',
   max: 20,
   // ... your custom pool configuration
-});
+})
 
 const store4 = new PostgresStore({
   id: 'pg-storage-4',
   pool: existingPool,
   schemaName: 'custom_schema', // optional
-});
+})
 ```
 
 ## Additional notes
@@ -229,7 +229,7 @@ Studio's Traces, Logs, and Metrics pages offer filter values (tags, service name
 To keep the refresh cheap on large datasets, it only scans events from the last 30 days. Values that appear exclusively in older events won't be suggested, though filtering by them still works. Use `discovery` to change the window or how often it refreshes:
 
 ```typescript
-import { PostgresStoreVNext } from '@mastra/pg';
+import { PostgresStoreVNext } from '@mastra/pg'
 
 const storage = new PostgresStoreVNext({
   id: 'pg-storage',
@@ -241,7 +241,7 @@ const storage = new PostgresStoreVNext({
       ttlSeconds: 15 * 60, // refresh at most every 15 minutes
     },
   },
-});
+})
 ```
 
 Lower `lookbackSeconds` if refreshes are slow, and raise `ttlSeconds` if they run more often than your filter values change. Only one process refreshes each cache entry at a time, so adding server instances doesn't multiply the work.
@@ -255,7 +255,7 @@ Creating a partition is DDL. If the role your app runs with can't create tables,
 A larger `futureDays` gives the scheduled job more time between runs:
 
 ```typescript
-import { PostgresStoreVNext } from '@mastra/pg';
+import { PostgresStoreVNext } from '@mastra/pg'
 
 const storage = new PostgresStoreVNext({
   id: 'pg-storage',
@@ -266,15 +266,15 @@ const storage = new PostgresStoreVNext({
       futureDays: 60, // pre-create 60 days of partitions on init()
     },
   },
-});
+})
 ```
 
 Then call `ensurePartitions()` from the scheduled job:
 
 ```typescript
 // OBSERVABILITY_DATABASE_URL connects as a role that owns the observability tables
-await storage.ensurePartitions();
-await storage.close();
+await storage.ensurePartitions()
+await storage.close()
 ```
 
 ### Initialization
@@ -282,35 +282,35 @@ await storage.close();
 When you pass storage to the Mastra class, `init()` is called automatically before any storage operation:
 
 ```typescript
-import { Mastra } from '@mastra/core';
-import { PostgresStore } from '@mastra/pg';
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
 
 const storage = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
-});
+})
 
 const mastra = new Mastra({
   storage, // init() is called automatically
-});
+})
 ```
 
 If you're using storage directly without Mastra, you must call `init()` explicitly to create the tables:
 
 ```typescript
-import { PostgresStore } from '@mastra/pg';
+import { PostgresStore } from '@mastra/pg'
 
 const storage = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
-});
+})
 
 // Required when using storage directly
-await storage.init();
+await storage.init()
 
 // Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory');
-const thread = await memoryStore?.getThreadById({ threadId: '...' });
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
 ```
 
 :::warning
@@ -328,19 +328,19 @@ If `init()` isn't called, tables won't be created and storage operations will fa
 If the runtime database role can't create tables or indexes, run `init()` once during deployment with a role that can:
 
 ```typescript title="scripts/init-storage.ts"
-import { PostgresStore } from '@mastra/pg';
+import { PostgresStore } from '@mastra/pg'
 
 const storage = new PostgresStore({
   id: 'pg-storage-init',
   connectionString: process.env.DATABASE_ADMIN_URL,
-});
+})
 
 try {
-  await storage.init();
+  await storage.init()
   // Only needed if the application uses Knowledge
-  await storage.initKnowledge();
+  await storage.initKnowledge()
 } finally {
-  await storage.close();
+  await storage.close()
 }
 ```
 
@@ -349,8 +349,8 @@ The runtime role needs read and write access to the tables this script creates. 
 Then set `disableInit: true` on the runtime store so it skips schema creation:
 
 ```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core';
-import { PostgresStore } from '@mastra/pg';
+import { Mastra } from '@mastra/core'
+import { PostgresStore } from '@mastra/pg'
 
 export const mastra = new Mastra({
   storage: new PostgresStore({
@@ -358,7 +358,7 @@ export const mastra = new Mastra({
     connectionString: process.env.DATABASE_URL,
     disableInit: true,
   }),
-});
+})
 ```
 
 `disableInit: true` also makes explicit `init()` calls a no-op, so leave it off the store in the deployment script.
@@ -368,19 +368,19 @@ export const mastra = new Mastra({
 If you already have a `pg.Pool` in your application (e.g., shared with an ORM or for Row Level Security), you can pass it directly to `PostgresStore`:
 
 ```typescript
-import { Pool } from 'pg';
-import { PostgresStore } from '@mastra/pg';
+import { Pool } from 'pg'
+import { PostgresStore } from '@mastra/pg'
 
 // Your existing pool (shared across your application)
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: 20,
-});
+})
 
 const storage = new PostgresStore({
   id: 'shared-storage',
   pool: pool,
-});
+})
 ```
 
 **Pool lifecycle behavior:**
@@ -393,37 +393,37 @@ const storage = new PostgresStore({
 `PostgresStore` exposes the underlying database client and pool for advanced use cases:
 
 ```typescript
-store.db; // DbClient - query interface with helpers (any, one, tx, etc.)
-store.pool; // pg.Pool - the underlying connection pool
+store.db // DbClient - query interface with helpers (any, one, tx, etc.)
+store.pool // pg.Pool - the underlying connection pool
 ```
 
 **Using `store.db` for queries:**
 
 ```typescript
 // Execute queries with helper methods
-const users = await store.db.any('SELECT * FROM users WHERE active = $1', [true]);
-const user = await store.db.one('SELECT * FROM users WHERE id = $1', [userId]);
-const maybeUser = await store.db.oneOrNone('SELECT * FROM users WHERE email = $1', [email]);
+const users = await store.db.any('SELECT * FROM users WHERE active = $1', [true])
+const user = await store.db.one('SELECT * FROM users WHERE id = $1', [userId])
+const maybeUser = await store.db.oneOrNone('SELECT * FROM users WHERE email = $1', [email])
 
 // Use transactions
 const result = await store.db.tx(async t => {
-  await t.none('INSERT INTO logs (message) VALUES ($1)', ['Started']);
-  const data = await t.any('SELECT * FROM items');
-  return data;
-});
+  await t.none('INSERT INTO logs (message) VALUES ($1)', ['Started'])
+  const data = await t.any('SELECT * FROM items')
+  return data
+})
 ```
 
 **Using `store.pool` directly:**
 
 ```typescript
 // Get a client for manual connection management
-const client = await store.pool.connect();
+const client = await store.pool.connect()
 try {
-  await client.query('SET LOCAL app.user_id = $1', [userId]);
-  const result = await client.query('SELECT * FROM protected_table');
-  return result.rows;
+  await client.query('SET LOCAL app.user_id = $1', [userId])
+  const result = await client.query('SELECT * FROM protected_table')
+  return result.rows
 } finally {
-  client.release();
+  client.release()
 }
 ```
 
@@ -446,28 +446,28 @@ WARNING: Creating a duplicate database object for the same connection.
 To prevent this, store the `PostgresStore` instance on the global object so it persists across HMR reloads:
 
 ```typescript title="src/mastra/storage.ts"
-import { PostgresStore } from '@mastra/pg';
-import { Memory } from '@mastra/memory';
+import { PostgresStore } from '@mastra/pg'
+import { Memory } from '@mastra/memory'
 
 // Extend the global type to include our instances
 declare global {
-  var pgStore: PostgresStore | undefined;
-  var memory: Memory | undefined;
+  var pgStore: PostgresStore | undefined
+  var memory: Memory | undefined
 }
 
 // Get or create the PostgresStore instance
 function getPgStore(): PostgresStore {
   if (!global.pgStore) {
     if (!process.env.DATABASE_URL) {
-      throw new Error('DATABASE_URL is not defined in environment variables');
+      throw new Error('DATABASE_URL is not defined in environment variables')
     }
     global.pgStore = new PostgresStore({
       id: 'pg-storage',
       connectionString: process.env.DATABASE_URL,
       ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
-    });
+    })
   }
-  return global.pgStore;
+  return global.pgStore
 }
 
 // Get or create the Memory instance
@@ -475,25 +475,25 @@ function getMemory(): Memory {
   if (!global.memory) {
     global.memory = new Memory({
       storage: getPgStore(),
-    });
+    })
   }
-  return global.memory;
+  return global.memory
 }
 
-export const storage = getPgStore();
-export const memory = getMemory();
+export const storage = getPgStore()
+export const memory = getMemory()
 ```
 
 Then use the exported instances in your Mastra configuration:
 
 ```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core/mastra';
-import { storage } from './storage';
+import { Mastra } from '@mastra/core/mastra'
+import { storage } from './storage'
 
 export const mastra = new Mastra({
   storage,
   // ...other config
-});
+})
 ```
 
 The pattern ensures only one `PostgresStore` instance is created regardless of how many times the module is reloaded during development. The same pattern can be applied to other storage providers like `LibSQLStore`.
@@ -509,14 +509,15 @@ This singleton pattern is only necessary during local development with HMR. In p
 To add PostgreSQL memory to an agent use the `Memory` class and create a new `storage` key using `PostgresStore`. The `connectionString` can either be a remote location, or a local database connection.
 
 ```typescript title="src/mastra/agents/example-pg-agent.ts"
-import { Memory } from '@mastra/memory';
-import { Agent } from '@mastra/core/agent';
-import { PostgresStore } from '@mastra/pg';
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { PostgresStore } from '@mastra/pg'
 
 export const pgAgent = new Agent({
   id: 'pg-agent',
   name: 'PG Agent',
-  instructions: 'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
   model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     storage: new PostgresStore({
@@ -527,31 +528,31 @@ export const pgAgent = new Agent({
       generateTitle: true, // Explicitly enable automatic title generation
     },
   }),
-});
+})
 ```
 
 ### Using the agent
 
 Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
 
-```typescript title="src/test-pg-agent.ts"
-import 'dotenv/config';
+```typescript title="src/test-pg-agent.ts" 
+import 'dotenv/config'
 
-import { mastra } from './mastra';
+import { mastra } from './mastra'
 
-const threadId = '123';
-const resourceId = 'user-456';
+const threadId = '123'
+const resourceId = 'user-456'
 
-const agent = mastra.getAgent('pg-agent');
+const agent = mastra.getAgent('pg-agent')
 
 const message = await agent.stream('My name is Mastra', {
   memory: {
     thread: threadId,
     resource: resourceId,
   },
-});
+})
 
-await message.textStream.pipeTo(new WritableStream());
+await message.textStream.pipeTo(new WritableStream())
 
 const stream = await agent.stream("What's my name?", {
   memory: {
@@ -565,10 +566,10 @@ const stream = await agent.stream("What's my name?", {
       messageRange: 2,
     },
   },
-});
+})
 
 for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk);
+  process.stdout.write(chunk)
 }
 ```
 
@@ -597,14 +598,14 @@ These indexes improve performance for filtered queries with sorting, including `
 You can control index creation via constructor options:
 
 ```typescript
-import { PostgresStore } from '@mastra/pg';
+import { PostgresStore } from '@mastra/pg'
 
 // Skip default indexes (manage indexes separately)
 const store = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
   skipDefaultIndexes: true,
-});
+})
 
 // Add custom indexes during initialization
 const storeWithCustomIndexes = new PostgresStore({
@@ -622,7 +623,7 @@ const storeWithCustomIndexes = new PostgresStore({
       columns: ["metadata->>'status'"],
     },
   ],
-});
+})
 ```
 
 For advanced index types, you can specify additional options:
@@ -637,67 +638,67 @@ For advanced index types, you can specify additional options:
 
 <PropertiesTable
   content={[
-    {
-      name: 'name',
-      type: 'string',
-      description: 'Unique name for the index',
-      isOptional: false,
-    },
-    {
-      name: 'table',
-      type: 'string',
-      description: "Table name (e.g., 'mastra_threads')",
-      isOptional: false,
-    },
-    {
-      name: 'columns',
-      type: 'string[]',
-      description: "Array of column names with optional sort order (e.g., ['id', 'createdAt DESC'])",
-      isOptional: false,
-    },
-    {
-      name: 'unique',
-      type: 'boolean',
-      description: 'Creates a unique constraint index',
-      isOptional: true,
-    },
-    {
-      name: 'concurrent',
-      type: 'boolean',
-      description: 'Creates index without locking table (default: true)',
-      isOptional: true,
-    },
-    {
-      name: 'where',
-      type: 'string',
-      description: 'Partial index condition (PostgreSQL specific)',
-      isOptional: true,
-    },
-    {
-      name: 'method',
-      type: "'btree' | 'hash' | 'gin' | 'gist' | 'spgist' | 'brin'",
-      description: "Index method (default: 'btree')",
-      isOptional: true,
-    },
-    {
-      name: 'opclass',
-      type: 'string',
-      description: 'Operator class for GIN/GIST indexes',
-      isOptional: true,
-    },
-    {
-      name: 'storage',
-      type: 'Record<string, any>',
-      description: 'Storage parameters (e.g., { fillfactor: 90 })',
-      isOptional: true,
-    },
-    {
-      name: 'tablespace',
-      type: 'string',
-      description: 'Tablespace name for index placement',
-      isOptional: true,
-    },
-  ]}
+  {
+    name: 'name',
+    type: 'string',
+    description: 'Unique name for the index',
+    isOptional: false,
+  },
+  {
+    name: 'table',
+    type: 'string',
+    description: "Table name (e.g., 'mastra_threads')",
+    isOptional: false,
+  },
+  {
+    name: 'columns',
+    type: 'string[]',
+    description: "Array of column names with optional sort order (e.g., ['id', 'createdAt DESC'])",
+    isOptional: false,
+  },
+  {
+    name: 'unique',
+    type: 'boolean',
+    description: 'Creates a unique constraint index',
+    isOptional: true,
+  },
+  {
+    name: 'concurrent',
+    type: 'boolean',
+    description: 'Creates index without locking table (default: true)',
+    isOptional: true,
+  },
+  {
+    name: 'where',
+    type: 'string',
+    description: 'Partial index condition (PostgreSQL specific)',
+    isOptional: true,
+  },
+  {
+    name: 'method',
+    type: "'btree' | 'hash' | 'gin' | 'gist' | 'spgist' | 'brin'",
+    description: "Index method (default: 'btree')",
+    isOptional: true,
+  },
+  {
+    name: 'opclass',
+    type: 'string',
+    description: 'Operator class for GIN/GIST indexes',
+    isOptional: true,
+  },
+  {
+    name: 'storage',
+    type: 'Record<string, any>',
+    description: 'Storage parameters (e.g., { fillfactor: 90 })',
+    isOptional: true,
+  },
+  {
+    name: 'tablespace',
+    type: 'string',
+    description: 'Tablespace name for index placement',
+    isOptional: true,
+  },
+]}
 />
 
 ### Schema-specific indexes
@@ -716,7 +717,7 @@ const storage = new PostgresStore({
       columns: ['status'],
     },
   ],
-});
+})
 
 // Creates index as: custom_schema_idx_threads_status
 ```
@@ -731,28 +732,28 @@ const indexes = await storage.db.any(`
   SELECT indexname, indexdef
   FROM pg_indexes
   WHERE tablename = 'mastra_messages'
-`);
+`)
 
 // Drop an index
-await storage.db.none('DROP INDEX IF EXISTS idx_my_custom_index');
+await storage.db.none('DROP INDEX IF EXISTS idx_my_custom_index')
 
 // Analyze index usage
 const stats = await storage.db.one(`
   SELECT idx_scan, idx_tup_read
   FROM pg_stat_user_indexes
   WHERE indexrelname = 'mastra_messages_thread_id_createdat_idx'
-`);
+`)
 ```
 
 ### Index types and use cases
 
 PostgreSQL offers different index types optimized for specific scenarios:
 
-| Index Type          | Best For                                | Storage size | Speed                      |
-| ------------------- | --------------------------------------- | ------------ | -------------------------- |
-| **btree** (default) | Range queries, sorting, general purpose | Moderate     | Fast                       |
-| **hash**            | Equality comparisons only               | Small        | Fast for `=`               |
-| **gin**             | JSONB, arrays, full-text search         | Large        | Fast for contains          |
-| **gist**            | Geometric data, full-text search        | Moderate     | Fast for nearest-neighbor  |
-| **spgist**          | Non-balanced data, text patterns        | Small        | Fast for specific patterns |
-| **brin**            | Large tables with natural ordering      | Small        | Fast for ranges            |
+| Index Type | Best For | Storage size | Speed |
+| - | - | - | - |
+| **btree** (default) | Range queries, sorting, general purpose | Moderate | Fast |
+| **hash** | Equality comparisons only | Small | Fast for `=` |
+| **gin** | JSONB, arrays, full-text search | Large | Fast for contains |
+| **gist** | Geometric data, full-text search | Moderate | Fast for nearest-neighbor |
+| **spgist** | Non-balanced data, text patterns | Small | Fast for specific patterns |
+| **brin** | Large tables with natural ordering | Small | Fast for ranges |
