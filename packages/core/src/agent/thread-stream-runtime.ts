@@ -5439,6 +5439,16 @@ export class AgentThreadStreamRuntime {
       }
       const abortOptions = { fenceResume: !options.localOnly, closeStoredRun };
       if (state.preparedRunsById.has(runId)) return this.abortRun(runId, resolvedPubSub, abortOptions);
+      const parkedProduced = this.#isParkedRun(state, runId) ? state.threadRunsById.get(runId) : undefined;
+      if (
+        parkedProduced?.produced &&
+        parkedProduced.agent.abortRunStream &&
+        state.threadKeysByRunId.get(runId) === key
+      ) {
+        // A produced run's end comes from its agent's stop, which cancels it in storage and ends its stream, and
+        // releases the record here; abortRun alone would only release the record and publish nothing for it.
+        return parkedProduced.agent.abortRunStream(runId);
+      }
       if (state.threadKeysByRunId.get(runId) === key) {
         // Reserved locally (a sendSignal wake that has not prepared its run yet):
         // record the abort intent so preparation aborts the run before it starts.
