@@ -170,6 +170,26 @@ export function PeekCount({ label, value }: { label: string; value: ReactNode })
 }
 const BODY_COMPONENTS: Components = { span: BodySpan };
 
+/** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
+export function KnowledgeLinkedMarkdown({
+  text,
+  index,
+  onPageClick,
+}: {
+  text: string;
+  index: KnowledgePageRefIndex;
+  onPageClick: (page: KnowledgePagePayload) => void;
+}) {
+  const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
+  return (
+    <BodyLinks.Provider value={links}>
+      <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
+        {text}
+      </MarkdownRenderer>
+    </BodyLinks.Provider>
+  );
+}
+
 export function KnowledgeDetailSection({
   label,
   count,

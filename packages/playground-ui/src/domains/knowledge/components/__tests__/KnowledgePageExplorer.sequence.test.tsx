@@ -352,3 +352,48 @@ describe('KnowledgePageExplorer sequence', () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe('KnowledgePageExplorer sequence item text', () => {
+  const linking = item('l1', '2026-11-03T09:00:00.000Z', 'See [[runbook]] for **steps**', {
+    title: 'See …',
+  });
+  const titled = item('l2', '2026-11-03T10:00:00.000Z', 'Rollback plan agreed', { title: 'Rollback' });
+
+  function linkSetup() {
+    const { source } = setup();
+    const linked: string[][] = [];
+    return {
+      linked,
+      source: {
+        ...source,
+        useSequence: (_pageId, requests) => requests.map(() => ok({ items: [titled, linking], nextCursor: null })),
+        useLinkedPages: keys => {
+          linked.push(keys);
+          return keys.map(key =>
+            key === 'runbook' ? ok({ page: runbook, notes: [], ancestors: [org], related: [] }) : idle,
+          );
+        },
+      } satisfies KnowledgeExplorerSource,
+    };
+  }
+
+  it('renders item text as markdown and opens the page a [[link]] in it resolves to', async () => {
+    const onSelect = vi.fn();
+    const { source, linked } = linkSetup();
+    renderPage(source, 'general', onSelect);
+    expect(linked.at(-1)).toEqual(['runbook']);
+    const row = within(screen.getByRole('list', { name: 'Sequence items' })).getAllByRole('listitem')[1]!;
+    expect(within(row).getByText('steps').tagName).toBe('STRONG');
+    await userEvent.click(within(row).getByRole('button', { name: 'Runbook' }));
+    expect(onSelect).toHaveBeenCalledWith('runbook');
+  });
+
+  it("hides a title that only repeats the start of the item's text, and keeps one that adds to it", () => {
+    const { source } = linkSetup();
+    renderPage(source, 'general');
+    const [first, second] = itemTexts();
+    expect(first).toContain('Rollback');
+    expect(first).toContain('Rollback plan agreed');
+    expect(second!.match(/See/g)).toHaveLength(1);
+  });
+});

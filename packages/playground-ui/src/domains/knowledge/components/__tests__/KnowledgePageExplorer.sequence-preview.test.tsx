@@ -13,6 +13,7 @@ import type {
   KnowledgeExplorerView,
 } from '../KnowledgePageExplorer';
 import { KnowledgePageExplorer } from '../KnowledgePageExplorer';
+import { KnowledgeSequencePreviewCard } from '../KnowledgeSequencePreview';
 
 function page(id: string, parentId: string | null, extra: Partial<KnowledgePagePayload> = {}): KnowledgePagePayload {
   return {
@@ -265,5 +266,26 @@ describe('KnowledgePageExplorer sequence preview beside the graph', () => {
     const { source } = setup();
     render(source, { selectedPageId: pageId, view: 'page' });
     expect((await screen.findByTestId('knowledge-page-kind')).textContent).toBe(label);
+  });
+});
+
+describe('KnowledgeSequencePreviewCard docked under the graph', () => {
+  it('shows 3 rows so it fits a short window, counts the rest, and hides its rows on request', async () => {
+    renderWithProviders(
+      <KnowledgeSequencePreviewCard
+        sequence={runbook}
+        preview={{ orderBy: 'position', items: steps, itemCount: 7 }}
+        onOpenItem={() => {}}
+        onOpenList={() => {}}
+      />,
+    );
+    const card = screen.getByTestId('knowledge-sequence-card');
+    expect(within(card).getAllByTestId('knowledge-sequence-card-item')).toHaveLength(3);
+    expect(within(card).getByTestId('knowledge-sequence-more-count').textContent).toBe('4 more');
+    await userEvent.click(within(card).getByRole('button', { name: 'Hide items' }));
+    expect(within(card).queryAllByTestId('knowledge-sequence-card-item')).toHaveLength(0);
+    expect(within(card).getByText('7 items')).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: 'Show items' }));
+    expect(within(card).getAllByTestId('knowledge-sequence-card-item')).toHaveLength(3);
   });
 });

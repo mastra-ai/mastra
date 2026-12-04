@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 
-import { KnowledgeDetailSection } from './KnowledgePageDetail';
+import { bodyLinkRefs, knowledgePageRefIndex } from '../lib/pageRefs';
+import type { KnowledgePageRefIndex } from '../lib/pageRefs';
+import type { KnowledgePagePayload } from '../pageTypes';
+import { KnowledgeDetailSection, KnowledgeLinkedMarkdown } from './KnowledgePageDetail';
 import type {
   KnowledgeExplorerSequenceInfo,
   KnowledgeExplorerSequenceItem,
@@ -14,6 +17,8 @@ import { Input } from '@/ds/components/Input';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
+
+const noLinkedPages = (): ReturnType<NonNullable<KnowledgeExplorerSource['useLinkedPages']>> => [];
 
 type Filters = Omit<KnowledgeExplorerSequenceRequest, 'cursor'>;
 /** Every item, only untyped items, or one declared type. */
@@ -55,14 +60,30 @@ function propertyText(value: unknown, type: string | undefined): string {
   return JSON.stringify(value);
 }
 
+/** A title that only repeats the start of the body (cut with an ellipsis) adds nothing on the card. */
+function titleRepeatsBody(title: string, body: string | null | undefined): boolean {
+  if (!body) return false;
+  // A mention reads `@name` in the title and `[[ref]]` in the body: compare the text around them.
+  const bare = (text: string) =>
+    text
+      .replace(/\[\[[^\]]*\]\]/g, '')
+      .replace(/@[\w.-]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const stem = bare(title.replace(/(…|\.\.\.)$/, ''));
+  return stem.length > 0 ? bare(body).startsWith(stem) : bare(body) === '';
+}
+
 function ItemRow({
   item,
   info,
   onOpenPage,
+  links,
 }: {
   item: KnowledgeExplorerSequenceItem;
   info?: KnowledgeExplorerSequenceInfo;
   onOpenPage?: (pageId: string) => void;
+  links?: { index: KnowledgePageRefIndex; onPageClick: (page: KnowledgePagePayload) => void };
 }) {
   const typeLabel = item.type ? (info?.itemSchema?.resolved?.types?.[item.type]?.label ?? item.type) : null;
   const properties = item.properties
@@ -94,7 +115,7 @@ function ItemRow({
         </Txt>
       ) : (
         <>
-          {item.title ? (
+          {item.title && !(pageId && onOpenPage) && titleRepeatsBody(item.title, item.body) ? null : item.title ? (
             pageId && onOpenPage ? (
               <Button variant="ghost" size="sm" className="self-start" onClick={() => onOpenPage(pageId)}>
                 {item.title}
@@ -106,9 +127,19 @@ function ItemRow({
             )
           ) : null}
           {item.body ? (
-            <Txt variant="body-sm" className="wrap-anywhere whitespace-pre-wrap">
-              {item.body}
-            </Txt>
+            links ? (
+              <div className="wrap-anywhere">
+                <KnowledgeLinkedMarkdown
+                  text={item.body.replace(/\n/g, '  \n')}
+                  index={links.index}
+                  onPageClick={links.onPageClick}
+                />
+              </div>
+            ) : (
+              <Txt variant="body-sm" className="wrap-anywhere whitespace-pre-wrap">
+                {item.body}
+              </Txt>
+            )
           ) : null}
           {item.links.length ? (
             <ul aria-label="Links" className="flex flex-col gap-0.5">
@@ -156,6 +187,8 @@ export function KnowledgeSequenceItems({
   info,
   useSequence,
   onOpenPage,
+  useLinkedPages,
+  onPageClick,
 }: {
   pageId: string;
   /** How the sequence orders its items and its item schema, from the page read. */
@@ -163,6 +196,10 @@ export function KnowledgeSequenceItems({
   useSequence: NonNullable<KnowledgeExplorerSource['useSequence']>;
   /** Opens a child page listed as an item. */
   onOpenPage?: (pageId: string) => void;
+  /** Fetches pages by id or `scope#path` ref, so `[[links]]` in item text resolve. */
+  useLinkedPages?: NonNullable<KnowledgeExplorerSource['useLinkedPages']>;
+  /** Opens a page a `[[link]]` in item text resolves to. */
+  onPageClick?: (page: KnowledgePagePayload) => void;
 }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -203,6 +240,20 @@ export function KnowledgeSequenceItems({
     }
   }
   const items = results.flatMap(result => result.data?.items ?? []);
+  const itemRefs = [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body) : [])))];
+  const refKeys = [...new Set(itemRefs.map(ref => ref.trim()))];
+  const linkedStates = (useLinkedPages ?? noLinkedPages)(refKeys);
+  const linkedSignature = refKeys.map((key, i) => `${key}=${linkedStates[i]?.data?.page?.id ?? ''}`).join('|');
+  const links = useMemo(() => {
+    if (!onPageClick) return undefined;
+    const byKey = new Map<string, KnowledgePagePayload>();
+    refKeys.forEach((key, i) => {
+      const page = linkedStates[i]?.data?.page;
+      if (page) byKey.set(key, page);
+    });
+    return { index: knowledgePageRefIndex(byKey.values(), byKey), onPageClick };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- states are new arrays each render; the signature names which pages arrived
+  }, [linkedSignature, onPageClick]);
   const next = results[results.length - 1]?.data?.nextCursor;
   const itemSchema = info.itemSchema;
   const declaredTypes = Object.entries(itemSchema?.resolved?.types ?? {});
@@ -323,7 +374,7 @@ export function KnowledgeSequenceItems({
       ) : (
         <ol aria-label="Sequence items" className="flex flex-col gap-3">
           {items.map(item => (
-            <ItemRow key={item.id} item={item} info={info} onOpenPage={onOpenPage} />
+            <ItemRow key={item.id} item={item} info={info} onOpenPage={onOpenPage} links={links} />
           ))}
         </ol>
       )}

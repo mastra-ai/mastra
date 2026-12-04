@@ -340,6 +340,8 @@ type InsetStyle = CSSProperties & {
 };
 const noTreeLevels = () => [];
 const noKeys: string[] = [];
+/** Width of the graph's control column on its right edge, plus a margin. */
+const GRAPH_CONTROLS_INSET = 56;
 const noLinkedPages = (): Array<KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>> => [];
 const noLinkQuery = <T,>(): KnowledgeExplorerQueryState<T> => ({ isPending: false, isError: false, error: null });
 /** Longest a pointer rests on a page before its links are fetched, so sweeping across the graph fetches none. */
@@ -803,6 +805,8 @@ function SelectedPage({
             info={detail.data.sequence}
             useSequence={source.useSequence}
             onOpenPage={onSelect}
+            useLinkedPages={source.useLinkedPages}
+            onPageClick={onPageClick}
           />
         ) : undefined
       }
@@ -1426,7 +1430,8 @@ export function KnowledgePageExplorer({
   const drawerShownId = drawerPageId ?? drawerLastId;
   const graphInsets = {
     left: treeInset(overlay, treeOpen),
-    right: drawerPageId ? PAGE_DRAWER_INSET : 0,
+    // The graph's own controls run down the right edge: keep nodes clear of them.
+    right: drawerPageId ? PAGE_DRAWER_INSET : GRAPH_CONTROLS_INSET,
     top: floatingToolbar ? (toolbar.height ?? 0) : 0,
     // The card sits 0.5rem above the pane's edge.
     bottom: sequenceDocked && sequenceDock.height ? sequenceDock.height + 8 : 0,
@@ -1435,7 +1440,7 @@ export function KnowledgePageExplorer({
     '--knowledge-toolbar-inset': `${graphInsets.top}px`,
     '--knowledge-tree-inset': `${graphInsets.left}px`,
     '--knowledge-tree-drawer-inset': `${overlay && treeOpen ? TREE_DRAWER_INSET : 0}px`,
-    '--knowledge-drawer-inset': `${graphInsets.right}px`,
+    '--knowledge-drawer-inset': `${drawerPageId ? PAGE_DRAWER_INSET : 0}px`,
   };
   const focusViewTab = () =>
     viewTabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
@@ -1711,7 +1716,7 @@ export function KnowledgePageExplorer({
                   nearIds={focusLinkIds}
                   settled={graphSettled}
                   insets={graphInsets}
-                  collapsibleLegend={overlay}
+                  collapsibleLegend
                   showCounts={dotCounts}
                   onPreview={page => {
                     if (isChildPlaceholder(page) && page.parentId) previewParent(page.parentId);

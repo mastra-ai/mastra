@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Ref } from 'react';
 
 import { SEQUENCE_PREVIEW_LIMIT, sequenceItemText } from '../lib/sequencePreview';
@@ -96,11 +97,19 @@ interface PreviewListProps {
   pending?: boolean;
   onOpenItem: (item: KnowledgeExplorerSequenceItem) => void;
   onOpenList: () => void;
+  /** Most rows shown; the rest are counted. */
+  limit?: number;
 }
 
 /** A sequence's first rows in its own order, then "N more · Open list" to the full list on the Page tab. */
-export function KnowledgeSequencePreviewList({ preview, pending, onOpenItem, onOpenList }: PreviewListProps) {
-  const shown = preview?.items.slice(0, SEQUENCE_PREVIEW_LIMIT) ?? [];
+export function KnowledgeSequencePreviewList({
+  preview,
+  pending,
+  onOpenItem,
+  onOpenList,
+  limit = SEQUENCE_PREVIEW_LIMIT,
+}: PreviewListProps) {
+  const shown = preview?.items.slice(0, limit) ?? [];
   const count = preview ? preview.itemCount - shown.length : 0;
   const orderBy = preview?.orderBy ?? 'position';
   return (
@@ -154,22 +163,37 @@ export function KnowledgeSequencePreviewCard({
   ...list
 }: PreviewListProps & { sequence: KnowledgePagePayload; className?: string; ref?: Ref<HTMLElement> }) {
   const total = list.preview?.itemCount ?? sequence.sequence?.itemCount;
+  const [collapsed, setCollapsed] = useState(false);
   return (
     <section
       ref={ref}
       aria-label={`${sequence.name} items`}
       data-testid="knowledge-sequence-card"
-      className={cn('flex flex-col gap-1 rounded-md border border-border bg-card p-2 shadow-overlay', className)}
+      className={cn(
+        'flex max-h-[35%] flex-col gap-1 overflow-y-auto rounded-md border border-border bg-card p-2 shadow-overlay',
+        className,
+      )}
     >
-      <Txt as="h3" variant="label" tone="ink" className="truncate">
-        {sequence.name}
-        {total !== undefined ? (
-          <Txt as="span" variant="meta" tone="muted" className="ml-1.5">
-            {total} {total === 1 ? 'item' : 'items'}
-          </Txt>
-        ) : null}
-      </Txt>
-      <KnowledgeSequencePreviewList {...list} />
+      <div className="flex items-center gap-2">
+        <Txt as="h3" variant="label" tone="ink" className="min-w-0 flex-1 truncate">
+          {sequence.name}
+          {total !== undefined ? (
+            <Txt as="span" variant="meta" tone="muted" className="ml-1.5">
+              {total} {total === 1 ? 'item' : 'items'}
+            </Txt>
+          ) : null}
+        </Txt>
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          data-testid="knowledge-sequence-card-toggle"
+          className="shrink-0 rounded-sm px-1 text-caption text-muted-foreground hover:text-foreground"
+          onClick={() => setCollapsed(current => !current)}
+        >
+          {collapsed ? 'Show items' : 'Hide items'}
+        </button>
+      </div>
+      {collapsed ? null : <KnowledgeSequencePreviewList limit={3} {...list} />}
     </section>
   );
 }
