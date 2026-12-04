@@ -12,8 +12,9 @@ import type { CredentialStore } from '../../auth/types.js';
 import { MastraCodeAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
 
 // A whole agent turn with observational memory, through the main agent's cache processor. Memory hints the start of
-// its context with `providerOptions.mastra.cacheBoundary: 'before-memory'` on the message before it, and the end of
-// its stable context with `cacheBoundary: true` on the last observation chunk. The hints live only in the prompt
+// its context with `providerOptions.mastra: { cacheBoundary: true, boundaryName: 'before-observations' }` on the
+// message before it, and the end of its stable context with `boundaryName: 'after-observations'` on the last
+// observation chunk. The hints live only in the prompt
 // handed to the model: they are never stored, and no provider adapter sends them.
 
 type Sent = { url: string; body: any; raw: string };
@@ -172,8 +173,16 @@ async function turn(
   return { prompt: prompts[0]!, wire: sent.at(-1)!, stored };
 }
 
-const hintedIndexes = (prompt: any[], hint: true | 'before-memory' = true) =>
-  prompt.flatMap((message, index) => (message.providerOptions?.mastra?.cacheBoundary === hint ? [index] : []));
+const hintedIndexes = (
+  prompt: any[],
+  boundaryName: 'before-observations' | 'after-observations' = 'after-observations',
+) =>
+  prompt.flatMap((message, index) =>
+    message.providerOptions?.mastra?.cacheBoundary === true &&
+    message.providerOptions.mastra.boundaryName === boundaryName
+      ? [index]
+      : [],
+  );
 const lastChunkIndex = (prompt: any[]) => prompt.map(message => isChunkText(message.content)).lastIndexOf(true);
 
 describe('memory cache hint in a whole agent turn', () => {
@@ -185,13 +194,13 @@ describe('memory cache hint in a whole agent turn', () => {
     const promptMemoryStart = prompt.findIndex(
       message => typeof message.content === 'string' && message.content.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD),
     );
-    expect(hintedIndexes(prompt, 'before-memory')).toEqual([promptMemoryStart - 1]);
+    expect(hintedIndexes(prompt, 'before-observations')).toEqual([promptMemoryStart - 1]);
 
     const system = wire.body.system as Array<{ text: string; cache_control?: unknown }>;
     const memoryStart = system.findIndex(block => block.text.startsWith(OBSERVATION_CONTEXT_PROMPT_THREAD));
     const lastChunk = system.map(block => isChunkText(block.text)).lastIndexOf(true);
     expect(memoryStart).toBeGreaterThan(0);
-    expect(system[memoryStart - 1]!.cache_control).toBeDefined(); // start mark, on the before-memory hint
+    expect(system[memoryStart - 1]!.cache_control).toBeDefined(); // start mark, on the before-observations hint
     expect(system[lastChunk]!.cache_control).toBeDefined(); // end mark, on the hinted chunk
     expect(wire.raw.match(/"cache_control"/g)?.length).toBe(4);
 
@@ -222,7 +231,7 @@ describe('memory cache hint in a whole agent turn', () => {
 
     expect(prompt.some(message => message.content === lookalike)).toBe(true);
     expect(hintedIndexes(prompt)).toEqual([]);
-    expect(hintedIndexes(prompt, 'before-memory')).toEqual([]);
+    expect(hintedIndexes(prompt, 'before-observations')).toEqual([]);
     // Only the usual marks: the same count as the same turn with a plain instruction.
     expect(marks(wire.raw)).toBe(marks(plain.wire.raw));
     expect(wire.raw.includes('cacheBoundary')).toBe(false);

@@ -125,7 +125,7 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
   });
 
-  it("marks the chunk memory hints with providerOptions.mastra.cacheBoundary over the last chunk's text", async () => {
+  it("marks the chunk an older memory hints with cacheBoundary: true and no boundaryName, over the last chunk's text", async () => {
     const { prompt, messageList } = memoryRequest('old');
     const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
 
@@ -140,23 +140,43 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(out)).toEqual([5, 8]);
   });
 
-  /** Memory's hints, as it sets them on this call's prompt: `'before-memory'` and `true` (the last chunk). */
-  const hint = (prompt: LanguageModelV2Prompt, index: number, cacheBoundary: true | 'before-memory') => {
-    prompt[index] = { ...prompt[index]!, providerOptions: { mastra: { cacheBoundary } } } as (typeof prompt)[number];
+  /** Memory's hints, as it sets them on this call's prompt: `cacheBoundary: true` with the boundary's name. */
+  const hint = (
+    prompt: LanguageModelV2Prompt,
+    index: number,
+    boundaryName: 'before-observations' | 'after-observations',
+  ) => {
+    prompt[index] = {
+      ...prompt[index]!,
+      providerOptions: { mastra: { cacheBoundary: true, boundaryName } },
+    } as (typeof prompt)[number];
   };
 
-  it("marks the message memory hints as 'before-memory', without reading the message list", async () => {
-    const { prompt } = memoryRequest('new');
-    hint(prompt, 1, 'before-memory');
+  it("marks the message memory names 'before-observations', without reading the message list", async () => {
+    const { prompt } = memoryRequest();
+    hint(prompt, 1, 'before-observations');
+    hint(prompt, 4, 'after-observations');
     const out = await run(new AnthropicCacheProcessor(), prompt, { messageList: new MessageList() });
 
     expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
-    expect(out![1]!.providerOptions).toEqual({ mastra: { cacheBoundary: 'before-memory' }, ...oneHour });
+    expect(out![1]!.providerOptions).toEqual({
+      mastra: { cacheBoundary: true, boundaryName: 'before-observations' },
+      ...oneHour,
+    });
   });
 
-  it("prefers memory's 'before-memory' hint over the message list tags", async () => {
+  it("marks the chunk memory names 'after-observations', never the 'before-observations' message, as the chunk", async () => {
+    const { prompt, messageList } = memoryRequest();
+    hint(prompt, 1, 'before-observations');
+    hint(prompt, 3, 'after-observations');
+    const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+    expect(markedIndexes(out)).toEqual([1, 3, 5, 8]);
+  });
+
+  it("prefers memory's 'before-observations' hint over the message list tags", async () => {
     const { prompt, messageList } = memoryRequest('new');
-    hint(prompt, 0, 'before-memory');
+    hint(prompt, 0, 'before-observations');
     const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
 
     expect(markedIndexes(out)).toEqual([0, 4, 5, 8]);
@@ -164,7 +184,7 @@ describe('AnthropicCacheProcessor', () => {
 
   it("ignores memory's hints on Chat Completions routes", async () => {
     const { prompt } = memoryRequest('new');
-    hint(prompt, 1, 'before-memory');
+    hint(prompt, 1, 'before-observations');
     const out = await run(new AnthropicCacheProcessor(), prompt, {
       apiProviderId: 'openrouter.chat',
       messageList: new MessageList(),

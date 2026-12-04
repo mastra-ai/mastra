@@ -8,17 +8,22 @@ import * as processors from '../index';
 import { ObservationalMemory } from '../index';
 
 // Memory renders each observation chunk as its own closed block, newest last, and puts what changes more often
-// (date hints, the current task) after them. It marks the last chunk with `providerOptions.mastra.cacheBoundary`
-// so a model adapter can place a real cache mark there. Provider adapters never read `providerOptions.mastra`.
+// (date hints, the current task) after them. It hints where the stable parts end with
+// `providerOptions.mastra.cacheBoundary: true` and a `boundaryName`, so a model adapter can place a real cache mark
+// there. Provider adapters never read `providerOptions.mastra`.
 
 const chunk = (time: string, text: string) => `Date: Nov 20, 2026\n* 🔴 (${time}) ${text}`;
 const boundary = (iso: string) => ObservationalMemory.createMessageBoundary(new Date(iso));
 const twoChunks = chunk('09:00', 'User likes tea') + boundary('2026-11-20T09:05:00Z') + chunk('10:00', 'User moved');
 
 type PromptMessage = { role: string; content: unknown; providerOptions?: Record<string, any> };
-const hinted = (message: PromptMessage) => message.providerOptions?.mastra?.cacheBoundary === true;
-const hintedBeforeMemory = (message: PromptMessage) =>
-  message.providerOptions?.mastra?.cacheBoundary === 'before-memory';
+const named = (message: PromptMessage, boundaryName: string) =>
+  message.providerOptions?.mastra?.cacheBoundary === true &&
+  message.providerOptions.mastra.boundaryName === boundaryName;
+const hinted = (message: PromptMessage) => named(message, 'after-observations');
+const hintedBeforeMemory = (message: PromptMessage) => named(message, 'before-observations');
+// What a reader from before `boundaryName` (Mastra Code 1.22) sees: `cacheBoundary: true` on any message.
+const hintedForOlderReader = (message: PromptMessage) => message.providerOptions?.mastra?.cacheBoundary === true;
 const isChunk = (message: PromptMessage) =>
   message.role === 'system' &&
   typeof message.content === 'string' &&
@@ -161,11 +166,23 @@ describe('observational memory cache boundary hint', () => {
       const next = prompt[prompt.indexOf(beforeMemory[0]!) + 1]!;
       expect(next.role).toBe('system');
       expect(String(next.content)).not.toContain('Help the user.');
-      expect(stored.includes('before-memory')).toBe(false);
+      expect(stored.includes('boundaryName')).toBe(false);
     },
   );
 
-  it('adds no before-memory hint for a Chat Completions model', async () => {
+  it('shows a reader that knows only cacheBoundary: true just the last chunk after memory starts', async () => {
+    const { prompt } = await run(twoChunks, false);
+    const memoryStart = prompt.findIndex(hintedBeforeMemory) + 1;
+    const chunkIndexes = prompt.flatMap((message, index) => (isChunk(message) ? [index] : []));
+
+    expect(memoryStart).toBeGreaterThan(0);
+    const olderReaderSees = prompt.flatMap((message, index) =>
+      index >= memoryStart && hintedForOlderReader(message) ? [index] : [],
+    );
+    expect(olderReaderSees).toEqual([chunkIndexes.at(-1)]);
+  });
+
+  it('adds no before-observations hint for a Chat Completions model', async () => {
     const { prompt } = await run(twoChunks, false, 'vllm.chat');
 
     expect(prompt.some(hintedBeforeMemory)).toBe(false);
@@ -202,23 +219,23 @@ describe('markObservationCacheBoundary', () => {
     expect(markObservationCacheBoundary([system('preamble')], 'anthropic.messages', ['preamble'])).toBeUndefined();
   });
 
-  it("hints the system message before memory's first message as 'before-memory', and that one only", () => {
+  it("names the system message before memory's first message 'before-observations', and that one only", () => {
     const withInstructions = [system('Instructions'), system('Skills'), ...prompt];
     const out = markObservationCacheBoundary(withInstructions, 'anthropic.messages', rendered)!;
 
     expect(out.map(message => message.content)).toEqual(withInstructions.map(message => message.content));
-    expect(out.map(message => message.providerOptions?.mastra?.cacheBoundary)).toEqual([
+    expect(out.map(message => message.providerOptions?.mastra)).toEqual([
       undefined,
-      'before-memory',
+      { cacheBoundary: true, boundaryName: 'before-observations' },
       undefined,
       undefined,
-      true,
+      { cacheBoundary: true, boundaryName: 'after-observations' },
       undefined,
     ]);
     expect(withInstructions.some(message => 'providerOptions' in message)).toBe(false);
   });
 
-  it('adds no before-memory hint when memory is the first message', () => {
+  it('adds no before-observations hint when memory is the first message', () => {
     const out = markObservationCacheBoundary(prompt, 'anthropic.messages', rendered)!;
 
     expect(out.some(message => hintedBeforeMemory(message as PromptMessage))).toBe(false);

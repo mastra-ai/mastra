@@ -152,7 +152,10 @@ describe('plugin skill paths in the system prompt', () => {
     const lastSystem = prompt.map(m => m.role).lastIndexOf('system');
     const withMemory = [
       ...prompt.slice(0, lastSystem),
-      { ...prompt[lastSystem], providerOptions: { mastra: { cacheBoundary: 'before-memory' } } },
+      {
+        ...prompt[lastSystem],
+        providerOptions: { mastra: { cacheBoundary: true, boundaryName: 'before-observations' } },
+      },
       { role: 'system', content: `${OBSERVATION_CONTEXT_PROMPT}\n<observations>synthetic</observations>` },
       ...prompt.slice(lastSystem + 1),
     ];
