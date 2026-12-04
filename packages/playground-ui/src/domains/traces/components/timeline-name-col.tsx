@@ -5,10 +5,9 @@ import { splitSpanName } from '../utils/span-timeline';
 import { SPAN_TREE_INDENT, SPAN_TREE_LINE, SPAN_TREE_META_GAP, SPAN_TREE_PAD_Y, SpanTreeRail } from './span-tree-rail';
 import { SpanTypeBadge } from './span-type-badge';
 import { Badge } from '@/ds/components/Badge';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { SegmentedName } from '@/ds/components/SegmentedName';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -154,7 +153,7 @@ export function TimelineNameCol({
               focusRing,
             )}
           >
-            {isExpanded ? <IconChevronDownMedium /> : <IconChevronRightMedium />}
+            <DisclosureChevron direction="right" />
           </button>
         )}
       </div>
