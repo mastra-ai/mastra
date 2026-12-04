@@ -552,9 +552,14 @@ export class ProcessorRunner {
       return;
     }
 
+    const storedThread = stateSignalBatch
+      ? undefined
+      : await resolvedMemory.getThreadById({ threadId: resolvedThreadId });
     const loadedThread = stateSignalBatch
       ? await stateSignalBatch.getThread()
-      : ((await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread);
+      : (storedThread ?? memoryContext?.thread);
+    // Only the request context had the thread: the first write creates it.
+    const createIfMissing = !stateSignalBatch && !storedThread;
     if (!loadedThread) {
       throw new Error(`[Processor:${processor.id}] computeStateSignal could not load thread ${resolvedThreadId}`);
     }
@@ -622,6 +627,7 @@ export class ProcessorRunner {
           resourceId: resolvedResourceId,
           threadId: resolvedThreadId,
           memoryConfig: memoryContext?.memoryConfig,
+          createIfMissing,
           messageList,
           defaultId: stateId,
           beforeAddSignal: beforeAddStateSignal,
@@ -653,6 +659,7 @@ export class ProcessorRunner {
         resourceId: resolvedResourceId,
         threadId: resolvedThreadId,
         memoryConfig: memoryContext?.memoryConfig,
+        createIfMissing,
         messageList,
         defaultId: stateId,
         beforeAddSignal: beforeAddStateSignal,
@@ -2141,8 +2148,8 @@ export class ProcessorRunner {
               }
               return batchResult.skipped ? batchResult : batchResult.signal;
             }
-            const loadedThread =
-              (await resolvedMemory.getThreadById({ threadId: resolvedThreadId })) ?? memoryContext?.thread;
+            const storedThread = await resolvedMemory.getThreadById({ threadId: resolvedThreadId });
+            const loadedThread = storedThread ?? memoryContext?.thread;
             if (!loadedThread) {
               throw new Error(`[Processor:${processor.id}] sendStateSignal could not load thread ${resolvedThreadId}`);
             }
@@ -2161,6 +2168,8 @@ export class ProcessorRunner {
               resourceId: resolvedResourceId,
               threadId: resolvedThreadId,
               memoryConfig: memoryContext?.memoryConfig,
+              // Only the request context had the thread: the write creates it.
+              createIfMissing: !storedThread,
               messageList,
               defaultId: processor.stateId ?? processor.id,
               beforeAddSignal: rotateResponseMessageId,

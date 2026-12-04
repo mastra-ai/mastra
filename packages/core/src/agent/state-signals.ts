@@ -326,16 +326,23 @@ export async function publishStateSignal({
 /**
  * Publishes a state signal with {@link publishStateSignal}, then writes the signal's tracking into the
  * stored thread's latest metadata through `memory.updateThreadMetadata`. Skipped signals write nothing.
+ *
+ * When the stored thread is gone, the tracking is written only with `createIfMissing`: the caller
+ * sets it when storage never had the thread (only the request context had it), so the write creates
+ * the row. Otherwise the thread was deleted after it was read, and saving the run's copy would bring
+ * it back.
  */
 export async function applyStateSignal({
   memory,
   resourceId,
   memoryConfig,
+  createIfMissing = false,
   ...args
 }: PublishStateSignalArgs & {
   memory: MastraMemory;
   resourceId: string;
   memoryConfig?: MemoryConfigInternal;
+  createIfMissing?: boolean;
 }): Promise<ApplyStateSignalResult> {
   const result = await publishStateSignal(args);
   if (result.skipped) return result;
@@ -351,8 +358,8 @@ export async function applyStateSignal({
       mastra: setStateSignalMetadata(latest.metadata, result.stateId, result.tracking).mastra,
     }),
   });
-  if (!updated) {
-    // No such thread (only the request context had it): saving the run's copy creates the row.
+  if (!updated && createIfMissing) {
+    // Only the request context had the thread: saving the run's copy creates the row.
     await memory.saveThread({
       thread: {
         ...thread,
@@ -404,6 +411,8 @@ export class StateSignalStepBatch {
   readonly #fallbackThread?: Partial<StorageThreadType> & { id: string };
   #load?: Promise<StorageThreadType | null>;
   #thread?: StorageThreadType;
+  /** Storage had the thread at some read: if it is gone at the write, it was deleted. */
+  #foundInStorage = false;
   readonly #changed = new Map<string, StateSignalTracking>();
   #closed = false;
   #lastWrite: Promise<void> = Promise.resolve();
@@ -456,6 +465,7 @@ export class StateSignalStepBatch {
 
   async #read(): Promise<StorageThreadType | null> {
     const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
+    if (stored) this.#foundInStorage = true;
     const loaded = stored ?? this.#fallbackThread;
     if (!loaded) return null;
     this.#thread = this.#normalize(loaded);
@@ -529,11 +539,13 @@ export class StateSignalStepBatch {
       .then(async () => {
         const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
         if (stored) {
+          this.#foundInStorage = true;
           this.#thread = this.#normalize(stored);
         } else if (!this.#thread && this.#fallbackThread) {
           this.#thread = this.#normalize(this.#fallbackThread);
         }
-        // Not found again: keep the step's copy, so the write below still creates the row.
+        // Not found again: keep the step's copy, so the write below still creates a row storage
+        // never had (and writes nothing for a thread that was deleted).
         const thread = this.#thread;
         if (!thread) return null;
         const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
@@ -561,8 +573,9 @@ export class StateSignalStepBatch {
    *
    * The write goes through `memory.updateThreadMetadata`: only the changed `stateSignals` entries
    * are merged into the latest metadata, so metadata another writer saved during the step survives.
-   * When the thread does not exist (deleted, or only the request context had it), the step's thread
-   * is saved whole through the memory, which creates the row as the unbatched path does.
+   * When the thread does not exist and storage never had it (only the request context did), the
+   * step's thread is saved whole through the memory, which creates the row as the unbatched path
+   * does. A thread storage had that is gone now was deleted: nothing is written, so it stays deleted.
    *
    * Writes run one after another: a late signal's write waits for the step's write to settle.
    */
@@ -600,9 +613,9 @@ export class StateSignalStepBatch {
         return { mastra: { ...mastra, stateSignals: { ...stateSignals, ...changed } } };
       },
     });
-    if (updated) return;
+    if (updated || this.#foundInStorage) return;
 
-    // No such thread (deleted, or only the request context had it): saving the step's copy, which
+    // Storage never had the thread (only the request context had it): saving the step's copy, which
     // holds this tracking, creates the row as the unbatched path does.
     await this.#memory.saveThread({
       thread: { ...thread, updatedAt: new Date() },

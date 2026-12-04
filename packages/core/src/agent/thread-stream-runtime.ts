@@ -9857,7 +9857,8 @@ export class AgentThreadStreamRuntime {
       throw new Error('sendStateSignal requires Mastra memory');
     }
 
-    const loadedThread = (await memory.getThreadById({ threadId })) ?? memoryContext?.thread;
+    const storedThread = await memory.getThreadById({ threadId });
+    const loadedThread = storedThread ?? memoryContext?.thread;
     if (!loadedThread) {
       throw new Error(`sendStateSignal could not load thread ${threadId}`);
     }
@@ -9878,6 +9879,8 @@ export class AgentThreadStreamRuntime {
       resourceId,
       threadId,
       memoryConfig: memoryContext?.memoryConfig,
+      // Only the request context had the thread: the write creates it.
+      createIfMissing: !storedThread,
       acceptedAt: new Date(),
     });
 

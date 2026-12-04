@@ -4667,13 +4667,15 @@ describe('ProcessorRunner', () => {
           );
         });
 
-        // On main a failed save leaves the sender's copy unchanged, so sending again saves again.
-        it('saves again when the same signal is resent after a failed save of a deleted thread', async () => {
+        // A failed save leaves the sender's copy unchanged, so sending again saves again.
+        it('saves again when the same signal is resent after a failed save', async () => {
           const { memory, store, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
-          await memory.deleteThread('thread-1');
           // The memory with storage is observed on its store: a spy on the memory itself would change its path.
-          const saveTarget: any = threadHome === 'in its storage' ? store : memory;
-          vi.spyOn(saveTarget, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          if (threadHome === 'in its storage') {
+            vi.spyOn(store, 'updateThreadMetadata').mockRejectedValueOnce(new Error('thread store unavailable'));
+          } else {
+            vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          }
           const signal = { cacheKey: 'progress:C', contents: 'progress C' };
 
           await expect(keptSend(signal)).rejects.toThrow('thread store unavailable');
@@ -4685,15 +4687,14 @@ describe('ProcessorRunner', () => {
           expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
         });
 
-        it('recreates a thread deleted after the step from the step copy', async () => {
-          const { memory, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+        // Saving the step's copy would bring back a thread someone deleted.
+        it('leaves a thread deleted after the step deleted', async () => {
+          const { memory, keptSend } = await runTwoBatchedSteps(threadHome);
           await memory.deleteThread('thread-1');
 
           await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
 
-          const stored = await stateSignals();
-          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
-          expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
+          expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
         });
       },
     );
@@ -4813,7 +4814,7 @@ describe('ProcessorRunner', () => {
     );
 
     it.each(['in its storage', 'behind its own API'] as const)(
-      'a thread deleted during the step is created again with its tracking (threads %s)',
+      'a thread deleted during the step stays deleted (threads %s)',
       async threadHome => {
         const storage = new InMemoryStore();
         const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
@@ -4857,11 +4858,116 @@ describe('ProcessorRunner', () => {
           resourceId: 'resource-1',
         });
 
-        const thread = await memory.getThreadById({ threadId: 'thread-1' });
-        expect(thread?.resourceId).toBe('resource-1');
-        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
+        // Saving the step's copy would bring back a thread someone deleted.
+        expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
       },
     );
+
+    describe('a thread deleted during the step', () => {
+      const runStep = async ({
+        memory,
+        processor,
+        contextThread,
+      }: {
+        memory: MockMemory;
+        processor: Processor;
+        contextThread: Record<string, unknown>;
+      }) => {
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: contextThread, resourceId: 'resource-1' });
+        const r = new ProcessorRunner({
+          inputProcessors: [processor],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: contextThread.id as string, resourceId: 'resource-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: contextThread.id as string,
+          resourceId: 'resource-1',
+        });
+      };
+
+      const storedMemory = async () => {
+        const storage = new InMemoryStore();
+        const memory = new MockMemory({ storage });
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        return { memory, store: (await storage.getStore('memory'))! };
+      };
+
+      it('stays deleted when computeStateSignal returns a signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async () => {
+              await memory.deleteThread('thread-1');
+              return { cacheKey: 'phase:v1', contents: 'phase' };
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      it('stays deleted when computeStateSignal sends a state signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async ({ sendStateSignal }) => {
+              await memory.deleteThread('thread-1');
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+              return undefined;
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      // The thread was never stored: only the request context had it, so the write creates it.
+      it('still creates a thread only the request context had', async () => {
+        const storage = new InMemoryStore();
+        const memory = new MockMemory({ storage });
+        await runStep({
+          memory,
+          contextThread: {
+            id: 'thread-2',
+            resourceId: 'resource-1',
+            title: 'From the request',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          processor: { id: 'phase', computeStateSignal: () => ({ cacheKey: 'phase:v1', contents: 'phase' }) },
+        });
+
+        const stored = await (await storage.getStore('memory'))!.getThreadById({ threadId: 'thread-2' });
+        expect(stored?.title).toBe('From the request');
+        expect((stored?.metadata?.mastra as any)?.stateSignals?.phase).toMatchObject({ currentCacheKey: 'phase:v1' });
+      });
+    });
   });
 
   describe('applyMessagesToMessageList', () => {
