@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { GrainFill } from './grain-fill';
 
 const meta: Meta<typeof GrainFill> = {
-  title: 'Elements/GrainFill',
+  title: 'Design System/Elements/GrainFill',
   component: GrainFill,
   parameters: { layout: 'padded' },
 };

@@ -10,6 +10,11 @@ import type { OutputProcessorOrWorkflow, ProcessorState } from '../../processors
 import type { RequestContext } from '../../request-context';
 import { safeClose, safeEnqueue, safeError } from '../../stream/base';
 import { createDestructurableOutput, MastraModelOutput } from '../../stream/base/output';
+import {
+  markProducedObjectResult,
+  markStructuredOutputBuilt,
+  markStructuredOutputError,
+} from '../../stream/base/output-format-handlers';
 import { markChunkOutputProcessed } from '../../stream/base/output-processed';
 import { stampChunkProducedAt } from '../../stream/base/produced-at';
 import { ChunkFrom } from '../../stream/types';
@@ -31,6 +36,7 @@ import type { AgentStreamStepFinishPayload } from '../streams/wire';
 import type { StructuredOutputOptions } from '../types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, shouldRejectStream } from './constants';
 import { DurableExecutionFenceError, EXECUTION_SUPERSEDED_ERROR_ID } from './execution-fence';
+import { abortChunkOf, abortFinishDataOf, errorOfEvent, finishChunkOf } from './stream-parts';
 import type {
   AgentStreamEvent,
   AgentChunkEventData,
@@ -853,6 +859,14 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           if (chunk.type === 'agent-execution-suspended' || chunk.type === 'tripwire') readLocalRequest = undefined;
           if (typeof streamEvent.producedAt === 'number') stampChunkProducedAt(chunk, streamEvent.producedAt);
           if (streamEvent.outputProcessed) markChunkOutputProcessed(chunk);
+          if (streamEvent.structuredOutputBuilt) markStructuredOutputBuilt(chunk);
+          if (streamEvent.objectResultRaw && chunk.type === 'object-result') {
+            markProducedObjectResult(chunk, streamEvent.objectResultRaw);
+          }
+          // The error identity the reader checks does not survive the pubsub; register the copy again.
+          if (streamEvent.structuredOutputError && chunk.type === 'error') {
+            markStructuredOutputError(chunk.payload?.error);
+          }
           // Track error chunks for onError callback
           if ((chunk as any).type === 'error') {
             const errPayload = (chunk as any).payload;
@@ -928,27 +942,8 @@ export function createDurableAgentStream<OUTPUT = undefined>(
             messageList.add(data.messages.nonUser, 'response');
           }
 
-          if (finishReason === 'abort') {
-            safeEnqueue(controller, {
-              type: 'abort',
-              runId,
-              from: ChunkFrom.AGENT,
-              payload: {},
-            } as ChunkType<OUTPUT>);
-          }
-          safeEnqueue(controller, {
-            type: 'finish',
-            runId,
-            from: ChunkFrom.AGENT,
-            ...logIndex,
-            payload: {
-              output: data.output,
-              stepResult: data.stepResult,
-              ...(data.messages ? { messages: data.messages } : {}),
-              ...(data.textRewritten ? { textRewritten: true } : {}),
-              ...(data.stopCause ? { stopCause: data.stopCause } : {}),
-            },
-          } as ChunkType<OUTPUT>);
+          if (finishReason === 'abort') safeEnqueue(controller, abortChunkOf<OUTPUT>(runId));
+          safeEnqueue(controller, { ...finishChunkOf<OUTPUT>(runId, data), ...logIndex } as ChunkType<OUTPUT>);
           safeClose(controller);
           markTerminated();
 
@@ -1039,13 +1034,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
 
         case AgentStreamEventTypes.ERROR: {
           const data = streamEvent.data as AgentErrorEventData;
-          const error: Error & { id?: string } = new Error(data.error.message);
-          error.name = data.error.name;
-          if (data.error.id) error.id = data.error.id;
-          if (data.error.stack) {
-            error.stack = data.error.stack;
-          }
-          await deliverError(error, data.delivery, logIndex?.index);
+          await deliverError(errorOfEvent(data), data.delivery, logIndex?.index);
           break;
         }
 
@@ -1093,29 +1082,10 @@ export function createDurableAgentStream<OUTPUT = undefined>(
 
         case AgentStreamEventTypes.ABORT: {
           const data = streamEvent.data as AgentAbortEventData;
+          safeEnqueue(controller, abortChunkOf<OUTPUT>(runId));
           safeEnqueue(controller, {
-            type: 'abort',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: {},
-          } as ChunkType<OUTPUT>);
-          const finishData: AgentFinishEventData = {
-            output: {
-              text: data.text,
-              steps: data.steps,
-              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-            },
-            stepResult: { reason: 'abort', warnings: [], isContinued: false },
-          };
-          safeEnqueue(controller, {
-            type: 'finish',
-            runId,
-            from: ChunkFrom.AGENT,
+            ...finishChunkOf<OUTPUT>(runId, abortFinishDataOf(data)),
             ...logIndex,
-            payload: {
-              output: finishData.output,
-              stepResult: finishData.stepResult,
-            },
           } as ChunkType<OUTPUT>);
           // Mark terminal BEFORE awaiting onAbort, for the same reason as the
           // closeOnSuspend path above — a slow callback must not let the re-armed
@@ -1313,7 +1283,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           // Replay may already have delivered the run's terminal event.
           releaseTerminalSubscription();
         })
-        .catch(error => {
+        .catch(async error => {
           void pubsub.unsubscribe(topic, subscribedCallback).catch(unsubscribeError => {
             logError(`[DurableAgentStream] Failed to unsubscribe from ${topic}:`, unsubscribeError);
           });
@@ -1325,6 +1295,14 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           // Replay may have queued chunks before the subscription failed; keep them.
           if ((ctrl.desiredSize ?? 0) > 0) safeError(ctrl, error);
           else pendingRejection = error;
+          // A failed subscription is a terminal error, so notify through the same
+          // contained callback the other terminal error paths use (see deliverError).
+          // Owning the error here keeps a throwing callback from masking the original.
+          try {
+            await onError?.({ error });
+          } catch (callbackError) {
+            logError(`[DurableAgentStream] onError callback error:`, callbackError);
+          }
         });
     },
     pull(ctrl) {

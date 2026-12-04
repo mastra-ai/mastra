@@ -1,5 +1,4 @@
 import type { WorkItem } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import { BoardCardRows } from '../board';
 
@@ -13,7 +12,7 @@ import {
   WorkItemSourceIcon,
 } from './board-card-parts';
 import type { BoardCardStatus } from './board-card-state';
-import { boardLoop, boardOf } from './board-flow';
+import { boardLoop } from './board-flow';
 import type { BoardInfo } from './board-flow';
 import { sourceMetadata } from './board-items';
 import { phaseLabel } from './board-stages';
@@ -43,6 +42,7 @@ export function WorkItemCardRows({
   controls,
   rework,
   repository,
+  board,
 }: {
   item: WorkItem;
   columnStage: BoardStageId;
@@ -58,8 +58,9 @@ export function WorkItemCardRows({
   controls: ReactNode;
   rework?: ReworkReason;
   repository?: string;
+  /** The card's board, from the catalog; without it the card shows no review verdict. */
+  board: BoardInfo | undefined;
 }) {
-  const board = boardOf(useBoardCatalog(item.githubProjectId).data, item);
   const otherStages = item.stages.filter(stage => stage !== columnStage);
   const verdict = columnReviewVerdict(item, columnStage, board);
 

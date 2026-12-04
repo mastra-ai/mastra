@@ -20,7 +20,9 @@ export function getProjectConfigToSave(
 ): ProjectConfig {
   return {
     projectId,
-    projectName,
+    // Deploys don't rename: keep the local name for the project the config already links.
+    projectName:
+      projectConfig?.projectId === projectId && projectConfig.projectName ? projectConfig.projectName : projectName,
     projectSlug,
     organizationId,
     ...(projectConfig?.disablePlatformObservability !== undefined
@@ -29,7 +31,7 @@ export function getProjectConfigToSave(
   };
 }
 
-function resolveConfigPath(dir: string, configFile?: string): string {
+export function resolveConfigPath(dir: string, configFile?: string): string {
   if (configFile) {
     return isAbsolute(configFile) ? configFile : join(dir, configFile);
   }

@@ -4,6 +4,7 @@ import { CommandEmpty, CommandInput, CommandList } from '@mastra/playground-ui/c
 import { searchTerms } from '@mastra/factory/work-items/search-terms';
 import { useState } from 'react';
 
+import { useFactoriesQuery } from '../../../../hooks/useFactories';
 import { useGlobalSearchNavigation } from '../hooks/useGlobalSearchNavigation';
 import { useGlobalSearchSessions } from '../hooks/useGlobalSearchSessions';
 import { useGlobalSearchWorkItems } from '../hooks/useGlobalSearchWorkItems';
@@ -16,8 +17,8 @@ import { GlobalSearchWorkItemResults } from './GlobalSearchWorkItemResults';
 import { GlobalSearchWorkItemsStatus } from './GlobalSearchWorkItemsStatus';
 
 export function FactoryGlobalSearchContent({ factoryId, closeSearch }: { factoryId: string; closeSearch: () => void }) {
-  const { data, links } = useSessionHost();
-  const factories = data.useProjects().data ?? [];
+  const { links } = useSessionHost();
+  const factories = useFactoriesQuery().data ?? [];
   const activeFactory = factories.find(factory => factory.id === factoryId);
   const repositoryIds = activeFactory?.repositories.map(repository => repository.projectRepositoryId) ?? [];
   const searchableFactoryId = repositoryIds.length > 0 ? factoryId : undefined;

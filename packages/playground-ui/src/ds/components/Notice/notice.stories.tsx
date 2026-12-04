@@ -14,7 +14,7 @@ import { IconTrophy } from '@/ds/icons/central/IconTrophy';
 const previewClassName = 'mx-auto w-full max-w-200 rounded-lg bg-background p-6';
 
 const meta: Meta<typeof Notice> = {
-  title: 'Elements/Notice',
+  title: 'Design System/Elements/Notice',
   component: Notice,
   parameters: {
     layout: 'padded',

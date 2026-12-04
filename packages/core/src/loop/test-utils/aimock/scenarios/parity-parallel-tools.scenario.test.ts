@@ -46,7 +46,7 @@ describeParity('parallel-tools parity', target => {
               differences: {
                 [target]: {
                   reason:
-                    'COR-1390: wrapped tool-error chunks serialize the error instead of exposing the plain MastraError, and they emit it in completion order while plain emits it at the end of the batch; T31 explicitly excludes ordering inside a parallel step.',
+                    'wrapped tool-error chunks serialize the error instead of exposing the plain MastraError, and they emit it in completion order while plain emits it at the end of the batch; T31 explicitly excludes ordering inside a parallel step.',
                   expect: plain => {
                     const expected = structuredClone(plain);
                     const turn = expected.turns[0]!;

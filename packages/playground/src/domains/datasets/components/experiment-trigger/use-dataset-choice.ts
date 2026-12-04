@@ -1,4 +1,4 @@
-import { useDatasets } from '@mastra/react/hooks/datasets';
+import type { DatasetRecord } from '@mastra/client-js';
 import { useState } from 'react';
 import type { DatasetOption, ExperimentTriggerInitialValues } from './experiment-trigger-options';
 
@@ -10,11 +10,14 @@ function resolveDatasetId(pickedDatasetId: string, datasets: DatasetOption[]) {
 
 /** Which dataset the experiment runs on, and which of its versions (latest unless one is pinned). */
 export function useDatasetChoice({
+  datasets: records,
   initialDatasetId,
   initialDatasetVersion,
-}: Pick<ExperimentTriggerInitialValues, 'initialDatasetId' | 'initialDatasetVersion'>) {
-  const { data } = useDatasets();
-  const datasets: DatasetOption[] = (data?.datasets ?? []).map(dataset => ({ value: dataset.id, label: dataset.name }));
+}: Pick<ExperimentTriggerInitialValues, 'initialDatasetId' | 'initialDatasetVersion'> & {
+  /** The datasets the host loaded so far (e.g. `useAllDatasets().data`). */
+  datasets?: DatasetRecord[];
+}) {
+  const datasets: DatasetOption[] = (records ?? []).map(dataset => ({ value: dataset.id, label: dataset.name }));
   const [pickedDatasetId, setPickedDatasetId] = useState(initialDatasetId ?? '');
   const [version, setVersion] = useState(initialDatasetVersion);
 

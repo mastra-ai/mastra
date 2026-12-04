@@ -24,6 +24,7 @@ import { PostgresStore } from '@mastra/pg'
 const storage = new PostgresStore({
   id: 'pg-storage',
   connectionString: process.env.DATABASE_URL,
+  pipeline: true,
 })
 ```
 
@@ -108,6 +109,13 @@ const storage = new PostgresStore({
     isOptional: true,
   },
   {
+    name: 'pipeline',
+    type: 'boolean',
+    description:
+      "Recommended. Sends the statements of a transaction without waiting for each reply, which saves network round trips on workflow run writes and on selected memory writes of an agent run (saving messages, claiming and closing signals, updating thread metadata), and works through PgBouncer in transaction mode. Don't combine it with `query_timeout`. Defaults to false.",
+    isOptional: true,
+  },
+  {
     name: 'disableInit',
     type: 'boolean',
     description:
@@ -141,6 +149,7 @@ import { Pool } from 'pg'
 const store1 = new PostgresStore({
   id: 'pg-storage-1',
   connectionString: 'postgresql://user:password@localhost:5432/mydb',
+  pipeline: true,
 })
 
 // Using a connection string with pool options
@@ -161,6 +170,7 @@ const store3 = new PostgresStore({
   database: 'mydb',
   user: 'user',
   password: 'password',
+  pipeline: true,
 })
 
 // Using a pre-configured pg.Pool (recommended for pool reuse)

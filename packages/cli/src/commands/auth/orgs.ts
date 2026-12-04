@@ -39,6 +39,11 @@ export async function resolveCurrentOrg(
   token: string,
   opts: ResolveCurrentOrgOptions = {},
 ): Promise<{ orgId: string; orgName: string }> {
+  // MASTRA_ORG_ID always wins. Skip the listing: API tokens may not be able to list orgs,
+  // and a bad token still fails on the first real API call with its own error.
+  const envOrgId = process.env.MASTRA_ORG_ID;
+  if (envOrgId) return { orgId: envOrgId, orgName: envOrgId };
+
   const orgs = await fetchOrgs(token);
 
   if (orgs.length === 0) {
@@ -47,13 +52,6 @@ export async function resolveCurrentOrg(
 
   if (orgs.length === 1) {
     return { orgId: orgs[0]!.id, orgName: orgs[0]!.name };
-  }
-
-  // MASTRA_ORG_ID always wins; never prompt in headless/CI mode.
-  const envOrgId = process.env.MASTRA_ORG_ID;
-  if (envOrgId) {
-    const match = orgs.find(o => o.id === envOrgId);
-    if (match) return { orgId: match.id, orgName: match.name };
   }
 
   const currentOrgId = await getCurrentOrgId();

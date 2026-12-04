@@ -1,3 +1,4 @@
+export * from './provider-actions';
 export * from './provider-credential';
 export * from './add-api-key-dialog';
 export * from './add-provider-drawer';

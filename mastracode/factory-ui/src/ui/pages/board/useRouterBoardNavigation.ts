@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { boardConfigPath } from '../../domains/boardConfig/boardConfigPaths';
 import type { BoardNavigation } from '@mastra/playground-ui/domains/factory';
-import { factoryAttentionTargetPath } from '../../domains/factory/services/attention';
+import { boardPath } from '../../domains/factory/boardCatalog';
 import { rememberedBoardPath, saveBoardView } from '../../domains/factory/services/boardViews';
 import { settingsSectionPath } from '../../domains/settings/settingsSections';
 import { cardPath, threadPath } from '../../domains/workspaces/services/factoryPaths';
@@ -20,8 +20,7 @@ export function useRouterBoardNavigation(factoryId: string, boardId?: string): B
       cardHref: (cardId, session) => cardPath(factoryId, cardId, session),
       sessionHref: session => threadPath(factoryId, session),
       boardHref: boardId => rememberedBoardPath(factoryId, boardId),
-      boardCardHref: (boardId, cardId) =>
-        factoryAttentionTargetPath(factoryId, { kind: 'work-item', workItemId: cardId, board: boardId }),
+      boardCardHref: (boardId, cardId) => `${boardPath(factoryId, boardId)}?item=${encodeURIComponent(cardId)}`,
       boardConfigHref: (boardId, phaseId) => boardConfigPath(factoryId, boardId, phaseId),
       newIntakeRuleHref: boardId => boardConfigPath(factoryId, boardId, undefined, { newRule: {} }),
       intakeSettingsHref: () => settingsSectionPath(factoryId, 'intake'),

@@ -74,7 +74,7 @@ const FIELDS: FilterBarField[] = [
 ];
 
 const meta: Meta = {
-  title: 'Composite/FilterBar',
+  title: 'Design System/Composite/FilterBar',
   parameters: {
     layout: 'padded',
     docs: {

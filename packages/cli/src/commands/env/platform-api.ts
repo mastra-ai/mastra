@@ -80,12 +80,13 @@ export interface EnvironmentDeploy {
   githubCommitSha: string | null;
 }
 
-export async function fetchProjects(token: string, orgId: string): Promise<Project[]> {
+export async function fetchProjects(token: string, orgId: string, signal?: AbortSignal): Promise<Project[]> {
   const resp = await fetch(`${getApiUrl()}/v1/projects`, {
     headers: {
       Authorization: `Bearer ${token}`,
       'x-organization-id': orgId,
     },
+    signal,
   });
 
   if (!resp.ok) {
@@ -95,6 +96,27 @@ export async function fetchProjects(token: string, orgId: string): Promise<Proje
 
   const data = (await resp.json()) as { projects: Project[] };
   return data.projects;
+}
+
+/** `PATCH /v1/projects/:id`: renames in place; slug and URLs stay. */
+export async function renameProject(token: string, orgId: string, projectId: string, name: string): Promise<Project> {
+  const resp = await fetch(`${getApiUrl()}/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-organization-id': orgId,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ name }),
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throwApiError('Failed to rename project', resp.status, extractApiErrorDetail(err));
+  }
+
+  // Returns the bare project, not `{ project }`.
+  return (await resp.json()) as Project;
 }
 
 /**

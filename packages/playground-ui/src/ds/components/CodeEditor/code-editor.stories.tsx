@@ -4,7 +4,7 @@ import { CodeEditor } from './code-editor';
 import type { JsonSchema } from '@/lib/json-schema';
 
 const meta: Meta<typeof CodeEditor> = {
-  title: 'Composite/CodeEditor',
+  title: 'Design System/Composite/CodeEditor',
   component: CodeEditor,
   decorators: [
     Story => (
