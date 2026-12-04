@@ -11,13 +11,13 @@ import type { TUIState } from './state.js';
 import { getContrastBg, getThemeMode, luminance } from './theme.js';
 
 const BACKGROUND_QUERY_TIMEOUT_MS = 200;
-const BACKGROUND_POLL_TIMEOUT_MS = 1_000;
-const BACKGROUND_POLL_INTERVAL_MS = 2_000;
-// A terminal that misses this many answers in a row never answers OSC 11.
-const MAX_MISSED_BACKGROUND_POLLS = 3;
+const FOCUS_REPORTING_ON = '\x1b[?1004h';
+const FOCUS_REPORTING_OFF = '\x1b[?1004l';
+const FOCUS_IN = '\x1b[I';
+const FOCUS_OUT = '\x1b[O';
 
 export interface ThemeSync {
-  /** Stop querying the terminal while the UI is stopped, so answers are not echoed to the shell. */
+  /** Turn focus reporting off while the UI is stopped, so the shell doesn't receive focus events. */
   pause(): void;
   /** Re-detect the terminal background, since the appearance may have changed while paused. */
   resume(): Promise<void>;
@@ -38,25 +38,20 @@ function toHexColor({ r, g, b }: { r: number; g: number; b: number }): string {
  * that support DEC mode 2031 report light/dark switches (for example when
  * the OS appearance changes); on each report, preferences that follow the
  * terminal background ('auto', light/dark pairs, custom themes without `bg`)
- * are re-applied. Terminals without mode 2031 (Zed, Terminal.app) get their
- * background polled instead. Pinned preferences ('dark', 'light',
+ * are re-applied. The background is also re-checked when the window regains
+ * focus, which covers terminals without mode 2031 (Zed, Terminal.app) once
+ * you come back to them. Pinned preferences ('dark', 'light',
  * MASTRA_THEME=dark|light, custom themes with `bg`) are left alone.
  */
 export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents'>): ThemeSync {
   let disposed = false;
-  let paused = false;
   let running: Promise<void> | undefined;
   let pending = false;
   let latestScheme: TerminalColorScheme | undefined;
-  let pollTimer: ReturnType<typeof setTimeout> | undefined;
-
-  async function queryBackground(timeoutMs: number): Promise<string | undefined> {
-    const rgb = await state.ui.queryTerminalBackgroundColor({ timeoutMs });
-    return rgb && toHexColor(rgb);
-  }
 
   async function detect(scheme: TerminalColorScheme | undefined): Promise<ThemeDetectionResult | undefined> {
-    const detectedBgHex = await queryBackground(BACKGROUND_QUERY_TIMEOUT_MS);
+    const rgb = await state.ui.queryTerminalBackgroundColor({ timeoutMs: BACKGROUND_QUERY_TIMEOUT_MS });
+    const detectedBgHex = rgb && toHexColor(rgb);
     if (detectedBgHex) return { mode: luminance(detectedBgHex) >= 0.5 ? 'light' : 'dark', detectedBgHex };
     return scheme ? { mode: scheme } : undefined;
   }
@@ -97,47 +92,29 @@ export function installThemeSync(state: Pick<TUIState, 'ui' | 'allToolComponents
     return running;
   }
 
-  // The first poll has no previous background, so it re-checks the theme in
-  // case the appearance changed since startup detection.
-  function pollBackgroundAfterDelay(lastBg?: string, missedPolls = 0): void {
-    pollTimer = setTimeout(async () => {
-      if (paused) return pollBackgroundAfterDelay(lastBg, missedPolls);
-      const bg = await queryBackground(BACKGROUND_POLL_TIMEOUT_MS);
-      if (disposed) return;
-      if (!bg) {
-        if (missedPolls + 1 < MAX_MISSED_BACKGROUND_POLLS) pollBackgroundAfterDelay(lastBg, missedPolls + 1);
-        return;
-      }
-      if (bg !== lastBg) await resync();
-      if (!disposed) pollBackgroundAfterDelay(bg);
-    }, BACKGROUND_POLL_INTERVAL_MS);
-    pollTimer.unref?.();
-  }
-
-  async function pollBackgroundIfTerminalSendsNoReports(): Promise<void> {
-    // Terminals that answer the color-scheme query also report its changes.
-    if (await state.ui.queryTerminalColorScheme({ timeoutMs: BACKGROUND_QUERY_TIMEOUT_MS })) return;
-    if (!disposed) pollBackgroundAfterDelay();
-  }
-
   const unsubscribe = state.ui.onTerminalColorSchemeChange(scheme => {
     void resync(scheme);
   });
+  const removeFocusListener = state.ui.addInputListener(data => {
+    if (data === FOCUS_IN) void resync();
+    return data === FOCUS_IN || data === FOCUS_OUT ? { consume: true } : undefined;
+  });
   state.ui.setTerminalColorSchemeNotifications(true);
-  void pollBackgroundIfTerminalSendsNoReports();
+  state.ui.terminal.write(FOCUS_REPORTING_ON);
 
   return {
     pause() {
-      paused = true;
+      state.ui.terminal.write(FOCUS_REPORTING_OFF);
     },
     resume() {
-      paused = false;
+      state.ui.terminal.write(FOCUS_REPORTING_ON);
       return resync();
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(pollTimer);
+      state.ui.terminal.write(FOCUS_REPORTING_OFF);
+      removeFocusListener();
       unsubscribe();
       state.ui.setTerminalColorSchemeNotifications(false);
     },

@@ -15,6 +15,12 @@ import { applyThemeMode, getContrastBg, getThemeMode } from '../theme.js';
 
 const LIGHT_REPORT = '\x1b[?997;2n';
 const DARK_REPORT = '\x1b[?997;1n';
+const FOCUS_IN = '\x1b[I';
+const FOCUS_OUT = '\x1b[O';
+
+function reportsFocus(written: string): boolean {
+  return written.lastIndexOf('\x1b[?1004h') > written.lastIndexOf('\x1b[?1004l');
+}
 
 /** A terminal at the wire level: records what the TUI writes and answers OSC 11 like a real emulator. */
 function createTerminal() {
@@ -23,8 +29,6 @@ function createTerminal() {
     written: '',
     /** Background reported for OSC 11 queries, as `rgb:rrrr/gggg/bbbb`; undefined = terminal never answers. */
     background: undefined as string | undefined,
-    /** Scheme reported for `CSI ? 996 n`; undefined = terminal without mode 2031 (Zed, Terminal.app). */
-    scheme: undefined as 'light' | 'dark' | undefined,
     replyDelayMs: 5,
     start(input: (data: string) => void) {
       onInput = input;
@@ -38,10 +42,6 @@ function createTerminal() {
       if (data.includes('\x1b]11;?') && terminal.background) {
         const reply = `\x1b]11;${terminal.background}\x1b\\`;
         setTimeout(() => onInput?.(reply), terminal.replyDelayMs);
-      }
-      if (data.includes('\x1b[?996n') && terminal.scheme) {
-        const reply = terminal.scheme === 'light' ? LIGHT_REPORT : DARK_REPORT;
-        setTimeout(() => onInput?.(reply), 5);
       }
     },
     send(data: string) {
@@ -94,6 +94,46 @@ describe('theme follows terminal light/dark switches', () => {
 
     sync.dispose();
     expect(terminal.written).toContain('\x1b[?2031l');
+  });
+
+  it('turns focus reporting on while running and off once disposed', () => {
+    start();
+    expect(reportsFocus(terminal.written)).toBe(true);
+
+    sync.dispose();
+    expect(reportsFocus(terminal.written)).toBe(false);
+  });
+
+  it('re-checks the background when the window regains focus', async () => {
+    start();
+    terminal.background = 'rgb:fafa/fafa/fafa';
+
+    terminal.send(FOCUS_IN);
+
+    await vi.waitFor(() => expect(getThemeMode()).toBe('light'));
+    expect(getContrastBg()).toBe('#fafafa');
+  });
+
+  it('keeps focus events away from the focused component', () => {
+    start();
+    const handleInput = vi.fn();
+    ui.setFocus({ render: () => [], invalidate() {}, handleInput });
+
+    terminal.send(FOCUS_IN);
+    terminal.send(FOCUS_OUT);
+    terminal.send('a');
+
+    expect(handleInput.mock.calls).toEqual([['a']]);
+  });
+
+  it('turns focus reporting off while suspended', async () => {
+    start();
+
+    sync.pause();
+    expect(reportsFocus(terminal.written)).toBe(false);
+
+    await sync.resume();
+    expect(reportsFocus(terminal.written)).toBe(true);
   });
 
   it('switches an auto theme to light when the system switches to light', async () => {
@@ -201,123 +241,5 @@ describe('theme follows terminal light/dark switches', () => {
     await new Promise(resolve => setTimeout(resolve, 50));
 
     expect(getThemeMode()).toBe('dark');
-  });
-});
-
-describe('theme follows the background in terminals that send no light/dark reports', () => {
-  let terminal: ReturnType<typeof createTerminal>;
-  let ui: TUI;
-  let sync: ThemeSync;
-
-  async function start() {
-    ui = new TUI(terminal);
-    ui.start();
-    sync = installThemeSync({ ui, allToolComponents: [] });
-    await vi.advanceTimersByTimeAsync(1_000);
-  }
-
-  const backgroundQueries = () => terminal.written.split('\x1b]11;?').length - 1;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    delete process.env.MASTRA_THEME;
-    settings.theme = 'auto';
-    applyThemeMode('dark', '#000000');
-    terminal = createTerminal();
-    terminal.background = 'rgb:1010/1010/1010';
-  });
-
-  afterEach(() => {
-    sync?.dispose();
-    ui?.stop();
-    vi.useRealTimers();
-  });
-
-  it('switches an auto theme to light when the background turns light', async () => {
-    await start();
-
-    terminal.background = 'rgb:fafa/fafa/fafa';
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(getThemeMode()).toBe('light');
-    expect(getContrastBg()).toBe('#fafafa');
-  });
-
-  it('catches a switch made while Mastra Code was starting', async () => {
-    ui = new TUI(terminal);
-    ui.start();
-    sync = installThemeSync({ ui, allToolComponents: [] });
-    terminal.background = 'rgb:fafa/fafa/fafa';
-
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(getThemeMode()).toBe('light');
-  });
-
-  it('leaves terminals that send reports alone', async () => {
-    terminal.scheme = 'dark';
-    await start();
-    const queriesAfterStartup = backgroundQueries();
-
-    await vi.advanceTimersByTimeAsync(30_000);
-
-    expect(backgroundQueries()).toBe(queriesAfterStartup);
-  });
-
-  it('stops asking a terminal that never answers the background query', async () => {
-    terminal.background = undefined;
-    await start();
-
-    await vi.advanceTimersByTimeAsync(30_000);
-
-    expect(backgroundQueries()).toBe(3);
-  });
-
-  it('keeps polling after an answer arrives too late', async () => {
-    await start();
-    terminal.replyDelayMs = 1_500;
-    await vi.advanceTimersByTimeAsync(4_000);
-
-    terminal.replyDelayMs = 5;
-    terminal.background = 'rgb:fafa/fafa/fafa';
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(getThemeMode()).toBe('light');
-  });
-
-  it('does not query the terminal while suspended', async () => {
-    await start();
-    sync.pause();
-    const queriesAtPause = backgroundQueries();
-    terminal.background = 'rgb:fafa/fafa/fafa';
-
-    await vi.advanceTimersByTimeAsync(30_000);
-
-    expect(backgroundQueries()).toBe(queriesAtPause);
-    expect(getThemeMode()).toBe('dark');
-  });
-
-  it('polls again after resuming', async () => {
-    await start();
-    sync.pause();
-    await vi.advanceTimersByTimeAsync(10_000);
-    const resumed = sync.resume();
-    await vi.advanceTimersByTimeAsync(500);
-    await resumed;
-    const queriesAtResume = backgroundQueries();
-
-    await vi.advanceTimersByTimeAsync(5_000);
-
-    expect(backgroundQueries()).toBeGreaterThan(queriesAtResume);
-  });
-
-  it('stops asking once disposed', async () => {
-    await start();
-    sync.dispose();
-    const queriesAtDispose = backgroundQueries();
-
-    await vi.advanceTimersByTimeAsync(30_000);
-
-    expect(backgroundQueries()).toBe(queriesAtDispose);
   });
 });

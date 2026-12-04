@@ -51,8 +51,8 @@ class EmulatedTerminal implements Terminal {
   private terminalColumns: number;
   private terminalRows: number;
   private backgroundColor = '#000000';
-  private colorScheme: 'light' | 'dark' = 'dark';
   private colorSchemeNotifications = false;
+  private focusReporting = false;
   private readonly sendsColorSchemeReports: boolean;
 
   constructor(terminalColumns: number, terminalRows: number, { sendsColorSchemeReports = true } = {}) {
@@ -106,16 +106,13 @@ class EmulatedTerminal implements Terminal {
     }
     if (data.includes('\x1b[?2031h')) this.colorSchemeNotifications = true;
     if (data.includes('\x1b[?2031l')) this.colorSchemeNotifications = false;
+    if (data.includes('\x1b[?1004h')) this.focusReporting = true;
+    if (data.includes('\x1b[?1004l')) this.focusReporting = false;
     if (data.includes('\x1b]11;?')) {
       // Answer background color queries (OSC 11) like a real terminal would.
       const [r, g, b] = [1, 3, 5].map(index => this.backgroundColor.slice(index, index + 2).repeat(2));
       this.outputQueue = this.outputQueue
         .then(() => this.inputHandler?.(`\x1b]11;rgb:${r}/${g}/${b}\x1b\\`))
-        .catch(() => undefined);
-    }
-    if (this.sendsColorSchemeReports && data.includes('\x1b[?996n')) {
-      this.outputQueue = this.outputQueue
-        .then(() => this.inputHandler?.(this.colorSchemeReport()))
         .catch(() => undefined);
     }
     if (data.includes('\x1b[6n')) {
@@ -191,12 +188,14 @@ class EmulatedTerminal implements Terminal {
   /** Switch the terminal's appearance, as the OS does in light/dark mode, and report it when mode 2031 is on. */
   setColorScheme(scheme: 'light' | 'dark', backgroundColor: string): void {
     this.backgroundColor = backgroundColor;
-    this.colorScheme = scheme;
-    if (this.sendsColorSchemeReports && this.colorSchemeNotifications) this.sendInput(this.colorSchemeReport());
+    if (this.sendsColorSchemeReports && this.colorSchemeNotifications) {
+      this.sendInput(`\x1b[?997;${scheme === 'light' ? 2 : 1}n`);
+    }
   }
 
-  private colorSchemeReport(): string {
-    return `\x1b[?997;${this.colorScheme === 'light' ? 2 : 1}n`;
+  /** Bring the window back to the front, reporting focus-in when mode 1004 is on. */
+  focus(): void {
+    if (this.focusReporting) this.sendInput('\x1b[I');
   }
 
   sendInput(data: string): void {
@@ -313,6 +312,9 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
     },
     setColorScheme(scheme: 'light' | 'dark', backgroundColor: string) {
       terminal.setColorScheme(scheme, backgroundColor);
+    },
+    focus() {
+      terminal.focus();
     },
     resize(columns: number, rows: number) {
       terminal.resize(columns, rows);

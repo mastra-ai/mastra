@@ -192,7 +192,7 @@ export type ScenarioName =
   | 'legacy-settings-upgrade'
   | 'preview-lines-settings'
   | 'theme-live-switch'
-  | 'theme-background-poll'
+  | 'theme-focus-recheck'
   | 'web-search-provider-settings'
   | 'streaming-preview-height'
   | 'tool-history-parity'
@@ -276,6 +276,8 @@ export type McE2eTerminal = {
   mouseTracking?: () => string;
   /** Switch the terminal to a light or dark background, as an OS appearance change does, with a mode 2031 report if the terminal sends them. */
   setColorScheme?: (scheme: 'light' | 'dark', backgroundColor: string) => void;
+  /** Report focus-in, as a terminal does when its window comes back to the front. */
+  focus?: () => void;
   resize: (columns: number, rows: number) => void;
   serialize: () => { view: string };
   serializeHistory?: () => { output: string };

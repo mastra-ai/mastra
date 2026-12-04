@@ -195,7 +195,8 @@ function createStartupTui(stopAt: string) {
       requestRender: vi.fn(),
       onTerminalColorSchemeChange: vi.fn(() => () => {}),
       setTerminalColorSchemeNotifications: vi.fn(),
-      queryTerminalColorScheme: vi.fn(async () => 'dark'),
+      addInputListener: vi.fn(() => () => {}),
+      terminal: { write: vi.fn() },
     },
     session: {
       mode: { get: () => 'build' },

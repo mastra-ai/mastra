@@ -421,6 +421,7 @@ process.on('exit', () => {
     if (process.stdout.isTTY) {
       process.stdout.write(
         '\x1b[?2004l' + // disable bracketed paste
+          '\x1b[?1004l' + // disable focus reporting
           '\x1b[<u' + // pop kitty keyboard protocol
           '\x1b[>4;0m' + // disable modifyOtherKeys
           '\x1b[?25h', // show cursor

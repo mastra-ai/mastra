@@ -59,24 +59,27 @@ export const themeLiveSwitchScenario: McE2eScenario = {
   },
 };
 
-export const themeBackgroundPollScenario: McE2eScenario = {
-  name: 'theme-background-poll',
+export const themeFocusRecheckScenario: McE2eScenario = {
+  name: 'theme-focus-recheck',
   description:
-    'In a terminal that sends no light/dark reports (Zed, Terminal.app), switch the background while Mastra Code runs and verify the auto theme follows.',
-  testName: 'follows background switches in a terminal without light/dark reports',
+    'In a terminal that sends no light/dark reports (Zed, Terminal.app), switch the background while Mastra Code runs and verify the auto theme follows once the window regains focus.',
+  testName: 'follows background switches on focus in a terminal without light/dark reports',
   terminalSendsColorSchemeReports: false,
   async run({ terminal, runtime }) {
-    const setColorScheme = terminal.setColorScheme;
-    if (!setColorScheme) throw new Error('theme-background-poll needs a terminal that can switch color schemes');
+    const { setColorScheme, focus } = terminal;
+    if (!setColorScheme || !focus)
+      throw new Error('theme-focus-recheck needs a terminal that can switch color schemes and focus');
     runtime.startLiveOutput(terminal);
     await runtime.waitForScreenText(/Project:/i, terminal);
     await expectThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
 
     setColorScheme('light', '#fafafa');
+    focus();
     await waitForThemeStatus(terminal, runtime, 'Theme: light (preference: auto)');
-    runtime.printScreen('after the background turned light', terminal);
+    runtime.printScreen('after focusing the window in light mode', terminal);
 
     setColorScheme('dark', '#101010');
+    focus();
     await waitForThemeStatus(terminal, runtime, 'Theme: dark (preference: auto)');
   },
 };
