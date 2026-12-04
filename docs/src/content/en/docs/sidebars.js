@@ -790,6 +790,11 @@ const sidebars = {
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
             },
+            {
+              type: 'doc',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
+            },
           ],
         },
       ],
@@ -906,6 +911,7 @@ const sidebars = {
       },
       items: [
         { type: 'doc', id: 'mastra-platform/observability/trace-intelligence', label: 'Trace Intelligence' },
+        { type: 'doc', id: 'mastra-platform/observability/dashboards', label: 'Dashboards' },
         { type: 'doc', id: 'mastra-platform/observability/alerts', label: 'Alerts' },
         { type: 'doc', id: 'mastra-platform/observability/import-traces', label: 'Import traces' },
       ],

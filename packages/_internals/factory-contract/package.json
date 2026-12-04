@@ -1,6 +1,6 @@
 {
   "name": "@internal/factory-contract",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Browser-safe Factory types and helpers shared by Factory's server, clients and UI",
   "private": true,
   "type": "module",

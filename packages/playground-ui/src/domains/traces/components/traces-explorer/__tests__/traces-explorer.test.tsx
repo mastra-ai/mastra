@@ -1,30 +1,35 @@
 // @vitest-environment jsdom
+import type { ClientScoreRowData, GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import type { TraceQueryTrace } from '@mastra/core/storage';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { forwardRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
+import type { FeedbackOptions } from '../../feedback-options';
+import { SpanDataPanel } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
-import { useTracePanel } from '../../trace-panel';
-import { toTracesListViewTraces } from '../../traces-list-view-adapter';
-import { TracesExplorer } from '../index';
+import { TracePanel, useTracePanel } from '../../trace-panel';
+import type { TracePanelSpan } from '../../trace-panel';
+import { TracesPageSkeleton } from '../../traces-page-skeleton';
+import { TracesExplorer, useTracesConfig, useTracesExplorerPanel, useTracesSelection } from '../index';
 import type {
-  TracesExplorerCapabilities,
   TracesExplorerDiscovery,
   TracesExplorerFilterSuggestions,
   TracesExplorerHistogram,
-  TracesExplorerOpenTrace,
-  TracesExplorerPanelProps,
+  TracesExplorerPanelDatasetDialog,
+  TracesExplorerPanelThread,
   TracesExplorerRootProps,
   TracesExplorerState,
-  TracesExplorerTraces,
   TracesSort,
 } from '../index';
 import { DEFAULT_TRACES_FILTERS, DEFAULT_TRACES_SORT, EMPTY_TRACES_SELECTION } from '../traces-explorer-actions';
 import { traceAggregateCapabilities, traceCountsAggregate, traceQueryCapabilities } from './fixtures/traces-explorer';
 import { TRACE_THREAD_ID, TRACE_THREAD_ITEM_ID, travelTrace, travelTracesPage } from './fixtures/traces-page';
 import { buildScore } from '@/domains/scores/components/__tests__/fixtures/trace-scores';
+import type { ScoreDataPanelDatasetDialogArgs } from '@/domains/scores/components/score-data-panel-view';
+import type { SpanRecord, TraceSpanRecord } from '@/domains/traces/types';
 import { LinkComponentProvider } from '@/lib/framework';
 import type { LinkComponentProps, LinkComponentProviderProps } from '@/lib/framework';
 import { recordRequests } from '@/test/record-requests';
@@ -33,11 +38,12 @@ import { recordRequests } from '@/test/record-requests';
  * The whole traces page (filters, columns, histogram, list, trace panel) composed by an app that is not
  * Studio, e.g. an MCP server app with its own transport: no Mastra client, no React Query, no router, no
  * provider at all. Every record comes from the app, typed by `@mastra/client-js`; every action goes back
- * to it through a callback. A part that fetched, linked, or needed a Studio provider fails here.
+ * to it through a callback; the app picks each part's skeleton or error while its records are missing.
+ * A part that fetched, linked, or needed a Studio provider fails here.
  */
 
 const WINDOW = { from: '2026-08-24T12:00:00.000Z', to: '2026-08-31T12:00:00.000Z' };
-const METRICS = { supported: true, isLoading: false };
+const METRICS = { supported: true };
 const FEATURES = { spanQuery: true, threadQuery: true };
 const COLUMNS: TraceColumnPreferences = TRACE_COLUMN_CATALOGS.traces.defaults;
 const APP_SUGGESTIONS: TracesExplorerFilterSuggestions = {
@@ -45,35 +51,38 @@ const APP_SUGGESTIONS: TracesExplorerFilterSuggestions = {
   environments: ['production'],
 };
 
-/** What the app loaded, as its own queries return it. */
+/** What the app loaded, as its own queries return it; a missing record is one the app is still loading. */
 type AppData = {
-  capabilities: TracesExplorerCapabilities;
-  traces: TracesExplorerTraces;
-  discovery: TracesExplorerDiscovery;
+  capabilities?: GetObservabilityCapabilitiesResponse;
+  list: {
+    traces?: TraceQueryTrace[];
+    error?: Error;
+    hasNextPage: boolean;
+    onLoadMore: () => void;
+    onRetry: () => void;
+  };
+  discovery?: TracesExplorerDiscovery;
   histogram?: TracesExplorerHistogram;
-  openTrace: TracesExplorerOpenTrace;
+  openTrace: {
+    spans: TracePanelSpan[];
+    fullTraceSpans: TraceSpanRecord[];
+    selectedSpan?: SpanRecord;
+    threadHasOtherTraces?: boolean;
+    scores?: ClientScoreRowData[];
+  };
 };
 
 const appData = (overrides: Partial<AppData> = {}): AppData => ({
-  capabilities: { data: traceAggregateCapabilities, isLoading: false },
-  traces: {
-    rows: toTracesListViewTraces(travelTracesPage.traces),
-    isLoading: false,
-    isFetching: false,
-    isFetchingNextPage: false,
+  capabilities: traceAggregateCapabilities,
+  list: {
+    traces: travelTracesPage.traces,
     hasNextPage: false,
     onLoadMore: vi.fn(),
     onRetry: vi.fn(),
   },
-  discovery: { fields: [], canonicalFields: [], isLoading: false },
-  histogram: {
-    timeRange: WINDOW,
-    rows: traceCountsAggregate(WINDOW).rows,
-    isLoading: false,
-    isError: false,
-    isUpdating: false,
-  },
-  openTrace: { spans: travelTrace.spans, isLoading: false, fullTrace: { spans: travelTrace.spans, isLoading: false } },
+  discovery: { fields: [], canonicalFields: [] },
+  histogram: { timeRange: WINDOW, rows: traceCountsAggregate(WINDOW).rows },
+  openTrace: { spans: travelTrace.spans, fullTraceSpans: travelTrace.spans },
   ...overrides,
 });
 
@@ -87,6 +96,20 @@ const appNavigation = (): Required<TraceNavigation> => ({
   onOpenKnowledgePage: vi.fn(),
 });
 
+/** How the app fills the trace panel: each option is a feature it offers there. */
+type AppPanelOptions = {
+  navigation?: TraceNavigation;
+  onDownload?: (traceId: string) => Promise<unknown>;
+  /** The app's own span view, in place of the span tree. */
+  spans?: ReactNode;
+  renderFeedback?: (args: { traceId: string; feedbackOptions?: FeedbackOptions }) => ReactNode;
+  renderSpanFeedback?: (args: { traceId: string; spanId: string; feedbackOptions?: FeedbackOptions }) => ReactNode;
+  renderThread?: (args: TracesExplorerPanelThread & { feedbackOptions?: FeedbackOptions }) => ReactNode;
+  renderDatasetDialog?: (args: TracesExplorerPanelDatasetDialog) => ReactNode;
+  onOpenScoreTrace?: (traceId: string, spanId?: string) => void;
+  renderScoreDatasetDialog?: (args: ScoreDataPanelDatasetDialogArgs) => ReactNode;
+};
+
 type AppProps = {
   data?: AppData;
   initialTraceId?: string;
@@ -98,7 +121,7 @@ type AppProps = {
   onChange?: (next: TracesExplorerState) => void;
   onSortChange?: (next: TracesSort) => void;
   onColumnsChange?: (next: TraceColumnPreferences) => void;
-  panel?: Partial<TracesExplorerPanelProps>;
+  panel?: AppPanelOptions;
 };
 
 /** The app: plain React state for what the explorer reports, its own data for what it draws. */
@@ -112,7 +135,7 @@ function AppTracesPage({
   onChange,
   onSortChange,
   onColumnsChange,
-  panel,
+  panel = {},
 }: AppProps) {
   const [state, setState] = useState<TracesExplorerState>({
     selection: { ...EMPTY_TRACES_SELECTION, traceId: initialTraceId, spanId: initialSpanId, scoreId: initialScoreId },
@@ -120,7 +143,8 @@ function AppTracesPage({
   });
   const [sort, setSort] = useState(DEFAULT_TRACES_SORT);
   const [columns, setColumns] = useState(COLUMNS);
-  const isOpen = !!state.selection.traceId;
+
+  if (!data.capabilities) return <TracesPageSkeleton columnPreferences={columns} />;
 
   return (
     <TracesExplorer
@@ -141,30 +165,148 @@ function AppTracesPage({
         setColumns(next);
       }}
       capabilities={data.capabilities}
-      traces={data.traces}
+      traces={data.list.traces}
       discovery={data.discovery}
       metricsSupport={METRICS}
       features={FEATURES}
       feedbackOptions={feedbackOptions}
     >
-      <TracesExplorer.Body
-        toolbar={
-          <>
-            <TracesExplorer.FilterBar suggestions={suggestions} />
-            <TracesExplorer.ColumnsMenu />
-          </>
-        }
-        chart={<TracesExplorer.Histogram data={data.histogram} />}
-      >
-        <TracesExplorer.List usage={new Map([[TRACE_THREAD_ITEM_ID, { inputTokens: 1200, outputTokens: 34 }]])} />
-        <TracesExplorer.Panel
-          trace={isOpen ? data.openTrace : undefined}
-          spans={<TracesExplorer.Spans traceSpans={data.openTrace.fullTrace?.spans} />}
-          {...panel}
-        />
-      </TracesExplorer.Body>
+      {data.discovery ? (
+        <TracesExplorer.Body
+          toolbar={
+            <>
+              <TracesExplorer.FilterBar suggestions={suggestions} />
+              <TracesExplorer.ColumnsMenu />
+            </>
+          }
+          chart={<TracesExplorer.Histogram data={data.histogram} />}
+          fallback={
+            data.list.error && (
+              <button type="button" onClick={data.list.onRetry}>
+                Retry: {data.list.error.message}
+              </button>
+            )
+          }
+        >
+          {data.list.traces ? (
+            <TracesExplorer.List>
+              <TracesExplorer.ListHeader />
+              <TracesExplorer.ListEmpty />
+              <TracesExplorer.ListRows
+                usage={new Map([[TRACE_THREAD_ITEM_ID, { inputTokens: 1200, outputTokens: 34 }]])}
+              />
+              {data.list.hasNextPage && <TracesExplorer.LoadMore onLoadMore={data.list.onLoadMore} />}
+            </TracesExplorer.List>
+          ) : (
+            <TracesExplorer.ListSkeleton />
+          )}
+          <AppTracePanel openTrace={data.openTrace} options={panel} />
+        </TracesExplorer.Body>
+      ) : (
+        <TracesExplorer.Skeleton />
+      )}
     </TracesExplorer>
   );
+}
+
+/** The app's trace drawer, composed from the panel parts over the records it loaded for the open trace. */
+function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']; options: AppPanelOptions }) {
+  const { selection } = useTracesSelection();
+  const { feedbackOptions } = useTracesConfig();
+  const isOpen = !!selection.traceId;
+
+  return (
+    <TracesExplorer.Panel spans={isOpen ? openTrace.spans : undefined} navigation={options.navigation}>
+      <TracesExplorer.PanelFrame
+        header={
+          <TracePanel.Header
+            navigation={<TracesExplorer.PanelNavigation />}
+            title={<TracePanel.TraceId />}
+            actions={
+              <>
+                {options.renderDatasetDialog && <TracesExplorer.DatasetButton />}
+                <TracePanel.OpenPageButton />
+                {options.onDownload && <TracePanel.DownloadButton onDownload={options.onDownload} />}
+                <TracePanel.CloseButton />
+              </>
+            }
+          />
+        }
+        summary={
+          <TracePanel.Summary
+            entity={<TracePanel.Entity />}
+            status={<TracePanel.Status />}
+            stats={<TracePanel.Stats />}
+          />
+        }
+        body={
+          <TracePanel.Body
+            side={
+              <TracePanel.Side
+                actions={
+                  openTrace.threadHasOtherTraces && options.renderThread && <TracesExplorer.OpenFullThreadButton />
+                }
+              >
+                <TracePanel.SideView value="messages">
+                  <TracePanel.Messages spans={openTrace.fullTraceSpans} />
+                </TracePanel.SideView>
+                {selection.traceId && options.renderFeedback && (
+                  <TracePanel.SideView value="feedback">
+                    {options.renderFeedback({ traceId: selection.traceId, feedbackOptions })}
+                  </TracePanel.SideView>
+                )}
+              </TracePanel.Side>
+            }
+            main={
+              <TracePanel.Main
+                notices={<TracePanel.RootError />}
+                spans={options.spans ?? <TracesExplorer.Spans traceSpans={openTrace.fullTraceSpans} />}
+              />
+            }
+            span={
+              <TracePanel.SpanDetail span={openTrace.selectedSpan}>
+                <SpanDataPanel.Tab value="details">
+                  <SpanDataPanel.Details />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="input">
+                  <SpanDataPanel.Input />
+                </SpanDataPanel.Tab>
+                <SpanDataPanel.Tab value="output">
+                  <SpanDataPanel.Output traceSpans={openTrace.fullTraceSpans} />
+                </SpanDataPanel.Tab>
+                {options.renderSpanFeedback && selection.traceId && selection.spanId && (
+                  <SpanDataPanel.Tab value="feedback">
+                    {options.renderSpanFeedback({
+                      traceId: selection.traceId,
+                      spanId: selection.spanId,
+                      feedbackOptions,
+                    })}
+                  </SpanDataPanel.Tab>
+                )}
+              </TracePanel.SpanDetail>
+            }
+          />
+        }
+      />
+      {options.renderThread && <AppThread render={options.renderThread} />}
+      <TracesExplorer.ScoreDrawer
+        scores={openTrace.scores}
+        onOpenTrace={options.onOpenScoreTrace}
+        renderDatasetDialog={options.renderScoreDatasetDialog}
+      />
+      {options.renderDatasetDialog && <AppDatasetDialog render={options.renderDatasetDialog} />}
+    </TracesExplorer.Panel>
+  );
+}
+
+function AppThread({ render: renderThread }: { render: NonNullable<AppPanelOptions['renderThread']> }) {
+  const { thread } = useTracesExplorerPanel();
+  const { feedbackOptions } = useTracesConfig();
+  return renderThread({ ...thread, feedbackOptions });
+}
+
+function AppDatasetDialog({ render: renderDialog }: { render: NonNullable<AppPanelOptions['renderDatasetDialog']> }) {
+  return renderDialog(useTracesExplorerPanel().datasetDialog);
 }
 
 /** Studio's link provider, rigged to throw the moment a part draws a link, builds a route or navigates through it. */
@@ -303,7 +445,7 @@ describe('The traces page in an app other than Studio', () => {
 
   describe('when the store cannot aggregate traces', () => {
     it('draws no histogram, even with counts', async () => {
-      render(<AppTracesPage data={appData({ capabilities: { data: traceQueryCapabilities, isLoading: false } })} />);
+      render(<AppTracesPage data={appData({ capabilities: traceQueryCapabilities })} />);
       await screen.findByRole('button', { name: /Plan a weekend in Paris/ });
 
       expect(screen.queryByRole('region', { name: 'Traces over time' })).toBeNull();
@@ -312,7 +454,7 @@ describe('The traces page in an app other than Studio', () => {
 
   describe('when the capabilities are still loading', () => {
     it('holds the page behind its skeleton', () => {
-      render(<AppTracesPage data={appData({ capabilities: { isLoading: true } })} />);
+      render(<AppTracesPage data={appData({ capabilities: undefined })} />);
 
       expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
     });
@@ -320,7 +462,7 @@ describe('The traces page in an app other than Studio', () => {
 
   describe('when the app is still discovering the filter fields', () => {
     it('holds the page behind its skeleton', () => {
-      render(<AppTracesPage data={appData({ discovery: { fields: [], canonicalFields: [], isLoading: true } })} />);
+      render(<AppTracesPage data={appData({ discovery: undefined })} />);
 
       expect(screen.getByTestId('traces-page-skeleton')).toBeTruthy();
     });
@@ -396,9 +538,9 @@ describe('The traces page in an app other than Studio', () => {
 
     it('asks the app for the next page', async () => {
       const data = appData();
-      render(<AppTracesPage data={{ ...data, traces: { ...data.traces, hasNextPage: true } }} />);
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, hasNextPage: true } }} />);
 
-      await waitFor(() => expect(data.traces.onLoadMore).toHaveBeenCalled());
+      await waitFor(() => expect(data.list.onLoadMore).toHaveBeenCalled());
     });
   });
 
@@ -411,7 +553,7 @@ describe('The traces page in an app other than Studio', () => {
       render(<AppTracesPage data={data} />);
       await screen.findByRole('button', { name: /Plan a weekend in Paris/ });
 
-      expect(data.traces.onLoadMore).not.toHaveBeenCalled();
+      expect(data.list.onLoadMore).not.toHaveBeenCalled();
     });
   });
 
@@ -419,33 +561,39 @@ describe('The traces page in an app other than Studio', () => {
     it('lets the reader retry through the app', async () => {
       const data = appData();
       render(
-        <TracesExplorer
-          selection={EMPTY_TRACES_SELECTION}
-          filters={DEFAULT_TRACES_FILTERS}
-          onChange={() => {}}
-          sort={DEFAULT_TRACES_SORT}
-          onSortChange={() => {}}
-          columns={COLUMNS}
-          onColumnsChange={() => {}}
-          capabilities={data.capabilities}
-          traces={{ ...data.traces, rows: [], error: new Error('The app could not list traces') }}
-          metricsSupport={METRICS}
-        >
-          <TracesExplorer.Body
-            renderError={({ error, refetch }) => (
-              <button type="button" onClick={refetch}>
-                Retry: {error.message}
-              </button>
-            )}
-          >
-            <TracesExplorer.List />
-          </TracesExplorer.Body>
-        </TracesExplorer>,
+        <AppTracesPage
+          data={{ ...data, list: { ...data.list, traces: [], error: new Error('The app could not list traces') } }}
+        />,
       );
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry: The app could not list traces' }));
 
-      expect(data.traces.onRetry).toHaveBeenCalledTimes(1);
+      expect(data.list.onRetry).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when the app is still loading the first page', () => {
+    it('holds the list behind its skeleton', () => {
+      const data = appData();
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
+
+      expect(screen.getByRole('status', { name: 'Loading traces' })).toBeTruthy();
+      expect(screen.queryByText('No traces for the last 7 days')).toBeNull();
+    });
+
+    it('holds the time range until the first page lands', () => {
+      const data = appData();
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
+
+      expect(screen.getByRole('button', { name: 'Last 7 days' }).hasAttribute('disabled')).toBe(true);
+    });
+
+    it('keeps the Start header sortable above the skeleton rows', () => {
+      const data = appData();
+      render(<AppTracesPage data={{ ...data, list: { ...data.list, traces: undefined } }} />);
+
+      const status = screen.getByRole('status', { name: 'Loading traces' });
+      expect(within(status).getByRole('button', { name: /^Start, sorted/ })).toBeTruthy();
     });
   });
 
@@ -469,7 +617,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('downloads it through the app', async () => {
-      const onDownload = vi.fn<(traceId: string) => void>();
+      const onDownload = vi.fn(() => Promise.resolve());
       render(<AppTracesPage initialTraceId={TRACE_THREAD_ITEM_ID} panel={{ onDownload }} />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Download trace JSON' }));
@@ -489,7 +637,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('hands the app the trace to add to a dataset', async () => {
-      const renderDatasetDialog = vi.fn<NonNullable<TracesExplorerPanelProps['renderDatasetDialog']>>(() => null);
+      const renderDatasetDialog = vi.fn<NonNullable<AppPanelOptions['renderDatasetDialog']>>(() => null);
       render(<AppTracesPage initialTraceId={TRACE_THREAD_ITEM_ID} panel={{ renderDatasetDialog }} />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Add to dataset' }));
@@ -518,7 +666,7 @@ describe('The traces page in an app other than Studio', () => {
 
   describe("when the open trace's thread holds other turns", () => {
     it('hands the app the thread to show', async () => {
-      const renderThread = vi.fn<NonNullable<TracesExplorerPanelProps['renderThread']>>(() => null);
+      const renderThread = vi.fn<NonNullable<AppPanelOptions['renderThread']>>(() => null);
       const data = appData();
       render(
         <AppTracesPage
@@ -549,7 +697,7 @@ describe('The traces page in an app other than Studio', () => {
       allowDelete: false,
       allowReview: false,
     } as const;
-    const openSpan = (panel: Partial<TracesExplorerPanelProps>) => {
+    const openSpan = (panel: AppPanelOptions) => {
       const data = appData();
       const [root] = travelTrace.spans;
       render(
@@ -557,14 +705,14 @@ describe('The traces page in an app other than Studio', () => {
           initialTraceId={TRACE_THREAD_ITEM_ID}
           initialSpanId={root?.spanId}
           feedbackOptions={FEEDBACK_OPTIONS}
-          data={{ ...data, openTrace: { ...data.openTrace, selectedSpan: { span: root, isLoading: false } } }}
+          data={{ ...data, openTrace: { ...data.openTrace, selectedSpan: root } }}
           panel={panel}
         />,
       );
     };
 
     it("hands the options to the trace's feedback view", async () => {
-      const renderFeedback = vi.fn<NonNullable<TracesExplorerPanelProps['renderFeedback']>>(() => null);
+      const renderFeedback = vi.fn<NonNullable<AppPanelOptions['renderFeedback']>>(() => null);
       openSpan({ renderFeedback });
       await screen.findByRole('dialog', { name: 'Trace details' });
 
@@ -575,7 +723,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it("hands the options to the open span's feedback view", async () => {
-      const renderSpanFeedback = vi.fn<NonNullable<TracesExplorerPanelProps['renderSpanFeedback']>>(() => null);
+      const renderSpanFeedback = vi.fn<NonNullable<AppPanelOptions['renderSpanFeedback']>>(() => null);
       openSpan({ renderSpanFeedback });
       await screen.findByRole('dialog', { name: 'Trace details' });
 
@@ -587,7 +735,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('hands the options to the full thread', async () => {
-      const renderThread = vi.fn<NonNullable<TracesExplorerPanelProps['renderThread']>>(() => null);
+      const renderThread = vi.fn<NonNullable<AppPanelOptions['renderThread']>>(() => null);
       openSpan({ renderThread });
       await screen.findByRole('dialog', { name: 'Trace details' });
 
@@ -651,14 +799,14 @@ describe('The traces page in an app other than Studio', () => {
   });
   describe('when a score of the open trace is open', () => {
     const SCORE = buildScore({ id: 'score-relevancy', traceId: TRACE_THREAD_ITEM_ID, spanId: 'agent-root' });
-    const openScore = (panel: Partial<TracesExplorerPanelProps> = {}, wrap = (node: ReactNode) => node) => {
+    const openScore = (panel: AppPanelOptions = {}, wrap = (node: ReactNode) => node) => {
       const data = appData();
       return render(
         wrap(
           <AppTracesPage
             initialTraceId={TRACE_THREAD_ITEM_ID}
             initialScoreId={SCORE.id}
-            data={{ ...data, openTrace: { ...data.openTrace, scores: { total: 1, records: [SCORE] } } }}
+            data={{ ...data, openTrace: { ...data.openTrace, scores: [SCORE] } }}
             panel={panel}
           />,
         ),
@@ -685,7 +833,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('opens the trace the score ran on through the app', async () => {
-      const onOpenScoreTrace = vi.fn<NonNullable<TracesExplorerPanelProps['onOpenScoreTrace']>>();
+      const onOpenScoreTrace = vi.fn<NonNullable<AppPanelOptions['onOpenScoreTrace']>>();
       openScore({ onOpenScoreTrace });
 
       fireEvent.click(within(await scoreDialog()).getByRole('button', { name: TRACE_THREAD_ITEM_ID, hidden: true }));
@@ -694,7 +842,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('opens the span the score ran on through the app', async () => {
-      const onOpenScoreTrace = vi.fn<NonNullable<TracesExplorerPanelProps['onOpenScoreTrace']>>();
+      const onOpenScoreTrace = vi.fn<NonNullable<AppPanelOptions['onOpenScoreTrace']>>();
       openScore({ onOpenScoreTrace });
 
       fireEvent.click(within(await scoreDialog()).getByRole('button', { name: 'agent-root', hidden: true }));
@@ -703,9 +851,7 @@ describe('The traces page in an app other than Studio', () => {
     });
 
     it('hands the app the score to save as a dataset item', async () => {
-      const renderScoreDatasetDialog = vi.fn<NonNullable<TracesExplorerPanelProps['renderScoreDatasetDialog']>>(
-        () => null,
-      );
+      const renderScoreDatasetDialog = vi.fn<NonNullable<AppPanelOptions['renderScoreDatasetDialog']>>(() => null);
       openScore({ renderScoreDatasetDialog });
 
       fireEvent.click(within(await scoreDialog()).getByRole('button', { name: 'Save as dataset item', hidden: true }));

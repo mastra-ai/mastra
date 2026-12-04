@@ -1,11 +1,33 @@
 {
-  "attachment": ["google/gemma-4-31B-it", "zai-org/GLM-5.3-Flash"],
-  "temperature": ["google/gemma-4-31B-it", "zai-org/GLM-5.2", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
-  "structuredOutput": ["google/gemma-4-31B-it", "zai-org/GLM-5.2", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
+  "attachment": ["google/gemma-4-31B-it", "zai-org/GLM-5.3-Flash", "zai-org/GLM-5.4"],
+  "temperature": [
+    "google/gemma-4-31B-it",
+    "zai-org/GLM-5.2",
+    "zai-org/GLM-5.3",
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.4"
+  ],
+  "structuredOutput": [
+    "google/gemma-4-31B-it",
+    "zai-org/GLM-5.2",
+    "zai-org/GLM-5.3",
+    "zai-org/GLM-5.3-Flash",
+    "zai-org/GLM-5.4"
+  ],
   "reasoning": {
-    "google/gemma-4-31B-it": [
+    "zai-org/GLM-5.4": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "zai-org/GLM-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       },
       {
         "type": "budget_tokens"
@@ -32,10 +54,9 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.3": [
+    "google/gemma-4-31B-it": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       },
       {
         "type": "budget_tokens"

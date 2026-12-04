@@ -1,7 +1,9 @@
-import type { PlanResume } from '@mastra/client-js';
+import type { ComponentProps } from 'react';
 import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
+import { useTranscriptSlots } from '@/domains/chat/transcript/components/slots';
+import type { TranscriptSlots } from '@/domains/chat/transcript/components/slots';
 import * as AskUser from '@/ds/components/ai/ask-user';
 import type { AskUserAnswer, AskUserPayload } from '@/ds/components/ai/ask-user';
 
@@ -72,20 +74,16 @@ function suspensionPayloadShape(payload: unknown): SuspendPayloadShape {
   };
 }
 
-export function SuspensionCard({
-  prompt,
-  isSubmitting,
-  onRespond,
-}: {
-  prompt: SuspensionPrompt;
-  isSubmitting: boolean;
-  onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
-}) {
+/** The chat transcript's `Suspension` slot owns this contract, `isSubmitting` included. */
+type SuspensionCardProps = ComponentProps<NonNullable<TranscriptSlots['Suspension']>>;
+
+export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCardProps) {
   const payload = suspensionPayloadShape(prompt.suspendPayload);
+  const SubmitPlan = useTranscriptSlots().SubmitPlan ?? SubmitPlanCard;
 
   if (prompt.toolName === 'submit_plan') {
     return (
-      <SubmitPlanCard
+      <SubmitPlan
         toolCallId={prompt.toolCallId}
         input={prompt.suspendPayload}
         isSubmitting={isSubmitting}
@@ -137,10 +135,8 @@ function AskUserCard({
   payload,
   isSubmitting,
   onRespond,
-}: {
-  prompt: SuspensionPrompt;
+}: Pick<SuspensionCardProps, 'prompt' | 'isSubmitting'> & {
   payload: SuspendPayloadShape;
-  isSubmitting: boolean;
   onRespond: (toolCallId: string, resumeData: AskUserAnswer, promptId: string) => void;
 }) {
   const options = payload.options ?? [];

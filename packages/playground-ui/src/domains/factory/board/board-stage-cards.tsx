@@ -3,7 +3,6 @@ import { BoardColumnEmptyState } from './board-column-empty-state';
 import type { IntakeSetup } from './board-column-empty-state';
 
 import type { BoardStageId } from './board-icons';
-import { BoardItemsSkeleton } from './board-items-skeleton';
 import type { BoardLayout } from './board-layout';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
@@ -12,10 +11,9 @@ export function BoardStageCards({
   stage,
   isInitialPhase,
   layout,
-  loading,
   taskCount,
   intakeSetup,
-  intakeFailure,
+  placeholder,
   filtersExcludeAll,
   composer,
   emptyStateActions,
@@ -24,22 +22,24 @@ export function BoardStageCards({
   stage: { id: BoardStageId; label: string };
   isInitialPhase: boolean;
   layout: BoardLayout;
-  loading: boolean;
   taskCount: number;
   intakeSetup?: IntakeSetup;
-  /** Why the column cannot tell what files onto it, shown instead of its empty state. */
-  intakeFailure?: { message: string; retry: () => void };
+  /**
+   * Shown under the cards, and in place of the empty state, when the host cannot tell yet what files cards
+   * here: the intake setup still loading (a skeleton), or failed to load (`BoardStageCardsError`).
+   */
+  placeholder?: ReactNode;
   filtersExcludeAll: boolean;
   composer?: ReactNode;
   emptyStateActions?: ReactNode;
   children: ReactNode;
 }) {
-  const showEmptyState = !loading && !composer && taskCount === 0 && !intakeFailure;
+  const showEmptyState = !placeholder && !composer && taskCount === 0;
   return (
     <>
       {composer}
       {children}
-      {loading && <BoardItemsSkeleton label={`Loading ${stage.label} column`} layout={layout} />}
+      {placeholder}
       {showEmptyState && (
         <BoardColumnEmptyState
           stage={stage}
@@ -50,16 +50,20 @@ export function BoardStageCards({
           actionSlot={emptyStateActions}
         />
       )}
-      {intakeFailure && (
-        <div className="flex flex-col items-start gap-2 p-1">
-          <Txt as="p" role="alert" variant="meta" className="m-0 text-destructive-foreground">
-            {intakeFailure.message}
-          </Txt>
-          <Button size="sm" onClick={intakeFailure.retry}>
-            Retry
-          </Button>
-        </div>
-      )}
     </>
+  );
+}
+
+/** Why a column cannot tell what files cards onto it, with a way to ask again: a `placeholder` for `BoardStageCards`. */
+export function BoardStageCardsError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex flex-col items-start gap-2 p-1">
+      <Txt as="p" role="alert" variant="meta" className="m-0 text-destructive-foreground">
+        {message}
+      </Txt>
+      <Button size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
   );
 }

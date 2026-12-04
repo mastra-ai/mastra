@@ -3,7 +3,6 @@ import { BoardStageIcon } from './board-icons';
 import type { BoardPhaseKind, BoardStageId } from './board-icons';
 
 import { useBoardDropZone } from './use-board-drop-zone';
-import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -12,7 +11,8 @@ function columnWidthClass(collapsed: boolean): string {
   return cn('min-w-0 shrink-0 transition-[width] motion-reduce:transition-none', collapsed ? 'w-14' : 'w-80');
 }
 
-function ColumnTaskBadge({ count, total, label }: { count: number; total: number; label: string }) {
+/** A column's share of the board's cards, as a ring and its count. */
+export function BoardColumnTaskBadge({ count, total, label }: { count: number; total: number; label: string }) {
   const circumference = 2 * Math.PI * 5;
   const ratio = total === 0 ? 0 : Math.min(count / total, 1);
   const dashOffset = circumference * (1 - ratio);
@@ -50,8 +50,7 @@ export function BoardColumnHeader({
   stage,
   label,
   taskCount,
-  totalTaskCount,
-  loading,
+  badge,
   collapsed,
   hovered,
   headerAction,
@@ -60,10 +59,9 @@ export function BoardColumnHeader({
   stage: BoardStageId;
   label: string;
   taskCount: number;
-  totalTaskCount: number;
   phaseKind?: BoardPhaseKind;
-  /** While loading, the task badge is hidden so a false "0/0" never flashes. */
-  loading: boolean;
+  /** Beside the label of an open column: `BoardColumnTaskBadge`, or a skeleton while the cards load. */
+  badge?: React.ReactNode;
   collapsed: boolean;
   /** The pointer is over this column, header or cards; reveals `headerAction`. */
   hovered: boolean;
@@ -108,8 +106,7 @@ export function BoardColumnHeader({
         <Txt tone="muted" as="h2" variant="label" className="m-0 truncate">
           {label}
         </Txt>
-        {loading && <Skeleton className="h-6 w-12 shrink-0 rounded-full" />}
-        {!loading && totalTaskCount > 0 && <ColumnTaskBadge count={taskCount} total={totalTaskCount} label={label} />}
+        {badge}
       </div>
       {headerExtras && <div className="flex h-8 shrink-0 items-center gap-1">{headerExtras}</div>}
     </div>

@@ -724,21 +724,24 @@ describe('TimeSignalProvider on an agent', () => {
   it('keeps a title someone sets while the time signal is being written', async () => {
     const memory = new MockMemory();
     await memory.createThread({ threadId: 'thread-1', resourceId: 'resource-1', title: 'Original' });
-    const getThreadById = memory.getThreadById.bind(memory);
+    // Spy on the store, not the memory: replacing the memory's own thread methods would switch its
+    // updateThreadMetadata to the non-atomic read-and-save fallback.
+    const store = (await memory.storage.getStore('memory'))!;
+    const getThreadById = store.getThreadById.bind(store);
     // A concurrent writer (title generation, a user rename) renames the thread right after each read.
     let renames = 0;
-    vi.spyOn(memory, 'getThreadById').mockImplementation(async args => {
+    vi.spyOn(store, 'getThreadById').mockImplementation(async args => {
       const stored = await getThreadById(args);
       const thread = stored ? structuredClone(stored) : stored;
       if (thread) {
-        await memory.updateThread({ id: thread.id, title: `Renamed ${++renames}`, metadata: thread.metadata ?? {} });
+        await store.updateThread({ id: thread.id, title: `Renamed ${++renames}`, metadata: thread.metadata ?? {} });
       }
       return thread;
     });
     // Any thread save that sends an older title than the stored one undoes a rename.
-    const saveThread = memory.saveThread.bind(memory);
+    const saveThread = store.saveThread.bind(store);
     const undone: string[] = [];
-    vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+    vi.spyOn(store, 'saveThread').mockImplementation(async args => {
       const current = await getThreadById({ threadId: args.thread.id });
       if (current && current.title !== args.thread.title) undone.push(`${current.title} -> ${args.thread.title}`);
       return saveThread(args);

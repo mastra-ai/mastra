@@ -1105,6 +1105,48 @@ export class Memory extends MastraMemory {
   }
 
   /**
+   * Updates a thread's metadata from its latest stored state through the storage's
+   * `updateThreadMetadata`, which is atomic on adapters that lock the row (such as `@mastra/pg`).
+   * `update` receives the latest thread and returns the metadata patch, or `undefined` to skip.
+   * When `getThreadById` or `saveThread` is not Memory's own (a subclass method, a class field, or a
+   * method assigned on the instance), it reads and saves the whole thread through them instead,
+   * which is not atomic.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist or belongs to another `resourceId`.
+   * @experimental
+   */
+  // No `override` keyword: older `@mastra/core` versions in the peer range do not declare this
+  // method on `MastraMemory`, and this source has to compile against them too.
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    // The update must land where this memory's own thread methods read and write. Replacing either
+    // may keep or save threads elsewhere, so it goes through them instead, as MastraMemory's default
+    // does (not called through `super`, which older cores lack).
+    if (this.getThreadById !== Memory.prototype.getThreadById || this.saveThread !== Memory.prototype.saveThread) {
+      const thread = await this.getThreadById({ threadId });
+      if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+      const patch = update(thread);
+      if (!patch) return thread;
+      return this.saveThread({
+        thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+        memoryConfig,
+      });
+    }
+    const memoryStore = await this.getMemoryStore();
+    return memoryStore.updateThreadMetadata({ id: threadId, resourceId, update });
+  }
+
+  /**
    * Update a thread's title or metadata.
    *
    * Unlike `session.thread.rename()`, this does not pin the title, so

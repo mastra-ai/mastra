@@ -1,4 +1,4 @@
-import type { WorkspaceChangesScope } from '@mastra/client-js';
+import type { ChangeRequestProvider, WorkspaceChangesScope } from '@mastra/client-js';
 
 export interface AvailableModelsFilter {
   factoryProjectId?: string;
@@ -38,6 +38,8 @@ export const factoryWebKeys = {
   planFile: (workspacePath: string | undefined, filePath: string | undefined, toolCallId: string | undefined) =>
     ['plan-file', workspacePath ?? null, filePath ?? null, toolCallId ?? null] as const,
   sessionModel: (sessionId: string) => ['session-model', sessionId] as const,
+  pullRequestSubscriptions: (provider: ChangeRequestProvider, sessionId: string, threadId: string | undefined) =>
+    [provider, 'subscriptions', sessionId, threadId] as const,
   workspaceChanges: (workspacePath: string | undefined) => ['workspace-changes', workspacePath ?? null] as const,
   workspacePatches: (workspacePath: string | undefined, scope: WorkspaceChangesScope) =>
     ['workspace-changes', workspacePath ?? null, 'patches', scope] as const,
