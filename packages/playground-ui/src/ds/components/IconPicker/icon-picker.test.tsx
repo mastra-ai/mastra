@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  IconPicker,
+  IconPickerClear,
+  IconPickerColors,
+  IconPickerContent,
+  IconPickerGrid,
+  IconPickerSearch,
+  IconPickerTrigger,
+} from './icon-picker';
+import { ICON_NAMES } from './lib/icon-appearance';
+import type { IconAppearance, IconColor } from './lib/icon-appearance';
+
+afterEach(cleanup);
+
+function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultColor?: IconColor }) {
+  const [value, setValue] = useState(initial);
+  return (
+    <IconPicker
+      value={value}
+      defaultColor={defaultColor}
+      onValueChange={next => {
+        emitted(next);
+        setValue(next);
+      }}
+    >
+      <IconPickerTrigger label="Board icon" fallback={<span>default</span>} />
+      <IconPickerContent>
+        <IconPickerSearch />
+        <IconPickerColors />
+        <IconPickerGrid />
+        <IconPickerClear />
+      </IconPickerContent>
+    </IconPicker>
+  );
+}
+
+const emitted = vi.fn<(next: IconAppearance | undefined) => void>();
+
+async function open(initial?: IconAppearance, defaultColor?: IconColor) {
+  emitted.mockClear();
+  const user = userEvent.setup();
+  render(<Harness initial={initial} defaultColor={defaultColor} />);
+  await user.click(screen.getByRole('button', { name: /^Board icon/ }));
+  await screen.findByRole('toolbar', { name: 'Icons' });
+  return user;
+}
+
+const icon = (name: string) => screen.getByRole('button', { name });
+
+describe('IconPicker', () => {
+  it('searches and picks an icon in the current color, then closes', async () => {
+    const user = await open(undefined, 'orange');
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock');
+    expect(screen.getAllByRole('button', { pressed: false }).map(cell => cell.getAttribute('aria-label'))).toEqual([
+      'Rocket',
+    ]);
+    await user.click(icon('Rocket'));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', color: 'orange' });
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Board icon: Rocket, Orange' })).toBeTruthy();
+  });
+
+  it('picks the first match with Enter in the search', async () => {
+    const user = await open();
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock{Enter}');
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', color: 'neutral' });
+  });
+
+  it('applies a color at once when an icon is set', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
+    expect(screen.getByRole('toolbar')).toBeTruthy();
+  });
+
+  it('keeps a color for the next pick when no icon is set', async () => {
+    const user = await open();
+
+    await user.click(screen.getByRole('radio', { name: 'Pink' }));
+    expect(emitted).not.toHaveBeenCalled();
+    await user.click(icon('Star'));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', color: 'pink' });
+  });
+
+  it('says so when nothing matches', async () => {
+    const user = await open();
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'zebra');
+
+    expect(screen.getByRole('status').textContent).toBe('No icons match “zebra”');
+    expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
+  it('moves focus by one with left/right and by a row with up/down, and picks with Enter', async () => {
+    const user = await open();
+    const cells = screen.getAllByRole('button', { pressed: false });
+    const at = (index: number) => cells[index]?.getAttribute('aria-label');
+
+    act(() => cells[0]?.focus());
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(1));
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(9));
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(10));
+    await user.keyboard('{ArrowUp}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(2));
+    await user.keyboard('{ArrowUp}');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(at(2));
+    await user.keyboard('{Enter}');
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: ICON_NAMES[2], color: 'neutral' });
+  });
+
+  it('moves down into a shorter last row onto its last icon', async () => {
+    const user = await open();
+    const cells = screen.getAllByRole('button', { pressed: false });
+    const lastFullRowEnd = Math.floor((cells.length - 1) / 8) * 8 - 1;
+
+    act(() => cells[lastFullRowEnd]?.focus());
+    await user.keyboard('{ArrowDown}');
+
+    expect(document.activeElement).toBe(cells.at(-1));
+  });
+
+  it('clears to the host default', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('button', { name: 'Use default icon' }));
+
+    expect(emitted).toHaveBeenLastCalledWith(undefined);
+    expect(screen.getByRole('button', { name: 'Board icon' }).textContent).toBe('default');
+  });
+
+  it('disables Clear while the host default is in use', async () => {
+    await open();
+
+    expect(screen.getByRole('button', { name: 'Use default icon' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('marks the current icon pressed and the colors as a labelled radio group', async () => {
+    await open({ name: 'rocket', color: 'purple' });
+
+    expect(screen.getAllByRole('button', { pressed: true }).map(cell => cell.getAttribute('aria-label'))).toEqual([
+      'Rocket',
+    ]);
+    const colors = screen.getByRole('radiogroup', { name: 'Color' });
+    expect(colors.querySelectorAll('[role="radio"]')).toHaveLength(9);
+    expect(screen.getByRole('radio', { name: 'Purple' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('shows every icon again after closing a search', async () => {
+    const user = await open();
+    const all = screen.getAllByRole('button', { pressed: false }).length;
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'rock');
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Board icon' }));
+    await screen.findByRole('toolbar', { name: 'Icons' });
+
+    expect(screen.getAllByRole('button', { pressed: false })).toHaveLength(all);
+  });
+});

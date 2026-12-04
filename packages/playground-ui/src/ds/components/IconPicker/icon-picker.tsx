@@ -1,0 +1,305 @@
+import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
+import { Radio as RadioPrimitive } from '@base-ui/react/radio';
+import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
+import { createContext, useContext, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { ICON_CATALOG } from './icon-catalog';
+import { ICON_COLOR_STYLES } from './icon-color-styles';
+import { IconTile } from './icon-tile';
+import { cellInNextRow, isRowKey } from './lib/grid-navigation';
+import { ICON_COLORS, ICON_NAMES } from './lib/icon-appearance';
+import type { IconAppearance, IconColor, IconName } from './lib/icon-appearance';
+import { searchIcons } from './lib/icon-search';
+import { Button } from '@/ds/components/Button';
+import { PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
+import { RadioGroup } from '@/ds/components/RadioGroup';
+import { ScrollArea } from '@/ds/components/ScrollArea';
+import { SearchInput } from '@/ds/components/SearchInput';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
+import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
+import type { IconSize } from '@/ds/icons/icon-size-classes';
+import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
+import { cn } from '@/lib/utils';
+
+const GRID_COLUMNS = 8;
+
+interface IconPickerContextValue {
+  value: IconAppearance | undefined;
+  /** The color the picker shows and the next pick uses: the value's, else the last one chosen. */
+  color: IconColor;
+  search: string;
+  setSearch: (search: string) => void;
+  pickIcon: (name: IconName) => void;
+  pickColor: (color: IconColor) => void;
+  clear: () => void;
+}
+
+const IconPickerContext = createContext<IconPickerContextValue | null>(null);
+
+function useIconPicker() {
+  const picker = useContext(IconPickerContext);
+  if (!picker) throw new Error('IconPicker parts must be rendered inside <IconPicker>.');
+  return picker;
+}
+
+export interface IconPickerProps {
+  /** A value from `parseIconAppearance`. `undefined` means the entity uses the host's default. */
+  value: IconAppearance | undefined;
+  /** Called with the new appearance, or `undefined` from `IconPickerClear`. */
+  onValueChange: (next: IconAppearance | undefined) => void;
+  /** The color the first pick uses while `value` is empty. */
+  defaultColor?: IconColor;
+  children: ReactNode;
+}
+
+/** Holds the value, the search text, and the open state. Controlled: the host owns the stored value. */
+export function IconPicker({ value, onValueChange, defaultColor = 'neutral', children }: IconPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [chosenColor, setChosenColor] = useState(defaultColor);
+  const color = value?.color ?? chosenColor;
+
+  const picker: IconPickerContextValue = {
+    value,
+    color,
+    search,
+    setSearch,
+    pickIcon: name => {
+      onValueChange({ name, color });
+      setOpen(false);
+    },
+    pickColor: next => {
+      setChosenColor(next);
+      if (value) onValueChange({ name: value.name, color: next });
+    },
+    clear: () => {
+      onValueChange(undefined);
+      setOpen(false);
+    },
+  };
+
+  return (
+    <IconPickerContext value={picker}>
+      <PopoverPrimitive.Root
+        open={open}
+        onOpenChange={setOpen}
+        // Cleared once hidden, so the grid does not jump back to every icon while it fades out.
+        onOpenChangeComplete={isOpen => {
+          if (!isOpen) setSearch('');
+        }}
+      >
+        {children}
+      </PopoverPrimitive.Root>
+    </IconPickerContext>
+  );
+}
+
+export interface IconPickerTriggerProps {
+  /** Names what the icon belongs to, e.g. "Board icon". The current icon and color are added to it. */
+  label: string;
+  /** What the host draws when there is no icon. */
+  fallback: ReactNode;
+  size?: IconSize;
+  className?: string;
+}
+
+/** The current icon on its tile, as the button that opens the picker. */
+export function IconPickerTrigger({ label, fallback, size = 'lg', className }: IconPickerTriggerProps) {
+  const { value } = useIconPicker();
+
+  return (
+    <PopoverTrigger
+      aria-label={triggerLabel(label, value)}
+      render={<button type="button" />}
+      className={cn(
+        'inline-flex shrink-0 cursor-pointer rounded-lg p-0.5 hover:bg-fill-hover data-[popup-open]:bg-fill-hover',
+        focusRing,
+        className,
+      )}
+    >
+      <IconTile appearance={value} fallback={fallback} size={size} />
+    </PopoverTrigger>
+  );
+}
+
+function triggerLabel(label: string, value: IconAppearance | undefined) {
+  if (!value) return label;
+  return `${label}: ${ICON_CATALOG[value.name].label}, ${ICON_COLOR_STYLES[value.color].label}`;
+}
+
+export interface IconPickerContentProps {
+  children: ReactNode;
+  className?: string;
+}
+
+/** The popover holding the picker's parts, in the order the host places them. */
+export function IconPickerContent({ children, className }: IconPickerContentProps) {
+  return (
+    <PopoverContent align="start" className={cn('flex flex-col gap-3', className)}>
+      {children}
+    </PopoverContent>
+  );
+}
+
+export interface IconPickerSearchProps {
+  label?: string;
+  className?: string;
+}
+
+/** Filters the grid by icon name and keywords. Enter picks the first match. */
+export function IconPickerSearch({ label = 'Search icons', className }: IconPickerSearchProps) {
+  const { search, setSearch, pickIcon } = useIconPicker();
+
+  return (
+    <SearchInput
+      label={label}
+      placeholder={label}
+      size="sm"
+      autoComplete="off"
+      spellCheck={false}
+      className={className}
+      value={search}
+      onValueChange={setSearch}
+      onKeyDown={event => {
+        if (event.key !== 'Enter') return;
+        const [first] = searchIcons(ICON_NAMES, ICON_CATALOG, search);
+        if (!first) return;
+        event.preventDefault();
+        pickIcon(first);
+      }}
+    />
+  );
+}
+
+export interface IconPickerColorsProps {
+  label?: string;
+  className?: string;
+}
+
+/** The 9 colors as swatches. With an icon set, a color applies at once; without one, the next pick uses it. */
+export function IconPickerColors({ label = 'Color', className }: IconPickerColorsProps) {
+  const { color, pickColor } = useIconPicker();
+
+  return (
+    <RadioGroup
+      aria-label={label}
+      value={color}
+      onValueChange={(next: unknown) => {
+        const picked = ICON_COLORS.find(known => known === next);
+        if (picked) pickColor(picked);
+      }}
+      className={cn('flex justify-between gap-0', className)}
+    >
+      {ICON_COLORS.map(swatch => (
+        <RadioPrimitive.Root
+          key={swatch}
+          value={swatch}
+          aria-label={ICON_COLOR_STYLES[swatch].label}
+          className={cn('group flex size-7 cursor-pointer items-center justify-center rounded-full', focusRing)}
+        >
+          <span
+            aria-hidden
+            className={cn(
+              'size-4 rounded-full outline-offset-2 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground',
+              ICON_COLOR_STYLES[swatch].swatch,
+            )}
+          />
+        </RadioPrimitive.Root>
+      ))}
+    </RadioGroup>
+  );
+}
+
+export interface IconPickerGridProps {
+  label?: string;
+  /** Shown when the search matches nothing. */
+  empty?: ReactNode;
+  className?: string;
+}
+
+/** The icons matching the search, drawn in the current color. Arrow keys move by one and by a row. */
+export function IconPickerGrid({ label = 'Icons', empty, className }: IconPickerGridProps) {
+  const { value, color, search, pickIcon } = useIconPicker();
+  const names = searchIcons(ICON_NAMES, ICON_CATALOG, search);
+  const cells = useRef<Array<HTMLButtonElement | null>>([]);
+
+  if (names.length === 0) {
+    return (
+      <Txt variant="body-sm" tone="muted" role="status" className={cn('py-6 text-center', className)}>
+        {empty ?? `No icons match “${search.trim()}”`}
+      </Txt>
+    );
+  }
+
+  const moveByRow = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!isRowKey(event.key)) return;
+    const index = cells.current.findIndex(cell => cell === event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const target = cellInNextRow({ index, key: event.key, count: names.length, columns: GRID_COLUMNS });
+    if (target !== undefined) cells.current[target]?.focus();
+  };
+
+  return (
+    <ScrollArea maxHeight="17rem" className={className}>
+      <TooltipProvider delay={400}>
+        <ToolbarPrimitive.Root
+          aria-label={label}
+          loopFocus={false}
+          onKeyDownCapture={moveByRow}
+          className="grid gap-0.5"
+          style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
+        >
+          {names.map((name, index) => (
+            <Tooltip key={name}>
+              <TooltipTrigger
+                render={
+                  <ToolbarPrimitive.Button
+                    ref={cell => {
+                      cells.current[index] = cell;
+                    }}
+                    aria-label={ICON_CATALOG[name].label}
+                    aria-pressed={value?.name === name}
+                    onClick={() => pickIcon(name)}
+                    className={cn(
+                      'flex aspect-square cursor-pointer items-center justify-center rounded-md hover:bg-fill-hover',
+                      iconSizeClasses.md,
+                      ICON_COLOR_STYLES[color].glyph,
+                      value?.name === name && ICON_COLOR_STYLES[color].tile,
+                      focusRingInset,
+                    )}
+                  />
+                }
+              >
+                <IconGlyph name={name} />
+              </TooltipTrigger>
+              <TooltipContent>{ICON_CATALOG[name].label}</TooltipContent>
+            </Tooltip>
+          ))}
+        </ToolbarPrimitive.Root>
+      </TooltipProvider>
+    </ScrollArea>
+  );
+}
+
+function IconGlyph({ name }: { name: IconName }) {
+  const { Glyph } = ICON_CATALOG[name];
+  return <Glyph />;
+}
+
+export interface IconPickerClearProps {
+  children?: ReactNode;
+  className?: string;
+}
+
+/** Removes the icon so the host draws its default. Only for hosts that have one. */
+export function IconPickerClear({ children = 'Use default icon', className }: IconPickerClearProps) {
+  const { value, clear } = useIconPicker();
+
+  return (
+    <Button variant="ghost" size="sm" disabled={!value} onClick={clear} className={cn('self-start', className)}>
+      {children}
+    </Button>
+  );
+}
