@@ -1,11 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
-import type { ChangeRequestProvider } from '../../factory/services/githubSubscriptions';
-import { pullRequestSubscriptionsQueryKey } from '../../factory/services/githubSubscriptions';
-import { useChatSessionContext } from '../context/useChatSessionContext';
-import { useChatTranscript } from '../context/useChatTranscript';
-import type { TranscriptState } from '../services/transcript';
+import type { ChangeRequestProvider } from '@internal/factory-contract';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
+import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
+import type { TranscriptState } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/transcript';
+import { factoryWebKeys } from '@mastra/react/hooks/factory';
 
 function notificationKey(entries: TranscriptState['entries']): string {
   return entries
@@ -49,7 +49,7 @@ export function useRefreshThreadSubscriptions(
     if (!runSettled && !newNotification) return;
     if (!active) return;
     void queryClient.invalidateQueries({
-      queryKey: pullRequestSubscriptionsQueryKey(sessionId, threadId, provider),
+      queryKey: factoryWebKeys.pullRequestSubscriptions(provider, sessionId, threadId),
     });
   }, [active, busy, notificationIds, provider, queryClient, sessionId, sessionKey, threadId]);
 }

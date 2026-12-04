@@ -20,17 +20,12 @@ export function PanelHeading({ detail, children }: { detail?: ReactNode; childre
   );
 }
 
-export function PanelSubject({
-  lead,
-  icon,
-  title,
-  loading = false,
-}: {
+interface PanelSubjectFrameProps {
   lead?: ReactNode;
   icon?: ReactNode;
-  title?: string;
-  loading?: boolean;
-}) {
+}
+
+function PanelSubjectFrame({ lead, icon, children }: PanelSubjectFrameProps & { children: ReactNode }) {
   const slotted = Boolean(icon || lead);
   return (
     <div className={cn('flex h-control-sm min-w-0 flex-1 items-center gap-1', !slotted && 'ps-2')}>
@@ -40,15 +35,33 @@ export function PanelSubject({
           {lead}
         </span>
       ) : null}
-      {loading ? (
-        <span role="status" aria-label="Loading title" className="flex h-control-sm min-w-0 flex-1 items-center">
-          <SkeletonText className="w-48 max-w-full motion-reduce:before:animate-none" />
-        </span>
-      ) : title ? (
+      {children}
+    </div>
+  );
+}
+
+/** The side panel's heading: `lead` (e.g. a back button) over `icon`, then the title. */
+export function PanelSubject({ lead, icon, title }: PanelSubjectFrameProps & { title?: string }) {
+  return (
+    <PanelSubjectFrame lead={lead} icon={icon}>
+      {title ? (
         <Txt as="h2" variant="body-sm" tone="ink" className="min-w-0 flex-1 truncate" title={title}>
           {title}
         </Txt>
       ) : null}
-    </div>
+    </PanelSubjectFrame>
   );
 }
+
+/** The side panel's heading while the host reads its title. */
+export function PanelSubjectSkeleton({ lead, icon }: PanelSubjectFrameProps) {
+  return (
+    <PanelSubjectFrame lead={lead} icon={icon}>
+      <span role="status" aria-label="Loading title" className="flex h-control-sm min-w-0 flex-1 items-center">
+        <SkeletonText className="w-48 max-w-full motion-reduce:before:animate-none" />
+      </span>
+    </PanelSubjectFrame>
+  );
+}
+
+PanelSubject.Skeleton = PanelSubjectSkeleton;

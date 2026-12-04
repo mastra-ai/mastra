@@ -1,5 +1,5 @@
 import type { TreeRow } from '@mastra/playground-ui/components/Tree';
-import type { WorkspaceTreeEntry, WorkspaceTreeListing } from '../../../../../api/types';
+import type { WorkspaceTreeEntry, WorkspaceTreeListing } from '@internal/factory-contract';
 import { foldersAbove } from './folders-above';
 
 export type BrowserEntryRow = TreeRow & { kind: 'entry'; entry: WorkspaceTreeEntry };

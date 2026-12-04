@@ -214,6 +214,33 @@ export class FakeLinear {
         issue.state = { id: state.id, name: state.name, type: state.type };
         return data({ issueUpdate: { success: true } });
       }
+      case 'EditIssue': {
+        const issue = workspace.issues.find(candidate => candidate.id === variables.id);
+        if (!issue) return notFound;
+        const { stateId, ...content } = variables.input as {
+          stateId?: string;
+          title?: string;
+          description?: string | null;
+        };
+        if (stateId !== undefined) {
+          const state = workspace.states[issue.team.id]?.find(candidate => candidate.id === stateId);
+          if (!state) return data({ issueUpdate: { success: false } });
+          issue.state = { id: state.id, name: state.name, type: state.type };
+        }
+        Object.assign(issue, content);
+        return data({
+          issueUpdate: {
+            success: true,
+            issue: {
+              identifier: issue.identifier,
+              url: issue.url,
+              title: issue.title,
+              description: issue.description,
+              state: issue.state,
+            },
+          },
+        });
+      }
       case 'TeamStates': {
         const team = workspace.teams.find(
           candidate => candidate.id === variables.teamId || candidate.key === variables.teamId,

@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
+import { expect, waitFor, within } from 'storybook/test';
 import { Button } from '../Button';
 import { Dialog, DialogBody, DialogCancel, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Field, FieldError, FieldLabel } from '../Field';
@@ -26,6 +27,11 @@ import {
   ComboboxValue,
 } from './combobox-parts';
 import { IconFilter1 } from '@/ds/icons/central/IconFilter1';
+import { ClaudeIcon } from '@/ds/icons/ClaudeIcon';
+import { DeepSeekIcon } from '@/ds/icons/DeepSeekIcon';
+import { GeminiIcon } from '@/ds/icons/GeminiIcon';
+import { MetaIcon } from '@/ds/icons/MetaIcon';
+import { OpenaiChatIcon } from '@/ds/icons/OpenaiChatIcon';
 
 type Option = { value: string; label: string; kind?: 'Agent' | 'Workflow' | 'Scorer'; description?: string };
 
@@ -174,8 +180,68 @@ function ScorersPicker({ initial }: { initial: Option[] }) {
   );
 }
 
+type Model = { value: string; label: string; vendor: keyof typeof vendorIcons };
+
+const vendorIcons = {
+  openai: OpenaiChatIcon,
+  anthropic: ClaudeIcon,
+  google: GeminiIcon,
+  meta: MetaIcon,
+  deepseek: DeepSeekIcon,
+};
+
+const modelIds: Array<[Model['vendor'], string[]]> = [
+  ['openai', ['gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'o4-mini']],
+  ['anthropic', ['claude-opus-4-7', 'claude-sonnet-4-6', 'claude-haiku-4-5']],
+  ['google', ['gemini-3.1-pro-preview', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite']],
+  ['meta', ['llama-4-maverick', 'llama-4-scout', 'llama-3.3-70b']],
+  ['deepseek', ['deepseek-chat', 'deepseek-reasoner']],
+];
+
+const models: Model[] = modelIds.flatMap(([vendor, ids]) =>
+  ids.map(id => ({ value: `${vendor}/${id}`, label: id, vendor })),
+);
+
+function VendorIcon({ vendor }: { vendor: Model['vendor'] }) {
+  const Icon = vendorIcons[vendor];
+  return <Icon />;
+}
+
+function ModelsPicker({ initial, maxLines }: { initial: Model[]; maxLines?: number }) {
+  const [value, setValue] = useState<Model[]>(initial);
+  return (
+    <ComboboxRoot multiple items={models} value={value} onValueChange={setValue} autoHighlight>
+      <ComboboxChips maxLines={maxLines}>
+        <ComboboxValue>
+          {(items: Model[]) => (
+            <>
+              {items.map(item => (
+                <ComboboxChip key={item.value} icon={<VendorIcon vendor={item.vendor} />}>
+                  {item.label}
+                </ComboboxChip>
+              ))}
+              <ComboboxChipsInput placeholder={items.length === 0 ? 'All models' : undefined} />
+            </>
+          )}
+        </ComboboxValue>
+      </ComboboxChips>
+      <ComboboxContent>
+        <ComboboxEmpty>No models found.</ComboboxEmpty>
+        <ComboboxList>
+          {(item: Model) => (
+            <ComboboxItem key={item.value} value={item}>
+              <VendorIcon vendor={item.vendor} />
+              {item.label}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </ComboboxRoot>
+  );
+}
+
 const meta: Meta = {
-  title: 'Composite/Combobox/Parts',
+  title: 'Design System/Composite/Combobox/Parts',
   parameters: { layout: 'centered' },
   decorators: [Story => <div className="w-80">{Story()}</div>],
 };
@@ -248,6 +314,66 @@ export const MultipleWrapping: Story = {
       <ScorersPicker initial={scorers.slice(0, 4)} />
     </Field>
   ),
+};
+
+/** `icon` puts a logo or avatar before the label; the chip keeps its padding and ×. */
+export const MultipleWithIcons: Story = {
+  render: () => (
+    <Field>
+      <FieldLabel>Models</FieldLabel>
+      <ModelsPicker initial={models.filter((_, index) => [0, 5, 8].includes(index))} />
+    </Field>
+  ),
+};
+
+/**
+ * Past `maxLines` lines (3 by default) the rest of the chips fold into "+N more", which opens the list. The input
+ * stays after it, so typing still searches.
+ */
+export const MultipleMaxLines: Story = {
+  render: () => (
+    <Field>
+      <FieldLabel>Models</FieldLabel>
+      <ModelsPicker initial={models} />
+    </Field>
+  ),
+};
+
+/** `maxLines={1}` keeps the field one line tall. */
+export const MultipleOneLine: Story = {
+  render: () => (
+    <Field>
+      <FieldLabel>Models</FieldLabel>
+      <ModelsPicker initial={models.slice(0, 8)} maxLines={1} />
+    </Field>
+  ),
+};
+
+/**
+ * A column narrower than the field's 100px minimum: the field keeps its width and overflows the column, with "+N"
+ * and room to type on one line.
+ */
+export const MultipleNarrowColumn: Story = {
+  render: () => (
+    <div className="w-17.5">
+      <Field>
+        <FieldLabel>Models</FieldLabel>
+        <ModelsPicker initial={models.slice(0, 8)} maxLines={1} />
+      </Field>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const more = await canvas.findByRole('button', { name: 'Show 8 more' });
+    const input = canvas.getByRole('combobox', { name: 'Models' });
+    const field = input.closest('[data-slot=combobox-chips]');
+    if (!field) throw new Error('Missing chips field');
+    await waitFor(() => expect(more).toHaveTextContent(/^\+8/));
+    await expect(field.getBoundingClientRect().width).toBeGreaterThanOrEqual(100);
+    // "+N" and the input on the same row, with room to type.
+    await expect(Math.round(input.getBoundingClientRect().top)).toBe(Math.round(more.getBoundingClientRect().top));
+    await expect(input.getBoundingClientRect().width).toBeGreaterThanOrEqual(20);
+  },
 };
 
 export const MultipleEmpty: Story = {

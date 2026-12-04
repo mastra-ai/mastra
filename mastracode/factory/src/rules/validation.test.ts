@@ -1,11 +1,11 @@
+import { MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
+import type { FactoryRuleDecision } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 import { defineBoard } from '../boards/define-board.js';
 import { boardRegistryOf, createBoardRegistry } from '../boards/registry.js';
-import type { FactoryRuleDecision } from './types.js';
 import {
   assertFactoryConfigVersion,
   assertFactoryDecisionTarget,
-  MAX_BOARD_IDENTIFIER_LENGTH,
   FactoryRuleValidationError,
   MAX_FACTORY_RULE_CAUSAL_DEPTH,
   validateFactoryRuleDecision,
@@ -399,6 +399,20 @@ describe('Factory rule validation', () => {
     }
   });
 
+  it('names the agent an invokeSkill decision is for and refuses a malformed id', () => {
+    const base = { type: 'invokeSkill', idempotencyKey: 'triage-1', role: 'work', prompt: 'Triage it.' } as const;
+    expect(validateFactoryRuleDecision({ ...base, agentId: 'support-agent' })).toEqual({
+      ...base,
+      agentId: 'support-agent',
+    });
+    expect(validateFactoryRuleDecision(base)).toEqual(base);
+    for (const agentId of ['not an id', '', 'x'.repeat(65), 7, 'Code-Agent']) {
+      expect(() => validateFactoryRuleDecision({ ...base, agentId } as never)).toThrow(
+        'Factory skill agent is invalid.',
+      );
+    }
+  });
+
   it('accepts and normalizes the optional cancelInFlight flag on invokeSkill decisions', () => {
     expect(
       validateFactoryRuleDecision({
@@ -481,6 +495,14 @@ describe('Factory rule validation', () => {
         resume: 'yes',
       }),
     ).toThrow(/resume must be a boolean/i);
+  });
+
+  it('keeps the afterRun flag on a transition and rejects a non-boolean one', () => {
+    const transition = { type: 'transition', idempotencyKey: 'move-1', board: 'work', stage: 'execute' };
+    expect(validateFactoryRuleDecision({ ...transition, afterRun: true })).toMatchObject({ afterRun: true });
+    expect(() => validateFactoryRuleDecision({ ...transition, afterRun: 'yes' })).toThrow(
+      /afterRun must be a boolean/i,
+    );
   });
 
   it('rejects resume on a prompt invokeSkill decision', () => {

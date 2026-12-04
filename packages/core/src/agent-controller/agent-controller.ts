@@ -25,7 +25,12 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '..
 import type { MastraCompositeStore } from '../storage/base';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { InMemoryMemory } from '../storage/domains/memory/inmemory';
-import type { ObservationalMemoryRecord, StorageListMessagesInput, StorageListMessagesOutput } from '../storage/types';
+import type {
+  ObservationalMemoryRecord,
+  StorageCloneThreadInput,
+  StorageListMessagesInput,
+  StorageListMessagesOutput,
+} from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
@@ -129,7 +134,7 @@ const FABLE_FALLBACK_MODEL = 'claude-opus-4-8';
  * capped and ends with `reason:"complete"` after a few steps — the agent stops
  * mid-task even though it promised to continue. See {@link buildSharedRunOptions}.
  */
-const CONTROLLER_MAX_STEPS = 1000;
+const DEFAULT_CONTROLLER_MAX_STEPS = 1000;
 
 /**
  * Returns Anthropic `providerOptions` that enable a server-side fallback to
@@ -542,6 +547,7 @@ export class AgentController<TState = {}> {
    * @param resourceId - Memory resource to bind this session to. Defaults to the controller `resourceId` or `id`.
    * @param createInitialThread - Create a thread when no existing thread matches. Defaults to true.
    * @param resumeOnly - Only return a live session or recover one from a stored thread; never start a new conversation.
+   * @param resumeLatestThread - Bind the most recent matching thread when no `threadId` is given. Defaults to true.
    */
   async createSession({
     resourceId,
@@ -551,6 +557,7 @@ export class AgentController<TState = {}> {
     threadId,
     createInitialThread = true,
     resumeOnly = false,
+    resumeLatestThread = true,
     workspace,
     browser,
     requestContext,
@@ -578,6 +585,12 @@ export class AgentController<TState = {}> {
      * caller never asked for.
      */
     resumeOnly?: boolean;
+    /**
+     * Bind the most recent thread in this session's scope when no `threadId` is given. Set false to start
+     * a new conversation instead: a new thread, or none until first use when `createInitialThread` is false.
+     * Applies only when the session is created; a live session keeps its current thread.
+     */
+    resumeLatestThread?: boolean;
     workspace?: Workspace;
     browser?: MastraBrowser;
     requestContext?: RequestContext;
@@ -684,6 +697,7 @@ export class AgentController<TState = {}> {
         threadId,
         createInitialThread: resumeOnly ? false : createInitialThread,
         resumeOnly,
+        resumeLatestThread,
         workspace,
         browser,
         requestContext,
@@ -717,6 +731,7 @@ export class AgentController<TState = {}> {
       threadId?: string;
       createInitialThread?: boolean;
       resumeOnly?: boolean;
+      resumeLatestThread?: boolean;
       workspace?: Workspace;
       browser?: MastraBrowser;
       requestContext?: RequestContext;
@@ -827,6 +842,8 @@ export class AgentController<TState = {}> {
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }
+    } else if (overrides?.resumeLatestThread === false && !overrides.resumeOnly) {
+      if (overrides.createInitialThread !== false) await session.thread.create({ requestContext });
     } else {
       // Same scope `thread.create()` stamps, matched strictly: a thread outside
       // this session's scope — including one carrying no scope at all — belongs
@@ -946,8 +963,10 @@ export class AgentController<TState = {}> {
       this.#sessionsBeingDeleted.add(session);
       // tolerantPromise is set synchronously below before this microtask runs.
       this.#sessionDeletionPromises.set(session, deletion.tolerantPromise!);
-      session.abort({ localOnly: true });
+      void session.abort({ localOnly: true });
       try {
+        // Unbinding supersedes the abort's deferred teardown, so let it finish first.
+        await session.abortSettled();
         await session.thread.clearAndReleaseLock();
       } finally {
         // Notify inside the finally: even when lock release fails the session
@@ -1171,6 +1190,7 @@ export class AgentController<TState = {}> {
         ...(this.config.observability ? { observability: this.config.observability } : {}),
         ...(gateways ? { gateways } : {}),
       });
+      this.#internalMastra.__setStandaloneAgentController(this);
       await this.#internalMastra.getStorage()!.init();
     } else if (this.#externalMastra) {
       // Registered on a parent Mastra: don't build an internal Mastra, but make
@@ -1252,11 +1272,12 @@ export class AgentController<TState = {}> {
       getMetadata: ({ threadId, key }) => this.readThreadMetadataValue({ threadId, key }),
       setMetadata: ({ threadId, key, value }) => this.writeThreadMetadataValue({ threadId, key, value }),
       deleteMetadata: ({ threadId, key }) => this.removeThreadMetadataValue({ threadId, key }),
+      setMetadataValues: ({ threadId, values }) => this.writeThreadMetadataValues(threadId, values),
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
-      cloneThread: ({ sourceThreadId, resourceId, title, metadata, requestContext }) =>
-        this.cloneThreadRow({ session, sourceThreadId, resourceId, title, metadata, requestContext }),
+      cloneThread: ({ sourceThreadId, resourceId, title, metadata, options, requestContext }) =>
+        this.cloneThreadRow({ session, sourceThreadId, resourceId, title, metadata, options, requestContext }),
       acquireLock: threadId => this.config.threadLock?.acquire(threadId) ?? Promise.resolve(),
       releaseLock: threadId => this.config.threadLock?.release(threadId) ?? Promise.resolve(),
       getModeIds: () => this.config.modes.map(m => m.id),
@@ -1316,6 +1337,7 @@ export class AgentController<TState = {}> {
     resourceId,
     title,
     metadata,
+    options,
     requestContext,
   }: {
     session: Session<TState>;
@@ -1323,9 +1345,19 @@ export class AgentController<TState = {}> {
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread> {
     const storage = this.#resolveStorage();
+    const { contextWindowOnly, ...storageOptions } = options ?? {};
+    if (
+      contextWindowOnly &&
+      (storageOptions.messageFilter !== undefined || storageOptions.messageLimit !== undefined)
+    ) {
+      throw new Error(
+        'contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
+      );
+    }
     const callerMemory = this.config.memory ? await this.resolveMemory(session, requestContext) : undefined;
     const memory = callerMemory ? callerMemory : storage ? await storage.getStore('memory') : undefined;
     if (!memory) {
@@ -1334,7 +1366,16 @@ export class AgentController<TState = {}> {
       );
     }
 
-    const result = await memory.cloneThread({ sourceThreadId, resourceId, title, metadata });
+    // Memory reads contextWindowOnly itself; raw storage has no observations, so it copies every
+    // message and never sees the option.
+    const cloneOptions = callerMemory ? options : options && storageOptions;
+    const result = await memory.cloneThread({
+      sourceThreadId,
+      resourceId,
+      title,
+      metadata,
+      ...(cloneOptions ? { options: cloneOptions } : {}),
+    });
     const cloned: AgentControllerThread = {
       id: result.thread.id,
       resourceId: result.thread.resourceId,
@@ -2386,7 +2427,7 @@ export class AgentController<TState = {}> {
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
     const shared: SharedRunOptions = {
-      maxSteps: CONTROLLER_MAX_STEPS,
+      maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
       // Evaluated per call, so a tool the session already allows runs without
       // pausing for an approval the session would answer itself. `deny` still
@@ -2973,6 +3014,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 

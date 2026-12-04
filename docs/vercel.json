@@ -238,6 +238,11 @@
       "permanent": true
     },
     {
+      "source": "/models/providers/cloudflare-ai-gateway",
+      "destination": "/models/gateways/cloudflare-ai-gateway",
+      "permanent": true
+    },
+    {
       "source": "/models/providers/requesty",
       "destination": "/models/gateways/requesty",
       "permanent": true
@@ -2655,6 +2660,11 @@
     {
       "source": "/models/providers/merge-gateway/llms.txt",
       "destination": "/models/gateways/merge-gateway/llms.txt",
+      "permanent": true
+    },
+    {
+      "source": "/models/providers/cloudflare-ai-gateway/llms.txt",
+      "destination": "/models/gateways/cloudflare-ai-gateway/llms.txt",
       "permanent": true
     },
     {

@@ -25,7 +25,7 @@
     "@mastra/memory": "latest",
     "@mastra/observability": "latest",
     "playwright-chromium": "^1.61.0",
-    "zod": "^4.3.6"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.10.9",

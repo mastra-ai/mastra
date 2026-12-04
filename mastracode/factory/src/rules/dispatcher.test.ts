@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import type { FactoryCommitDecision } from '@internal/factory-contract';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
@@ -7,11 +8,11 @@ import { createSignal } from '@mastra/core/signals';
 import { readObjective, resolveGoalStore, writeObjective } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { Hono } from 'hono';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
-import { boardRegistryOf, createBoardRegistry, defineBoard, workBoard } from '../boards/index.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
@@ -57,7 +58,6 @@ import { createPhaseGoalEnder, PHASE_GOAL_METADATA_KEY } from './phase-goal.js';
 import type { FactoryStartCoordinator } from './start-coordinator.js';
 import { FactoryTransitionService } from './transition-service.js';
 import type { FactoryTransitionRequest } from './transition-service.js';
-import type { FactoryCommitDecision } from './types.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 
@@ -440,6 +440,40 @@ async function runCleanup(dispatcher: FactoryDecisionDispatcher, storage: WorkIt
   await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(1));
   await sweep.mock.results[0]!.value;
   sweep.mockRestore();
+}
+
+/** Creates the durable source-control session row a Factory start resolves before binding `session-1`. */
+async function createDurableSession(seed: Awaited<ReturnType<typeof createFactoryStorageForTests>>) {
+  const handle = seed.sourceControl.forIntegration('github');
+  const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Mastra' } });
+  const installation = await handle.installations.upsert({
+    orgId: 'org-1',
+    connectedByUserId: 'user-1',
+    externalId: 'installation-1',
+  });
+  const repository = await handle.repositories.upsert({
+    orgId: 'org-1',
+    input: { installationId: installation.id, externalId: 'repo-1', slug: 'mastra-ai/mastra', defaultBranch: 'main' },
+  });
+  const connection = await handle.connections.create({
+    orgId: 'org-1',
+    factoryProjectId: project.id,
+    installationId: installation.id,
+    createdByUserId: 'user-1',
+  });
+  const link = await handle.projectRepositories.link({
+    orgId: 'org-1',
+    connectionId: connection.id,
+    repositoryId: repository.id,
+  });
+  return handle.sessions.create({
+    sessionId: 'session-1',
+    projectRepositoryId: link.id,
+    orgId: 'org-1',
+    userId: 'user-1',
+    branch: 'factory/issue-1',
+    baseBranch: 'main',
+  });
 }
 
 /**
@@ -882,6 +916,223 @@ describe('FactoryDecisionDispatcher', () => {
     load.mockRestore();
     await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
     expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('revokes an over-age binding whose durable session is gone, even on a card in its working phase', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const building = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:orphan' },
+          title: 'Abandoned in Building',
+          stages: ['execute'],
+          sessions: {},
+          metadata: { authorTrusted: true },
+        },
+      })
+    ).item;
+    const binding = await bindWorkRun(storage, building.id);
+    const durable = await createDurableSession(seed);
+    // The loaded copy of the session still reports a pending suspension.
+    const { controller, session } = createSession();
+    session.suspensions.hasPending.mockReturnValue(true);
+    const durableSessionExists = vi.fn((input: { orgId: string; sessionId: string }) =>
+      seed.sourceControl.sessionExists(input),
+    );
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, building.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // A fresh binding is never asked about.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 11 * 60_000));
+    expect(durableSessionExists).not.toHaveBeenCalled();
+    expect(await status()).toBe('active');
+
+    // Over age, but the session still exists: it is between turns on a card it works.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(durableSessionExists).toHaveBeenCalledWith({ orgId: 'org-1', sessionId: 'session-1' });
+    expect(await status()).toBe('active');
+
+    // Retiring the session deletes its row: nothing can bring this binding back to work.
+    await seed.sourceControl.forIntegration('github').sessions.delete(durable.id);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+    expect(info).toHaveBeenCalledWith(
+      `Factory stale-binding sweep revoked binding card=${building.id} session=session-1 role=work`,
+    );
+
+    info.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('keeps a binding whose durable session is gone while a run is still live on it, here or elsewhere', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:orphan-running');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller, session } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      ownerId: 'this-worker',
+      durableSessionExists: input => seed.sourceControl.sessionExists(input),
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+    const openRun = (kickoffId: string, bindingId: string, ownerId: string, heartbeatAt: number) => ({
+      kickoffId,
+      bindingId,
+      role: binding.role,
+      startedBy: 'factory-rule-dispatcher',
+      orgId: binding.orgId,
+      factoryProjectId: binding.factoryProjectId,
+      workItemId: binding.workItemId,
+      sessionId: binding.sessionId,
+      threadId: binding.threadId,
+      branch: binding.branch,
+      ownerId,
+      heartbeatAt,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    // Running in this process's registry on the binding's thread.
+    controller.listActiveThreadRuns.mockReturnValue([{ runId: 'run-1', threadId: binding.threadId }]);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    controller.listActiveThreadRuns.mockReturnValue([]);
+
+    // Running in the loaded session on the binding's thread.
+    session.run.isRunning.mockReturnValue(true);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    session.run.isRunning.mockReturnValue(false);
+
+    // Heartbeating on another dispatcher under this exact binding.
+    const remoteAt = t0.getTime() + 27 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('remote-kickoff', binding.id, 'other-worker', remoteAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(remoteAt));
+    expect(await status()).toBe('active');
+
+    // Its heartbeat has lapsed, and a fresh one under another binding is not this binding's run.
+    const laterAt = t0.getTime() + 28 * 60 * 60_000;
+    await seedOpenRuns(seed, [openRun('other-kickoff', 'other-binding', 'other-worker', laterAt - 1_000)]);
+    await runCleanup(dispatcher, storage, new Date(laterAt));
+    expect(await status()).toBe('revoked');
+
+    await dispatcher.stop();
+  });
+
+  it('keeps an over-age binding while its durable session or runs cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const { controller } = createSession();
+    const durableSessionExists = vi.fn(async () => false);
+    const listByThread = vi.spyOn(seed.openRuns, 'listByThread');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists,
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+    const status = async () =>
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status;
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    durableSessionExists.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its session`,
+      expect.anything(),
+    );
+
+    listByThread.mockRejectedValueOnce(new Error('connection lost'));
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 26 * 60 * 60_000));
+    expect(await status()).toBe('active');
+    expect(warn).toHaveBeenCalledWith(
+      `Factory stale-binding sweep kept binding card=${item.id} session=session-1: could not read its runs`,
+      expect.anything(),
+    );
+
+    // Readable again on the next sweep: the session is gone and nothing runs.
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 27 * 60 * 60_000));
+    expect(await status()).toBe('revoked');
+
+    warn.mockRestore();
+    await dispatcher.stop();
+  });
+
+  it('still revokes a binding on a closed card while its durable session cannot be read', async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const item = await createItem(storage, 'github-issue:closed-unknown-owner');
+    const binding = await bindWorkRun(storage, item.id);
+    const current = await storage.get({ orgId: 'org-1', id: item.id });
+    await storage.commitTransition({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      expectedRevision: current!.revision,
+      destinationStage: 'done',
+      actorId: 'user-1',
+      ingress: { identity: 'external-close', transitionId: 'external-close' },
+      causalChain: [],
+      evaluation: { outcome: 'accepted', decisions: [] },
+    });
+    const { controller } = createSession();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ configVersion: 'rules-v1', storage }),
+      storage,
+      openRuns: seed.openRuns,
+      durableSessionExists: async () => {
+        throw new Error('connection lost');
+      },
+      staleBindingSweepIntervalMs: 10 * 60_000,
+      staleBindingTtlMs: 24 * 60 * 60_000,
+    });
+
+    const t0 = new Date();
+    await dispatcher.runOnce(t0);
+    await runCleanup(dispatcher, storage, new Date(t0.getTime() + 25 * 60 * 60_000));
+    expect(
+      (await storage.listRunBindings('org-1', PROJECT_ID, item.id)).find(row => row.id === binding.id)?.status,
+    ).toBe('revoked');
 
     warn.mockRestore();
     await dispatcher.stop();
@@ -2401,6 +2652,120 @@ describe('FactoryDecisionDispatcher', () => {
     });
   });
 
+  it('tells beforeSkillRun about the bound session before the skill starts, and starts it even when that hook fails', async () => {
+    for (const fails of [false, true]) {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item, transitionService } = await queueDecision(storage, {
+        type: 'invokeSkill',
+        role: 'work',
+        skillName: 'understand-issue',
+        arguments: 'Issue 42',
+        idempotencyKey: 'skill-1',
+      });
+      const { controller, session } = createSession();
+      await storage.prepareRunStart({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: {
+          id: item.id,
+          input: {
+            externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+            title: 'Fix issue',
+            stages: ['execute'],
+            sessions: {},
+            metadata: {},
+          },
+        },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: PROJECT_ID,
+        kickoffKey: 'kickoff-null',
+        kickoffMessage: null,
+      });
+      const order: string[] = [];
+      // Record the order but keep the mock's acceptance contract, so the dispatch itself succeeds.
+      const send = session.sendSignal.getMockImplementation()!;
+      session.sendSignal.mockImplementation((...args: Parameters<typeof send>) => {
+        order.push('skill');
+        return send(...args);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const beforeSkillRun = vi.fn(
+        async (_input: { item: { id: string }; binding: { threadId: string }; session: unknown }) => {
+          order.push('before');
+          if (fails) throw new Error('slack down');
+        },
+      );
+      const dispatcher = new FactoryDecisionDispatcher({
+        controller: controller as never,
+        boards: autoStartingBoards(),
+        transitionService,
+        storage,
+        ownerId: 'worker-1',
+        beforeSkillRun: beforeSkillRun as never,
+      });
+
+      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+      expect(beforeSkillRun).toHaveBeenCalledOnce();
+      const [input] = beforeSkillRun.mock.calls[0]!;
+      expect(input.item.id).toBe(item.id);
+      expect(input.binding.threadId).toBe('thread-1');
+      expect(input.session).toBe(session);
+      expect(order).toEqual(['before', 'skill']);
+      expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]?.status).toBe('succeeded');
+      warn.mockRestore();
+    }
+  });
+
+  it("doesn't tell beforeSkillRun about a replay whose kickoff already landed, since no run starts", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      arguments: 'Issue 42',
+      idempotencyKey: 'skill-1',
+    });
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    const { controller, session } = createSession(undefined, { initialDeliveredSignalIds: [record!.id] });
+    await storage.prepareRunStart({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: PROJECT_ID,
+      workItem: {
+        id: item.id,
+        input: {
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+          title: 'Fix issue',
+          stages: ['execute'],
+          sessions: {},
+          metadata: {},
+        },
+      },
+      role: 'work',
+      session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+      resourceId: PROJECT_ID,
+      kickoffKey: 'kickoff-null',
+      kickoffMessage: null,
+    });
+    const beforeSkillRun = vi.fn(async () => {});
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      beforeSkillRun,
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(session.sendSignal).not.toHaveBeenCalled();
+    expect(beforeSkillRun).not.toHaveBeenCalled();
+  });
+
   it('sends the resolved skill activation as the bound session kickoff prompt', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -3284,6 +3649,92 @@ describe('FactoryDecisionDispatcher', () => {
     expect(
       (await storage.listDeferredDecisions('org-1', PROJECT_ID)).find(d => d.idempotencyKey === 'refused-move'),
     ).toMatchObject({ status: 'failed', lastError: expect.stringContaining('This host keeps cards out of Done.') });
+  });
+
+  it("tells the board engine of a phase run's failed attempt only when that attempt's failure was recorded", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'failing-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      // No session to run in: every attempt fails before a kickoff.
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+
+    // Another worker took the decision over before this attempt's failure landed.
+    const lost = vi.spyOn(storage, 'failDeferredDecision').mockResolvedValueOnce(null);
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(told).toEqual([]);
+
+    lost.mockRestore();
+    await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+    expect(told).toEqual([
+      {
+        seat: { orgId: 'org-1', factoryProjectId: PROJECT_ID, workItemId: item.id, role: 'work' },
+        failure: expect.objectContaining({ attempt: 2, terminal: false }),
+      },
+    ]);
+  });
+
+  it("doesn't tell the board engine of a failed attempt once the card moved on to another phase", async () => {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(
+      storage,
+      { type: 'invokeSkill', role: 'work', skillName: 'factory-plan', idempotencyKey: 'overtaken-run' },
+      { armed: true },
+    );
+    const told: unknown[] = [];
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: { getSession: async () => undefined } as never,
+      transitionService,
+      boardEngine: {
+        runEnded: async () => false,
+        requestMove: input => transitionService.transition(input),
+        requestPlacement: async () => 'skipped',
+        runFailed: async (seat, failure) => void told.push({ seat, failure }),
+      },
+      storage,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+    });
+    // A person moves the card on while its attempt fails for want of a session.
+    const fail = storage.failDeferredDecision.bind(storage);
+    vi.spyOn(storage, 'failDeferredDecision').mockImplementationOnce(async (...args) => {
+      const card = await storage.get({ orgId: 'org-1', id: item.id });
+      await storage.commitTransition({
+        orgId: 'org-1',
+        factoryProjectId: PROJECT_ID,
+        workItemId: item.id,
+        expectedRevision: card!.revision,
+        destinationStage: 'review',
+        actorId: 'user-1',
+        ingress: { identity: 'moved-on', transitionId: 'moved-on' },
+        causalChain: [],
+        evaluation: { outcome: 'accepted', decisions: [] },
+      });
+      return fail(...args);
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['review']);
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID)).map(decision => decision.attempts)).toEqual([1]);
+    expect(told).toEqual([]);
   });
 
   it('waits for an open run on the same binding before sending another kickoff', async () => {
@@ -7331,6 +7782,33 @@ describe('FactoryDecisionDispatcher', () => {
     );
   });
 
+  it('re-enters a card already in place when a run-waiting transition asks to re-enter', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'transition',
+      board: 'work',
+      stage: 'execute',
+      afterRun: true,
+      reenter: true,
+      idempotencyKey: 'reenter-after-run',
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await decisionByKey(storage, 'reenter-after-run')).toMatchObject({ status: 'succeeded' });
+    const moved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    expect(moved.stages).toEqual(['execute']);
+    // Entering the phase again is what starts its run.
+    expect(await decisionByKey(storage, 'decision:reenter-after-run:execute:factory-build')).toBeDefined();
+  });
+
   it('still moves cards for external facts while automatic runs are off', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -10616,6 +11094,137 @@ describe('a skill run that ends in error (#27740)', () => {
   });
 });
 
+describe('provider-limited run (#28696)', () => {
+  const ACCOUNT_RATE_LIMIT = "This request would exceed your account's rate limit. Please try again later.";
+
+  /** The 429 Anthropic returns when the request itself exceeds the account's allowance. */
+  const accountRateLimited = () =>
+    Object.assign(new Error(ACCOUNT_RATE_LIMIT), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  const quotaExhausted = () =>
+    Object.assign(new Error('insufficient_quota'), {
+      name: 'AI_APICallError',
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+
+  async function seedProviderLimitedRun(runError: string | Error) {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'understand-issue',
+      idempotencyKey: `skill-provider-limit-${randomUUID()}`,
+    });
+    await bindWorkRun(storage, item.id);
+    const sessionOptions: NonNullable<Parameters<typeof createSession>[1]> = { agentEndReason: 'error', runError };
+    const { controller } = createSession(undefined, sessionOptions);
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+      boards: autoStartingBoards(),
+      // The clock jumps hours between attempts; keep the sweep from revoking the seat meanwhile.
+      staleBindingTtlMs: Number.MAX_SAFE_INTEGER,
+    });
+    return { storage, dispatcher, sessionOptions, item };
+  }
+
+  it('parks the reported account rate-limit after one attempt instead of replaying the whole run', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+      lastError: expect.stringContaining('rate limit'),
+    });
+
+    // Later ticks find the decision parked: no second attempt of the same run.
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+    await dispatcher.runOnce(new Date(start + 4 * 60 * 60_000));
+
+    const decisions = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      id: failed!.id,
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+    const provider = new DecisionAttentionProvider(
+      { workItems: storage, boards: autoStartingBoards() },
+      failedDecisionAttentionSpec,
+    );
+    expect(await provider.counts({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toMatchObject({ open: 1 });
+  });
+
+  it('parks a provider quota failure the same way, on the first attempt', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(quotaExhausted());
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      failureCode: 'run_provider_limited',
+    });
+  });
+
+  it('leaves a provider outage to the normal run_failed retry, unchanged', async () => {
+    const { storage, dispatcher } = await seedProviderLimitedRun(
+      Object.assign(new Error('Provider stream closed unexpectedly (ECONNRESET)'), {
+        name: 'AI_APICallError',
+        statusCode: 529,
+      }),
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'retry',
+      failureCode: 'run_failed',
+    });
+  });
+
+  it('still lets a person retry by hand: the parked decision re-queues and the next run succeeds', async () => {
+    const { storage, dispatcher, sessionOptions } = await seedProviderLimitedRun(accountRateLimited());
+    const start = Date.parse('2030-01-01T00:00:00Z');
+
+    await dispatcher.runOnce(new Date(start));
+    const [failed] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(failed).toMatchObject({ status: 'failed', attempts: 1, failureCode: 'run_provider_limited' });
+
+    const retried = await retryFactoryDecision({
+      workItems: storage,
+      boards: autoStartingBoards(),
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      decisionId: failed!.id,
+    });
+    expect(retried).toMatchObject({
+      ok: true,
+      decision: { status: 'retry', attempts: 0, failureCode: null, lastError: null },
+    });
+
+    // The person's retry is a fresh run: let this one finish.
+    sessionOptions.agentEndReason = 'complete';
+    sessionOptions.runError = undefined;
+    await dispatcher.runOnce(new Date(start + 2 * 60 * 60_000));
+
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'succeeded' });
+  });
+});
+
 describe('board phase automation', () => {
   const LOW_EFFORT = {
     operator: 'AND' as const,
@@ -11041,7 +11650,9 @@ describe('review status comment lifecycle', () => {
     });
 
     const body = comments()[0]!.body;
-    expect(body).toContain('`Agent run ended in error (the model provider rate-limited the run, HTTP 429)`');
+    expect(body).toContain(
+      '`Provider rate limit or quota reached (the model provider rate-limited the run, HTTP 429)`',
+    );
     expect(body).not.toContain('org-secret-42');
     expect(body).not.toContain('sk-live');
     expect(body).not.toContain('internal-gateway');
@@ -11889,5 +12500,92 @@ describe('phase goals', () => {
     expect(await agent.getObjective({ threadId: 'thread-1' })).toBeUndefined();
     expect(sentIds(session)).toEqual([decision!.id]);
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.[PHASE_GOAL_METADATA_KEY]).toBeUndefined();
+  });
+});
+
+describe('a run queued for an agent Factory does not run', () => {
+  const OTHER_AGENT_RUN = {
+    type: 'invokeSkill',
+    role: 'work',
+    agentId: 'support-agent',
+    prompt: 'Answer the customer.',
+    idempotencyKey: 'other-agent-run',
+  } as const;
+
+  /** The card already holds a live code-agent session: a misrouted run would start in it at once. */
+  async function queueRun(decision: FactoryCommitDecision) {
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
+    const { item, transitionService } = await queueDecision(storage, decision);
+    await bindWorkRun(storage, item.id);
+    const { controller, sendNotificationSignal } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      storage,
+      transitionService,
+      audit: seed.audit,
+      openRuns: seed.openRuns,
+      prepareBinding: vi.fn(),
+    });
+    const startedRuns = async () =>
+      (await seed.audit.list({ orgId: 'org-1' })).events.filter(event => event.action === 'factory.run.started');
+    return { storage, dispatcher, sendNotificationSignal, startedRuns };
+  }
+
+  /** Failed for good on the first attempt, with the detail the card shows under the failure's label. */
+  const REFUSED = {
+    status: 'failed',
+    attempts: 1,
+    failureCode: 'unsupported_agent',
+    lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
+  };
+
+  it('fails, with a reason the card can show, and starts nothing', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([REFUSED]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it('does not start on the code agent when a person approves it', async () => {
+    const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
+    // Parked for approval by the host that wrote the board, then approved from the card.
+    const [parked] = await storage.claimDeferredDecisions({
+      ownerId: 'another-host',
+      now: new Date('2030-01-01T00:00:00Z'),
+      leaseExpiresAt: new Date('2030-01-01T00:01:00Z'),
+      limit: 10,
+    });
+    await storage.proposeDeferredDecision(
+      { id: parked!.id, orgId: 'org-1', factoryProjectId: PROJECT_ID, ownerId: 'another-host' },
+      new Date('2030-01-01T00:00:00Z'),
+    );
+    await storage.approveDeferredDecision(
+      'org-1',
+      PROJECT_ID,
+      parked!.id,
+      new Date('2030-01-01T00:01:00Z'),
+      'approver-2',
+    );
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:02:00Z'));
+
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([
+      { ...REFUSED, id: parked!.id, approvedBy: 'approver-2' },
+    ]);
+    expect(await startedRuns()).toEqual([]);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+  });
+
+  it("is still Factory's own when it names the code agent", async () => {
+    const { storage, dispatcher } = await queueRun({ ...OTHER_AGENT_RUN, agentId: FACTORY_AGENT_ID });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    // Factory took it: a card nobody started waits for a person, as any code-agent run does.
+    expect(await storage.listDeferredDecisions('org-1', PROJECT_ID)).toMatchObject([{ status: 'proposed' }]);
   });
 });

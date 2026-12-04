@@ -6,7 +6,7 @@ import { focusRingOffset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Avatar> = {
-  title: 'Elements/Avatar',
+  title: 'Design System/Elements/Avatar',
   component: Avatar,
   parameters: {
     layout: 'centered',

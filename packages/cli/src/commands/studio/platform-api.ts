@@ -6,6 +6,7 @@ import { abortableDelay, withPollingRetries } from '../../utils/polling.js';
 import { authHeaders, createApiClient, MASTRA_PLATFORM_API_URL, platformFetch, throwApiError } from '../auth/client.js';
 import { getToken } from '../auth/credentials.js';
 import type { DeployDiagnosis, DeployDiagnosisLookup } from '../deploy-suggestions.js';
+import { projectNameHeader } from '../project/project-name-header.js';
 
 export interface Project {
   id: string;
@@ -148,7 +149,7 @@ export async function uploadDeploy(
     params: {
       header: {
         'x-project-id': projectId,
-        'x-project-name': meta?.projectName,
+        'x-project-name': projectNameHeader(meta?.projectName),
         'x-git-branch': meta?.gitBranch,
         'x-mastra-version': meta?.mastraVersion,
       },

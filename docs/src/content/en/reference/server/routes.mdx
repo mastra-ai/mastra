@@ -167,7 +167,7 @@ Both routes return:
 ]}
 />
 
-The response is `{ cancelledSignalIds: string[] }`, containing only IDs cancelled on the server process handling the request. Duplicates appear once. Unknown IDs and signals already handed to execution or another owner aren't included. Invalid bodies return HTTP 400.
+The response is `{ cancelledSignalIds: string[] }`, containing the IDs cancelled by the server process handling the request. For an evented agent whose run keeps its signals in [storage that keeps pending signals](/docs/server/pubsub#signals-sent-to-a-running-evented-agent), that includes the signals the process cancelled in storage, in the cases [`Agent.cancelQueuedMessages()`](/reference/agents/agent#cancelqueuedmessagesoptions) lists, and the response waits for that cancellation. When the storage call fails, the route returns an error response, HTTP 500 unless the error carries another status. Duplicates appear once. Unknown IDs and signals already handed to execution or another owner aren't included. Invalid bodies return HTTP 400.
 
 Both routes require `agents:execute` permission and apply thread ownership checks using the authenticated request context. When fine-grained authorization is configured, they also require `memory:write` permission on the thread, including threads not yet saved. Cancellation covers Agents sharing the memory thread, not only the Agent named in the URL. It doesn't undo persisted messages, state updates, notification records, or acceptance acknowledgements, and it excludes continuations from `continueWithMessages()`.
 
@@ -612,7 +612,7 @@ Post to `/api/datasets/:datasetId/experiments` with `start: false` to create the
 {
   start?: boolean;              // false creates the experiment without running it. Defaults to true.
   id?: string;                  // Caller-supplied experiment id (e.g. a workflow run id) for idempotent creates
-  targetType?: 'agent' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
+  targetType?: 'agent' | 'agent-controller' | 'workflow' | 'scorer'; // Provide with targetId, or omit both
   targetId?: string;
   scorerIds?: string[];         // Run-level scorer ids, resolved server-side. Requires a target when start is false.
   name?: string;
@@ -643,6 +643,7 @@ Returns `{ experimentId, status, totalItems, datasetVersion }` when `start` is `
 ```typescript oxfmt:false
 {
   attempt?: number;             // Zero-based repetition index. Defaults to 0.
+  agentModel?: { provider: string; modelId: string }; // Model for an agent or agent-controller target, for this item only
   requestContext?: Record<string, unknown>; // Merged with the item's own request context (item wins)
 }
 ```

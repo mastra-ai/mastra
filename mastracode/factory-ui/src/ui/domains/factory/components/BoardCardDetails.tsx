@@ -11,8 +11,8 @@ import {
   jiraIssueRefForItem,
   linearIdentifierForItem,
   linearIssueIdForItem,
-} from '../boardItems';
-import type { WorkItem } from '../services/workItems';
+} from '@mastra/playground-ui/domains/factory';
+import type { WorkItem } from '@internal/factory-contract';
 
 /** The card's source and metadata — a work item or an unfiled candidate. */
 type SourceItem = Pick<WorkItem, 'source' | 'sourceKey' | 'workItem' | 'metadata'>;

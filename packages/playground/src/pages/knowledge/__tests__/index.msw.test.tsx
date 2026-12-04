@@ -11,6 +11,7 @@ import {
   knowledgeGraph,
   knowledgeGraphWithGrants,
   knowledgeInstances,
+  noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
@@ -99,19 +100,31 @@ function withChangeStream() {
 }
 
 describe('Knowledge page', () => {
-  describe('when the server has no Knowledge instances', () => {
-    it('explains how to register one', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ instances: [] })));
-      renderPage();
-      expect(await screen.findByText('No Knowledge instances')).toBeTruthy();
-    });
-  });
+  describe.each([
+    [
+      'does not register the Knowledge routes',
+      () => HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+      'Set up Knowledge',
+    ],
+    [
+      'lists no Knowledge instances the caller can read',
+      () => HttpResponse.json(noKnowledgeInstances),
+      'No Knowledge instances',
+    ],
+  ])('when the server %s', (_condition, respond, title) => {
+    const withoutKnowledge = () => server.use(http.get(api, respond));
 
-  describe('when the server does not register the Knowledge routes', () => {
-    it('explains how to opt into them', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
+    it(`shows "${title}"`, async () => {
+      withoutKnowledge();
       renderPage();
-      expect(await screen.findByText('Knowledge browsing is not enabled')).toBeTruthy();
+      expect(await screen.findByText(title)).toBeTruthy();
+    });
+
+    it('links to the Knowledge docs', async () => {
+      withoutKnowledge();
+      renderPage();
+      const link = await screen.findByRole('link', { name: /Knowledge documentation/ });
+      expect(link.getAttribute('href')).toBe('https://mastra.ai/docs/knowledge/overview');
     });
   });
 

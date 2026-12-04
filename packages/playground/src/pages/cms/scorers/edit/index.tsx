@@ -12,7 +12,7 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import { useMastraClient } from '@mastra/react';
 import { useScorerVersions, useScorerVersion } from '@mastra/react/hooks/scores';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { AgentEditLayout } from '@/domains/agents/components/agent-edit-page/agent-edit-layout';
@@ -68,7 +68,6 @@ function CmsScorersEditForm({
   const { updateStoredScorer } = useStoredScorerMutations({ scorerId: scorerId });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
-  const formRef = useRef<HTMLFormElement | null>(null);
 
   const { data: versionData } = useScorerVersion({
     scorerId,
@@ -187,7 +186,6 @@ function CmsScorersEditForm({
           onSaveDraft={handleSaveDraft}
           isSubmitting={isSubmitting}
           isSavingDraft={isSavingDraft}
-          formRef={formRef}
           mode="edit"
         />
       }
@@ -213,7 +211,7 @@ function CmsScorersEditForm({
           </div>
         </Notice>
       )}
-      <Form ref={formRef} className="h-full">
+      <Form className="h-full">
         <ScorerEditMain form={form} />
       </Form>
     </AgentEditLayout>

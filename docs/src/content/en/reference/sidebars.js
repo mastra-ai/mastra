@@ -210,6 +210,7 @@ const sidebars = {
       items: [
         { type: 'doc', id: 'connect/channels', label: 'channels()' },
         { type: 'doc', id: 'connect/credential', label: 'credential()' },
+        { type: 'doc', id: 'connect/event-fields', label: 'Event fields' },
         { type: 'doc', id: 'connect/providers', label: 'Provider toolsets' },
         { type: 'doc', id: 'connect/tools', label: 'tools()' },
       ],
@@ -738,6 +739,7 @@ const sidebars = {
         { type: 'doc', id: 'signals/signal-provider', label: 'SignalProvider' },
         { type: 'doc', id: 'signals/task-signal-provider', label: 'TaskSignalProvider' },
         { type: 'doc', id: 'signals/thread-events', label: 'Thread events' },
+        { type: 'doc', id: 'signals/time-signal-provider', label: 'TimeSignalProvider' },
         { type: 'doc', id: 'signals/webhook-signal-provider', label: 'WebhookSignalProvider' },
       ],
     },
@@ -806,6 +808,7 @@ const sidebars = {
         { type: 'doc', id: 'tools/isolated-vm-transport', label: 'IsolatedVmCodeModeTransport' },
         { type: 'doc', id: 'tools/mcp-client', label: 'MCPClient' },
         { type: 'doc', id: 'tools/mcp-server', label: 'MCPServer' },
+        { type: 'doc', id: 'tools/psychoscript-code-mode', label: 'PsychoscriptCodeModeProcessor' },
         { type: 'doc', id: 'tools/quickjs-transport', label: 'QuickJsCodeModeTransport' },
         { type: 'doc', id: 'tools/submit-plan-tool', label: 'submitPlanTool' },
         { type: 'doc', id: 'tools/task-tools', label: 'Task tools' },

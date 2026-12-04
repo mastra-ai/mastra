@@ -21,6 +21,12 @@ import {
   usageByModel,
   usageByThread,
 } from '../../metrics/components/__tests__/fixtures/breakdown';
+import { AgentRuns } from '../../metrics/components/__tests__/fixtures/hosts/agent-runs';
+import { Breakdown } from '../../metrics/components/__tests__/fixtures/hosts/breakdown';
+import { DistinctIds } from '../../metrics/components/__tests__/fixtures/hosts/distinct-ids';
+import { Latency } from '../../metrics/components/__tests__/fixtures/hosts/latency';
+import { Scores } from '../../metrics/components/__tests__/fixtures/hosts/scores';
+import { TokenUsage } from '../../metrics/components/__tests__/fixtures/hosts/token-usage';
 import { agentLatencyFixture, emptyBreakdownFixture } from '../../metrics/components/__tests__/fixtures/metrics';
 import {
   aggregateCapabilities,
@@ -34,16 +40,11 @@ import {
   serveCapabilities,
   serveTraceAggregate,
 } from '../../metrics/components/__tests__/metrics-msw';
-import { AgentRunsCard } from '../../metrics/components/agent-runs-card';
-import { BreakdownCard } from '../../metrics/components/breakdown-card';
-import { DistinctIdsCard } from '../../metrics/components/distinct-ids-card';
-import { LatencyCard } from '../../metrics/components/latency-card';
-import { ScoresCard } from '../../metrics/components/scores-card';
-import { TokenUsageCard } from '../../metrics/components/token-usage-card';
 import type { MetricsScope } from '../../metrics/hooks/use-metrics';
 import { DashboardRenderer } from '../components/dashboard-renderer';
 import type { DashboardScope, OnDashboardDrilldown } from '../lib/definition';
 import { expectSameMarkup, metricsWidget, normalise, pickIn } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
 import { useFixedChartSize } from '@/test/chart-size';
 import { server } from '@/test/msw-server';
@@ -166,6 +167,7 @@ async function renderWidget(
   const recorder = recordRequests();
   const { container } = renderInMetrics(
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={{ schemaVersion: 1, rows: [{ widgets: [widget] }] }}
       scope={dashboardScope(scope)}
       onDrilldown={onDrilldown}
@@ -206,6 +208,7 @@ async function renderWidgets(widgets: DashboardWidget[], scope: MetricsScope | u
   const recorder = recordRequests();
   const { container } = renderInMetrics(
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={{ schemaVersion: 1, rows: [{ widgets }] }}
       scope={dashboardScope(scope)}
       onDrilldown={() => {}}
@@ -384,8 +387,8 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
     const cardsPage = () =>
       renderCards(
         {
-          'token-usage': <TokenUsageCard onViewTraces={noop} onTimeRangeClick={noop} />,
-          'agent-runs': <AgentRunsCard onViewErrors={noop} onTimeRangeClick={noop} onFailureTimeRangeClick={noop} />,
+          'token-usage': <TokenUsage onViewTraces={noop} onTimeRangeClick={noop} />,
+          'agent-runs': <AgentRuns onViewErrors={noop} onTimeRangeClick={noop} onFailureTimeRangeClick={noop} />,
         },
         scope,
       );
@@ -431,7 +434,7 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
 
   describe('Latency', () => {
     const both = async () => ({
-      card: await renderCard(<LatencyCard onViewTraces={noop} onTimeRangeClick={noop} />, scope),
+      card: await renderCard(<Latency onViewTraces={noop} onTimeRangeClick={noop} />, scope),
       widget: await renderWidget(latencyWidget, scope),
     });
 
@@ -470,7 +473,7 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
     });
 
     it('matches the card', async () => {
-      const card = await renderCard(<DistinctIdsCard onTimeRangeClick={noop} />, scope);
+      const card = await renderCard(<DistinctIds onTimeRangeClick={noop} />, scope);
       expectSame(card, await renderWidget(distinctIdsWidget, scope));
     });
 
@@ -485,7 +488,7 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
       serveBreakdown();
     });
     const both = async (onRowClick = noop, onDrilldown: OnDashboardDrilldown = noop) => ({
-      card: await renderCard(<BreakdownCard onRowClick={onRowClick} />, scope),
+      card: await renderCard(<Breakdown onRowClick={onRowClick} />, scope),
       widget: await renderWidget(breakdownWidget, scope, onDrilldown),
     });
 
@@ -592,7 +595,7 @@ describe.each(Object.entries(SCOPES))('cards and their widgets at %s scope', (_n
 
   describe('Scores', () => {
     it('matches the card', async () => {
-      const card = await renderCard(<ScoresCard />, scope);
+      const card = await renderCard(<Scores />, scope);
       expectSame(card, await renderWidget(scoresWidget, scope));
     });
 
@@ -664,8 +667,8 @@ describe('Charts drawn at real size', () => {
     const pages = async () => ({
       cards: await renderCards(
         {
-          'token-usage': <TokenUsageCard onViewTraces={noop} onTimeRangeClick={noop} />,
-          'agent-runs': <AgentRunsCard onViewErrors={noop} onTimeRangeClick={noop} onFailureTimeRangeClick={noop} />,
+          'token-usage': <TokenUsage onViewTraces={noop} onTimeRangeClick={noop} />,
+          'agent-runs': <AgentRuns onViewErrors={noop} onTimeRangeClick={noop} onFailureTimeRangeClick={noop} />,
         },
         undefined,
       ),
@@ -696,13 +699,13 @@ describe('Charts drawn at real size', () => {
 
   it('draws Latency as the card does', async () => {
     await expectSameDrawn(
-      await renderCard(<LatencyCard onViewTraces={noop} onTimeRangeClick={noop} />, undefined),
+      await renderCard(<Latency onViewTraces={noop} onTimeRangeClick={noop} />, undefined),
       await renderWidget(latencyWidget, undefined),
     );
   });
 
   it('draws Scores as the card does', async () => {
-    await expectSameDrawn(await renderCard(<ScoresCard />, undefined), await renderWidget(scoresWidget, undefined));
+    await expectSameDrawn(await renderCard(<Scores />, undefined), await renderWidget(scoresWidget, undefined));
   });
 
   it('draws Resources and threads as the card does', async () => {
@@ -711,7 +714,7 @@ describe('Charts drawn at real size', () => {
       request.interval ? distinctIdsSeriesFixture(request.timeRange) : distinctIdsTotalsFixture,
     );
     await expectSameDrawn(
-      await renderCard(<DistinctIdsCard onTimeRangeClick={noop} />, undefined),
+      await renderCard(<DistinctIds onTimeRangeClick={noop} />, undefined),
       await renderWidget(distinctIdsWidget, undefined),
     );
   });
@@ -731,7 +734,7 @@ describe('Latency switching views, drawn at real size', () => {
   });
 
   const both = async () => ({
-    card: await renderCard(<LatencyCard onViewTraces={noop} onTimeRangeClick={noop} />, undefined),
+    card: await renderCard(<Latency onViewTraces={noop} onTimeRangeClick={noop} />, undefined),
     widget: await renderWidget(latencyWidget, undefined),
   });
 

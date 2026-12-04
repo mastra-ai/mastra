@@ -6,11 +6,10 @@ import { SpanTimingHoverCard } from './span-timing-hover-card';
 import { SPAN_TREE_INDENT, SPAN_TREE_LINE, SPAN_TREE_PAD_Y, SpanTreeRail } from './span-tree-rail';
 import { SpanTypeBadge } from './span-type-badge';
 import { Badge } from '@/ds/components/Badge';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { HoverCard, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { SegmentedName } from '@/ds/components/SegmentedName';
 import { Txt } from '@/ds/components/Txt/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/utils/duration';
@@ -144,7 +143,7 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
                 focusRing,
               )}
             >
-              {isExpanded ? <IconChevronDownMedium /> : <IconChevronRightMedium />}
+              <DisclosureChevron direction="right" />
             </button>
           )}
         </div>

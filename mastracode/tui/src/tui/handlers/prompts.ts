@@ -19,7 +19,7 @@ import type { EventHandlerContext } from './types.js';
  * Process the next pending inline question from the queue.
  * Called when the current active question is resolved (submitted or cancelled).
  */
-function processNextInlineQuestion(state: TUIState): void {
+export function processNextInlineQuestion(state: TUIState): void {
   const next = state.pendingInlineQuestions.shift();
   if (next) {
     next();

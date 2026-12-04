@@ -57,6 +57,8 @@ export interface KnowledgePageToolHost {
   principals?: readonly string[];
   /** Author recorded on writes; overrides the run's agent id. */
   author?: string;
+  /** Refuse edits, moves, merges and deletes without `expectedVersion` (see `createTools({ requireExpectedVersion })`). */
+  requireExpectedVersion?: boolean;
 }
 
 function maxTokensOf(host: KnowledgePageToolHost): number {
@@ -229,7 +231,7 @@ type HeldScope = { address: string; page?: KnowledgePage; role: KnowledgeRole | 
  * that write would link it under: without it a model sees no scopes on its first turn and concludes it
  * has nowhere to write. A stored scope it can't read keeps only its address.
  */
-async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
+export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   const stored = await run.storage.getScopesByAddress(run.principals);
   return Promise.all(
     run.principals.map(async address => {
@@ -283,11 +285,15 @@ async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: Knowl
   return { note, page };
 }
 
-/** Pin authority over an audience entry: the run holds it, or rules give it editor+ there. */
+/** Shared persona audiences need editor authority even when the run holds them. */
 async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): Promise<void> {
   for (const address of audience) {
-    if (run.principals.includes(address)) continue;
-    if (!run.runtime.compiled.match(address)) {
+    const match = run.runtime.compiled.match(address);
+    const sharedPersona =
+      match?.compiled.declaration.mint === 'run-identity' &&
+      match.compiled.pattern.params.some(param => param === 'role' || param === 'teamId');
+    if (run.principals.includes(address) && !sharedPersona) continue;
+    if (!match) {
       throw new Error(`Pin audience "${address}" does not match a declared scope type.`);
     }
     const [scope] = await run.storage.getScopesByAddress([address]);
@@ -1275,7 +1281,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         expectedVersion: {
           type: 'integer',
           minimum: 1,
-          description: 'The version you read or saw pinned; the write is refused if the page changed since.',
+          description: host.requireExpectedVersion
+            ? 'The version you read or saw pinned; the write is refused if the page changed since. Required to edit, move, merge or delete a page; creating one needs none.'
+            : 'The version you read or saw pinned; the write is refused if the page changed since.',
         },
       },
       required: ['op'],
@@ -1283,6 +1291,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
     } satisfies JSONSchema7,
     execute: async (input, context) => {
       const args = input as PageInput;
+      if (host.requireExpectedVersion && (args.page || args.op !== 'write') && args.expectedVersion === undefined) {
+        throw new Error(
+          `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
+        );
+      }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
       const done = async (page: KnowledgePage) => ({
