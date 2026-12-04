@@ -432,6 +432,8 @@ Lambda MicroVMs gives a VM no name or tags. The sandbox records its VM's ID and 
 
 Pass your Mastra storage as `storage`, the same instance you pass to `new Mastra({ storage })`. The record goes in the storage's `threadState` domain, with the type `lambda-microvm`, next to the rest of Mastra's state. LibSQL and Postgres stores keep that domain in the database. With a store that has no `threadState` domain, `start()` fails. With one that keeps it in memory, such as `InMemoryStore`, the sandbox logs a warning, because other processes don't see the record.
 
+The record lasts only as long as the database. A `file:` LibSQL database on a server whose disk is replaced at every deploy loses it, and the new server launches a new VM while the old one waits for AWS to end it. On a hosted server, use a database that outlives a deploy, such as Postgres or a remote LibSQL URL.
+
 Without `storage`, the sandboxes in a process share one in-memory registry. It lives only as long as the process, so a restarted process doesn't know the VMs the old one started, and launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
 
 When two processes start the same ID at once, each may launch a VM. The process whose VM isn't recorded terminates it and uses the recorded one.
