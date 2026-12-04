@@ -539,10 +539,32 @@ At every start and resume, before `onStart` runs, the sandbox mounts each volume
 
 The VM has no network path into the file system's VPC, so it mounts through S3 Files' regional endpoints over port 443 (see [Mounting with S3 Files Endpoints](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-networking.html)). The image needs:
 
-- `amazon-efs-utils` 4.0.0 or later, which provides the `s3files` mount type, `efs-proxy`, and `amazon-efs-mount-watchdog`. The sandbox starts the watchdog itself, once per VM, since `sandboxd` isn't an init system.
+- `amazon-efs-utils` 4.0.0 or later, which provides the `s3files` mount type, `efs-proxy`, and `amazon-efs-mount-watchdog`. The sandbox starts the watchdog itself, once per VM, since `sandboxd` isn't an init system. Amazon Linux 2023's own repository carries 3.x, which can't mount through endpoints, so install it from the efs-utils repository.
+- `pgrep` (`procps-ng`), which the sandbox uses to find a running watchdog. The minimal base image doesn't include it.
 - `connection_mode = endpoint` in `/etc/amazon/efs/s3files-utils.conf`. The default, `auto`, tries the file system's mount targets first, which the VM can't reach.
 
-The identity that mounts needs `s3files:CreateMountSession`, `s3files:ClientMount`, and `s3files-endpoint:ClientMount` on the file system, `s3files:ClientWrite` and `s3files-endpoint:ClientWrite` unless every volume is `readOnly`, and `s3files:GetAccessPoint` on an access point that it mounts through.
+The `Dockerfile` from [Building the image](#building-the-image) with these added:
+
+```dockerfile title="sandbox-image/Dockerfile"
+FROM public.ecr.aws/lambda/microvms:al2023-minimal
+RUN dnf install -y nodejs24 procps-ng && dnf clean all
+# amazon-efs-utils 4.x from the efs-utils repository
+RUN curl -fsSL https://amazon-efs-utils.aws.com/efs-utils-armored.gpg -o /etc/pki/rpm-gpg/RPM-GPG-KEY-efs-utils.gpg \
+    && printf '[efs-utils]\nname=efs-utils repository\nbaseurl=https://amazon-efs-utils.aws.com/repo/rpm/amazon/2023\npriority=1\nenabled=1\nrepo_gpgcheck=1\ntype=rpm\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-efs-utils.gpg\n' > /etc/yum.repos.d/efs-utils.repo \
+    && rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-efs-utils.gpg \
+    && dnf install -y amazon-efs-utils && dnf clean all
+# Mount through the endpoints only. /sys is read-only in a MicroVM, so readahead tuning is off.
+RUN sed -i 's/^connection_mode = auto$/connection_mode = endpoint/' /etc/amazon/efs/s3files-utils.conf \
+    && grep -qx 'connection_mode = endpoint' /etc/amazon/efs/s3files-utils.conf \
+    && sed -i 's/^optimize_readahead = true/optimize_readahead = false/' /etc/amazon/efs/efs-utils.conf /etc/amazon/efs/s3files-utils.conf \
+    && mkdir -p /var/log/amazon/efs /mnt/workspace
+COPY sandboxd.mjs /opt/sandboxd/sandboxd.mjs
+ENTRYPOINT ["node", "/opt/sandboxd/sandboxd.mjs"]
+```
+
+The efs-utils installer script, `efs-utils-installer.sh`, doesn't work on the minimal base image: the minimal image's `dnf` rejects the `-q` it passes. The `grep` fails the build if a later efs-utils changes the configuration line, rather than leaving mounts to try the mount targets. Create the image with `additionalOsCapabilities: ["ALL"]`.
+
+The identity that mounts needs `s3files:CreateMountSession`, `s3files:ClientMount`, and `s3files-endpoint:ClientMount` on the file system, `s3files:ClientWrite` and `s3files-endpoint:ClientWrite` unless every volume is `readOnly`, and `s3files:GetAccessPoint` on an access point that it mounts through. With `fromTemporaryCredentials`, as in the example, that's the role it assumes: the identity that runs your Mastra server needs `sts:AssumeRole` on that role, and the role's trust policy has to allow it.
 
 S3 Files exports changes to the bucket after about a minute without writes to a file. Keep one writer per file: read the bucket from elsewhere, but write through the mount.
 
