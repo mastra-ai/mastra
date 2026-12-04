@@ -1,4 +1,5 @@
 import type { JSONValue } from '../../stream/types';
+import { getModelReasoningOptions } from '../model/provider-registry';
 import { ANTHROPIC_THINKING_BUDGET_TOKENS, getAnthropicThinkingCapability } from './anthropic-thinking';
 import { resolveGoogleThinkingConfig } from './gemini-thinking';
 import { normalizeAnthropicModelId, stripMastraGatewayPrefix } from './model-ids';
@@ -40,6 +41,7 @@ export function thinkingProviderOptions(
   }
 
   const format = thinkingRequestFormatFor(modelId);
+  if (format && runThinkingLevel(modelId, runLevel, getModelReasoningOptions(modelId)) === 'off') return undefined;
   const options = format?.sendEffort?.(runLevel) ?? format?.enableThinking;
   return format && options ? { [format.optionsKey]: options } : undefined;
 }

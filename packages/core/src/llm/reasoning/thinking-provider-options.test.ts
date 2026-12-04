@@ -28,6 +28,10 @@ describe('thinkingProviderOptions', () => {
     });
   });
 
+  it('sends no reasoning effort for Claude models on Snowflake Cortex', () => {
+    expect(thinkingProviderOptions('snowflake-cortex/claude-opus-4-6', 'high')).toBeUndefined();
+  });
+
   it('uses the OpenRouter format for other Gateway-routed models', () => {
     expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'medium')).toEqual({
       openrouter: { reasoning: { effort: 'medium' } },
