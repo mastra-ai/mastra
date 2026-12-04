@@ -6,7 +6,7 @@ import type { PlatformAgent } from '@mastra/platform';
 import type { Command } from 'commander';
 import pc from 'picocolors';
 import { collect } from '../api/index.js';
-import { options, platformCommand, print, projectClient, table } from '../platform/shared.js';
+import { confirmDelete, options, platformCommand, print, projectClient, table } from '../platform/shared.js';
 import { wrapAction } from '../utils.js';
 
 export function registerAgentsCommand(program: Command) {
@@ -120,9 +120,11 @@ export function registerAgentsCommand(program: Command) {
   agents
     .command('delete <agentId>')
     .description('Delete a managed agent')
+    .option('-y, --yes', 'Delete without asking to confirm')
     .action(
       wrapAction(async (agentId: string, _opts, command: Command) => {
-        const opts = options(command);
+        const opts = options<{ yes?: boolean }>(command);
+        if (!(await confirmDelete(opts, `agent ${agentId} and its stored files`))) return;
         await (await (await projectClient(opts)).getAgent(agentId)).delete();
         print(opts, { id: agentId, deleted: true }, () => `${pc.green('Deleted agent')} ${agentId}`);
       }),

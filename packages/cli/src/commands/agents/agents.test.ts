@@ -173,9 +173,14 @@ describe('mastra agents', () => {
     expect(json.map(m => m.role)).toEqual(['user', 'signal', 'assistant']);
   }, 120_000);
 
-  it('deletes an agent', async () => {
+  it('deletes an agent only with --yes when nobody can confirm', async () => {
     const agent = await cli.json<{ id: string }>(['agents', 'create', '--name', 'Temp', '--instructions', 'Hi']);
-    await cli.json(['agents', 'delete', agent.id]);
+    const refused = await cli.run(['agents', 'delete', agent.id]);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(`Pass --yes to delete agent ${agent.id}`);
+    expect(platform.agents.has(agent.id)).toBe(true);
+
+    await cli.json(['agents', 'delete', agent.id, '--yes']);
     expect(await cli.json<unknown[]>(['agents', 'list'])).toEqual([]);
     expect(platform.agents.has(agent.id)).toBe(false);
   }, 120_000);

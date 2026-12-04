@@ -1147,7 +1147,7 @@ List all available scorer templates. Use the ID for the `add` command.
 
 These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
 
-Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are deletes that can't be undone: `projects delete`, `memory delete`, `knowledge delete`, `filesystems delete`, `datasets delete`, and `datasets experiments delete`. They ask you to confirm unless you pass `--yes`. Without `--yes` they fail and delete nothing when they can't ask: when stdin or stdout isn't a terminal, in CI, or with `--json`. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are deletes that can't be undone: `projects delete`, `agents delete`, `memory delete`, `knowledge delete`, `filesystems delete`, `datasets delete`, and `datasets experiments delete`. They ask you to confirm unless you pass `--yes`. Without `--yes` they fail and delete nothing when they can't ask: when stdin or stdout isn't a terminal, in CI, or with `--json`. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
 
 Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
 
@@ -1257,10 +1257,10 @@ mastra agents messages <agentId> <threadId> --resource user-1
 
 ### `mastra agents delete`
 
-Deletes a managed agent.
+Deletes a managed agent with its stored files. A deleted agent can't be restored, so the command asks you to confirm unless you pass `--yes`.
 
 ```bash
-mastra agents delete <agentId>
+mastra agents delete <agentId> [--yes]
 ```
 
 ### `mastra agents run`
