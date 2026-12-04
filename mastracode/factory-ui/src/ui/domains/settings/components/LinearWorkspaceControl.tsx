@@ -61,8 +61,8 @@ export function LinearWorkspaceControl({
           </DialogBody>
           <DialogFooter>
             <DialogCancel>Cancel</DialogCancel>
-            <Button loading={linear.pending} onClick={() => void reconnect()}>
-              Continue to Linear
+            <Button disabled={linear.pending} onClick={() => void reconnect()}>
+              {linear.pending ? 'Connecting…' : 'Continue to Linear'}
             </Button>
           </DialogFooter>
         </DialogContent>

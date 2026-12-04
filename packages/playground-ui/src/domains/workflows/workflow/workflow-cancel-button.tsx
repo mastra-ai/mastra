@@ -22,12 +22,14 @@ export function WorkflowCancelButton({
     return null;
   }
 
+  const label = isCancelling ? 'Cancelling run…' : cancelMessage || 'Cancel workflow run';
+
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon-md"
-      tooltip={cancelMessage || 'Cancel workflow run'}
+      tooltip={label}
       onClick={onCancel}
       disabled={disabled || !!cancelMessage}
       loading={isCancelling}

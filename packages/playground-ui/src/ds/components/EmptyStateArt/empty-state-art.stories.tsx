@@ -74,7 +74,7 @@ export const SettingUp: Story = {
       iconSlot={<EmptyStateArt name="knowledge" state="working" />}
       actionSlot={
         <Button variant="primary" loading>
-          Set up knowledge
+          Setting up
         </Button>
       }
     />

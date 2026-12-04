@@ -10,7 +10,7 @@
 // Rules (plugin name `playground-ui`):
 //   playground-ui/icon-button-size   a <Button> holding only an icon uses an `icon-*` size
 //   playground-ui/button-icon-prop   an icon beside a <Button>'s label is its `icon` / `iconEnd`, not a child
-//   playground-ui/button-loading     a <Button> shows loading through `loading`: no loader inside, the label stays
+//   playground-ui/button-loading     a <Button> shows loading through `loading`, not a Spinner or spinning icon inside
 //   playground-ui/text-role          typography comes from a DS text role, not Tailwind's text-sm / text-[13px]
 //   playground-ui/txt-tone           ink on <Txt> is its `tone` prop, not a text-* colour class
 //   playground-ui/font-mono          mono comes from <Txt font="mono">, <InlineCode> or <CodeBlock>
@@ -303,10 +303,9 @@ function refersBack(sourceCode, node, path) {
 }
 
 // --- button-loading ------------------------------------------------------------------------------------
-// A button shows that its action is running through `loading` alone: no loader of its own inside, and a label
-// that stays the same. A label is only held against the expression its button's `loading` gets, so one that
-// changes with any other state is fine. A button without `loading` that switches its label to a progress word
-// ("Saving…", "Creating") on a state it is also `disabled` by is a hand-made loading state too.
+// A button shows that its action is running through its `loading` prop, not a loader of its own: a `Spinner` or
+// a spinning icon in its children or its `icon` / `iconEnd`, under any wrapper, condition or `const`. What the
+// label says while it loads is the call site's choice.
 // Options: { components: ['Button'] }, the component names to check.
 const LOADING_BUTTONS = [...Object.keys(BUTTON_ICON_PROPS), 'AlertDialog.Action'];
 
@@ -336,14 +335,9 @@ const holdsLoader = node =>
 function buttonLoading(context) {
   const { components = LOADING_BUTTONS } = context.options[0] ?? {};
   const names = new Set(components);
-  const iconImports = new Set();
   const { sourceCode } = context;
 
-  // What `const label = …` holds. A prop, a destructured value or anything reassignable stays unknown.
-  const constantValue = identifier => constantInit(sourceCode, identifier);
-
-  // The pieces a node renders: its children, the results of its conditions, the values in its template. Props,
-  // callbacks and tests render nothing.
+  // The pieces a node renders: its children, the results of its conditions, what a `const` holds.
   function parts(node) {
     switch (node.type) {
       case 'JSXExpressionContainer':
@@ -360,12 +354,8 @@ function buttonLoading(context) {
         return [node.consequent, node.alternate];
       case 'LogicalExpression':
         return node.operator === '&&' ? [node.right] : [node.left, node.right];
-      case 'BinaryExpression':
-        return [node.left, node.right];
-      case 'TemplateLiteral':
-        return node.expressions;
       case 'Identifier': {
-        const value = constantValue(node);
+        const value = constantInit(sourceCode, node);
         return value ? [value] : [];
       }
       default:
@@ -375,291 +365,7 @@ function buttonLoading(context) {
 
   const loadersIn = node => (isLoader(node) ? [node] : parts(node).flatMap(loadersIn));
 
-  function hasText(node) {
-    if (isIcon(node, iconImports)) return false;
-    switch (node.type) {
-      case 'JSXText':
-        return node.value.trim() !== '';
-      case 'Literal':
-        return typeof node.value === 'number' || (typeof node.value === 'string' && node.value.trim() !== '');
-      case 'Identifier':
-        return node.name !== 'undefined' && (constantValue(node) ? parts(node).some(hasText) : true);
-      case 'TemplateLiteral':
-      case 'MemberExpression':
-      case 'ChainExpression':
-      case 'CallExpression':
-        return true;
-      default:
-        return parts(node).some(hasText);
-    }
-  }
-
-  // The expression behind a constant, `!!`, `Boolean()` and TypeScript's wrappers.
-  function unwrap(node) {
-    switch (node.type) {
-      case 'JSXExpressionContainer':
-      case 'ChainExpression':
-      case 'TSAsExpression':
-      case 'TSNonNullExpression':
-      case 'ParenthesizedExpression':
-        return unwrap(node.expression);
-      case 'UnaryExpression':
-        return isNot(node) && isNot(node.argument) ? unwrap(node.argument.argument) : node;
-      case 'CallExpression':
-        return node.callee.name === 'Boolean' && node.arguments.length === 1 ? unwrap(node.arguments[0]) : node;
-      case 'Identifier': {
-        const value = constantValue(node);
-        return value ? unwrap(value) : node;
-      }
-      default:
-        return node;
-    }
-  }
-
-  const isNot = node => node.type === 'UnaryExpression' && node.operator === '!';
-  const isEquality = node => node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator);
-  // An expression as its tokens, one space apart, so spacing between tokens doesn't matter and the insides of
-  // strings and regexes stay as written. `a?.b` reads as `a.b`. Texts built here use the same spacing.
-  const tokensOf = node =>
-    sourceCode
-      .getTokens(node)
-      .map(token => (token.type === 'Punctuator' && token.value === '?.' ? '.' : token.value))
-      .join(' ');
-  // `a === b` and `b === a` read the same.
-  const equalityText = (left, operator, right) => {
-    const [first, second] = [textOf(left), textOf(right)].sort();
-    return `${first} ${operator} ${second}`;
-  };
-  function textOf(node) {
-    const value = unwrap(node);
-    if (isEquality(value)) return equalityText(value.left, value.operator, value.right);
-    return tokensOf(value);
-  }
-
-  function opposite(value) {
-    if (!isEquality(value)) {
-      const isCompound = ['BinaryExpression', 'LogicalExpression', 'ConditionalExpression'].includes(value.type);
-      return isCompound ? `! ( ${textOf(value)} )` : `! ${textOf(value)}`;
-    }
-    const operator = value.operator.replace(/^[!=]/, sign => (sign === '!' ? '=' : '!'));
-    return equalityText(value.left, operator, value.right);
-  }
-
-  function operands(node, operator) {
-    const value = unwrap(node);
-    if (value.type !== 'LogicalExpression' || value.operator !== operator) return [value];
-    return [...operands(value.left, operator), ...operands(value.right, operator)];
-  }
-
-  // The expressions that are true only while the button loads: what `loading` gets, and each side of its `||`.
-  function loadingStates(element, attributes) {
-    const value = attributes.has('loading') ? attributes.get('loading').value : dialogPending(element);
-    if (!value || value.type === 'Literal') return undefined;
-    const expression = unwrap(value);
-    if (expression.type === 'Literal') return undefined;
-    // `!(a === b)` is also `a !== b`.
-    const texts = node => (isNot(node) ? [textOf(node), opposite(unwrap(node.argument))] : [textOf(node)]);
-    return new Set([expression, ...operands(expression, '||')].flatMap(texts));
-  }
-
-  // A DialogAction without `loading` takes its Dialog's `pending`.
-  function dialogPending(element) {
-    if (jsxName(element.openingElement.name) !== 'DialogAction') return undefined;
-    for (let node = element.parent; node; node = node.parent)
-      if (node.type === 'JSXElement' && jsxName(node.openingElement.name) === 'Dialog')
-        return attributesOf(node).get('pending')?.value;
-    return undefined;
-  }
-
-  // Does the button starting to load decide the test? `!saving && saved` isn't decided by `saving`, it only holds
-  // the finished label back until then.
-  function isDecidedBy(states, test) {
-    const value = unwrap(test);
-    if (states.has(textOf(value)) || states.has(opposite(value))) return true;
-    if (isNot(value)) return isDecidedBy(states, value.argument);
-    if (value.type !== 'LogicalExpression') return false;
-    if (value.operator === '||') return operands(value, '||').some(side => isDecidedBy(states, side));
-    return operands(value, '&&').some(side => states.has(textOf(side)));
-  }
-
-  // The same words in other markup, or beside another icon, are the same label.
-  function labelText(node) {
-    const value = unwrap(node);
-    if (isIcon(value, iconImports) || isNothing(value)) return '';
-    if (value.type === 'JSXElement' || value.type === 'JSXFragment') return value.children.map(labelText).join('');
-    // JSX trims each line, drops the empty ones and joins the rest with a space: `Save` and `draft` on two lines
-    // read "Save draft".
-    if (value.type === 'JSXText') {
-      const lines = value.value.split(/\r\n|\n|\r/);
-      const trimmed = lines.map((line, index) => {
-        const start = index > 0 ? line.replace(/^[ \t]+/, '') : line;
-        return index < lines.length - 1 ? start.replace(/[ \t]+$/, '') : start;
-      });
-      return (lines.length === 1 ? trimmed : trimmed.filter(Boolean)).join(' ').replace(/\s+/g, ' ');
-    }
-    // HTML collapses runs of whitespace, so `'Save  draft'` reads as `'Save draft'`.
-    if (value.type === 'Literal') return String(value.value).replace(/\s+/g, ' ');
-    return `{${textOf(value)}}`;
-  }
-
-  // `{saving || 'Save'}` shows nothing while saving and "Save" otherwise; `{(saving && 'Save') || 'Save'}` shows
-  // "Save" either way. A state on its own renders nothing; `a && b` renders `b` when it holds.
-  function fallbackChanges(node) {
-    const fallback = labelText(node.right).trim();
-    return shownWhenTruthy(node.left).some(text => text.trim() !== fallback);
-  }
-  // What a value renders when it's truthy: `a && b` renders `b`, a condition one of its truthy branches, a state
-  // on its own (a boolean) nothing.
-  function shownWhenTruthy(node, rendered = false) {
-    const value = unwrap(node);
-    if (isNothing(value) || (value.type === 'Literal' && !value.value)) return [];
-    if (value.type === 'LogicalExpression' && value.operator === '&&') return shownWhenTruthy(value.right, true);
-    if (value.type === 'ConditionalExpression')
-      return [...shownWhenTruthy(value.consequent, true), ...shownWhenTruthy(value.alternate, true)];
-    // A bare test (`saving`, `!done`) is a boolean React renders as nothing; a value after `&&` or in a branch, a
-    // call like `t('save')` included, is text.
-    if (!rendered && ['Identifier', 'MemberExpression', 'UnaryExpression', 'BinaryExpression'].includes(value.type))
-      return [''];
-    return [labelText(value)];
-  }
-
-  function changesWith(states, node) {
-    const changes =
-      node.type === 'ConditionalExpression'
-        ? labelText(node.consequent).trim() !== labelText(node.alternate).trim() &&
-          parts(node).some(hasText) &&
-          isDecidedBy(states, node.test)
-        : node.type === 'LogicalExpression' &&
-          (node.operator === '&&' || (node.operator === '||' && fallbackChanges(node))) &&
-          hasText(node.right) &&
-          isDecidedBy(states, node.left);
-    if (changes) return true;
-    // A fallback that renders the same either way hides what its left side does on its own.
-    const kept =
-      node.type === 'LogicalExpression' && node.operator === '||' && !fallbackChanges(node)
-        ? [node.right]
-        : parts(node);
-    return kept.some(part => changesWith(states, part));
-  }
-
-  // The state a value reads: `save.isPending`, `pending` (with what a constant holds). A member chain counts whole,
-  // so `save.isPending` and `save.data` stay apart.
-  function statePaths(node, out = new Set()) {
-    switch (node?.type) {
-      case 'Identifier': {
-        out.add(node.name);
-        const value = constantValue(node);
-        if (value) statePaths(value, out);
-        break;
-      }
-      case 'MemberExpression':
-        if (!node.computed) out.add(tokensOf(node));
-        break;
-      case 'JSXExpressionContainer':
-      case 'ChainExpression':
-      case 'TSAsExpression':
-      case 'TSNonNullExpression':
-      case 'ParenthesizedExpression':
-        statePaths(node.expression, out);
-        break;
-      case 'UnaryExpression':
-        statePaths(node.argument, out);
-        break;
-      case 'BinaryExpression':
-      case 'LogicalExpression':
-        statePaths(node.left, out);
-        statePaths(node.right, out);
-        break;
-      case 'ConditionalExpression':
-        [node.test, node.consequent, node.alternate].forEach(part => statePaths(part, out));
-        break;
-    }
-    return out;
-  }
-
-  // A progress label starts with an -ing word and either trails off ("Saving…") or shows on a state that names
-  // work in flight (`isPending`, `submitting`). "Billing settings" on `plan.isCurrent` is a destination.
-  const IN_FLIGHT = /pending|loading|fetching|submitting|busy|ing$/i;
-  const isProgress = (text, test) =>
-    /^\s*[A-Z]?[a-z]+ing\b/.test(text) &&
-    (/(…|\.\.\.)\s*$/.test(text) || [...statePaths(test)].some(path => IN_FLIGHT.test(path.split(' ').pop())));
-
-  // What the button is disabled by: each side of `disabled`'s `||`, and the values those make non-null, so that
-  // `disabled={pending !== null}` covers `pending === 'approve'`.
-  function disablingStates(disabled) {
-    const sides = operands(unwrap(disabled), '||');
-    const held = new Set(
-      sides.flatMap(side => (isNot(side) ? [textOf(side), opposite(unwrap(side.argument))] : [textOf(side)])),
-    );
-    // `disabled={status}` holds for truthy values of `status`, `disabled={status !== null}` for any but null.
-    const truthy = new Set();
-    const nonNull = new Set();
-    for (const side of sides) {
-      if (side.type === 'Identifier' || side.type === 'MemberExpression') truthy.add(textOf(side));
-      if (isEquality(side) && side.operator.startsWith('!')) {
-        // Only null and undefined: `status !== false` still lets `status` be '' or 0.
-        const isNullish = node =>
-          (node.type === 'Literal' && node.value === null) || (node.type === 'Identifier' && node.name === 'undefined');
-        const [value, other] = isNullish(side.right) ? [side.left, side.right] : [side.right, side.left];
-        if (isNullish(other)) nonNull.add(textOf(value));
-      }
-    }
-    return { held, truthy, nonNull };
-  }
-
-  // Is the button disabled whenever `test` (or, with `positive` false, its opposite) holds?
-  function disabledWhen(disabling, test, positive) {
-    const { held, truthy, nonNull } = disabling;
-    const value = unwrap(test);
-    if (!positive) return held.has(opposite(value));
-    if (held.has(textOf(value))) return true;
-    // `refresh.isPending && refresh.variables.id === id` only holds while `refresh.isPending` does.
-    if (value.type === 'LogicalExpression' && value.operator === '&&')
-      return operands(value, '&&').some(side => disabledWhen(disabling, side, true));
-    if (!isEquality(value) || value.operator.startsWith('!')) return false;
-    return [
-      [value.left, value.right],
-      [value.right, value.left],
-    ].some(
-      ([state, literal]) =>
-        literal.type === 'Literal' &&
-        literal.value !== null &&
-        // `status == '0'` also matches a falsy 0, so only a strict comparison to a truthy value implies truthy.
-        (nonNull.has(textOf(state)) ||
-          (value.operator === '===' && Boolean(literal.value) && truthy.has(textOf(state)))),
-    );
-  }
-
-  // A label that turns into a progress word while the button is disabled.
-  function switchesToProgress(disabling, node) {
-    let switches = false;
-    if (node.type === 'ConditionalExpression') {
-      const [shown, hidden] = [labelText(node.consequent).trim(), labelText(node.alternate).trim()];
-      switches =
-        (shown !== hidden && isProgress(shown, node.test) && disabledWhen(disabling, node.test, true)) ||
-        (shown !== hidden && isProgress(hidden, node.test) && disabledWhen(disabling, node.test, false));
-    } else if (node.type === 'LogicalExpression' && node.operator === '&&') {
-      switches = isProgress(labelText(node.right).trim(), node.left) && disabledWhen(disabling, node.left, true);
-    }
-    return switches || parts(node).some(part => switchesToProgress(disabling, part));
-  }
-
-  // Its content, and the props that name it. An icon button without an `aria-label` is named by its tooltip.
-  function labelsOf(element, attributes) {
-    const labels = [...element.children, attributes.get('children'), attributes.get('aria-label')];
-    const size = literalAttribute(attributes.get('size')?.value);
-    const isIconButton =
-      String(size).startsWith('icon-') ||
-      (element.children.length > 0 && hasOnlyIconChildren(element.children, iconImports));
-    if (isIconButton && !attributes.has('aria-label')) labels.push(attributes.get('tooltip'));
-    return labels.filter(label => label && (label.type !== 'JSXAttribute' || label.value));
-  }
-
   return {
-    ImportDeclaration(node) {
-      if (!iconModulePattern.test(node.source.value)) return;
-      for (const specifier of node.specifiers) iconImports.add(specifier.local.name);
-    },
     JSXElement(node) {
       const name = jsxName(node.openingElement.name);
       if (!names.has(name)) return;
@@ -670,24 +376,6 @@ function buttonLoading(context) {
           node: loader,
           message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
         });
-      const states = loadingStates(node, attributes);
-      const disabled = attributes.get('disabled')?.value;
-      if (!states && !attributes.has('loading') && disabled && disabled.type !== 'Literal') {
-        const disabling = disablingStates(disabled);
-        for (const label of labelsOf(node, attributes))
-          if (switchesToProgress(disabling, label.type === 'JSXAttribute' ? label.value : label))
-            context.report({
-              node: label,
-              message: `Show progress with <${name}>'s \`loading\` prop and keep its label, not a label that switches to say it's working.`,
-            });
-      }
-      if (!states) return;
-      for (const label of labelsOf(node, attributes))
-        if (changesWith(states, label.type === 'JSXAttribute' ? label.value : label))
-          context.report({
-            node: label,
-            message: `Keep <${name}>'s label the same while it loads: \`loading\` already shows it.`,
-          });
     },
   };
 }
