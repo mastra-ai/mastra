@@ -132,7 +132,7 @@ import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
-import { anthropicCacheProcessors } from './providers/anthropic-prompt-cache.js';
+import { createAnthropicCacheProcessor } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -1613,7 +1613,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         return false;
       };
       // A route that can't be read here fails the model's own resolution too; keep the marks native routes need.
-      const cacheProcessors = (await onGatewayChatRoute().catch(() => false)) ? [] : anthropicCacheProcessors();
+      const cacheProcessor = (await onGatewayChatRoute().catch(() => false))
+        ? undefined
+        : createAnthropicCacheProcessor();
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
@@ -1629,7 +1631,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           ...readPluginProcessors().input.map(entry => entry.value),
           ...(pluginSignalLane?.getInputProcessors() ?? []),
           // Last, so its cache marks see the prompt every other processor built.
-          ...cacheProcessors,
+          ...(cacheProcessor ? [cacheProcessor] : []),
         ];
         const providesSkills = (p: (typeof rest)[number]) =>
           p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');

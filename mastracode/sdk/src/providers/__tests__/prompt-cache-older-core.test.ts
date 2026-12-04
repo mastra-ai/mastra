@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // `@mastra/code-sdk` accepts the `@mastra/core` 1.88.0 prereleases published before `AnthropicCacheProcessor`.
 // With such a core installed, Mastra Code must still load and leave the prompt to the prompt-cache middleware.
-describe('anthropicCacheProcessors with a core that has no AnthropicCacheProcessor', () => {
+describe('createAnthropicCacheProcessor with a core that has no AnthropicCacheProcessor', () => {
   afterEach(() => {
     vi.doUnmock('@mastra/core/processors');
     vi.resetModules();
@@ -18,16 +18,14 @@ describe('anthropicCacheProcessors with a core that has no AnthropicCacheProcess
       };
     });
 
-    const { anthropicCacheProcessors } = await import('../anthropic-prompt-cache.js');
+    const { createAnthropicCacheProcessor } = await import('../anthropic-prompt-cache.js');
 
-    expect(anthropicCacheProcessors()).toEqual([]);
+    expect(createAnthropicCacheProcessor()).toBeUndefined();
   });
 
   it('builds the core processor when core has it', async () => {
-    const { anthropicCacheProcessors } = await import('../anthropic-prompt-cache.js');
+    const { createAnthropicCacheProcessor } = await import('../anthropic-prompt-cache.js');
 
-    const processors = anthropicCacheProcessors();
-
-    expect(processors.map(p => p.id)).toEqual(['anthropic-cache']);
+    expect(createAnthropicCacheProcessor()?.id).toBe('anthropic-cache');
   });
 });
