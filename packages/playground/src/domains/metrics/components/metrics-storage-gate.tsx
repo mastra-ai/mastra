@@ -2,7 +2,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { ChartSkeleton } from '@mastra/playground-ui/components/ChartSkeleton';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { ChartCard, MetricsGrid } from '@mastra/playground-ui/domains/metrics/components';
+import { ChartCardSkeleton, MetricsGrid } from '@mastra/playground-ui/domains/metrics/components';
 import { createMetricsFilterBarFields } from '@mastra/playground-ui/domains/metrics/metrics-filters';
 import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import type { ReactNode } from 'react';
@@ -30,9 +30,9 @@ export function MetricsStorageGate({ children }: { children: ReactNode }) {
           <MetricsGrid columns={2}>
             {['Agent runs', 'Agent latency'].map(title => (
               <MetricsGrid.Item key={title}>
-                <ChartCard title={title} isLoading>
+                <ChartCardSkeleton title={title}>
                   <ChartSkeleton kind="bar" height="fill" />
-                </ChartCard>
+                </ChartCardSkeleton>
               </MetricsGrid.Item>
             ))}
           </MetricsGrid>
