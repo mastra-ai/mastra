@@ -139,6 +139,53 @@ const wcagContrast = (foreground: number, background: number) => {
   return (lighter + 0.05) / (darker + 0.05);
 };
 
+// Chromatic colours, for contrast over tinted fills: oklch → linear sRGB, then sRGB-gamma compositing (how a browser
+// paints a translucent fill over its surface).
+type Rgb = [number, number, number];
+
+const parseOklch = (value: string): Rgb => {
+  const parts = value.match(/^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([\d.]+)(?:deg)?/);
+  if (!parts) throw new Error(`Expected an oklch value, received ${value}`);
+  const [, l = '0', percent, c = '0', h = '0'] = parts;
+  const lightness = percent ? Number(l) / 100 : Number(l);
+  const hue = (Number(h) * Math.PI) / 180;
+  const [a, b] = [Number(c) * Math.cos(hue), Number(c) * Math.sin(hue)];
+  const lms = [
+    (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3,
+    (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3,
+    (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3,
+  ] as const;
+  const linear: Rgb = [
+    4.0767416621 * lms[0] - 3.3077115913 * lms[1] + 0.2309699292 * lms[2],
+    -1.2684380046 * lms[0] + 2.6097574011 * lms[1] - 0.3413193965 * lms[2],
+    -0.0041960863 * lms[0] - 0.7034186147 * lms[1] + 1.707614701 * lms[2],
+  ];
+  return linear.map(channel => Math.min(1, Math.max(0, channel))) as Rgb;
+};
+
+const toGamma = (channel: number) => (channel <= 0.0031308 ? channel * 12.92 : 1.055 * channel ** (1 / 2.4) - 0.055);
+const toLinear = (channel: number) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+
+/** A badge fill is `color-mix(in oklab, <colour> N%, transparent)`: that colour at N% alpha over the surface. */
+const compositeFill = (fill: string, surface: Rgb): Rgb => {
+  const mix = fill.match(/^color-mix\(in oklab, (oklch\([^)]*\)) ([\d.]+)%, transparent\)$/);
+  if (!mix) throw new Error(`Expected a translucent badge fill, received ${fill}`);
+  const [, color = '', percent = '0'] = mix;
+  const alpha = Number(percent) / 100;
+  const rgb = parseOklch(color);
+  return rgb.map((channel, index) =>
+    toLinear(alpha * toGamma(channel) + (1 - alpha) * toGamma(surface[index] ?? 0)),
+  ) as Rgb;
+};
+
+const relativeLuminance = ([r, g, b]: Rgb) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+const rgbContrast = (foreground: Rgb, background: Rgb) => {
+  const [lighter = 0, darker = 0] = [relativeLuminance(foreground), relativeLuminance(background)].sort(
+    (left, right) => right - left,
+  );
+  return (lighter + 0.05) / (darker + 0.05);
+};
+
 const apcaContrast = (foreground: number, background: number) => {
   const clamp = (value: number) => (value < 0.022 ? value + (0.022 - value) ** 1.414 : value);
   const foregroundY = clamp(luminance(foreground));
@@ -586,6 +633,35 @@ describe('theme.css export', () => {
     for (const background of ['background', 'card']) {
       const backgroundLightness = oklchLightness(resolveToken(background, lightVariables));
       expect(wcagContrast(brandLightness, backgroundLightness)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('keeps every badge label at 4.5:1 over its fill, on the page and on a card, in both themes', () => {
+    const { darkVariables, lightVariables } = getThemeVariables(themeCss);
+    // Each badge fill with the label token drawn on it (see Badge.tsx): the hue's own ink, and for amber also the
+    // warning ink that `variant="warning"` uses.
+    const pairs = [
+      ...['green', 'red', 'amber', 'blue', 'purple', 'orange', 'cyan', 'pink'].map(hue => [
+        hue,
+        `badge-${hue}-foreground`,
+      ]),
+      ['amber', 'warning-foreground'],
+    ];
+
+    for (const variables of [darkVariables, lightVariables]) {
+      for (const [hue, ink] of pairs) {
+        const foreground = parseOklch(resolveToken(ink, variables));
+        for (const surface of ['background', 'card']) {
+          const surfaceRgb = parseOklch(resolveToken(surface, variables));
+          for (const emphasis of ['subtle', 'strong']) {
+            const fill = compositeFill(resolveToken(`badge-${hue}-${emphasis}`, variables), surfaceRgb);
+            expect(
+              rgbContrast(foreground, fill),
+              `${ink} on badge-${hue}-${emphasis} over ${surface}`,
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
     }
   });
 
