@@ -435,29 +435,45 @@ async function expectEndBeforeThreadRelease(c: Awaited<ReturnType<typeof cluster
 
 /**
  * Expect every part a producer wrote to the thread to reach the broker before the run-stream event it came from:
- * a reader of the run stream that then reads the thread finds the part there. Counted per part type, since the run
- * stream also carries events no thread part comes from.
+ * a reader of the run stream that then reads the thread finds the part there. Each thread part is matched to its own
+ * event: by its tool call where it has one, else by its place among the parts of its type, since the run stream also
+ * carries events no thread part comes from.
  */
 function expectThreadPartsFirst(c: Awaited<ReturnType<typeof cluster>>, runId: string) {
   const runTopic = `agent.stream.${runId}`;
   const isProduced = (event: Published) =>
     event.type === 'stream-part' && String(event.data.sourceId).startsWith('exec:');
+  /** The identity of a part: its type and tool call, or its type and its place among the parts of that type. */
+  const identify = (seen: Map<string, number>, type: string, chunk: any) => {
+    const toolCallId = chunk?.payload?.toolCallId;
+    if (toolCallId !== undefined) return `${type}:${toolCallId}`;
+    const place = seen.get(type) ?? 0;
+    seen.set(type, place + 1);
+    return `${type}#${place}`;
+  };
   const types = new Set(c.published.filter(isProduced).map(event => event.data.part.type as string));
-  const written = new Map<string, number>();
-  const read = new Map<string, number>();
+  const writtenAt = new Map<string, number>();
+  const readAt = new Map<string, number>();
+  const writtenSeen = new Map<string, number>();
+  const readSeen = new Map<string, number>();
+  const writes = new Map<string, number>();
   for (const [index, event] of c.published.entries()) {
     if (isProduced(event)) {
-      written.set(event.data.part.type, (written.get(event.data.part.type) ?? 0) + 1);
+      const part = identify(writtenSeen, event.data.part.type, event.data.part);
+      if (!writtenAt.has(part)) writtenAt.set(part, index);
+      writes.set(part, (writes.get(part) ?? 0) + 1);
     } else if (event.topic === runTopic && types.has(event.type)) {
-      read.set(event.type, (read.get(event.type) ?? 0) + 1);
-      expect({ index, type: event.type, written: written.get(event.type) ?? 0 }).toEqual({
-        index,
-        type: event.type,
-        written: read.get(event.type),
-      });
+      readAt.set(identify(readSeen, event.type, event.data), index);
     }
   }
-  expect(read.size).toBeGreaterThan(0);
+  expect(readAt.size).toBeGreaterThan(0);
+  for (const [part, index] of readAt) {
+    expect({ part, writtenFirst: (writtenAt.get(part) ?? Infinity) < index }).toEqual({ part, writtenFirst: true });
+  }
+  // Each part once, and none on the thread without its run-stream event.
+  for (const [part, count] of writes) {
+    expect({ part, count, read: readAt.has(part) }).toEqual({ part, count: 1, read: true });
+  }
 }
 
 describe('a produced run whose starting process is gone', () => {
@@ -1335,6 +1351,36 @@ describe("a follower that reads a produced stream's registration out of order", 
   }, 60_000);
 });
 
+describe('a produced stream whose start part is refused', () => {
+  // The start part goes out before the dispatch. A refused write must not keep the recovery from dispatching, which
+  // would leave the stream it registered without an end: the run goes on, and its workers end the stream once.
+  it('a recovery still dispatches, and followers get one end', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const crashed = await c.boot('crashed', { workers: true, hang: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const { runId } = await startRun(crashed.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    crashed.kill();
+    const recoverer = await c.boot('recoverer', { workers: true });
+    let refused = 0;
+    recoverer.connection.failPublish = (topic, event) => {
+      const part = (event.data as { type?: string; part?: { type?: string } } | undefined)?.part;
+      if (refused > 0 || !topic.startsWith('agent.thread-stream.') || part?.type !== 'start') return false;
+      refused++;
+      return true;
+    };
+    c.openTools();
+
+    const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
+    drain(recovered as { fullStream: AsyncIterable<any> });
+    await expectEnds(c, [['recoverer', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(refused).toBe(1);
+    expect(follower.texts()).toEqual([ANSWER]);
+  }, 60_000);
+});
+
 describe('stopping a produced run through the process that holds it', () => {
   // The stop lands on a process with no subscription to the thread. It finds the holder through the thread lease and
   // asks it on the thread's control topic; the holder's agent stops the parked run as a direct stop would.
@@ -1402,6 +1448,70 @@ describe('stopping a produced run through the process that holds it', () => {
     await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
     expect(missed).toBe(true);
     expect(follower.texts()).toEqual([]);
+
+    // The canceled run's settle deletes its record, which ends the stop's repeats: at most the request in flight then
+    // goes out while the thread runs a whole other run.
+    const workflows = await session.mastra.getStorage()!.getStore('workflows');
+    await waitFor(async () =>
+      expect(await workflows!.getWorkflowRunById({ runId, workflowName: 'durable-agentic-loop' })).toBeNull(),
+    );
+    const requestsAtEnd = acknowledged;
+    await startRun(session.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted', 'success']));
+    expect(acknowledged).toBeLessThanOrEqual(requestsAtEnd + 1);
+  }, 60_000);
+});
+
+describe('stopping a produced run from a subscription in its process', () => {
+  // A session in the holder's process aborts through its own subscription; the holder's agent stops the parked run.
+  it("a subscription's abort of a parked run cancels it and gives followers one aborted end", async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const local = await api.agent.subscribeToThread({ resourceId: RESOURCE, threadId: c.threadId });
+    onTestFinished(() => local.unsubscribe());
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    expect(local.abort()).toBe(true);
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
+    expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+  }, 60_000);
+
+  // The thread request and the workers' stop go out on different topics; a refused thread request is the caller's
+  // error, and the workers still stop the run.
+  it('a stop whose thread request is refused still stops the run on its workers', async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const q = await c.boot('q', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    api.kill();
+    let refused = 0;
+    q.connection.failPublish = (topic, event) => {
+      if (!topic.startsWith('agent.thread-stream.')) return false;
+      if ((event.data as { type?: string } | undefined)?.type !== 'run-abort-requested') return false;
+      refused++;
+      return true;
+    };
+    await expect(
+      q.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId }),
+    ).rejects.toThrow();
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
+    expect(refused).toBeGreaterThan(0);
   }, 60_000);
 });
 
@@ -1473,6 +1583,34 @@ describe('stopping a produced run whose starting process is gone', () => {
     await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
     const workflows = await (session.agent.getMastraInstance?.() ?? session.mastra).getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
+  }, 60_000);
+
+  // The run topic and the thread can be on different buses: a refused run-stream abort leaves the thread its end.
+  it('a stop of a parked run whose run-stream abort is refused still ends the stream for followers', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended']));
+    api.kill();
+    let refused = 0;
+    session.connection.failPublish = (topic, event) => {
+      if (refused > 0 || topic !== `agent.stream.${runId}` || event.type !== 'abort') return false;
+      refused++;
+      return true;
+    };
+    expect(await session.agent.__abortThreadStreamAcrossProcesses({ resourceId: RESOURCE, threadId: c.threadId })).toBe(
+      true,
+    );
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
+    expect(refused).toBe(1);
+    const ends = c.threadEvents().filter(event => event.type === 'run-completed');
+    expect(ends.map(event => [event.process, event.data.status])).toEqual([['session', 'canceled']]);
   }, 60_000);
 });
 
@@ -1676,14 +1814,21 @@ describe('a thread publish that fails', () => {
     const worker = await c.boot('worker', { workers: true });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
-    worker.connection.failPublish = (topic, event) =>
-      topic.startsWith('agent.thread-stream.') &&
-      (event.data as { part?: { type?: string } })?.part?.type === 'tool-result';
+    let refused = 0;
+    worker.connection.failPublish = (topic, event) => {
+      const refuse =
+        topic.startsWith('agent.thread-stream.') &&
+        (event.data as { part?: { type?: string } })?.part?.type === 'tool-result';
+      if (refuse) refused++;
+      return refuse;
+    };
     c.openTools();
 
     const { reader } = await startRun(api.agent, c.threadId);
     await reader.done;
     await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    // The step tried the write, and the broker refused it.
+    expect(refused).toBe(1);
     expect(follower.texts()).toEqual([ANSWER]);
     expect(follower.parts.filter(part => part.type === 'tool-result')).toEqual([]);
     expect(reader.parts.filter(part => part.type === 'tool-result')).toEqual([]);

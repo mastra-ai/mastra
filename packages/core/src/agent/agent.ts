@@ -11294,13 +11294,19 @@ export class Agent<
           await new Promise(resolve => setTimeout(resolve, PRODUCED_STOP_REPEAT_MS));
         }
         // The run's status lives on its stored run record. A read can find no status while a step's result is being
-        // saved, which says nothing about the run's end, so only a status other than running stops the repeats.
-        const status = await (
-          await this.#mastra?.getStorage()?.getStore('workflows')
-        )
+        // saved, which says nothing about the run's end, so only a status other than running stops the repeats, or a
+        // record that is gone: a run that ended canceled has its snapshot deleted by its settle.
+        const store = await this.#mastra?.getStorage()?.getStore('workflows');
+        const status = await store
           ?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
           .catch(() => undefined);
         if (status && status !== 'running' && status !== 'pending' && status !== 'waiting') return acknowledged;
+        if (!status && store) {
+          const record = await store
+            .getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP })
+            .catch(() => undefined);
+          if (record === null) return acknowledged;
+        }
       }
     } catch (error) {
       this.logger.warn('Failed to stop a durable run on its workers', { runId, error });
@@ -11347,11 +11353,12 @@ export class Agent<
     // A produced run's starting process may be gone, and only it acts on the thread request, so the workers are
     // asked directly whatever the request clears.
     const produced = this.#producesThreadStream(false);
+    // Started first: the workers' stop uses the run's own bus and must not depend on the thread request going out.
+    if (produced) void this.#stopRunOnWorkers(runId);
     await Promise.all([
       agentThreadStreamRuntime.requestThreadRunAbort(this.getPubSub(), options, runId),
       options.clearPendingSignals || produced ? undefined : publishAbortRequest(pubsub, runId),
     ]);
-    if (produced) void this.#stopRunOnWorkers(runId);
     return true;
   }
 
@@ -15198,6 +15205,10 @@ export class Agent<
    * The registering process publishes `start` outside the execution's producer queue, so it writes the thread part
    * itself, first, as the queue does for every other part. A lost claim writes nothing, as `fencePubSub` publishes
    * nothing for it. Does nothing for a relayed stream, whose relay writes `start` from the run stream.
+   *
+   * The write is bounded and best-effort, like a terminal's: it runs before the dispatch, and a refused or stalled
+   * write must not keep the run from starting, resuming or recovering, which would leave the stream it just
+   * registered without an end. Followers that miss the part open the stream from its next one.
    */
   async #publishProducedStart(
     requestContext: RequestContext | undefined,
@@ -15209,13 +15220,17 @@ export class Agent<
     const stream = producedThreadStream(claim);
     const bus = this.getPubSub();
     if (!claim || !stream || !bus || executionFence.isLost()) return;
-    await agentThreadStreamRuntime.publishProducedPart(bus, stream, {
-      runId,
-      streamId: stream.streamId,
-      part,
-      sourceId: `exec:${claim.executionId}`,
-      generation: claim.generation,
-    });
+    await boundedThreadWrite(
+      () =>
+        agentThreadStreamRuntime.publishProducedPart(bus, stream, {
+          runId,
+          streamId: stream.streamId,
+          part,
+          sourceId: `exec:${claim.executionId}`,
+          generation: claim.generation,
+        }),
+      error => this.logger.warn('Failed to write the start of a produced thread stream', { runId, error }),
+    );
   }
 
   /**
@@ -15299,7 +15314,14 @@ export class Agent<
     const logFailure = (error: unknown) =>
       this.logger.warn('Failed to write the end of a durable run to its thread', { runId, error });
     await boundedThreadWrite(() => writeProducedThreadParts(write, event), logFailure);
-    await publish();
+    // The run topic and the thread can be on different buses: followers still get the end when the run-stream event
+    // is refused, and the refusal still reaches the caller, whose retry publishes it again.
+    let publishFailure: { error: unknown } | undefined;
+    try {
+      await publish();
+    } catch (error) {
+      publishFailure = { error };
+    }
     const failure =
       end.status === 'failed' && event.type === AgentStreamEventTypes.ERROR ? threadPartsOfEvent(event)[0] : undefined;
     await boundedThreadWrite(
@@ -15314,6 +15336,7 @@ export class Agent<
         }),
       logFailure,
     );
+    if (publishFailure) throw publishFailure.error;
   }
 
   /**
