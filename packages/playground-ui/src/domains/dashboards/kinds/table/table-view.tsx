@@ -89,7 +89,7 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
           empty={options.emptyMessage ?? 'No data'}
         />
         {content?.truncated && content.limit !== undefined && (
-          <Txt variant="caption" tone="muted" className="pt-2">
+          <Txt variant="caption" tone="muted" className="mt-2">
             Showing the {formatCount(content.limit)} busiest; sorting covers only these.
           </Txt>
         )}

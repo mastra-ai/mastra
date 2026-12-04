@@ -21,6 +21,7 @@
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
 //   playground-ui/spacing-scale      padding, margin and gap step along the spacing ladder (gap-4, not gap-5 or p-[13px])
+//   playground-ui/no-ds-class-override  a design system component's className only places it; its look comes from its props
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -318,7 +319,8 @@ const textRole = selectorRule(() =>
 // an alpha (`hover:text-foreground`, `text-foreground/70`) is something `tone` cannot express, so it stays
 // a class.
 const TXT_TONE_PATTERN = '(^|\\s)text-(foreground|muted-foreground|placeholder)(?=\\s|$)';
-const TXT_TONE_MESSAGE = 'Set ink on <Txt> with tone="ink" | "muted" | "faint", not a text-* colour class.';
+const TXT_TONE_MESSAGE =
+  'Set ink on <Txt> with its tone prop (ink, muted, faint, destructive, warning, success, info), not a text-* colour class.';
 const txtTone = selectorRule(() =>
   txtClassStrings(TXT_TONE_PATTERN).map(selector => ({ selector, message: TXT_TONE_MESSAGE })),
 );
@@ -730,8 +732,20 @@ const rungPx = rung => (rung === 'px' ? 1 : Number(rung) * 4);
 
 // A string is a class list when it sits in a className, a class-merging call, or a class-list variable.
 function isClassContext(node) {
-  for (let current = node.parent; current; current = current.parent) {
+  for (let child = node, current = node.parent; current; child = current, current = current.parent) {
     switch (current.type) {
+      // A string the code tests never becomes a class: a comparison's operands (`preset === 'gap-5'`), a
+      // ternary's test, the condition on the left of `&&`, a `case` label.
+      case 'BinaryExpression':
+        if (current.operator !== '+') return false;
+        break;
+      case 'LogicalExpression':
+        if (current.operator === '&&' && child === current.left) return false;
+        break;
+      case 'ConditionalExpression':
+      case 'SwitchCase':
+        if (child === current.test) return false;
+        break;
       case 'JSXAttribute':
         return current.name.type === 'JSXIdentifier' && /classname$/i.test(current.name.name);
       case 'JSXElement':
@@ -751,15 +765,40 @@ function isClassContext(node) {
 }
 
 // The rung a value stands for (`5`, `[13px]` → 3.25, `[0.6rem]` → 2.4), or undefined when it is allowed.
+// The pixels an arbitrary length adds up to, when it is made only of px, rem and `--spacing()` steps:
+// `calc(--spacing(1.5)+--spacing(2))` is the 14px it stands for. Anything else (a token, a percentage) has no
+// fixed length here.
+function arbitraryLengthPx(inner) {
+  if (!/px\b|rem\b|--spacing\(/.test(inner)) return undefined;
+  const expression = inner
+    .replace(/_/g, ' ')
+    .replace(/calc\(/g, '(')
+    .replace(/--spacing\(\s*(-?\d*\.?\d+)\s*\)/g, (_, steps) => `(${Number(steps) * 4})`)
+    .replace(/(\d*\.?\d+)rem\b/g, (_, rem) => `(${Number(rem) * 16})`)
+    .replace(/(\d*\.?\d+)px\b/g, '($1)');
+  if (!/^[\d.\s()+\-*/]+$/.test(expression)) return undefined;
+  try {
+    const px = new Function(`return (${expression});`)();
+    return Number.isFinite(px) ? px : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function offScaleRung(value, allowed) {
   if (allowed.has(value) || value === 'auto' || value.startsWith('(')) return undefined;
   if (/^\d+(\.\d+)?$/.test(value)) return Number(value);
   const arbitrary = /^\[(.*)\]$/.exec(value);
   if (!arbitrary) return undefined; // a named theme rung, such as p-control-md
   const inner = arbitrary[1];
-  if (/var\(|calc\(|^-?\d*\.?\d+em$/.test(inner)) return undefined;
-  const length = /^(\d*\.?\d+)(px|rem)$/.exec(inner);
-  return length ? (length[2] === 'px' ? Number(length[1]) / 4 : Number(length[1]) * 4) : NaN;
+  // Distances the ladder doesn't speak for: one derived from a token (a control's size, a line height), a device
+  // inset, a copy of the parent's padding, an em offset that follows the type.
+  if (inner === 'inherit' || /var\(|env\(|^-?\d*\.?\d+em$/.test(inner)) return undefined;
+  const px = arbitraryLengthPx(inner);
+  if (px !== undefined) return Math.abs(px) / 4;
+  // A distance computed from the layout (a percentage, the viewport inside calc) has no rung.
+  if (/^(calc|min|max|clamp)\(/.test(inner)) return undefined;
+  return NaN;
 }
 
 function spacingMessage(raw, prefix, utility, rung, allowed) {
@@ -771,6 +810,9 @@ function spacingMessage(raw, prefix, utility, rung, allowed) {
     .map(step => `${prefix}${utility}-${step} (${rungPx(step)}px)`)
     .join(' or ');
   const scale = [...allowed].map(rungPx).join(', ');
+  // A written-out length that lands on a rung (`p-[12px]`, a calc of steps) is that rung's utility.
+  if (allowed.has(String(rung)))
+    return `${raw} is a rung written out. Use ${prefix}${utility}-${rung} (${rungPx(rung)}px).`;
   return Number.isNaN(rung) || !suggest
     ? `${raw} is off the spacing scale (${scale}px). Use one of its rungs.`
     : `${raw} is off the spacing scale (${scale}px). Use ${suggest}.`;
@@ -800,6 +842,229 @@ function spacingScaleRule(context) {
   };
 }
 
+// --- no-ds-class-override ------------------------------------------------------------------------------
+// A design system component brings its own look. At a call site, its className only places it in the parent:
+// width and height, flex and grid placement, margins, position, visibility. Anything else restyles it from the
+// outside (colour, type, radius, border, shadow, padding, the gap and alignment of its children, how its text
+// wraps), and the next call site looks different. Use the component's props and variants, or add one to the
+// component. Checked on `className` and on any `*ClassName` prop of an element imported from the design system.
+// The same goes around it: any other element may lay its children out (`*:col-start-1`, `[&>svg]:size-4`) but not
+// restyle them (`[&_svg]:text-muted-foreground`, `[&_li]:my-0`), since a child that is a design system part takes
+// its look from its props. `!` is reported everywhere: it wins over a component's own declaration instead of
+// asking it for another.
+// Options: { modules: ['^@mastra/playground-ui(/|$)', …] }, the import sources that count as the design system.
+const DS_MODULES = ['^@mastra/playground-ui(/|$)', '^@/ds/', '(^|/)ds/(components|new|primitives|icons)(/|$)'];
+
+// Where the element sits in its parent, and markers its children read. Everything else restyles it.
+const PLACEMENT_CLASS = [
+  /^-?m[xytrblse]?-/,
+  /^(w|h|size|min-w|min-h|max-w|max-h)-/,
+  /^(flex-1|flex-auto|flex-none|flex-initial|grow|grow-0|shrink|shrink-0)$/,
+  /^basis-/,
+  /^(self|justify-self|place-self)-/,
+  /^order-/,
+  // grid-column / grid-row on the item: `col-span-2`, `col-start-1`, `col-[1/-2]`, `row-3`.
+  /^(col|row)-/,
+  /^(static|fixed|absolute|relative|sticky)$/,
+  /^-?(inset|inset-x|inset-y|top|right|bottom|left|start|end)-/,
+  /^z-/,
+  /^(hidden|block|inline-block|inline|contents|visible|invisible|sr-only|not-sr-only)$/,
+  /^(pointer-events|select)-/,
+  /^-?translate-/,
+  /^aspect-/,
+  // How a picture fills the box it's given: `object-cover`, `object-top`.
+  /^object-/,
+  /^(group|peer)(\/.+)?$/,
+  /^@container(\/.+)?$/,
+  // A custom property the component reads (`[--field-max-width:13.75rem]`) is the knob it exposes.
+  /^\[--[\w-]+:.+\]$/,
+];
+
+// The variants of a class and its utility, split on the colons outside brackets.
+function splitVariants(raw) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (char === '[' || char === '(') depth++;
+    else if (char === ']' || char === ')') depth--;
+    else if (char === ':' && depth === 0) {
+      parts.push(raw.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(raw.slice(start));
+  return { variants: parts.slice(0, -1), utility: parts.at(-1).replace(/^!|!$/g, '') };
+}
+
+// The parts a library draws (Recharts, React Flow, CodeMirror) take no props: a selector is the only way to them.
+const THIRD_PARTY_PART = /\.(recharts-|react-flow__|cm-)/;
+
+// A variant that reaches the component's children (`*:`, `**:`, `[&>svg]:`, `[&_p]:`) restyles its insides. One
+// whose selector ends on the element itself (`[&+&]:`, a sibling of its own kind before it) doesn't.
+const reachesInside = variant =>
+  /^\*+$/.test(variant) ||
+  (/^\[&.*[\s_>+~]/.test(variant) && !/[\s_>+~]&\]$/.test(variant) && !THIRD_PARTY_PART.test(variant));
+
+function restylesComponent(raw) {
+  const { variants, utility } = splitVariants(raw);
+  if (variants.some(reachesInside)) return true;
+  return !PLACEMENT_CLASS.some(pattern => pattern.test(utility));
+}
+
+// On an element of the call site's own, a class may lay out its children (`*:col-start-1`, `[&>svg]:size-4`) but
+// not restyle them: that reaches into what a component draws, past its props.
+function restylesChildren(raw) {
+  const { variants, utility } = splitVariants(raw);
+  return variants.some(reachesInside) && !PLACEMENT_CLASS.some(pattern => pattern.test(utility));
+}
+
+// `!` (`h-auto!`, `!my-0`) wins over the component's own declaration instead of asking it for another.
+const isImportant = raw => /(^|:)!|!$/.test(raw);
+
+// Class strings in an attribute value: literals and template parts, through cn()/clsx() calls, ternaries,
+// `&&`, arrays and clsx object keys. A comparison's operands are values, not classes. A constant declared in the
+// same file (`const ROW_CLASS = '…'`, `ROW_CLASSES.header`) is read through to its value.
+function attributeClassStrings(node, out = [], constants = new Map(), seen = new Set()) {
+  if (!node) return out;
+  const recurse = child => attributeClassStrings(child, out, constants, seen);
+  switch (node.type) {
+    case 'Identifier': {
+      const init = constants.get(node.name);
+      if (init && !seen.has(node.name)) {
+        seen.add(node.name);
+        recurse(init);
+      }
+      break;
+    }
+    case 'MemberExpression': {
+      const init = node.object.type === 'Identifier' ? constants.get(node.object.name) : undefined;
+      const key = node.computed ? undefined : node.property.name;
+      if (init?.type === 'ObjectExpression' && key) {
+        const property = init.properties.find(
+          entry => entry.type === 'Property' && (entry.key.name === key || entry.key.value === key),
+        );
+        if (property) recurse(property.value);
+      }
+      break;
+    }
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+      recurse(node.expression);
+      break;
+    case 'Literal':
+      if (typeof node.value === 'string') out.push(node.value);
+      break;
+    case 'TemplateLiteral':
+      node.quasis.forEach(quasi => out.push(quasi.value.cooked ?? quasi.value.raw));
+      node.expressions.forEach(expression => recurse(expression));
+      break;
+    case 'JSXExpressionContainer':
+      recurse(node.expression);
+      break;
+    case 'ConditionalExpression':
+      recurse(node.consequent);
+      recurse(node.alternate);
+      break;
+    case 'LogicalExpression':
+      if (node.operator !== '&&') recurse(node.left);
+      recurse(node.right);
+      break;
+    case 'CallExpression':
+      // A local cva() or class helper (`rowClass({ dense })`) reads through to its definition.
+      if (node.callee.type === 'Identifier') recurse(node.callee);
+      node.arguments.forEach(argument => recurse(argument));
+      break;
+    case 'ArrayExpression':
+      node.elements.forEach(element => recurse(element));
+      break;
+    case 'ObjectExpression':
+      node.properties.forEach(property => {
+        if (property.type === 'Property' && property.key.type === 'Literal') recurse(property.key);
+      });
+      break;
+    case 'BinaryExpression':
+      if (node.operator === '+') {
+        recurse(node.left);
+        recurse(node.right);
+      }
+      break;
+  }
+  return out;
+}
+
+function jsxRootName(name) {
+  let current = name;
+  while (current.type === 'JSXMemberExpression') current = current.object;
+  return current.type === 'JSXIdentifier' ? current.name : undefined;
+}
+
+function noDsClassOverride(context) {
+  const modules = (context.options[0]?.modules ?? DS_MODULES).map(source => new RegExp(source));
+  // A design system story imports the component it shows from its own folder, so a relative import counts.
+  if (/(^|\/)ds\/.*\.stories\.[jt]sx?$/.test(context.filename)) modules.push(/^\./);
+  const dsNames = new Set();
+  // Constants whose value can be a class list, wherever they are declared in the file.
+  const constants = new Map();
+  const remember = declaration => {
+    if (declaration.kind !== 'const') return;
+    declaration.declarations.forEach(declarator => {
+      if (declarator.id.type === 'Identifier' && declarator.init) constants.set(declarator.id.name, declarator.init);
+    });
+  };
+  return {
+    Program(program) {
+      program.body.forEach(statement => {
+        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+        if (declaration?.type === 'VariableDeclaration') remember(declaration);
+      });
+    },
+    VariableDeclaration: remember,
+    ImportDeclaration(node) {
+      if (node.importKind === 'type' || !modules.some(pattern => pattern.test(node.source.value))) return;
+      node.specifiers.forEach(specifier => {
+        if (specifier.importKind !== 'type') dsNames.add(specifier.local.name);
+      });
+    },
+    JSXOpeningElement(node) {
+      const root = jsxRootName(node.name);
+      const ds = Boolean(root && dsNames.has(root));
+      const tag = context.sourceCode.getText(node.name);
+      for (const attribute of node.attributes) {
+        if (attribute.type !== 'JSXAttribute' || attribute.name.type !== 'JSXIdentifier') continue;
+        if (!/^(className|\w+ClassName)$/.test(attribute.name.name)) continue;
+        const classes = [
+          ...new Set(
+            attributeClassStrings(attribute.value, [], constants).flatMap(text => text.split(/\s+/).filter(Boolean)),
+          ),
+        ];
+        if (ds) {
+          const restyling = classes.filter(raw => restylesComponent(raw) || isImportant(raw));
+          if (!restyling.length) continue;
+          context.report({
+            node: attribute,
+            message:
+              `<${tag}> is restyled at the call site (${restyling.join(' ')}). Use its props or variants, or add ` +
+              `one to the component. Its ${attribute.name.name} may only place it: size, flex or grid placement, ` +
+              `margin, position, without \`!\`.`,
+          });
+          continue;
+        }
+        const reaching = classes.filter(raw => restylesChildren(raw) || isImportant(raw));
+        if (!reaching.length) continue;
+        context.report({
+          node: attribute,
+          message:
+            `<${tag}> restyles what it holds (${reaching.join(' ')}). Style a child on itself: a design-system part ` +
+            `through its props (Icon size and tone, Txt tone, MarkdownRenderer tone), an element of yours with its own ` +
+            `className. A parent may only lay its children out, and \`!\` never wins over a component.`,
+        });
+      }
+    },
+  };
+}
+
 const plugin = {
   meta: { name: 'playground-ui' },
   rules: {
@@ -818,6 +1083,7 @@ const plugin = {
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
     'spacing-scale': { meta: { type: 'suggestion', schema: false }, create: spacingScaleRule },
+    'no-ds-class-override': { meta: { type: 'suggestion', schema: false }, create: noDsClassOverride },
   },
 };
 
@@ -830,8 +1096,7 @@ export const pageRules = {
   'playground-ui/no-page-width': 'error',
 };
 
-// Not in `recommended` yet: code written before the ladder still uses in-between rungs. Turn it on per glob
-// as each area moves onto the ladder.
+// Part of `recommended`. Still exported for configs that list it on its own.
 export const spacingRules = {
   'playground-ui/spacing-scale': 'error',
 };
@@ -855,6 +1120,9 @@ export const recommended = {
   'playground-ui/page-layout-props': 'error',
   'playground-ui/date-locale': 'error',
   'playground-ui/no-page-spacing': 'error',
+  'playground-ui/spacing-scale': 'error',
+  // Off inside the design system itself, which styles its own parts.
+  'playground-ui/no-ds-class-override': 'error',
   ...copyRules,
 };
 

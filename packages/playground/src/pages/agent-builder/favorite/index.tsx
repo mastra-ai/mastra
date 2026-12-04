@@ -61,23 +61,13 @@ export default function AgentBuilderFavoritePage() {
 
   const renderError = (error: Error, resource: string) => {
     if (is401UnauthorizedError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <SessionExpired />
-        </div>
-      );
+      return <SessionExpired />;
     }
     if (is403ForbiddenError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <PermissionDenied resource={resource} />
-        </div>
-      );
+      return <PermissionDenied resource={resource} />;
     }
     return (
-      <div className="flex items-center justify-center pt-10">
-        <EmptyState tone="error" titleSlot={`Failed to load favorite ${resource}`} descriptionSlot={error.message} />
-      </div>
+      <EmptyState tone="error" titleSlot={`Failed to load favorite ${resource}`} descriptionSlot={error.message} />
     );
   };
 
@@ -120,7 +110,7 @@ export default function AgentBuilderFavoritePage() {
         variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>

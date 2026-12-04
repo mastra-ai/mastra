@@ -25,7 +25,7 @@ export const TripwireNotice = ({ reason, tripwire }: TripwireNoticeProps) => {
   return (
     <Notice variant="warning" title="Content Blocked" icon={<IconShield2 />}>
       <div className="flex flex-col gap-3">
-        <Notice.Message className="break-words whitespace-pre-wrap">{reason}</Notice.Message>
+        <Notice.Message wrap="pre">{reason}</Notice.Message>
 
         {hasMetadata && tripwire && (
           <div className="flex flex-col gap-3">
@@ -48,7 +48,7 @@ export const TripwireNotice = ({ reason, tripwire }: TripwireNoticeProps) => {
               <div className="flex flex-col gap-2">
                 {tripwire.retry !== undefined && (
                   <div className="flex items-center gap-2">
-                    <IconArrowRotateClockwise className="size-icon-sm shrink-0 opacity-70" />
+                    <IconArrowRotateClockwise className="size-icon-sm shrink-0" />
                     <Txt as="span" variant="caption">
                       Retry
                     </Txt>
@@ -60,7 +60,7 @@ export const TripwireNotice = ({ reason, tripwire }: TripwireNoticeProps) => {
 
                 {tripwire.processorId && (
                   <div className="flex items-center gap-2">
-                    <IconTag className="size-icon-sm shrink-0 opacity-70" />
+                    <IconTag className="size-icon-sm shrink-0" />
                     <Txt as="span" variant="caption">
                       Processor
                     </Txt>
@@ -72,13 +72,15 @@ export const TripwireNotice = ({ reason, tripwire }: TripwireNoticeProps) => {
 
                 {tripwire.metadata !== undefined && tripwire.metadata !== null && (
                   <div className="flex flex-col gap-1.5">
-                    <Txt as="span" variant="caption" className="opacity-70">
+                    <Txt as="span" variant="caption">
                       Metadata
                     </Txt>
                     <Code
                       code={JSON.stringify(tripwire.metadata, null, 2)}
                       lang="json"
-                      className="rounded-lg bg-current/10 p-2 text-caption break-words whitespace-pre-wrap"
+                      size="caption"
+                      overflow="wrap"
+                      inset
                     />
                   </div>
                 )}

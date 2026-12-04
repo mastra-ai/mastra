@@ -29,6 +29,10 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
       code: '<div className="px-(--gutter) pb-[calc(env(safe-area-inset-bottom)+1rem)] gap-[var(--row-gap,0.5rem)]" />;',
     },
     {
+      name: 'allows a distance derived from a token, a device inset, the parent or the layout',
+      code: '<div className="pe-[calc(var(--spacing-control-sm)+--spacing(4))] pb-[max(0.75rem,env(safe-area-inset-bottom))] px-[inherit] pl-[calc(50%-1rem)]" />;',
+    },
+    {
       name: 'allows an em offset that aligns an icon to the text beside it',
       code: '<span className="-mt-[.3em] ml-[0.25em]" />;',
     },
@@ -43,6 +47,10 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
     {
       name: 'leaves strings outside a class list alone',
       code: "const help = 'Use gap-5 sparingly'; log('p-13');",
+    },
+    {
+      name: 'leaves strings the code tests, which never become classes',
+      code: "<div className={cn(preset === 'gap-5' && 'gap-4', ratio > 'p-5' ? 'p-2' : 'p-3', size !== 'p-13' || 'm-2')} />;",
     },
     {
       name: 'leaves the dynamic part of a template literal to the caller',
@@ -61,6 +69,14 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
       errors: [{ message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` }],
     },
     {
+      name: 'reports the class a condition picks, not the value it compares',
+      code: "<div className={cn(preset === 'gap-5' && 'gap-5', variant === 'p-2' ? 'p-5' : 'p-2')} />;",
+      errors: [
+        { message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` },
+        { message: `p-5 is off the spacing scale ${scale}. Use p-4 (16px) or p-6 (24px).` },
+      ],
+    },
+    {
       name: 'keeps the variant and the sign in the suggestion',
       code: '<section className="-mx-5 sm:px-10" />;',
       errors: [
@@ -74,6 +90,24 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
       errors: [
         { message: `p-[13px] is off the spacing scale ${scale}. Use p-3 (12px) or p-4 (16px).` },
         { message: `gap-[0.6rem] is off the spacing scale ${scale}. Use gap-2 (8px) or gap-3 (12px).` },
+      ],
+    },
+    {
+      name: 'adds up a calc() of steps and pixels',
+      code: '<div className="ml-[calc(--spacing(1.5)+--spacing(2))] py-[calc(--spacing(2)+1px)]" />;',
+      errors: [
+        {
+          message: `ml-[calc(--spacing(1.5)+--spacing(2))] is off the spacing scale ${scale}. Use ml-3 (12px) or ml-4 (16px).`,
+        },
+        { message: `py-[calc(--spacing(2)+1px)] is off the spacing scale ${scale}. Use py-2 (8px) or py-3 (12px).` },
+      ],
+    },
+    {
+      name: 'points a written-out rung at its utility',
+      code: '<div className="p-[12px] gap-[calc(--spacing(1)+--spacing(1))]" />;',
+      errors: [
+        { message: 'p-[12px] is a rung written out. Use p-3 (12px).' },
+        { message: 'gap-[calc(--spacing(1)+--spacing(1))] is a rung written out. Use gap-2 (8px).' },
       ],
     },
     {

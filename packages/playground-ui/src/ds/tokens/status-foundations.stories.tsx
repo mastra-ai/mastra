@@ -86,7 +86,7 @@ export const StatusFoundations: Story = {
       title="Status foundations"
       description="Notice and badge examples show the roles in context. Each status and badge token is named once below, including roles these examples do not use."
       aside={
-        <Txt variant="meta" font="mono" tone="muted" className="uppercase">
+        <Txt variant="eyebrow" font="mono" tone="muted">
           Mode / {context.globals.theme === 'light' ? 'Light' : 'Dark'}
         </Txt>
       }

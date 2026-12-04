@@ -101,6 +101,10 @@ type DialogContentProps = Omit<DialogPrimitive.Popup.Props, 'className' | 'rende
   overlayClassName?: string;
 };
 
+// The header leaves room for the Close button; a centered header leaves the same room on its left so it stays centered.
+const headerClearsCloseButton =
+  '[&_[data-slot=dialog-header]]:pr-12 [&_[data-slot=dialog-header][data-align=center]]:pl-12';
+
 function DialogContent({
   className,
   children,
@@ -145,7 +149,7 @@ function DialogContent({
         className={cn(
           'pb-3',
           size === 'full' && 'h-[calc(85vh+3rem)]',
-          showCloseButton && '[&_[data-slot=dialog-header]]:pr-12',
+          showCloseButton && headerClearsCloseButton,
           className,
         )}
       >
@@ -165,7 +169,7 @@ function DialogContent({
         className={cn(
           dialogPopupClassName,
           dialogContentSizeClasses[size],
-          showCloseButton && '[&_[data-slot=dialog-header]]:pr-12',
+          showCloseButton && headerClearsCloseButton,
           className,
         )}
       >
@@ -180,11 +184,24 @@ function DialogContent({
 // (`right-4`), so the title, the body, a section and the last footer button share one edge.
 const dialogInset = 'px-4 py-2';
 
-function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
+export type DialogAlign = 'start' | 'center';
+
+const dialogAlignClasses: Record<DialogAlign, string> = {
+  start: '',
+  center: 'items-center text-center',
+};
+
+export type DialogHeaderProps = React.ComponentProps<'div'> & {
+  /** `center` centers the title and description, for a dialog built around one thing: a code, a result, an image. */
+  align?: DialogAlign;
+};
+
+function DialogHeader({ className, align = 'start', ...props }: DialogHeaderProps) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('flex min-w-0 shrink-0 flex-col gap-1', dialogInset, className)}
+      data-align={align}
+      className={cn('flex min-w-0 shrink-0 flex-col gap-1', dialogInset, dialogAlignClasses[align], className)}
       {...props}
     />
   );
@@ -219,12 +236,22 @@ export type DialogBodyProps = React.ComponentProps<'div'> & {
   layout?: 'scroll' | 'fill';
   /** Drops the inset so content such as split panes or code reaches the dialog's edges. */
   flush?: boolean;
+  /** `center` centers the body's blocks and text under a centered header. */
+  align?: DialogAlign;
 };
 
-function DialogBody({ className, layout = 'scroll', flush = false, children, ...props }: DialogBodyProps) {
+function DialogBody({
+  className,
+  layout = 'scroll',
+  flush = false,
+  align = 'start',
+  children,
+  ...props
+}: DialogBodyProps) {
   const bodyClassName = cn(
     'flex min-w-0 flex-col gap-4 text-body wrap-break-word text-muted-foreground',
     !flush && dialogInset,
+    dialogAlignClasses[align],
     className,
   );
   if (layout === 'fill') {

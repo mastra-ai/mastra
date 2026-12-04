@@ -89,7 +89,7 @@ function Card({
   children: ReactNode;
 }) {
   return (
-    <MetricsCard className="min-h-0! min-w-0!">
+    <MetricsCard fill>
       <MetricsCard.TopBar>
         {titleMenu ? (
           <MetricsCard.TitleMenu title={title} {...titleMenu} />
@@ -98,7 +98,9 @@ function Card({
         )}
         <MetricsCard.Total value={total} isLoading={isLoading} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex h-full flex-col gap-4 overflow-visible">{children}</MetricsCard.Content>
+      <MetricsCard.Content variant="chart" className="h-full">
+        {children}
+      </MetricsCard.Content>
     </MetricsCard>
   );
 }

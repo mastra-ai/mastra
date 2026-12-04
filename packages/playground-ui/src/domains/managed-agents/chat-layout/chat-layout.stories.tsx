@@ -80,7 +80,7 @@ const PROJECTS = [
 
 function Crumbs() {
   return (
-    <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden">
+    <Breadcrumb label="Breadcrumb" className="flex-1">
       <Crumb
         as="a"
         href="#"
@@ -189,7 +189,7 @@ function Threads() {
         ))}
       </ThreadsCard.List>
       {shown.length === 0 ? (
-        <Txt variant="body-sm" tone="muted" className="px-1.5">
+        <Txt variant="body-sm" tone="muted" className="mx-1.5">
           No threads match.
         </Txt>
       ) : null}
@@ -206,21 +206,23 @@ function Conversation() {
         </Button>
       </div>
       <ScrollArea autoScroll className="min-h-0 w-full max-w-170 flex-1">
-        <ScrollAreaViewport contentClassName="flex min-h-full flex-col justify-end gap-5">
-          <div className="self-end rounded-2xl bg-fill px-3.5 py-2">
-            <Txt variant="body">Which deals close this week?</Txt>
-          </div>
-          <span className="flex items-center gap-2 self-start">
-            <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
-              attio-search
-            </Badge>
-            <Txt as="span" variant="caption" tone="muted">
-              4 deals, 312 ms
-            </Txt>
-          </span>
-          <MarkdownRenderer>{REPLY}</MarkdownRenderer>
-          <div className="self-end rounded-2xl bg-fill px-3.5 py-2">
-            <Txt variant="body">Yes, keep it short and mention the pilot results.</Txt>
+        <ScrollAreaViewport fill>
+          <div className="flex flex-1 flex-col justify-end gap-4">
+            <div className="self-end rounded-2xl bg-fill px-4 py-2">
+              <Txt variant="body">Which deals close this week?</Txt>
+            </div>
+            <span className="flex items-center gap-2 self-start">
+              <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
+                attio-search
+              </Badge>
+              <Txt as="span" variant="caption" tone="muted">
+                4 deals, 312 ms
+              </Txt>
+            </span>
+            <MarkdownRenderer>{REPLY}</MarkdownRenderer>
+            <div className="self-end rounded-2xl bg-fill px-4 py-2">
+              <Txt variant="body">Yes, keep it short and mention the pilot results.</Txt>
+            </div>
           </div>
         </ScrollAreaViewport>
       </ScrollArea>
@@ -288,7 +290,7 @@ function Details({ onClose }: { onClose: () => void }) {
           <Txt variant="label" tone="ink">
             Role
           </Txt>
-          <Txt variant="caption" tone="muted" className="line-clamp-2">
+          <Txt variant="caption" tone="muted" lines={2}>
             You help the sales team with deals in Attio. Look up the deal before you answer, and say which record you
             used.
           </Txt>
@@ -323,11 +325,7 @@ function Details({ onClose }: { onClose: () => void }) {
         <DetailsCard.Fact icon={<TintedLogo src={attio} />} label="Attio" value="Connected" />
       </DetailsCard.Section>
       <DetailsCard.Section label="Memory">
-        <DetailsCard.Fact
-          icon={<MemoryIcon className="text-muted-foreground" />}
-          label="Last 20 messages"
-          value="Semantic recall on"
-        />
+        <DetailsCard.Fact icon={<MemoryIcon tone="muted" />} label="Last 20 messages" value="Semantic recall on" />
       </DetailsCard.Section>
     </DetailsCard>
   );

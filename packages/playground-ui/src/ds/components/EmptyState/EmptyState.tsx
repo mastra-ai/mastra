@@ -34,6 +34,8 @@ export type EmptyStateProps = {
    */
   variant?: 'inline' | 'fill';
   layout?: 'stacked' | 'split';
+  /** Draws a dashed frame around the block, for an empty list: it marks the spot its first item will take. */
+  framed?: boolean;
 };
 
 export function EmptyState({
@@ -47,6 +49,7 @@ export function EmptyState({
   as: HeadingTag = 'h3',
   variant = 'inline',
   layout = 'stacked',
+  framed = false,
 }: EmptyStateProps) {
   const split = layout === 'split';
   const text = (
@@ -79,6 +82,7 @@ export function EmptyState({
         'group/empty-state flex max-w-full px-4 py-6',
         split ? '@container w-full justify-center' : 'flex-col items-center justify-center text-center',
         'transition-opacity duration-normal ease-out-custom',
+        framed && 'rounded-xl border border-dashed border-border-strong',
         className,
       )}
     >

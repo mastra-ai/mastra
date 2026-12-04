@@ -144,11 +144,7 @@ export const BackgroundTaskMetadataDialogTrigger = ({ backgroundTask }: Backgrou
         tooltip="Show background task information"
         onClick={() => setIsOpen(s => !s)}
       >
-        {backgroundTask.completedAt || backgroundTask.suspendedAt ? (
-          <IconShareAndroid className="text-muted-foreground" />
-        ) : (
-          <IconLoadingCircle className="animate-spin text-muted-foreground" />
-        )}
+        {backgroundTask.completedAt || backgroundTask.suspendedAt ? <IconShareAndroid /> : <IconLoadingCircle spin />}
       </Button>
 
       <BackgroundTaskMetadata

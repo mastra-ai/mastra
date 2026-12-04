@@ -33,7 +33,7 @@ export function TraceScoresTabView({
   if (isLoading) {
     return (
       <div className="flex justify-center py-6">
-        <Spinner size="md" variant="pulse" className="text-subtle-foreground" />
+        <Spinner size="md" variant="pulse" tone="faint" />
       </div>
     );
   }
@@ -59,7 +59,7 @@ function TraceScoreCard({ score, onSelect }: { score: ClientScoreRowData; onSele
   const scorerName = String(score.scorer?.name || score.scorer?.id || 'Scorer');
 
   return (
-    <MetricsKpiCard className="relative min-w-0 cursor-pointer">
+    <MetricsKpiCard className="relative min-w-0">
       <button
         type="button"
         onClick={onSelect}
@@ -68,7 +68,7 @@ function TraceScoreCard({ score, onSelect }: { score: ClientScoreRowData; onSele
       >
         <MetricsKpiCard.Label>{scorerName}</MetricsKpiCard.Label>
         <MetricsKpiCard.Value>{String(score.score)}</MetricsKpiCard.Value>
-        <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
+        <Txt as="span" variant="meta" tone="muted" numeric>
           <Metadata>
             <Metadata.Item>
               <Txt as="span" variant="meta" font="mono">

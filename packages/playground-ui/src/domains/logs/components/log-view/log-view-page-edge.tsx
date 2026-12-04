@@ -33,7 +33,7 @@ export function LogViewPageEdge({ label, isFetching, onVisible }: LogViewPageEdg
     <div ref={observe} role="status" className="col-span-full flex min-h-6 items-center justify-center px-3">
       {isFetching && (
         <>
-          <Spinner size="sm" aria-hidden className="text-muted-foreground" />
+          <Spinner size="sm" aria-hidden tone="muted" />
           <span className="sr-only">{label}</span>
         </>
       )}

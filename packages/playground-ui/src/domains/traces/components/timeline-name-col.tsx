@@ -9,6 +9,7 @@ import { SegmentedName } from '@/ds/components/SegmentedName';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { controlIconOnly, controlIconState } from '@/ds/primitives/control-icon';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -101,11 +102,12 @@ export function TimelineNameCol({
                   so the row explains its own presence. */}
               <Txt
                 as="span"
-                variant="body-sm"
+                variant="label"
+                truncate
                 data-highlight={span.matchedInPayloadOnly ? undefined : ''}
                 data-highlight-indirect={span.matchedInPayloadOnly ? '' : undefined}
                 title={span.matchedInPayloadOnly ? 'Matches your search in this span’s details' : undefined}
-                className="min-w-0 truncate font-[450]"
+                className="min-w-0"
               >
                 {kind ? <SegmentedName parts={[kind, value]} /> : span.name}
               </Txt>
@@ -128,8 +130,10 @@ export function TimelineNameCol({
               as="span"
               variant="caption"
               tone="muted"
+              truncate
+              numeric
               style={{ marginTop: SPAN_TREE_META_GAP }}
-              className="truncate pl-2 leading-4 tabular-nums"
+              className="ml-2"
             >
               {meta}
             </Txt>
@@ -149,8 +153,10 @@ export function TimelineNameCol({
             aria-label={toggleLabel}
             aria-expanded={isExpanded}
             className={cn(
-              'flex size-5 cursor-pointer items-center justify-center rounded-md',
-              'hover:bg-fill [&:hover>svg]:opacity-100 [&>svg]:size-icon-md [&>svg]:opacity-50',
+              'flex size-5 cursor-pointer items-center justify-center rounded-md hover:bg-fill [&>svg]:size-icon-md',
+              // The chevron is the toggle's label: muted at rest, full ink on hover, as the design system's controls do.
+              controlIconState,
+              controlIconOnly,
               focusRing,
             )}
           >

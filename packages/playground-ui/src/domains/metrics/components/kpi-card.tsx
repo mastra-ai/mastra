@@ -1,7 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
-import { cn } from '@/lib/utils';
 
 export type KpiCardProps = {
   label: string;
@@ -23,9 +22,9 @@ export type KpiCardProps = {
 };
 
 /** One headline number, with its change and the previous value. Group them in `MetricsCardGroup`. */
-export function KpiCard({ label, icon: Icon, isError = false, ...reading }: KpiCardProps) {
+export function KpiCard({ label, icon: Icon, isError = false, isUpdating = false, ...reading }: KpiCardProps) {
   return (
-    <MetricsKpiCard busy={!isError && (reading.isLoading || reading.isUpdating)}>
+    <MetricsKpiCard busy={!isError && reading.isLoading} stale={!isError && isUpdating}>
       <MetricsKpiCard.Label icon={Icon && <Icon />}>{label}</MetricsKpiCard.Label>
       {isError ? <KpiError /> : <KpiReading {...reading} />}
     </MetricsKpiCard>
@@ -51,12 +50,10 @@ function KpiReading({
   previous,
   comparison,
   isLoading = false,
-  isUpdating = false,
-}: Omit<KpiCardProps, 'label' | 'icon' | 'isError'>) {
-  const fade = cn('transition-opacity duration-200', isUpdating && 'opacity-50');
+}: Omit<KpiCardProps, 'label' | 'icon' | 'isError' | 'isUpdating'>) {
   return (
     <>
-      <MetricsKpiCard.ValueRow className={cn('mt-1', fade)} isLoading={isLoading}>
+      <MetricsKpiCard.ValueRow className="mt-1" isLoading={isLoading}>
         <MetricsKpiCard.Value>{value}</MetricsKpiCard.Value>
         {change !== undefined && (
           <MetricsKpiCard.Change
@@ -72,7 +69,6 @@ function KpiReading({
         // Without a change there is nothing to compare: a lone "vs 0" would read as data.
         prevValue={change === undefined ? undefined : previous}
         isLoading={isLoading}
-        className={fade}
       />
     </>
   );

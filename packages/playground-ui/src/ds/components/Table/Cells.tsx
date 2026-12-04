@@ -18,6 +18,11 @@ const tableCellToneClasses: Record<TableCellTone, string> = {
 export interface CellProps extends Omit<React.ComponentProps<'td'>, 'align'> {
   align?: TableAlign | React.TdHTMLAttributes<HTMLTableCellElement>['align'];
   tone?: TableCellTone;
+  /**
+   * An `inset` table keeps each cell to one line; `wrap` lets this one's text (a note, a description) run onto
+   * more lines, the row growing taller with it. Off by default.
+   */
+  wrap?: boolean;
   className?: string;
   children: React.ReactNode;
 }
@@ -28,7 +33,7 @@ const insetCellClass = cn(
   'group-data-column-dividers/table:border-l group-data-column-dividers/table:px-3',
 );
 
-export const Cell = ({ className, children, tone = 'ink', align, ...props }: CellProps) => {
+export const Cell = ({ className, children, tone = 'ink', align, wrap = false, ...props }: CellProps) => {
   const variant = useTableVariant();
   if (variant === 'inset') {
     return (
@@ -36,6 +41,7 @@ export const Cell = ({ className, children, tone = 'ink', align, ...props }: Cel
         data-slot="table-cell"
         className={cn(
           insetCellClass,
+          wrap && 'whitespace-normal',
           tableAlignClasses[resolveTableAlign(align)],
           tableCellToneClasses[tone],
           className,
@@ -91,7 +97,7 @@ export interface EntryCellProps extends Omit<CellProps, 'children'> {
 export const EntryCell = ({ name, description, icon, meta, ...props }: EntryCellProps) => {
   return (
     <Cell {...props}>
-      <div className="flex items-center gap-3.5">
+      <div className="flex items-center gap-3">
         {icon && (
           <Icon size="lg" className="text-foreground">
             {icon}

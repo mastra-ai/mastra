@@ -9,6 +9,7 @@ import type { TraceToolCallsProps } from './trace-tool-calls';
 import { RecordNavigationContext } from '@/domains/chat/context/record-navigation';
 import { MessageRow } from '@/domains/chat/messages/message-row';
 import { Button } from '@/ds/components/Button';
+import { MessageGroup } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
 import { cn } from '@/utils/cn';
@@ -61,8 +62,7 @@ function TurnMessages({
 
   return (
     <div className={cn('min-w-0 p-4', className)}>
-      {/* Messages carry their own vertical margins; strip them at the edges so `p-4` is the only outer spacing. */}
-      <div className="mx-auto flex w-full max-w-3xl flex-col [&>[data-slot=message]:first-child]:mt-0 [&>[data-slot=message]:last-child]:mb-0">
+      <MessageGroup className="mx-auto w-full max-w-3xl">
         <RecordNavigationContext.Provider value={recordNavigation}>
           <ReadOnlyToolCallProvider>
             {messages.map(message => {
@@ -96,7 +96,7 @@ function TurnMessages({
             })}
           </ReadOnlyToolCallProvider>
         </RecordNavigationContext.Provider>
-      </div>
+      </MessageGroup>
     </div>
   );
 }

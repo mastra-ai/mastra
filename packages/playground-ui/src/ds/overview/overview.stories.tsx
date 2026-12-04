@@ -568,10 +568,12 @@ function StatusCard() {
         <CardDescription>Status dots for deploy and run states.</CardDescription>
       </CardHeader>
       <CardContent>
-        <Txt as="p" variant="caption" tone="ink" className="flex flex-wrap gap-x-4 gap-y-2">
-          {Object.values(deployStates).map(state => (
-            <Status key={state.label} presentation={{ ...state, description: state.label }} />
-          ))}
+        <Txt as="p" variant="caption" tone="ink">
+          <span className="flex flex-wrap gap-x-4 gap-y-2">
+            {Object.values(deployStates).map(state => (
+              <Status key={state.label} presentation={{ ...state, description: state.label }} />
+            ))}
+          </span>
         </Txt>
       </CardContent>
     </Card>
@@ -893,8 +895,8 @@ function LoadingCard() {
       <CardContent>
         <Item
           media={<Skeleton shape="circle" className="size-avatar-md" />}
-          title={<SkeletonText line="text-label" className="w-1/2" />}
-          description={<SkeletonText line="text-caption" className="h-3 w-3/4" />}
+          title={<SkeletonText line="label" className="w-1/2" />}
+          description={<SkeletonText line="caption" className="h-3 w-3/4" />}
         />
         <Skeleton shape="box" className="h-24 w-full" />
       </CardContent>

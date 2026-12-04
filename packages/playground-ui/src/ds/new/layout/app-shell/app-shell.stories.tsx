@@ -53,7 +53,7 @@ function MobileHeader() {
 }
 
 const crumbs = (
-  <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+  <Breadcrumb label="Breadcrumb" className="flex-1">
     <Crumb as="span" isCurrent icon={<IconRobot />}>
       Research agent
     </Crumb>

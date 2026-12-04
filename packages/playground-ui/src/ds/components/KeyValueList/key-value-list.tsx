@@ -33,9 +33,26 @@ export type KeyValueListProps = {
   className?: string;
   isLoading?: boolean;
   LinkComponent?: LinkComponent;
+  /**
+   * How the width splits. `fit` (default): the labels take the width of the widest one and the values the rest.
+   * `even`: labels and values take half each, so short values line up as in a table of settings.
+   */
+  columns?: 'fit' | 'even';
 };
 
-export function KeyValueList({ data, className, labelsAreHidden, isLoading, LinkComponent: Link }: KeyValueListProps) {
+const columnStyles = {
+  fit: 'grid-cols-[auto_1fr]',
+  even: 'grid-cols-2',
+};
+
+export function KeyValueList({
+  data,
+  className,
+  labelsAreHidden,
+  isLoading,
+  LinkComponent: Link,
+  columns = 'fit',
+}: KeyValueListProps) {
   const LabelWrapper = ({ children }: { children: React.ReactNode }) => {
     return labelsAreHidden ? <VisuallyHidden>{children}</VisuallyHidden> : children;
   };
@@ -45,7 +62,7 @@ export function KeyValueList({ data, className, labelsAreHidden, isLoading, Link
   }
 
   return (
-    <dl className={cn('grid grid-cols-[auto_1fr] content-start items-start gap-x-4', stackedRowsGap, className)}>
+    <dl className={cn('grid content-start items-start gap-x-4', columnStyles[columns], stackedRowsGap, className)}>
       {data.map(({ key, label, value, icon, separator, mono }, index) => {
         const isValueItemArray = Array.isArray(value);
 

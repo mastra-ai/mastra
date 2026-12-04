@@ -1,4 +1,4 @@
-import { copyRuleExclusions, recommended as playgroundUiRules, spacingRules } from '@mastra/playground-ui/oxlint';
+import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -99,19 +99,24 @@ export default defineConfig({
     },
     copyRuleExclusions,
     {
+      // The design system styles its own parts; only its consumers are held to placement-only classNames.
       files: ['src/ds/**/*.{ts,tsx}'],
-      rules: { 'playground-ui/font-mono': 'off' },
+      rules: { 'playground-ui/font-mono': 'off', 'playground-ui/no-ds-class-override': 'off' },
     },
     {
-      // The spacing ladder (Foundations / Shape). On where the design system presents itself; widen the
-      // glob as each area moves off the in-between rungs.
-      files: [
-        'src/ds/overview/**/*.{ts,tsx}',
-        'src/ds/tokens/**/*.{ts,tsx}',
-        'src/ds/primitives/{control-sizes,fields-on-surfaces}.stories.tsx',
-        'src/ds/components/Card/**/*.{ts,tsx}',
-      ],
-      rules: spacingRules,
+      // A story is a consumer: it shows the component as callers get it.
+      files: ['src/ds/**/*.stories.tsx'],
+      rules: { 'playground-ui/no-ds-class-override': 'error' },
+    },
+    {
+      // Storybook's fixtures and decorators render the components the way an app does.
+      files: ['.storybook/**/*.{ts,tsx}'],
+      rules: { 'playground-ui/no-ds-class-override': 'error', 'playground-ui/spacing-scale': 'error' },
+    },
+    {
+      // Tests render components the way an assertion needs them.
+      files: ['src/**/*.{test,spec}.*', 'src/**/__tests__/**'],
+      rules: { 'playground-ui/no-ds-class-override': 'off' },
     },
     {
       files: [

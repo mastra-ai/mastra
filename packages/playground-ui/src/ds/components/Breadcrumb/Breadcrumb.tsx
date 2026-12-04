@@ -24,9 +24,19 @@ export interface BreadcrumbProps {
 
 export const Breadcrumb = ({ children, label, className, listClassName, flush = false }: BreadcrumbProps) => {
   return (
-    <nav aria-label={label} className={className}>
-      {/* `text-label` is the crumbs' own role, so `.9em` here is their padding to the pixel. */}
-      <ol className={cn('flex items-center gap-0.5', flush && 'ml-[-.9em] text-label', listClassName)}>{children}</ol>
+    <nav aria-label={label} className={cn('min-w-0', className)}>
+      {/* `text-label` is the crumbs' own role, so `.9em` here is their padding to the pixel.
+          A trail wider than its row is cut at the list's end instead of widening the row: the current crumb
+          truncates first, then the list clips. Only sideways, so a focused crumb's ring keeps its top and bottom. */}
+      <ol
+        className={cn(
+          'flex min-w-0 items-center gap-0.5 overflow-x-clip',
+          flush && 'ml-[-.9em] text-label',
+          listClassName,
+        )}
+      >
+        {children}
+      </ol>
     </nav>
   );
 };

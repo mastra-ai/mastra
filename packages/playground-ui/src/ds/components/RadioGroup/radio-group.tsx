@@ -9,19 +9,29 @@ import { cn } from '@/lib/utils';
 
 type RadioGroupProps = Omit<RadioGroupPrimitive.Props, 'className'> & {
   className?: string;
+  /** `horizontal` lines the choices up on one row, 16px apart, and wraps them when the row runs out of room. */
+  orientation?: 'vertical' | 'horizontal';
 };
 
-const RadioGroup = React.forwardRef<HTMLDivElement, RadioGroupProps>(({ className, ...props }, ref) => {
-  return (
-    <RadioGroupPrimitive
-      ref={ref}
-      data-slot="radio-group"
-      className={cn('grid gap-x-2', stackedLinesGap, className)}
-      {...props}
-      {...keepOwnAccessibleName(props)}
-    />
-  );
-});
+const orientationClassName = {
+  vertical: cn('grid gap-x-2', stackedLinesGap),
+  horizontal: cn('flex flex-wrap items-center gap-x-4', stackedLinesGap),
+} satisfies Record<NonNullable<RadioGroupProps['orientation']>, string>;
+
+const RadioGroup = React.forwardRef<HTMLDivElement, RadioGroupProps>(
+  ({ className, orientation = 'vertical', ...props }, ref) => {
+    return (
+      <RadioGroupPrimitive
+        ref={ref}
+        data-slot="radio-group"
+        data-orientation={orientation}
+        className={cn(orientationClassName[orientation], className)}
+        {...props}
+        {...keepOwnAccessibleName(props)}
+      />
+    );
+  },
+);
 RadioGroup.displayName = 'RadioGroup';
 
 type RadioGroupItemProps = Omit<RadioPrimitive.Root.Props, 'className'> & {

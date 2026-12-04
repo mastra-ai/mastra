@@ -17,6 +17,7 @@ const groupSizeClasses: Record<AvatarSize, string> = {
   sm: '[--avatar-group-size:var(--spacing-avatar-sm)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
   md: '[--avatar-group-size:var(--spacing-avatar-md)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
   lg: '[--avatar-group-size:var(--spacing-avatar-lg)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
+  xl: '[--avatar-group-size:--spacing(16)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
   control:
     '[--avatar-group-size:var(--spacing-control-md)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
 };

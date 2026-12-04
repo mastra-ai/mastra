@@ -9,6 +9,7 @@ import { SpanPayloadList, SpanPayloadListName } from './span-payload-primitives'
 import type { SpanTool } from './span-payload-registry';
 import { RecordNavigationContext } from '@/domains/chat/context/record-navigation';
 import { MessageRow } from '@/domains/chat/messages/message-row';
+import { MessageGroup } from '@/ds/components/Message';
 import { Txt } from '@/ds/components/Txt';
 
 /** The tool registry as `listTools` returns it: tools by the key they are registered under. */
@@ -85,11 +86,7 @@ export function SpanToolCallList({ toolCalls, mcpAppTools, renderToolCall }: Spa
   const renderToolCard = useTraceToolCardRenderer({ mcpAppTools, renderToolCall });
   const recordNavigation = useRecordNavigationOf(useTraceNavigation());
   return (
-    // Tool rows carry their own vertical margins; strip them at the edges so the container is the only outer spacing.
-    <div
-      data-slot="span-tool-calls"
-      className="flex flex-col [&>[data-slot=message]:first-child]:mt-0 [&>[data-slot=message]:last-child]:mb-0"
-    >
+    <MessageGroup data-slot="span-tool-calls">
       <RecordNavigationContext.Provider value={recordNavigation}>
         <ReadOnlyToolCallProvider>
           {toolCalls.map(message => (
@@ -103,6 +100,6 @@ export function SpanToolCallList({ toolCalls, mcpAppTools, renderToolCall }: Spa
           ))}
         </ReadOnlyToolCallProvider>
       </RecordNavigationContext.Provider>
-    </div>
+    </MessageGroup>
   );
 }

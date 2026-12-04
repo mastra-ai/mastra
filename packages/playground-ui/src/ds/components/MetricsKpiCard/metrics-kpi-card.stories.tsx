@@ -162,3 +162,28 @@ export const Loading: Story = {
     </div>
   ),
 };
+
+/**
+ * `stale` on the card: a new range is loading, so the reading on show is out of date. The value row
+ * and the footer dim until it lands; the label stays. Shown next to a fresh card for comparison.
+ */
+export const Stale: Story = {
+  render: () => (
+    <div className="flex flex-wrap gap-4">
+      {[true, false].map(stale => (
+        <div key={String(stale)} style={{ width: '20rem' }}>
+          <MetricsKpiCard stale={stale}>
+            <MetricsKpiCard.Label icon={<IconRobot />}>Agent runs</MetricsKpiCard.Label>
+            <MetricsKpiCard.ValueRow>
+              <MetricsKpiCard.Value>
+                <CompactNumber value={12310} />
+              </MetricsKpiCard.Value>
+              <MetricsKpiCard.Change comparison="vs previous 24h" changePct={15.3} prevValue="10,676" />
+            </MetricsKpiCard.ValueRow>
+            <MetricsKpiCard.Footer detail="41 runs today" prevValue="10,676" />
+          </MetricsKpiCard>
+        </div>
+      ))}
+    </div>
+  ),
+};

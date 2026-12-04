@@ -109,9 +109,9 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
 
   return (
     <>
-      <Collapsible open={isOpen} onOpenChange={setIsOpen} className="flex min-h-0 flex-col">
-        <CollapsibleTrigger className="flex shrink-0 items-center gap-2 px-4 py-3 text-left text-caption text-muted-foreground">
-          <DisclosureChevron direction="right" className="size-4 text-muted-foreground" />
+      <Collapsible open={isOpen} onOpenChange={setIsOpen} className="min-h-0">
+        <CollapsibleTrigger variant="caption" tone="muted" inset="md" className="shrink-0">
+          <DisclosureChevron direction="right" className="size-4" />
           <span>Recent runs</span>
           {!isLoading && !error && (
             <Txt as="span" variant="meta" tone="muted">
@@ -120,7 +120,7 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
             </Txt>
           )}
         </CollapsibleTrigger>
-        <CollapsibleContent keepMounted fill className="flex min-h-0 flex-col">
+        <CollapsibleContent keepMounted fill>
           <ScrollArea className="min-h-0 w-full flex-1" mask={{ top: false }}>
             {isLoading ? (
               <div className="p-4">
@@ -149,9 +149,9 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
                           isActive={isActiveRun}
                           onDelete={canDeleteRun ? () => setDeleteRunId(run.runId) : undefined}
                           deleteLabel="delete run"
-                          className="h-auto min-h-0 items-stretch py-1"
+                          multiline
                         >
-                          <span className="flex w-full min-w-0 items-center gap-2.5 px-1 text-left">
+                          <span className="flex w-full min-w-0 items-center gap-2 px-1 text-left">
                             {snapshot && (
                               <span className="shrink-0">
                                 <WorkflowRunStatusIcon status={snapshot.status} />
@@ -163,7 +163,8 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
                                   as="span"
                                   variant="column"
                                   tone="ink"
-                                  className="min-w-0 flex-1 truncate"
+                                  truncate
+                                  className="min-w-0 flex-1"
                                   title={run.runId}
                                 >
                                   {run.runId}
@@ -174,7 +175,7 @@ export const WorkflowRecentRuns = ({ workflowId, runId, canDelete: canDeleteRun 
                                 resourceId={getRunResourceId(run)}
                               />
                               {runInput && (
-                                <Txt as="span" variant="caption" tone="muted" className="block w-full min-w-0 truncate">
+                                <Txt as="span" variant="caption" tone="muted" truncate className="block w-full min-w-0">
                                   {runInput}
                                 </Txt>
                               )}

@@ -39,7 +39,8 @@ export function PageHeaderRoot({ children, className, spacing = 'default', ...pr
 
   return (
     <header
-      className={cn('relative flex w-full flex-col', className, spacing === 'breathing' && 'pt-10')}
+      // `breathing` reserves the height of the page bar it stands in for, so the title lands where a bar would put it.
+      className={cn('relative flex w-full flex-col', className, spacing === 'breathing' && 'pt-header-default')}
       data-page-header-spacing={spacing === 'breathing' ? spacing : undefined}
       {...props}
     >

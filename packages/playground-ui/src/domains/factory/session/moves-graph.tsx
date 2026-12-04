@@ -93,7 +93,7 @@ export function MovesGraph({
           {shown ? (
             <>
               <BoardStageIcon stage={shown.entry.stage} kind={shown.kind} decorative />
-              <Txt as="span" variant="caption" tone="ink" className="min-w-0 truncate">
+              <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0">
                 {shown.name}
               </Txt>
               <Txt as="span" variant="caption" tone="muted" className="shrink-0">
@@ -117,7 +117,7 @@ export function MovesGraph({
             return (
               <li key={stage} className={cn('flex min-w-0 items-center gap-1.5 [&>:first-child]:size-3.5', laneClass)}>
                 <BoardStageIcon stage={stage} kind={kind} decorative />
-                <Txt as="span" variant="caption" tone="muted" className="max-w-24 truncate">
+                <Txt as="span" variant="caption" tone="muted" truncate className="max-w-24">
                   {name}
                 </Txt>
               </li>

@@ -35,7 +35,7 @@ describe('CodeBlock', () => {
     const pre = screen.getByText('pnpm dlx mastra init');
 
     expect(pre.classList.contains('whitespace-pre-wrap')).toBe(true);
-    expect(pre.classList.contains('break-all')).toBe(true);
+    expect(pre.classList.contains('wrap-anywhere')).toBe(true);
   });
 
   it('preserves columns behind a horizontal scroll with overflow="scroll"', () => {
@@ -47,7 +47,7 @@ describe('CodeBlock', () => {
 
     const pre = screen.getByText('pnpm dlx mastra init');
 
-    expect(pre.classList.contains('overflow-x-auto')).toBe(true);
+    expect(pre.classList.contains('overflow-auto')).toBe(true);
     expect(pre.classList.contains('whitespace-pre')).toBe(true);
     expect(pre.classList.contains('whitespace-pre-wrap')).toBe(false);
   });

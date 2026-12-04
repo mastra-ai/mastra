@@ -41,11 +41,31 @@ export const WithRichContent: Story = {
   render: () => (
     <HoverCard>
       <HoverCardTrigger>Weather Agent</HoverCardTrigger>
-      <HoverCardContent className="text-left">
+      <HoverCardContent>
         <div className="text-caption text-foreground">Weather Agent</div>
         <p className="mt-1 text-meta text-muted-foreground">
           Answers questions about current conditions and forecasts using a weather tool.
         </p>
+      </HoverCardContent>
+    </HoverCard>
+  ),
+};
+
+/** `padding="menu"` insets a list of options 4px, like a menu; `flush` leaves the edges to content with its own. */
+export const MenuPadding: Story = {
+  render: () => (
+    <HoverCard>
+      <HoverCardTrigger render={<Button variant="ghost">Compared runs</Button>} />
+      <HoverCardContent side="bottom" align="start" showArrow={false} padding="menu" className="w-56">
+        <ul className="grid justify-items-start gap-0.5">
+          {['Baseline', 'Contender A', 'Contender B'].map(name => (
+            <li key={name}>
+              <Button variant="ghost" size="sm">
+                {name}
+              </Button>
+            </li>
+          ))}
+        </ul>
       </HoverCardContent>
     </HoverCard>
   ),

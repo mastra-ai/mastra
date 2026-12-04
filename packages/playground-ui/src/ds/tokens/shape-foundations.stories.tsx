@@ -70,7 +70,7 @@ const elementKeys = sizeKeys.filter(
 
 const SizeRow = ({ token }: { token: SizeToken }) => (
   <div className="grid grid-cols-[minmax(0,13rem)_minmax(0,1fr)] items-center gap-4 border-b border-border py-2 last:border-b-0">
-    <Txt variant="meta" font="mono" tone="muted" className="truncate">
+    <Txt variant="meta" font="mono" tone="muted" truncate>
       --spacing-{token}
     </Txt>
     <div

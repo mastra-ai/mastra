@@ -81,7 +81,7 @@ export function SkillFolder({
     <div className="grid h-full grid-cols-[300px_1fr]">
       <div className="h-full overflow-y-auto border-r border-border p-4">
         {workspaceOptions.length > 0 && (
-          <Field className="pb-4">
+          <Field className="mb-4">
             <FieldLabel>Workspace</FieldLabel>
             <Combobox
               options={workspaceOptions}

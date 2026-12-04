@@ -30,7 +30,7 @@ export function ModelPackSection<Pack extends ModelPack>({
   if (!packs.length) return null;
   return (
     <section aria-label="Packs" className="flex flex-col gap-1 p-1.5">
-      <Txt as="h3" variant="caption" tone="muted" className="px-2">
+      <Txt as="h3" variant="caption" tone="muted" className="mx-2">
         Packs
       </Txt>
       <ul className="flex max-h-48 flex-col overflow-y-auto overscroll-contain">
@@ -53,7 +53,7 @@ export function ModelPackSection<Pack extends ModelPack>({
                 aria-label={pack.name}
                 disabled={disabled}
                 onClick={() => onPick(pack)}
-                className="flex w-full items-center gap-2.5 text-left text-body-sm outline-none after:absolute after:inset-0 after:rounded-lg"
+                className="flex w-full items-center gap-2 text-left text-body-sm outline-none after:absolute after:inset-0 after:rounded-lg"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate">{pack.name}</span>
