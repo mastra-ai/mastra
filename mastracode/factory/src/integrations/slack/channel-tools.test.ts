@@ -85,7 +85,11 @@ async function factoryWithSlack({
   const channels = new AgentControllerChannels({
     adapters: { slack: { ...options, adapter, streaming: false } as any },
   });
-  channels.__setController({ id: 'mastra-code', getMastra: () => ({ getStorage: () => storage }) } as any);
+  channels.__setController({
+    id: 'mastra-code',
+    getMastra: () => ({ getStorage: () => storage }),
+    onSessionDeleted: () => () => {},
+  } as any);
   (channels as any).chat = { thread: (id: string) => ({ id, adapter, post }), getAdapter: () => adapter };
 
   if (bindChannels) slack.initialize({ channels: () => channels });

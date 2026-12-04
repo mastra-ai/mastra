@@ -169,7 +169,7 @@ async function slackSession(settings?: Partial<SlackToolSettings>, externalThrea
     },
   });
   const channels = new AgentControllerChannels({ adapters: { slack: { adapter } } });
-  channels.__setController({ id: 'mastra-code', getMastra: () => mastra } as any);
+  channels.__setController({ id: 'mastra-code', getMastra: () => mastra, onSessionDeleted: () => () => {} } as any);
   await channels.initialize(mastra);
 
   const slack = new SlackIntegration({ signingSecret: 'secret', tools: settings });
