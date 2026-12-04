@@ -24,7 +24,6 @@ import {
   buildScoreRecord,
   buildFeedbackRecord,
 } from '@mastra/core/storage';
-import { canSharePendingPromises } from '@mastra/core/utils';
 import type { BaseExporterConfig } from './base';
 import { BaseExporter } from './base';
 import { EventBuffer } from './event-buffer';
@@ -35,6 +34,16 @@ import { resolveStorageAnnotation, updateStorageFeedbackReviewStatus } from './s
 import { StorageByteTracker, resolveStorageByteBatching } from './storage-byte-tracker';
 import type { StorageByteBatchingConfig, StorageByteBatchingStats } from './storage-byte-tracker';
 import { skipLocalStorageOnPlatform } from './storage-platform-policy';
+
+/**
+ * Copy of `canSharePendingPromises` from `@mastra/core/utils`, kept here so this package works with older cores.
+ * On Cloudflare Workers a pending promise belongs to the request that created it and can't be awaited from another.
+ */
+function canSharePendingPromises(): boolean {
+  if (typeof navigator !== 'undefined') return navigator.userAgent !== 'Cloudflare-Workers';
+  return !('WebSocketPair' in globalThis);
+}
+
 export type { StorageByteBatchingConfig, StorageByteBatchingStats } from './storage-byte-tracker';
 
 /** Configuration for the MastraStorageExporter's batching, retry, and strategy behavior. */
