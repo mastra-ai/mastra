@@ -155,9 +155,9 @@ interface TracingStrategy {
 
 The exporter will:
 
-1. Use the storage adapter's preferred strategy if available
-1. Fall back to the first supported strategy if preferred isn't available
-1. Log a warning if a user-specified strategy isn't supported
+1. Use the storage adapter's preferred strategy when `strategy` is `'auto'`
+1. Use a user-specified strategy if the storage adapter supports it
+1. Log a warning and fall back to the preferred strategy if a user-specified strategy isn't supported
 
 ## Batching behavior
 
@@ -185,7 +185,7 @@ When storage doesn't support a signal or retries are exhausted, `DefaultExporter
 For `batch-with-updates` strategy:
 
 - Tracks which spans have been created
-- Rejects updates/ends for spans not yet created
+- Defers updates/ends for spans not yet created and retries them on a later flush. Each deferral counts toward `maxRetries`. When the deferral count exceeds `maxRetries`, the update is dropped and reported as a `retry-exhausted` drop event. If storage doesn't support tracing, deferred updates are dropped immediately with an `unsupported-storage` drop event and aren't retried
 - Logs warnings for out-of-order events
 - Maintains sequence numbers for ordered updates
 

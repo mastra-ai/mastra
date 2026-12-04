@@ -248,6 +248,79 @@ export function ServerErrorScene({ id }: SceneProps) {
         strokeLinecap="round"
         vectorEffect="non-scaling-stroke"
       />
+      <g className="okonly">
+        <path
+          d="M-15.7,4.9Q-15.7,3.9 -14.8,3.4L-13.6,2.8Q-12.7,2.4 -11.8,2.8L-7.1,5.2Q-6.2,5.6 -6.2,6.6L-6.2,15.9Q-6.2,16.9 -7.1,17.3L-8.3,17.9Q-9.2,18.4 -10.1,17.9L-14.8,15.6Q-15.7,15.1 -15.7,14.1Z"
+          fill="var(--face)"
+          stroke="var(--line)"
+          strokeWidth="1"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          d="M-14.7,12.6L-10.6,14.7M-14.7,10.6L-10.6,12.7M-14.7,8.6L-10.6,10.7"
+          fill="none"
+          stroke="var(--detail)"
+          strokeWidth="1"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          d="M-14.9,6Q-14.9,6.6 -14,7L-13.9,7Q-13.1,7.4 -13.1,6.9L-13.1,6.8Q-13.1,6.2 -13.9,5.8L-14,5.7Q-14.9,5.3 -14.9,5.9Z"
+          fill="var(--hole)"
+          stroke="var(--line)"
+          strokeWidth="1"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </g>
+      <g className="fail">
+        <g className="acc">
+          <path
+            d="M-15.4,13.5Q-15.4,15.1 -14,15.8L-9.6,18Q-8.1,18.7 -8.1,17.1L-8.1,8.1Q-8.1,6.5 -9.6,5.7L-14,3.5Q-15.4,2.8 -15.4,4.4Z"
+            fill="var(--hole)"
+            stroke="var(--line)"
+            strokeWidth="1"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        </g>
+        <g className="fx fx-sv-drive">
+          <g className="acc">
+            <path
+              d="M-15.7,4.9Q-15.7,3.9 -14.8,3.4L-13.6,2.8Q-12.7,2.4 -11.8,2.8L-7.1,5.2Q-6.2,5.6 -6.2,6.6L-6.2,15.9Q-6.2,16.9 -7.1,17.3L-8.3,17.9Q-9.2,18.4 -10.1,17.9L-14.8,15.6Q-15.7,15.1 -15.7,14.1Z"
+              fill="var(--face)"
+              stroke="var(--line)"
+              strokeWidth="1"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            <path
+              d="M-14.7,12.6L-10.6,14.7M-14.7,10.6L-10.6,12.7M-14.7,8.6L-10.6,10.7"
+              fill="none"
+              stroke="var(--detail)"
+              strokeWidth="1"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            <path
+              d="M-14.9,6Q-14.9,6.6 -14,7L-13.9,7Q-13.1,7.4 -13.1,6.9L-13.1,6.8Q-13.1,6.2 -13.9,5.8L-14,5.7Q-14.9,5.3 -14.9,5.9Z"
+              fill="var(--hole)"
+              stroke="var(--line)"
+              strokeWidth="1"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </g>
+        </g>
+      </g>
       <path
         d="M-7.8,8.8Q-7.8,7.8 -6.9,7.4L-5.7,6.8Q-4.8,6.3 -3.9,6.8L0.9,9.2Q1.8,9.6 1.8,10.6L1.8,19.9Q1.8,20.9 0.9,21.3L-0.3,21.9Q-1.2,22.4 -2.1,21.9L-6.9,19.5Q-7.8,19.1 -7.8,18.1Z"
         fill="var(--face)"
@@ -303,33 +376,6 @@ export function ServerErrorScene({ id }: SceneProps) {
         vectorEffect="non-scaling-stroke"
       />
       <g className="okonly">
-        <path
-          d="M-15.7,4.9Q-15.7,3.9 -14.8,3.4L-13.6,2.8Q-12.7,2.4 -11.8,2.8L-7.1,5.2Q-6.2,5.6 -6.2,6.6L-6.2,15.9Q-6.2,16.9 -7.1,17.3L-8.3,17.9Q-9.2,18.4 -10.1,17.9L-14.8,15.6Q-15.7,15.1 -15.7,14.1Z"
-          fill="var(--face)"
-          stroke="var(--line)"
-          strokeWidth="1"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
-        <path
-          d="M-14.7,12.6L-10.6,14.7M-14.7,10.6L-10.6,12.7M-14.7,8.6L-10.6,10.7"
-          fill="none"
-          stroke="var(--detail)"
-          strokeWidth="1"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
-        <path
-          d="M-14.9,6Q-14.9,6.6 -14,7L-13.9,7Q-13.1,7.4 -13.1,6.9L-13.1,6.8Q-13.1,6.2 -13.9,5.8L-14,5.7Q-14.9,5.3 -14.9,5.9Z"
-          fill="var(--hole)"
-          stroke="var(--line)"
-          strokeWidth="1"
-          strokeLinejoin="round"
-          strokeLinecap="round"
-          vectorEffect="non-scaling-stroke"
-        />
         <g className="fx fx-sv-led0">
           <g className="acc">
             <path
@@ -376,48 +422,8 @@ export function ServerErrorScene({ id }: SceneProps) {
       </g>
       <g className="fail">
         <g className="acc">
-          <path
-            d="M-15.4,13.5Q-15.4,15.1 -14,15.8L-9.6,18Q-8.1,18.7 -8.1,17.1L-8.1,8.1Q-8.1,6.5 -9.6,5.7L-14,3.5Q-15.4,2.8 -15.4,4.4Z"
-            fill="var(--hole)"
-            stroke="var(--line)"
-            strokeWidth="1"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            vectorEffect="non-scaling-stroke"
-          />
           <g transform="matrix(0.884,0.442,0,1.25,11.8,18.7)">
             <circle r=".7" fill="var(--line)" />
-          </g>
-        </g>
-        <g className="fx fx-sv-drive">
-          <g className="acc">
-            <path
-              d="M-15.7,4.9Q-15.7,3.9 -14.8,3.4L-13.6,2.8Q-12.7,2.4 -11.8,2.8L-7.1,5.2Q-6.2,5.6 -6.2,6.6L-6.2,15.9Q-6.2,16.9 -7.1,17.3L-8.3,17.9Q-9.2,18.4 -10.1,17.9L-14.8,15.6Q-15.7,15.1 -15.7,14.1Z"
-              fill="var(--face)"
-              stroke="var(--line)"
-              strokeWidth="1"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              vectorEffect="non-scaling-stroke"
-            />
-            <path
-              d="M-14.7,12.6L-10.6,14.7M-14.7,10.6L-10.6,12.7M-14.7,8.6L-10.6,10.7"
-              fill="none"
-              stroke="var(--detail)"
-              strokeWidth="1"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              vectorEffect="non-scaling-stroke"
-            />
-            <path
-              d="M-14.9,6Q-14.9,6.6 -14,7L-13.9,7Q-13.1,7.4 -13.1,6.9L-13.1,6.8Q-13.1,6.2 -13.9,5.8L-14,5.7Q-14.9,5.3 -14.9,5.9Z"
-              fill="var(--hole)"
-              stroke="var(--line)"
-              strokeWidth="1"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              vectorEffect="non-scaling-stroke"
-            />
           </g>
         </g>
         <g className="fx fx-sv-smoke0">

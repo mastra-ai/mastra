@@ -38,6 +38,7 @@ import type {
   DurableAgenticWorkflowInput,
   RegistryModelListEntry,
 } from '../types';
+import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
 
 async function restoreWorkerToolsets(
@@ -208,7 +209,11 @@ export class DurableAgentNotFoundError extends Error {
   }
 }
 
-async function resolveRunAgent(
+/**
+ * The run's agent as this process registers it, pinned to the version the run started on.
+ * @throws DurableAgentNotFoundError when this process has no such agent or version
+ */
+export async function resolveRunAgent(
   mastra: Mastra,
   agentId: string,
   runId: string,
@@ -242,13 +247,16 @@ async function rebuildProcessorPipeline(options: {
   requestContext: RequestContext;
   emptyErrorProcessorOverride?: boolean;
   processorStates?: Map<string, ProcessorState>;
+  /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
+  skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
 }) {
-  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, logger } = options;
+  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
+    options;
 
   try {
     const inputProcessors = await agent.listInputProcessors?.(requestContext);
-    const outputProcessors = await agent.listOutputProcessors?.(requestContext);
+    const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
     const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
@@ -358,6 +366,33 @@ function resolveBackgroundTasks(
     backgroundTaskManager: dispatchDisabled ? undefined : mastra.backgroundTaskManager,
     backgroundTasksConfig: agent.getBackgroundTasksConfig?.(),
   };
+}
+
+/**
+ * Called when a cold rebuild failed after the agent resolved. With a model list the step would still
+ * resolve a real model and run, but with no output processors, publishing model output a redaction
+ * processor exists to hide. So for an agent that has output processors the failure fails the step and
+ * the run. An agent without them keeps running without the dependency that failed, as before.
+ *
+ * @throws DurableProcessorRebuildError when the agent has output processors, or when listing them fails
+ */
+async function assertNoOutputProcessorsLost(
+  agent: Agent<any, any, any, any>,
+  agentId: string,
+  input: Pick<DurableAgenticWorkflowInput, 'requestContextEntries'>,
+  requestContext: RequestContext | undefined,
+  cause: unknown,
+): Promise<void> {
+  let outputProcessors: unknown[] | undefined;
+  try {
+    outputProcessors = await agent.listOutputProcessors(
+      restoreRequestContext(input.requestContextEntries, requestContext),
+    );
+  } catch {
+    // The same lookup the rebuild needs failed again, so the processors are unknown: fail closed.
+    throw new DurableProcessorRebuildError(agentId, cause);
+  }
+  if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }
 
 /**
@@ -505,6 +540,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         requestContext: resolveRequestContext,
         emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
         processorStates: globalEntry?.processorStates,
+        // A run whose call replaced the output processors runs none here, so a failure to list the
+        // agent's own must not fail it (the tool-call step skips them the same way).
+        skipOutputProcessors: leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId),
         logger,
       });
       inputProcessors = rebuiltProcessors.inputProcessors;
@@ -518,6 +556,16 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
+      // A run whose call replaced the output processors runs none here, so losing the agent's own costs
+      // nothing. An entry an earlier step in this process filled with the processors and their states
+      // (the tool-call step's rebuild) still hands them to this step, so nothing is lost either.
+      const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
+      if (
+        rebuiltAgent &&
+        !processorsKept &&
+        !leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId)
+      )
+        await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
     }

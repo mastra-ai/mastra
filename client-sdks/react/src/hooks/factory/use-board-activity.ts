@@ -6,30 +6,32 @@ import { useMemo } from 'react';
 
 import { useFactory } from './context';
 import { factoryKeys } from './keys';
+import { FEED_STALE_TIME } from './stale-time';
 
 // The audit route cannot filter by time, so an unbounded read replays the project's whole history on every mount.
 // A card older than the window keeps the creator its own metadata carries.
 const MAX_ACTIVITY_PAGES = 3;
 
-/** The project's latest audit events by the given actors, at most three pages of `limit`. */
-export function useRecentAuditEvents(
-  factoryProjectId: string | undefined,
+/**
+ * The read behind `useRecentAuditEvents`, also used to load it ahead of a page: the project's latest
+ * audit events, at most three pages of `limit`, with the profile of every actor among them and among `actorIds`.
+ */
+export function recentAuditEventsQueryOptions(
+  factory: Factory | undefined,
   group: string,
   limit: number,
   actorIds: readonly string[] = [],
-): UseQueryResult<WireAuditPage> {
-  const factory = useFactory(factoryProjectId);
-  const actorKey = actorIds.toSorted().join(',');
-  return useQuery({
-    queryKey: factoryKeys.audit(factoryProjectId, `${group}:recent:${limit}`, actorKey),
+): UseQueryOptions<WireAuditPage, Error, WireAuditPage, QueryKey> {
+  return {
+    queryKey: factoryKeys.audit(factory?.factoryProjectId, `${group}:recent:${limit}`, actorIds.toSorted().join(',')),
     queryFn: factory
-      ? async ({ signal }) => {
+      ? // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+        async () => {
           const events: WireAuditPage['events'] = [];
           const actors: WireAuditPage['actors'] = {};
           let before: string | undefined;
           for (let fetched = 0; fetched < MAX_ACTIVITY_PAGES; fetched += 1) {
-            signal.throwIfAborted();
-            const page = await factory.auditEvents({ actorIds: [...actorIds], before, limit }, { signal });
+            const page = await factory.auditEvents({ actorIds: [...actorIds], before, limit });
             events.push(...page.events);
             for (const [actorId, actor] of Object.entries(page.actors)) actors[actorId] ??= actor;
             if (page.nextCursor === undefined) break;
@@ -40,6 +42,36 @@ export function useRecentAuditEvents(
         }
       : skipToken,
     staleTime: 15_000,
+  };
+}
+
+/** The project's latest audit events, at most three pages of `limit`, with the profiles of `actorIds`. */
+export function useRecentAuditEvents(
+  factoryProjectId: string | undefined,
+  group: string,
+  limit: number,
+  actorIds: readonly string[] = [],
+): UseQueryResult<WireAuditPage> {
+  return useQuery(recentAuditEventsQueryOptions(useFactory(factoryProjectId), group, limit, actorIds));
+}
+
+/** The board's recent activity: who filed and moved its cards, with a profile for each of `actorIds`. */
+export function boardActivityQueryOptions(factory: Factory | undefined, board: string, actorIds: readonly string[]) {
+  return recentAuditEventsQueryOptions(factory, `board-${board}-activity`, 200, actorIds);
+}
+
+/**
+ * The board's recent activity. `actorIds` are the people the board's filters name; while they are unknown
+ * (`undefined`) nothing is read, since the activity is keyed by them and would download twice.
+ */
+export function useBoardActivity(
+  factoryProjectId: string | undefined,
+  board: string,
+  actorIds: readonly string[] | undefined,
+): UseQueryResult<WireAuditPage> {
+  return useQuery({
+    ...boardActivityQueryOptions(useFactory(factoryProjectId), board, actorIds ?? []),
+    enabled: actorIds !== undefined,
   });
 }
 
@@ -48,7 +80,9 @@ export function sessionActivityQueryOptions(
 ): UseQueryOptions<SessionActivityResponse, Error, SessionActivityResponse, QueryKey> {
   return {
     queryKey: factoryKeys.sessionActivity(factory?.factoryProjectId),
-    queryFn: factory ? ({ signal }) => factory.sessionActivity({ signal }) : skipToken,
+    // No abort signal: route loaders send this read, and it must not stop when a loading state unmounts.
+    queryFn: factory ? () => factory.sessionActivity() : skipToken,
+    staleTime: FEED_STALE_TIME,
     refetchOnWindowFocus: true,
   };
 }

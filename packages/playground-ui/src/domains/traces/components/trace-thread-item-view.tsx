@@ -1,15 +1,12 @@
 import type { TraceSpanRecord } from '../types';
 import { formatTraceThreadMessages } from './format-trace-thread-messages';
 import { ReadOnlyToolCallProvider } from './read-only-tool-call-provider';
-import { TraceMessagesSkeleton } from './trace-messages-skeleton';
 import { useRecordNavigationOf, useTraceNavigation } from './trace-navigation';
 import type { TraceNavigation } from './trace-navigation';
 import { TraceNavigationScope } from './trace-navigation-scope';
-import { useTraceToolCardRenderer } from './trace-tool-calls';
 import type { TraceToolCallsProps } from './trace-tool-calls';
 import { RecordNavigationContext } from '@/domains/chat/context/record-navigation';
-import { MessageRow } from '@/domains/chat/messages/message-row';
-import { TracesErrorContent } from '@/domains/traces/components/traces-error-content';
+import { MessageRowView } from '@/domains/chat/messages/message-row-view';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
@@ -18,13 +15,10 @@ import { cn } from '@/utils/cn';
 export interface TraceThreadItemViewProps extends TraceToolCallsProps {
   /**
    * Every span of the trace with its payload (`getTrace`); the turn is reconstructed from them.
-   * The view never fetches: the host hands them down (Studio: `useTraceSpans`).
+   * The view never fetches: the host hands them down (Studio: `useTraceSpans`), and renders
+   * `TraceMessagesSkeleton` while they load and `TraceMessagesError` when they failed.
    */
-  spans: TraceSpanRecord[] | undefined;
-  /** The spans are still loading: shows the messages skeleton. */
-  isLoading?: boolean;
-  /** The spans failed to load. */
-  error?: unknown;
+  spans: TraceSpanRecord[];
   /** Called with the ids of the spans behind a message (text or tool call) when its "Highlight spans" action is clicked. */
   onHighlightSpans?: (spanIds: string[]) => void;
   className?: string;
@@ -43,28 +37,15 @@ export function TraceThreadItemView({ navigation, ...props }: TraceThreadItemVie
 
 function TurnMessages({
   spans,
-  isLoading,
-  error,
   onHighlightSpans,
   mcpAppTools,
   renderToolCall,
   className,
 }: Omit<TraceThreadItemViewProps, 'navigation'>) {
-  const renderToolCard = useTraceToolCardRenderer({ mcpAppTools, renderToolCall });
   const recordNavigation = useRecordNavigationOf(useTraceNavigation());
 
-  if (isLoading) return <TraceMessagesSkeleton className={className} />;
-
-  if (error) {
-    return (
-      <div className="flex h-full items-center justify-center p-4">
-        <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load partial thread" />
-      </div>
-    );
-  }
-
-  const messages = spans ? formatTraceThreadMessages(spans) : [];
-  const rowProps = { readOnly: true, mcpAppTools, renderToolCard };
+  const messages = formatTraceThreadMessages(spans);
+  const rowProps = { readOnly: true, mcpAppTools, renderToolCard: renderToolCall };
 
   if (messages.length === 0) {
     return (
@@ -101,7 +82,7 @@ function TurnMessages({
                 // Tool calls sit on one line, so the action goes beside the tool card instead of below it.
                 return (
                   <div key={message.id} className="group/tool mb-3 flex items-start gap-1 last:mb-0">
-                    <MessageRow message={message} {...rowProps} className="flex-1" />
+                    <MessageRowView message={message} {...rowProps} className="flex-1" />
                     <div className="shrink-0 group-focus-within/tool:opacity-100 group-hover/tool:opacity-100 motion-safe:transition-opacity pointer-fine:opacity-0">
                       {action}
                     </div>
@@ -109,7 +90,7 @@ function TurnMessages({
                 );
               }
 
-              return <MessageRow key={message.id} message={message} {...rowProps} footer={action} />;
+              return <MessageRowView key={message.id} message={message} {...rowProps} footer={action} />;
             })}
           </ReadOnlyToolCallProvider>
         </RecordNavigationContext.Provider>

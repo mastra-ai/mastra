@@ -378,6 +378,74 @@ claude mcp add --transport http mastra https://my-app.example.com/api/mcp \
 
 The endpoint doesn't return `403` with `error="insufficient_scope"` yet. A caller without `mcp:read` gets a plain `403`, because Mastra permissions aren't OAuth scopes a client could request.
 
+## Server card
+
+The endpoint publishes an experimental [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) at `/api/mcp/server-card`. MCP clients and registries read it before connecting to learn the server's name, version, endpoint URL, and supported protocol versions. It never lists tools, resources, or anything about a user.
+
+The card is public, even when `server.auth` is configured, and any origin can read it. It's served whenever the endpoint is, and it follows `server.mcp.path`:
+
+```bash
+curl https://my-app.example.com/api/mcp/server-card
+```
+
+```json
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+  "name": "com.example.my-app/mastra",
+  "version": "1.0.0",
+  "description": "Mastra server exposing agents, workflows, and tools over MCP",
+  "title": "Mastra",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://my-app.example.com/api/mcp",
+      "supportedProtocolVersions": [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        "2024-10-07"
+      ]
+    }
+  ]
+}
+```
+
+The name, title, and version come from `server.mcp.serverInfo`, and the URL from the request. Behind a proxy, set `server.mcp.card.url`, or `server.mcp.oauth.resource`, to the public URL. A card with a set URL can also be stored by shared caches. Set `server.mcp.card` to change other fields, or to `false` to stop serving it:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+
+export const mastra = new Mastra({
+  server: {
+    mcp: {
+      card: {
+        name: 'com.example/assistant',
+        url: 'https://my-app.example.com/api/mcp',
+      },
+    },
+  },
+})
+```
+
+To publish a card for your own [`MCPServer`](/reference/tools/mcp-server), set its `serverCard` option.
+
+An invalid `name`, `title`, `description`, `url`, or `websiteUrl` in `server.mcp.card`, such as a `name` without a slash, stops the server at startup with an error naming the field.
+
+### CORS with a server adapter
+
+`mastra dev` and `mastra build` send the card's CORS headers whatever `server.cors` is set to. When you mount Mastra in your own app with a [server adapter](/docs/server/server-adapters), your app's CORS middleware runs first. A plain cross-origin `GET` still gets `Access-Control-Allow-Origin: *`, but a browser that sends `If-None-Match` from a script first sends a preflight request, and your middleware answers it with its own origin rules. Skip your CORS middleware for the card path so the card answers the preflight itself:
+
+```typescript title="src/server.ts"
+import cors from 'cors'
+
+const appCors = cors({ origin: 'https://app.example.com' })
+app.use((req, res, next) =>
+  req.path === '/api/mcp/server-card' ? next() : appCors(req, res, next),
+)
+```
+
 ## Limitations
 
 - Workflows run synchronously within the MCP request. Long-running workflows are bounded by your server's request timeout.

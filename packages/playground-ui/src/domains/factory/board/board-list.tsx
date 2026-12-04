@@ -8,7 +8,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { DataList } from '@/ds/components/DataList';
 
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/utils/cn';
 
@@ -35,7 +34,7 @@ export function BoardListGroup({
   label,
   phaseKind,
   count,
-  loading,
+  countLabel,
   action,
   extras,
   open,
@@ -46,8 +45,10 @@ export function BoardListGroup({
   stage: BoardStageId;
   label: string;
   phaseKind?: BoardPhaseKind;
-  count: number;
-  loading: boolean;
+  /** Beside the label: the group's card count, or a skeleton while the cards load. */
+  count: ReactNode;
+  /** The count as the group's toggle announces it, once it is known. */
+  countLabel?: string;
   action?: ReactNode;
   extras?: ReactNode;
   open: boolean;
@@ -76,7 +77,7 @@ export function BoardListGroup({
       >
         <h2 className="m-0 min-w-0 flex-1">
           <CollapsibleTrigger
-            aria-label={loading ? label : `${label}, ${count}`}
+            aria-label={countLabel === undefined ? label : `${label}, ${countLabel}`}
             className="flex w-full items-center gap-2 text-left"
           >
             <DisclosureChevron direction="right" className="size-3.5" />
@@ -84,13 +85,7 @@ export function BoardListGroup({
             <Txt as="span" variant="label" tone="ink" className="truncate font-semibold">
               {label}
             </Txt>
-            {loading ? (
-              <Skeleton className="h-4 w-5 rounded-sm" />
-            ) : (
-              <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
-                {count}
-              </Txt>
-            )}
+            {count}
           </CollapsibleTrigger>
         </h2>
         <div className="ml-auto flex shrink-0 items-center gap-1">

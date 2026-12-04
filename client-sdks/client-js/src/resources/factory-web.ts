@@ -3,6 +3,7 @@ import type {
   CustomProviderHeaderBody,
   CustomProviderModelsResult,
   CustomProviderModelTestResult,
+  ChangeRequestProvider,
   CheckCustomProviderBody,
   CustomProviderCheckFailedResponse,
   CustomProviderCheckFailure,
@@ -11,16 +12,19 @@ import type {
   CustomProvidersResponse,
   SaveCustomProviderBody,
   ModelCatalogEntry,
+  ProviderAccountInfo,
   ProviderInfo,
   DirectoryListing,
   LiveSessionResponse,
   MastraGatewayCredits,
   ModelPackSet,
   ModelSelectionRequest,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
   ProvidersResponse,
+  PullRequestSubscription,
   SaveProviderKeyResponse,
   SessionModelCatalog,
   SessionModelResponse,
@@ -56,10 +60,12 @@ export type {
   ModelCatalogEntry,
   ModelPackSet,
   ModelSelectionRequest,
+  ProviderAccountInfo,
   ProviderInfo,
   DirectoryListing,
   LiveSessionResponse,
   MastraGatewayCredits,
+  OAuthCompleteResponse,
   OAuthPollResponse,
   OAuthStartResponse,
   PersonalModelDefaultsResponse,
@@ -92,6 +98,31 @@ export type ModelCatalogTarget = { scope: CredentialWriteScope } | { factoryProj
 
 interface Read {
   signal?: AbortSignal;
+}
+
+/** The thread whose followed pull or merge requests to read; the provider picks the route. */
+export interface PullRequestSubscriptionsTarget {
+  sessionId: string;
+  threadId: string;
+  provider: ChangeRequestProvider;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPullRequestSubscription(value: unknown): value is PullRequestSubscription {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.repoFullName === 'string' &&
+    typeof value.pullRequestNumber === 'number' &&
+    Number.isInteger(value.pullRequestNumber) &&
+    value.pullRequestNumber > 0 &&
+    (value.status === 'open' || value.status === 'closed' || value.status === 'merged') &&
+    (value.updatedAt === undefined || typeof value.updatedAt === 'string') &&
+    typeof value.url === 'string'
+  );
 }
 
 const provider = (id: string) => `/config/providers/${encodeURIComponent(id)}`;
@@ -179,12 +210,22 @@ export class FactoryWeb extends BaseResource {
     return this.request<MastraGatewayCredits>(`${provider(id)}/credits`, { signal });
   }
 
-  startProviderOAuth(id: string, body: { mode?: string; scope?: CredentialWriteScope } = {}) {
+  /**
+   * Starts a sign-in. `addAccount` signs in one more subscription beside the
+   * ones already held; `accountId` signs in again to that subscription.
+   * Completion can land elsewhere: a subscription already held under another
+   * account renews that one and reports `alreadySignedIn`, and one whose
+   * `accountId` was removed meanwhile is added as a new account.
+   */
+  startProviderOAuth(
+    id: string,
+    body: { mode?: string; scope?: CredentialWriteScope; addAccount?: true; accountId?: string } = {},
+  ) {
     return this.request<OAuthStartResponse>(`${provider(id)}/oauth/start`, { method: 'POST', body });
   }
 
   completeProviderOAuth(id: string, body: { sessionId: string; code: string }) {
-    return this.request<{ status: 'complete' }>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
+    return this.request<OAuthCompleteResponse>(`${provider(id)}/oauth/complete`, { method: 'POST', body });
   }
 
   pollProviderOAuth(id: string, sessionId: string) {
@@ -199,6 +240,22 @@ export class FactoryWeb extends BaseResource {
 
   signOutProviderOAuth(id: string, scope?: CredentialWriteScope) {
     return this.request<{ ok: true }>(`${provider(id)}/oauth${scoped(scope)}`, { method: 'DELETE' });
+  }
+
+  /** Signs out one subscription and keeps the provider's other ones. */
+  removeProviderAccount(id: string, accountId: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /** Names one subscription. */
+  renameProviderAccount(id: string, accountId: string, label: string, scope?: CredentialWriteScope) {
+    return this.request<{ ok: true }>(
+      `${provider(id)}/oauth/accounts/${encodeURIComponent(accountId)}${scoped(scope)}`,
+      { method: 'PATCH', body: { label } },
+    );
   }
 
   // Custom OpenAI-compatible endpoints
@@ -299,5 +356,25 @@ export class FactoryWeb extends BaseResource {
       `/workspace/changes/patches?${new URLSearchParams({ workspacePath, scope })}`,
       { signal },
     );
+  }
+
+  // Change requests
+
+  /**
+   * The pull or merge requests a session's thread follows. GitHub and GitLab serve the same shape
+   * from their own routes. A row this client can't read is dropped, so one bad row hides no other.
+   */
+  async pullRequestSubscriptions(
+    { sessionId, threadId, provider }: PullRequestSubscriptionsTarget,
+    { signal }: Read = {},
+  ): Promise<PullRequestSubscription[]> {
+    const body = await this.request<unknown>(
+      `/${provider}/subscriptions?${new URLSearchParams({ sessionId, threadId })}`,
+      { signal },
+    );
+    if (!isRecord(body) || !Array.isArray(body.subscriptions)) {
+      throw new Error('Pull request subscriptions returned an invalid response.');
+    }
+    return body.subscriptions.filter(isPullRequestSubscription);
   }
 }
