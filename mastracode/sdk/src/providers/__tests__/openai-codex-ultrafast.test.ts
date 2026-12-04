@@ -5,8 +5,8 @@ import { createOpenAI } from '@ai-sdk/openai';
 import { wrapLanguageModel } from 'ai';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetCodexSpeedTiersCache } from '../codex-catalog.js';
-import { buildOpenAICodexOAuthFetch, createCodexMiddleware } from '../openai-codex.js';
 import type { CodexServiceTier } from '../model-ids.js';
+import { buildOpenAICodexOAuthFetch, createCodexMiddleware } from '../openai-codex.js';
 
 const authStorage = {
   reload: () => {},
