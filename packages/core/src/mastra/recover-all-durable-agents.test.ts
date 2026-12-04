@@ -242,17 +242,22 @@ describe('Mastra.recoverAllDurableAgents', () => {
     const mastra = new Mastra({ agents: { agent: agent as any }, storage: store });
     stubRecover(agent, emptyRecovery);
     await mastra.recoverAllDurableAgents();
+    // A drain timer is told apart by its delay: timers other tests left behind in this worker can
+    // still be pending, so the timer count says nothing about this shutdown.
+    const drainTimeout = 4_321;
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     let settled = false;
-    const shutdown = mastra.shutdown({ drainTimeout: 500 }).then(() => {
+    const shutdown = mastra.shutdown({ drainTimeout }).then(() => {
       settled = true;
     });
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(settled).toBe(true);
       await shutdown;
-      expect(vi.getTimerCount()).toBe(0);
+      expect(timers.mock.calls.filter(([, delay]) => delay === drainTimeout)).toEqual([]);
     } finally {
-      await vi.advanceTimersByTimeAsync(500);
+      timers.mockRestore();
+      await vi.advanceTimersByTimeAsync(drainTimeout);
       await shutdown;
     }
   });
