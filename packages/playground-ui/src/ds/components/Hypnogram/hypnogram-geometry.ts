@@ -32,6 +32,9 @@ export type HypnogramShell = {
   segment: HypnogramSegment;
   ids: string[];
   rect: HypnogramRect;
+  /** Corner radii, top-left, top-right, bottom-right, bottom-left: a band meeting a corner tightens it. */
+  corners: [number, number, number, number];
+  path: string;
 };
 
 /** The band from one segment's container to the next one's, in another lane. */
@@ -100,28 +103,71 @@ function fillet(x: number, y: number, dx: number, dy: number, r: number) {
   return `M${round(x)} ${yi}L${xo} ${yi}L${xo} ${round(y)}A${r} ${r} 0 0 ${sweep} ${round(x)} ${yo}Z`;
 }
 
-function join(a: HypnogramBox, aShell: HypnogramRect, b: HypnogramBox, bShell: HypnogramRect): HypnogramJoin {
-  const left = Math.min(aShell.x, bShell.x);
-  const right = Math.max(aShell.x + aShell.width, bShell.x + bShell.width);
+/** A rect with its own radius at each corner, as an SVG path. */
+function roundedRect({ x, y, width, height }: HypnogramRect, corners: readonly number[]) {
+  const [tl = 0, tr = 0, br = 0, bl = 0] = corners.map(c => Math.max(0, Math.min(c, width / 2, height / 2)));
+  const arc = (c: number, dx: number, dy: number) =>
+    c > 0 ? `a${round(c)} ${round(c)} 0 0 1 ${round(dx)} ${round(dy)}` : '';
+  return [
+    `M${round(x + tl)} ${round(y)}H${round(x + width - tr)}`,
+    arc(tr, tr, tr),
+    `V${round(y + height - br)}`,
+    arc(br, -br, br),
+    `H${round(x + bl)}`,
+    arc(bl, -bl, -bl),
+    `V${round(y + tl)}`,
+    arc(tl, tl, -tl),
+    'Z',
+  ].join('');
+}
+
+type Placed = {
+  a: HypnogramBox;
+  b: HypnogramBox;
+  upper: HypnogramShell;
+  lower: HypnogramShell;
+  xl: number;
+  xr: number;
+};
+
+function place(a: HypnogramBox, aShell: HypnogramShell, b: HypnogramBox, bShell: HypnogramShell): Placed {
+  const left = Math.min(aShell.rect.x, bShell.rect.x);
+  const right = Math.max(aShell.rect.x + aShell.rect.width, bShell.rect.x + bShell.rect.width);
   // Into a point the band runs straight down its middle; otherwise it starts where the next segment does.
   const anchor = (a.segment.shape === 'point' && b.segment.shape !== 'point' ? a : b).x0 - PAD;
   const xl = clamp(anchor, left, right - 2 * PAD);
-  const xr = xl + 2 * PAD;
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
-  const top = upper.y + upper.height;
-  const bottom = lower.y;
-  // The band runs from the middle of one container to the middle of the other, so it reads as one shape with both.
-  // A point's round container has no straight edge for a rounded join; the band meets it plainly.
-  const room = (shell: HypnogramRect, side: 'left' | 'right') =>
-    shell.radius >= shell.height / 2
-      ? 0
-      : Math.min(FILLET, side === 'left' ? xl - shell.x : shell.x + shell.width - xr);
+  return { a, b, upper, lower, xl, xr: xl + 2 * PAD };
+}
+
+function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): HypnogramJoin {
+  const top = upper.rect.y + upper.rect.height;
+  const bottom = lower.rect.y;
+  // Beside the band the rounded join takes the room up to the next thing along the container's edge.
+  // Another band there: the two joins meet halfway, in one smooth curve. The container's side: its own
+  // rounded corner and the join share the room, so the two curves meet smoothly however short it is.
+  const side = (shell: HypnogramShell, edge: number, dy: 1 | -1, dir: 1 | -1) => {
+    const { rect } = shell;
+    // A point's round container has no edge to run along; the band meets it plainly.
+    if (rect.radius >= rect.height / 2) return '';
+    const x = dir < 0 ? xl : xr;
+    const neighbours = all
+      .filter(other => (dy > 0 ? other.upper : other.lower) === shell && other.xl !== xl)
+      .map(other => (dir < 0 ? xl - other.xr : other.xl - xr))
+      .filter(gap => gap >= 0);
+    if (neighbours.length > 0) return fillet(x, edge, dir, dy, Math.min(FILLET, Math.min(...neighbours) / 2));
+    const room = Math.max(0, dir < 0 ? xl - rect.x : rect.x + rect.width - xr);
+    const corner = dy > 0 ? (dir < 0 ? 3 : 2) : dir < 0 ? 0 : 1;
+    const share = room >= SHELL_RADIUS + FILLET ? 1 : room / (SHELL_RADIUS + FILLET);
+    shell.corners[corner] = Math.min(shell.corners[corner] ?? SHELL_RADIUS, SHELL_RADIUS * share);
+    return fillet(x, edge, dir, dy, FILLET * share);
+  };
   const path = [
-    `M${round(xl)} ${round(upper.y + upper.height / 2)}H${round(xr)}V${round(lower.y + lower.height / 2)}H${round(xl)}Z`,
-    fillet(xl, top, -1, 1, room(upper, 'left')),
-    fillet(xr, top, 1, 1, room(upper, 'right')),
-    fillet(xl, bottom, -1, -1, room(lower, 'left')),
-    fillet(xr, bottom, 1, -1, room(lower, 'right')),
+    `M${round(xl)} ${round(upper.rect.y + upper.rect.height / 2)}H${round(xr)}V${round(lower.rect.y + lower.rect.height / 2)}H${round(xl)}Z`,
+    side(upper, top, 1, -1),
+    side(upper, top, 1, 1),
+    side(lower, bottom, -1, -1),
+    side(lower, bottom, -1, 1),
   ].join('');
   return {
     from: a.segment,
@@ -147,7 +193,7 @@ export function hypnogramGeometry(
     })
     .toSorted((a, b) => a.segment.start - b.segment.start);
   const shells: HypnogramShell[] = [];
-  const shellOf: HypnogramRect[] = [];
+  const shellOf: HypnogramShell[] = [];
   boxes.forEach((b, index) => {
     const rect = shellRect(b);
     const prev = boxes[index - 1];
@@ -156,17 +202,26 @@ export function hypnogramGeometry(
     if (prev && open && prev.lane === b.lane && b.segment.shape !== 'point' && prev.segment.shape !== 'point') {
       open.rect.width = Math.max(open.rect.x + open.rect.width, rect.x + rect.width) - open.rect.x;
       open.ids.push(b.segment.id);
-      shellOf.push(open.rect);
+      shellOf.push(open);
     } else {
-      shells.push({ segment: b.segment, ids: [b.segment.id], rect });
-      shellOf.push(rect);
+      const shell: HypnogramShell = {
+        segment: b.segment,
+        ids: [b.segment.id],
+        rect,
+        corners: [rect.radius, rect.radius, rect.radius, rect.radius],
+        path: '',
+      };
+      shells.push(shell);
+      shellOf.push(shell);
     }
   });
-  const joins = boxes.flatMap((b, index) => {
+  const placed = boxes.flatMap((b, index) => {
     const prev = boxes[index - 1];
     const [prevShell, shell] = [shellOf[index - 1], shellOf[index]];
-    return prev && prevShell && shell && prev.lane !== b.lane ? [join(prev, prevShell, b, shell)] : [];
+    return prev && prevShell && shell && prev.lane !== b.lane ? [place(prev, prevShell, b, shell)] : [];
   });
+  const joins = placed.map(band => join(band, placed));
+  for (const shell of shells) shell.path = roundedRect(shell.rect, shell.corners);
   return { height: lanes.length * HYPNOGRAM_LANE_HEIGHT, boxes, shells, joins };
 }
 

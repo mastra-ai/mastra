@@ -52,7 +52,7 @@ describe('Hypnogram', () => {
     expect(screen.getByText('02:00')).toBeTruthy();
     expect(screen.getByText('Parked')).toBeTruthy();
     // Three containers; three blocks, the broken one in two pieces with a break mark; two bands, each with its own gradient.
-    expect(container.querySelectorAll('[data-testid="plot"] svg > g > rect')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-testid="plot"] svg > g > path[fill="currentColor"]')).toHaveLength(3);
     expect(container.querySelectorAll('[data-testid="plot"] svg > g > g > rect')).toHaveLength(4);
     expect(container.querySelectorAll('[data-testid="plot"] svg > g > g > path')).toHaveLength(1);
     expect(container.querySelectorAll('[data-testid="plot"] linearGradient')).toHaveLength(2);
@@ -73,8 +73,8 @@ describe('Hypnogram', () => {
 
     rerender(<Chart active="b" />);
     const blocks = [...container.querySelectorAll('[data-testid="plot"] svg > g > g')];
-    const shells = [...container.querySelectorAll('[data-testid="plot"] svg > g > rect')];
-    const bands = [...container.querySelectorAll('[data-testid="plot"] svg > g > path')];
+    const shells = [...container.querySelectorAll('[data-testid="plot"] svg > g > path[fill="currentColor"]')];
+    const bands = [...container.querySelectorAll('[data-testid="plot"] svg > g > path[fill^="url"]')];
     const dim = (element: Element) => element.closest('[data-dimmed]') !== null;
 
     expect(blocks.map(block => block.classList.contains('opacity-30'))).toEqual([true, false, true]);

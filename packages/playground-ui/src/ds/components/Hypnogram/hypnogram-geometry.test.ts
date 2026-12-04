@@ -114,3 +114,23 @@ describe('hypnogramSegmentAt', () => {
     expect(hypnogramSegmentAt([], 10)).toBeUndefined();
   });
 });
+
+describe('containers a band meets near their side', () => {
+  it('share the room between the corner and the rounded join, whatever the width', () => {
+    for (const width of [60, 120, 240, 400]) {
+      const { shells } = hypnogramGeometry(
+        lanes,
+        [segment('a', 'awake', 0, 0.02), segment('b', 'deep', 0.02, 0.05), segment('c', 'awake', 0.05, 1)],
+        width,
+      );
+      for (const { corners, rect } of shells) {
+        for (const corner of corners) {
+          expect(corner).toBeGreaterThanOrEqual(0);
+          expect(corner).toBeLessThanOrEqual(Math.min(rect.radius, rect.height / 2));
+        }
+      }
+      // The short container in the middle is joined on both sides: its top corners give way to the bands.
+      expect(shells[1].corners[0] + shells[1].corners[1]).toBeLessThan(2 * shells[1].rect.radius);
+    }
+  });
+});

@@ -251,15 +251,11 @@ function HypnogramSvg({
               <path key={`${join.from.id}>${join.to.id}`} d={join.path} fill={`url(#${id}-join-${index})`} />
             ) : null,
           )}
-          {shells.map(({ segment, ids, rect }) =>
+          {shells.map(({ segment, ids, path }) =>
             faded(ids) === dim ? (
-              <rect
+              <path
                 key={segment.id}
-                x={rect.x}
-                y={rect.y}
-                width={rect.width}
-                height={rect.height}
-                rx={rect.radius}
+                d={path}
                 fill="currentColor"
                 className={segment.className}
                 style={colorStyle(segment)}
