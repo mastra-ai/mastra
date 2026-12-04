@@ -149,7 +149,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     const row = (await boards.get(scope, 'work'))!;
     // The runners, the outcomes the phases' sessions report, then the phase descriptions: one write each.
-    expect(row).toMatchObject({ revision: 3, updatedBy: 'factory' });
+    expect(row).toMatchObject({ revision: 4, updatedBy: 'factory' });
     for (const stored of row.phases) {
       expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seedPhase(stored.key)) });
       expect(stored.description).toBe(seedPhase(stored.key).description);
@@ -181,7 +181,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     await firstLoad(boards, scope);
 
-    expect((await boards.get(scope, 'work'))!.revision).toBe(4);
+    expect((await boards.get(scope, 'work'))!.revision).toBe(5);
     const triage = await phase(boards, scope, 'triage');
     // The instructions stay; the skill the phase needs to start anything is still filled.
     expect(triage.runner).toEqual({ skill: 'factory-triage', context: 'triage', instructions: 'Label it first.' });
@@ -262,7 +262,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     await firstLoad(boards, scope);
 
     expect(await boards.get(scope, 'work')).toEqual(row);
-    expect(row!.revision).toBe(3);
+    expect(row!.revision).toBe(4);
     expect(await boards.readVersion(scope)).toBe(version);
   });
 
@@ -270,13 +270,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const { boards, scope } = await setup();
     await firstLoad(boards, scope);
     const { key: _key, ...reverted } = OLD_WORK;
-    await boards.replace(scope, 'work', reverted, { expectedRevision: 3, actor: 'user-1' });
+    await boards.replace(scope, 'work', reverted, { expectedRevision: 4, actor: 'user-1' });
 
     expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
     await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
-    expect(row).toMatchObject({ revision: 4, updatedBy: 'user-1' });
+    expect(row).toMatchObject({ revision: 5, updatedBy: 'user-1' });
     expect((await phase(boards, scope, 'planning')).outcomes).toBeNull();
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
   });
