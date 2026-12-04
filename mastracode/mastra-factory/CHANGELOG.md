@@ -1,5 +1,12 @@
 # create-factory
 
+## 0.5.4-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`f78e6d9`](https://github.com/mastra-ai/mastra/commit/f78e6d9f5668bc8421c58143e399d6ae39f83c6f)]:
+  - mastra@1.42.0-alpha.5
+
 ## 0.5.4-alpha.4
 
 ### Patch Changes

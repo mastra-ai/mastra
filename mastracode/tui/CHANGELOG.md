@@ -1,5 +1,19 @@
 # mastracode
 
+## 0.52.0-alpha.5
+
+### Minor Changes
+
+- Code Mode tool calls now show each nested tool call as a row with its input, output, status and duration. Studio and Factory update the rows while the program runs; Mastra Code shows them when the call ends. ([#32457](https://github.com/mastra-ai/mastra/pull/32457))
+
+  Any suspended tool that declares a resume schema can now be answered from a form built from that schema, including a tool suspended inside a Code Mode program.
+
+### Patch Changes
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`a298c10`](https://github.com/mastra-ai/mastra/commit/a298c10755a6ca64f916464e4eee0fcb4b5dd604), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+  - @mastra/code-sdk@1.23.0-alpha.5
+
 ## 0.51.1-alpha.4
 
 ### Patch Changes

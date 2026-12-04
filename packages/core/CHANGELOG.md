@@ -1,5 +1,29 @@
 # @mastra/core
 
+## 1.88.0-alpha.5
+
+### Minor Changes
+
+- Added an opt-in for metadata filters on span queries, span aggregates and thread rows. Storage hosts that can filter on metadata pass `allowMetadataPredicates: true` to `planSpanQuery`, `planSpanAggregate` and `planThreadRowsQuery`. Hosts that don't opt in keep rejecting these filters, as before. ([#32517](https://github.com/mastra-ai/mastra/pull/32517))
+
+  In thread rows, metadata filters must be top-level `and` clauses. A thread matches when one of its traces in the window matches all of them. Metadata filters beneath `or` or `not` are rejected with `invalid_request`.
+
+  ```ts
+  const plan = planThreadRowsQuery(
+    {
+      timeRange: { traces: { from, to } },
+      where: { op: 'eq', left: { path: 'metadata.tier' }, right: { literal: 'gold' } },
+    },
+    { allowMetadataPredicates: true },
+  );
+  ```
+
+### Patch Changes
+
+- Fixed workflow runs mutating the caller's `initialState` object when `validateInputs` is `false` or the workflow has no `stateSchema`. Plain objects and arrays in `initialState` are now copied per run, so reusing one `initialState` object across runs no longer leaks those values between runs. Other values, such as `Map`, `Set`, `Date`, or class instances, are still passed by reference. ([#32475](https://github.com/mastra-ai/mastra/pull/32475))
+
+- Fixed `OrchestrationWorker.start()` subscribing to PubSub more than once when called concurrently. Concurrent calls now share a single start, and `stop()` waits for an in-flight start before shutting down. ([#32474](https://github.com/mastra-ai/mastra/pull/32474))
+
 ## 1.88.0-alpha.4
 
 ### Patch Changes
