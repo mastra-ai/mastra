@@ -475,7 +475,9 @@ export async function resolveKnowledgeBodyKeyRefs(
       const folders = [path];
       let cursor: string | undefined;
       let listed = false;
-      while (budget > 0) {
+      // Each listing costs one lookup, and the folders found so far cost one per pending ref: stop
+      // listing as soon as those lookups could no longer fit in what is left.
+      while (budget >= 1 + pending.length * folders.length) {
         budget--;
         const { pages: children, nextCursor } = await storage.listChildPages({
           parentId: page.id,
@@ -490,11 +492,11 @@ export async function resolveKnowledgeBodyKeyRefs(
         }
         cursor = nextCursor;
       }
-      const lookups = pending.flatMap(ref => folders.map(folder => ({ ref, path: [...folder, ref] })));
-      if (!listed || lookups.length > budget) {
+      if (!listed || pending.length * folders.length > budget) {
         for (const ref of pending) incomplete.add(ref);
         break;
       }
+      const lookups = pending.flatMap(ref => folders.map(folder => ({ ref, path: [...folder, ref] })));
       budget -= lookups.length;
       const found = storage.getPagesByPaths
         ? await storage.getPagesByPaths({ scopeId: scope!.id, paths: lookups.map(l => l.path), read })

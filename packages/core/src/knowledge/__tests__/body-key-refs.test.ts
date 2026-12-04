@@ -224,4 +224,27 @@ describe('knowledge_page write: [[key]] links', () => {
     expect(counted.paths + counted.lists).toBeLessThanOrEqual(MAX_KNOWLEDGE_KEY_REF_LOOKUPS);
     expect(result.unresolvedLinks).toEqual(refs.map(ref => ({ ref, candidates: [], incomplete: true })));
   });
+
+  it('stops listing children once their lookups could not fit the budget, and checks no paths', async () => {
+    const { call, create, countLookups } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i <= 2 * MAX_KNOWLEDGE_PAGE_LIST_LIMIT; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    const counted = await countLookups();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: '[[missing-a]] [[missing-b]]',
+    });
+
+    // One page of 100 folders: 2 refs × 101 folders already needs more than the 199 lookups left,
+    // so it lists no further and checks no candidate paths (the one path is the write's own parent).
+    expect(counted).toEqual({ paths: 1, lists: 1 });
+    expect(result.unresolvedLinks).toEqual([
+      { ref: 'missing-a', candidates: [], incomplete: true },
+      { ref: 'missing-b', candidates: [], incomplete: true },
+    ]);
+  });
 });
