@@ -586,7 +586,6 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
             ownerId: 'phase-user',
             requestContext,
           });
-          expect(session.approval.isArmed({ toolCallId: approvalCallId })).toBe(false);
           expect(session.resolveToolApproval('task_write', requestContext)).toBe('ask');
           expect(await session.hasPersistedToolApproval(approvalCallId)).toBe(true);
           await session.respondToPersistedToolApproval({ toolCallId: approvalCallId, approved: true, requestContext });

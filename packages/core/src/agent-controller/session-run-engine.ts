@@ -1661,33 +1661,39 @@ export class SessionRunEngine {
     binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
   ): Promise<boolean> {
-    return this.#isStoredCall([agent], binding, toolCallId, { approval: true });
+    return (await this.#isStoredCall([agent], binding, toolCallId, { approval: true })) === true;
   }
 
   /**
    * Whether storage lists `toolCallId` as parked on the run that holds it:
    * awaiting approval, or (with `approval: false`) suspended in any way.
+   * `undefined` when storage could not say: a read failed, or no agent can
+   * list suspended runs. Only `false` confirms the call is not stored.
    */
   async #isStoredCall(
     agents: Iterable<Agent>,
     binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
     { approval }: { approval: boolean },
-  ): Promise<boolean> {
+  ): Promise<boolean | undefined> {
     if (!binding.runId) return false;
+    let unknown = false;
+    let read = false;
     for (const agent of agents) {
       if (typeof agent.listSuspendedRuns !== 'function') continue;
       try {
         const result = await agent.listSuspendedRuns({ threadId: binding.threadId, resourceId: binding.resourceId });
+        read = true;
         const call = result?.runs
           .find(run => run.runId === binding.runId)
           ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId);
         if (approval ? call?.requiresApproval === true : call) return true;
       } catch {
-        // Try the next agent; none listing the call means it is not stored.
+        // The agent that failed may be the one holding the call.
+        unknown = true;
       }
     }
-    return false;
+    return unknown || !read ? undefined : false;
   }
 
   /** Whether the session is still bound to the thread and resource `state` streams for. */
@@ -1715,7 +1721,7 @@ export class SessionRunEngine {
     while (!binding.abortSignal?.aborted && stillBound()) {
       const stored = await this.#isStoredCall(agents, binding, toolCallId, { approval });
       if (!stillBound()) return false;
-      if (stored) return true;
+      if (stored === true) return true;
       if (Date.now() >= deadline) return false;
       await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
     }
@@ -1741,7 +1747,9 @@ export class SessionRunEngine {
       while (!stopped && !binding.abortSignal?.aborted) {
         await new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
         if (stopped || !this.#session.approval.isArmed(gate)) continue;
-        if (await this.#isAwaitingApproval(agent, binding, toolCallId)) continue;
+        // Only a read confirming the call no longer waits releases it: a failed
+        // read says nothing about whether anyone answered.
+        if ((await this.#isStoredCall([agent], binding, toolCallId, { approval: true })) !== false) continue;
         if (stopped) return;
         this.#session.displayState.clearPendingApprovals(this.#session.approval.detach(gate));
       }

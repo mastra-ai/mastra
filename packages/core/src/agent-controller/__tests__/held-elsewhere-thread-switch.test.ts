@@ -127,3 +127,38 @@ describe('a call replayed from a run another process holds, when the thread swit
     expect(events.map(event => event.type)).not.toContain('agent_end');
   });
 });
+
+describe('an approval replayed from a run another process holds, while storage reads fail', () => {
+  it('keeps offering it until a read confirms it was answered', async () => {
+    const { agent, session } = await setup();
+    const stored = {
+      runs: [{ runId: 'run-a', toolCalls: [{ toolCallId: 'call-1', toolName: 'edit_file', requiresApproval: true }] }],
+    };
+    let failing = false;
+    let answered = false;
+    let failedReads = 0;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+      if (failing) {
+        failedReads++;
+        throw new Error('storage unavailable');
+      }
+      return (answered ? { runs: [] } : stored) as never;
+    });
+
+    const replaying = replay(session, {
+      type: 'tool-call-approval',
+      runId: 'run-a',
+      payload: { toolCallId: 'call-1', toolName: 'edit_file', args: {} },
+    });
+    await vi.waitFor(() => expect(session.approval.list().map(gate => gate.toolCallId)).toEqual(['call-1']));
+
+    failing = true;
+    await vi.waitFor(() => expect(failedReads).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+    expect(session.approval.list().map(gate => gate.toolCallId)).toEqual(['call-1']);
+
+    failing = false;
+    answered = true;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
+    await replaying;
+  });
+});
