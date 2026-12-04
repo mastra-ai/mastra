@@ -45,7 +45,7 @@ function canSwitchModel({
 
 function useModelSwitch() {
   const chatSession = useChatSessionContext();
-  const { activeModelId, modelPacks, defaultModelPack, selectedPack, modelFallback, switching, select } =
+  const { activeModelId, modelPacks, defaultModelPack, selectedPack, packsRunFirstModelOnly, switching, select } =
     useChatModels();
   const thinking = useOptionalChatThinking();
   const catalog = useChatModelCatalog();
@@ -67,7 +67,7 @@ function useModelSwitch() {
     modelPacks,
     defaultModelPack,
     selectedPack,
-    modelFallback,
+    packsRunFirstModelOnly,
     modelScope: catalog?.modelScope,
     busy: switching,
     switchable: select !== undefined && canSwitchModel(chatSession),
@@ -126,7 +126,7 @@ function ModelMenu({
     selectedPack,
     modelPacks,
     defaultModelPack,
-    modelFallback,
+    packsRunFirstModelOnly,
     canReset,
     locked,
   } = modelSwitch;
@@ -160,7 +160,7 @@ function ModelMenu({
             disabled={locked}
             onPick={modelSwitch.pickPack}
             renderProviderIcon={renderProviderIcon}
-            note={modelFallback ? undefined : 'Only the first model in each pack runs here.'}
+            note={packsRunFirstModelOnly ? 'Only the first model in each pack runs here.' : undefined}
           />
         </>
       }

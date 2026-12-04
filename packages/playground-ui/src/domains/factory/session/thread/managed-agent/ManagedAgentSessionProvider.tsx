@@ -125,7 +125,6 @@ export function ManagedAgentSessionProvider({
   baseUrl,
   activeModelId,
   personalDefaults,
-  modelFallback = false,
   onActivityChange,
   beforeFirstSend,
   children,
@@ -138,11 +137,6 @@ export function ManagedAgentSessionProvider({
   activeModelId?: string;
   /** The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`. */
   personalDefaults: PersonalModelDefaults;
-  /**
-   * Whether the host's server falls back through a pack's models after the first. Off by default: a managed agent
-   * runs one model per send, so the picker says that only a pack's first model runs.
-   */
-  modelFallback?: boolean;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
   onActivityChange?: (threadId: string, status: ActivityStatus | undefined) => void;
   /** Runs before the message that creates the thread, e.g. to tie the new thread to a board card. A rejection stops the send. */
@@ -271,17 +265,16 @@ export function ManagedAgentSessionProvider({
       draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       // A message sent before the thread or the person's defaults load still goes out on the thread's own model.
-      const [sendPersonal, sendStored] = await Promise.all([
-        loadPersonalDefaults(),
-        threadId
-          ? queryClient
-              .ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) })
-              .then(thread => readThreadModel(thread.metadata ?? undefined))
-          : draftModel,
-      ]);
+      const sendStored = threadId
+        ? await queryClient
+            .ensureQueryData({ queryKey: threadKey, queryFn: () => loadThread(threadId) })
+            .then(thread => readThreadModel(thread.metadata ?? undefined))
+        : draftModel;
+      // A thread with its own model and level needs nothing from the person's defaults, so their outage doesn't stop it.
+      const sendPersonal = sendStored.modelId && sendStored.thinkingLevel ? undefined : await loadPersonalDefaults();
       const sendModel = resolveThreadModel(sendStored, personalPacks(sendPersonal));
       const sendModelId = sendModel.modelId ?? activeModelId;
-      const sendLevel = sendModel.thinkingLevel ?? sendPersonal.thinkingLevel ?? undefined;
+      const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
       await chat.sendMessage({
         message: outgoing.text,
         ...browserTimeZoneAttributes(),
@@ -471,7 +464,8 @@ export function ManagedAgentSessionProvider({
       modelPacks: packs.modelPacks,
       defaultModelPack: defaultModelPack(packs),
       selectedPack: resolvedModel.pack,
-      modelFallback,
+      // A send carries one model, so a pack runs only its first.
+      packsRunFirstModelOnly: true,
       selection: threadSelection(storedModel),
       selectedThinkingLevel: resolvedModel.thinkingLevel,
       switching: saveThreadModel.isPending,
@@ -483,7 +477,6 @@ export function ManagedAgentSessionProvider({
       catalog,
       modelId,
       packs,
-      modelFallback,
       resolvedModel,
       storedModel,
       saveThreadModel.isPending,

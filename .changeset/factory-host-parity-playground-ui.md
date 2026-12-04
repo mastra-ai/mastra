@@ -5,7 +5,7 @@
 The shared Factory session now behaves the same on hosts other than standalone Factory:
 
 - **Model and thinking pickers on managed agents.** `ManagedAgentSessionProvider` lists the person's model packs, starts a session on their default pack, and sends their default thinking level when the session picks none. The host reads those defaults with `usePersonalModelDefaults` from `@mastra/react/hooks/factory` and passes them as the new required `personalDefaults` prop. A new session can switch model, pack or thinking level before its first message; the first message and the new thread both carry that pick. A handoff into a new thread starts it on the model the card picked.
-- **Pack fallback on managed agents.** A managed agent runs one model per send, so the picker says that only the first model in each pack runs there. A host whose server falls back through a pack's models passes `modelFallback` to drop that note. If the person's model defaults can't be read, the picker and composer show the failure and a send stops instead of running on a guessed model.
+- **Packs on managed agents.** A managed agent's send carries one model, so the picker says that only the first model in each pack runs there. If the person's model defaults can't be read, the picker and composer show the failure, and a send that depends on them stops instead of running on a guessed model. A thread that picked its own model and thinking level still sends.
 
 ```tsx
 import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';

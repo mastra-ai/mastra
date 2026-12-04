@@ -167,7 +167,6 @@ function renderSession(
   onActivityChange?: (threadId: string, status: string | undefined) => void,
   beforeFirstSend?: () => Promise<void>,
   sessionHost: SessionHost = host,
-  modelFallback?: boolean,
 ) {
   return renderWithProviders(
     <SessionHostContext.Provider value={sessionHost}>
@@ -180,7 +179,6 @@ function renderSession(
             baseUrl={TEST_BASE_URL}
             onActivityChange={onActivityChange}
             beforeFirstSend={beforeFirstSend}
-            modelFallback={modelFallback}
           >
             {children}
           </HostedSession>
@@ -930,6 +928,27 @@ describe('ManagedAgentSessionProvider', () => {
         expect(thread.requests.map(request => request.path)).not.toContain('send-message');
       });
 
+      it("still sends a thread that picked its own model and level when the model defaults can't be read", async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () => new HttpResponse(null, { status: 500 })),
+        );
+        serveThreadModel({ modelId: SONNET, thinkingLevel: 'high' });
+        renderSession();
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).toContain(`"model":"${SONNET}"`);
+      });
+
       it('pins the thread to its pack model when the thinking level resets before the thread has loaded', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);
@@ -958,19 +977,16 @@ describe('ManagedAgentSessionProvider', () => {
         expect(patches[0].metadata).toEqual({ sessionModel: { modelId: GPT } });
       });
 
-      it.each([
-        ['says only the first model of a pack runs on a host without model fallback', false, true],
-        ['leaves that out on a host whose server falls back through the pack', true, false],
-      ])('%s', async (_, modelFallback, noted) => {
+      it('says only the first model of a pack runs, since a send carries one model', async () => {
         const user = userEvent.setup();
         const thread = serveThread([]);
         servePersonalDefaults();
-        renderSession(undefined, undefined, undefined, host, modelFallback);
+        renderSession();
         await thread.ready();
 
         await user.click(await screen.findByRole('button', { name: 'Session model' }));
         const packs = await screen.findByRole('region', { name: 'Packs' });
-        expect(within(packs).queryByText('Only the first model in each pack runs here.') !== null).toBe(noted);
+        expect(within(packs).getByText('Only the first model in each pack runs here.')).toBeTruthy();
       });
 
       it('pins the model a handoff starts the thread on', async () => {

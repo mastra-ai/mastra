@@ -82,7 +82,6 @@ function renderModelCredential({
     modelPacks: [],
     defaultModelPack: undefined,
     selectedPack: undefined,
-    modelFallback: true,
     selection: { kind: 'default' },
     selectedThinkingLevel: undefined,
     switching: false,

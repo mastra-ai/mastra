@@ -9,8 +9,8 @@ export interface ChatModelsApi {
   modelPacks: readonly ModelPack[];
   defaultModelPack: ModelPack | undefined;
   selectedPack: ModelPack | undefined;
-  /** Whether a pack falls back through its models after the first. Off where a send runs one model. */
-  modelFallback: boolean;
+  /** Set where a send carries one model, so a pack runs only its first model; the picker says so. */
+  packsRunFirstModelOnly?: boolean;
   selection: ModelSelectionRequest;
   selectedThinkingLevel: ThinkingLevelSetting | undefined;
   switching: boolean;
