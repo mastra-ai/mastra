@@ -427,7 +427,7 @@ export class AgentControllerChannels extends AgentChannels {
       });
       return false;
     }
-    session.abort();
+    void session.abort();
     return true;
   }
 
