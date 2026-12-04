@@ -81,11 +81,10 @@ const MONTH_DAYS: Record<string, number> = {
   Dec: 31,
 };
 
-/** Parses a timestamp whose own string names GMT. */
-function parseUtcTimestamp(value: string): number | undefined {
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
+/** Zero-based month index of each RFC 9110 month token. */
+const MONTH_INDEX: Record<string, number> = Object.fromEntries(
+  Object.keys(MONTH_DAYS).map((month, index) => [month, index]),
+);
 
 /** Days in the month named by an RFC 9110 month token. */
 function daysInMonth(month: string, year: number): number {
@@ -113,18 +112,19 @@ interface HttpDateParts {
  * start of the minute.
  */
 function parseHttpDateParts(parts: HttpDateParts): number | undefined {
-  const { weekday, day, month, year, hour, minute, second } = parts;
+  const { day, month, year, hour, minute, second } = parts;
   const dayNumber = Number(day);
   const leapSecond = second === '60';
 
   if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 60) return undefined;
   if (dayNumber < 1 || dayNumber > daysInMonth(month, Number(year))) return undefined;
 
-  const canonical = `${weekday}, ${String(dayNumber).padStart(2, '0')} ${month} ${year} ${hour}:${minute}:${
-    leapSecond ? '59' : second
-  } GMT`;
-  const parsed = parseUtcTimestamp(canonical);
-  if (parsed === undefined) return undefined;
+  // Built field by field: `Date.parse` and `Date.UTC` read years 0-99 as 1900-1999.
+  const date = new Date(0);
+  date.setUTCFullYear(Number(year), MONTH_INDEX[month] ?? 0, dayNumber);
+  date.setUTCHours(Number(hour), Number(minute), leapSecond ? 59 : Number(second), 0);
+  const parsed = date.getTime();
+  if (!Number.isFinite(parsed)) return undefined;
 
   return leapSecond ? parsed + 1_000 : parsed;
 }

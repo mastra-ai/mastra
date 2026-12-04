@@ -48,6 +48,13 @@ const RFC_850_YEARS_IN_THE_PAST: Array<[string, number]> = [
   ['Tuesday, 29-Feb-00 12:00:05 GMT', FEB_1949_NOW],
 ];
 
+/** Four-digit years below 100, which `Date.parse` would read as 19xx or 20xx, with a clock in the year they would land on. */
+const SEP_15_2025_NOW = Date.parse('2025-09-15T12:00:00.000Z');
+const EARLY_FOUR_DIGIT_YEARS: Array<[string, number]> = [
+  ['Mon, 15 Sep 0025 12:00:05 GMT', SEP_15_2025_NOW],
+  ['Mon Sep 15 12:00:05 0025', SEP_15_2025_NOW],
+];
+
 function errorWithHeaders(responseHeaders: Record<string, string>, cause?: unknown) {
   return { responseHeaders, cause };
 }
@@ -163,6 +170,17 @@ describe('getRetryAfterMs', () => {
   );
 
   it.each(RFC_850_YEARS_IN_THE_PAST)('falls through to the cause chain after the RFC 850 date %s', (value, now) => {
+    const inner = errorWithHeaders({ 'retry-after': '30' });
+    const outer = errorWithHeaders({ 'retry-after': value }, inner);
+
+    expect(getRetryAfterMs(outer, now)).toBe(30_000);
+  });
+
+  it.each(EARLY_FOUR_DIGIT_YEARS)('keeps the explicit four-digit year of HTTP-date %s', (value, now) => {
+    expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBeUndefined();
+  });
+
+  it.each(EARLY_FOUR_DIGIT_YEARS)('falls through to the cause chain after the HTTP-date %s', (value, now) => {
     const inner = errorWithHeaders({ 'retry-after': '30' });
     const outer = errorWithHeaders({ 'retry-after': value }, inner);
 
