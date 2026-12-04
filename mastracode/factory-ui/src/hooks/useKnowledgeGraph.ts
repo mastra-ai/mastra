@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
-import { useDocumentVisible } from '../ui/lib/hooks/useDocumentVisible';
+import { useDocumentVisible } from '@mastra/react/hooks/factory';
 import {
   fetchKnowledgeActivity,
   fetchKnowledgeGraph,

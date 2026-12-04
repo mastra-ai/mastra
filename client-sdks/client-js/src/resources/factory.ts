@@ -420,6 +420,18 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/session-activity`, { signal });
   }
 
+  /**
+   * The project's live feed, an open `text/event-stream` response: `feed` frames say the board changed and
+   * `move` frames answer moves. A refusal fails as a {@link FactoryRequestError}.
+   */
+  feedEvents({ signal }: Read = {}): Promise<Response> {
+    return this.request(`${this.project}/feed-events`, {
+      stream: true,
+      headers: { Accept: 'text/event-stream' },
+      signal,
+    });
+  }
+
   /** The boards the project has installed, with each board's phases. */
   async boardCatalog({ signal }: Read = {}): Promise<BoardCatalogResponse> {
     const catalog = await this.request<BoardCatalogResponse>(`${this.project}/boards`, { signal });

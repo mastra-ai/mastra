@@ -40,6 +40,10 @@ export const factoryWebKeys = {
   sessionModel: (sessionId: string) => ['session-model', sessionId] as const,
   pullRequestSubscriptions: (provider: ChangeRequestProvider, sessionId: string, threadId: string | undefined) =>
     [provider, 'subscriptions', sessionId, threadId] as const,
+  // Apart from a session page's read of the same route, so the feed refreshes only the sidebar's.
+  sidebarPullRequestSubscriptionsAll: () => ['sidebar-pull-request-subscriptions'] as const,
+  sidebarPullRequestSubscriptions: (provider: string, sessionId: string, threadId: string) =>
+    [...factoryWebKeys.sidebarPullRequestSubscriptionsAll(), provider, sessionId, threadId] as const,
   workspaceChanges: (workspacePath: string | undefined) => ['workspace-changes', workspacePath ?? null] as const,
   workspacePatches: (workspacePath: string | undefined, scope: WorkspaceChangesScope) =>
     ['workspace-changes', workspacePath ?? null, 'patches', scope] as const,

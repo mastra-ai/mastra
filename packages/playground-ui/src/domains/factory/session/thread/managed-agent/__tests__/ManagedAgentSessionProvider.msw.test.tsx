@@ -126,6 +126,9 @@ function serveThread(history: MastraDBMessage[]) {
       await record('send-tool-approval', request);
       return HttpResponse.json({ accepted: true, runId: 'run-0', toolCallId: 'call-1' });
     }),
+    http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+    ),
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
@@ -663,6 +666,236 @@ describe('ManagedAgentSessionProvider', () => {
         message: { contents: 'And after lunch?', attributes: { timeZone: 'Asia/Tokyo' } },
         resourceId: RESOURCE,
         threadId: THREAD,
+      });
+    });
+  });
+
+  describe('on a host other than standalone Factory', () => {
+    afterEach(() => {
+      document.title = '';
+    });
+
+    it("titles the tab with the host's name and gives the host its title back on leaving", async () => {
+      document.title = 'Agents | Mastra Platform';
+      const thread = serveThread([]);
+      const rendered = renderSession(undefined, undefined, undefined, { ...host, appTitle: 'Mastra Platform' });
+      await thread.ready();
+
+      await waitFor(() => expect(document.title).toBe('Notes | Mastra Platform'));
+      rendered.unmount();
+      expect(document.title).toBe('Agents | Mastra Platform');
+    });
+
+    it('keeps the Factory name in the tab title when the host names none', async () => {
+      const thread = serveThread([]);
+      renderSession();
+      await thread.ready();
+
+      await waitFor(() => expect(document.title).toBe('Notes | Mastra Factory'));
+    });
+
+    it('leaves the factory out of the session state when the session has none', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      renderSession();
+      await thread.ready();
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.type(composer, '/settings{Enter}');
+
+      expect(await screen.findByText(/Session: thread-1/)).toBeTruthy();
+      expect(screen.queryByText(/Factory:/)).toBeNull();
+    });
+
+    it('opens the keyboard shortcuts on ? and closes them on Escape', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      renderSession(undefined, undefined, undefined, { ...host, factoryProjectId: 'project-1' });
+      await thread.ready();
+      await screen.findByRole('region', { name: 'Thread composer' });
+
+      await user.keyboard('?');
+      const dialog = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+      // Only a host that binds global search lists its shortcut.
+      expect(within(dialog).queryByText('Search and navigate')).toBeNull();
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull());
+    });
+
+    it('stops the running turn on Escape when no overlay is open', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([]);
+      let aborted = false;
+      server.use(
+        http.post(`${AGENT_URL}/threads/abort`, () => {
+          aborted = true;
+          return HttpResponse.json({ aborted: true });
+        }),
+      );
+      renderSession(undefined, undefined, undefined, { ...host, factoryProjectId: 'project-1' });
+      await thread.ready();
+
+      const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+        'textbox',
+      );
+      await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.type(composer, 'Go{Enter}');
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+      await thread.emit({ type: 'start', runId: 'run-1', from: 'AGENT', payload: {} });
+
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(aborted).toBe(true));
+    });
+
+    describe('model and thinking', () => {
+      const SONNET = 'anthropic/claude-sonnet-4-5';
+      const GPT = 'openai/gpt-5';
+      const draftHost: SessionHost = {
+        ...host,
+        threadId: undefined,
+        routeKind: 'draft',
+        location: { pathname: '/sessions/new', search: '', state: null },
+      };
+
+      function servePersonalDefaults(thinkingLevel: string | null = null) {
+        server.use(
+          http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+            HttpResponse.json({
+              modelId: null,
+              thinkingLevel,
+              modelPacks: [
+                { id: 'everyday', name: 'Everyday', models: [{ modelId: SONNET, thinkingLevel: 'medium' }] },
+                { id: 'deep', name: 'Deep', models: [{ modelId: GPT, thinkingLevel: 'high' }] },
+              ],
+              defaultModelPackId: 'everyday',
+            }),
+          ),
+          http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+            HttpResponse.json({
+              models: [
+                { id: SONNET, provider: 'anthropic', modelName: 'claude-sonnet-4-5', hasApiKey: true },
+                { id: GPT, provider: 'openai', modelName: 'gpt-5', hasApiKey: true },
+              ],
+            }),
+          ),
+        );
+      }
+
+      function serveThreadCreation() {
+        const created: unknown[] = [];
+        server.use(
+          http.post(`${TEST_BASE_URL}/api/memory/threads`, async ({ request }) => {
+            created.push(await request.json());
+            return HttpResponse.json({ id: 'thread-new', resourceId: RESOURCE, createdAt: at(0), updatedAt: at(0) });
+          }),
+        );
+        return created;
+      }
+
+      const sentBody = (requests: Array<{ path: string; body: unknown }>) =>
+        JSON.stringify(requests.find(request => request.path === 'send-message')?.body);
+
+      it('starts a draft on the personal default pack', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadCreation();
+        renderSession(undefined, undefined, undefined, draftHost);
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const packs = await screen.findByRole('region', { name: 'Packs' });
+        expect(within(packs).getByRole('button', { name: 'Everyday' })).toBeTruthy();
+        expect(within(packs).getByRole('button', { name: 'Deep' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await user.type(composer, 'Start the notes{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).toContain(`"model":"${SONNET}"`);
+      });
+
+      it('sends the first message of a draft on the pack picked before it, and keeps the pick on the thread', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        const created = serveThreadCreation();
+        renderSession(undefined, undefined, undefined, draftHost);
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        await user.click(
+          within(await screen.findByRole('region', { name: 'Packs' })).getByRole('button', { name: 'Deep' }),
+        );
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await user.type(composer, 'Start the notes{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).toContain(`"model":"${GPT}"`);
+        expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+        expect(created[0]).toMatchObject({ metadata: { sessionModel: { packId: 'deep' } } });
+      });
+
+      it('runs on the personal thinking default when the thread picked no level', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults('high');
+        server.use(
+          http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () =>
+            HttpResponse.json({
+              id: THREAD,
+              title: 'Notes',
+              resourceId: RESOURCE,
+              metadata: { sessionModel: { modelId: GPT } },
+            }),
+          ),
+        );
+        renderSession();
+        await thread.ready();
+
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('pins the model a handoff starts the thread on', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        const patches: Array<{ metadata: Record<string, unknown> }> = [];
+        server.use(
+          http.patch(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, async ({ request }) => {
+            const body = (await request.json()) as { metadata: Record<string, unknown> };
+            patches.push(body);
+            return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE, metadata: body.metadata });
+          }),
+        );
+        function Handoff() {
+          const { model } = useChatSessionActions();
+          return (
+            <button onClick={() => void model?.setSelection({ kind: 'model', modelId: GPT, thinkingLevel: 'low' })}>
+              Start on GPT
+            </button>
+          );
+        }
+        renderSession(<Handoff />);
+        await thread.ready();
+
+        await user.click(screen.getByRole('button', { name: 'Start on GPT' }));
+
+        await waitFor(() => expect(patches).toHaveLength(1));
+        expect(patches[0].metadata).toEqual({ sessionModel: { modelId: GPT, thinkingLevel: 'low' } });
       });
     });
   });

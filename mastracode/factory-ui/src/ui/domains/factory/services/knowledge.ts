@@ -15,7 +15,7 @@ import type {
 import type { KnowledgePagePayload } from '@mastra/playground-ui/domains/knowledge/pageTypes';
 
 import { isRecord } from '../../../../lib/isRecord';
-import { readSSE } from '../../../lib/readSSE';
+import { readSSE } from '@mastra/react/hooks/factory';
 import { RequestError, requestJson } from './request';
 
 export interface KnowledgeSearchPayload {

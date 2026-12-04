@@ -1,7 +1,7 @@
 import type { AgentControllerEvent } from '@mastra/client-js';
 import { useEffect, useRef, useState } from 'react';
 
-import { useRecentlyVisible } from '../../../lib/hooks/useDocumentVisible';
+import { useRecentlyVisible } from '@mastra/react/hooks/factory';
 import type { AgentControllerSession } from '../services/agentControllerClient';
 
 export type SseConnectionState = 'never' | 'connected' | 'dropped';

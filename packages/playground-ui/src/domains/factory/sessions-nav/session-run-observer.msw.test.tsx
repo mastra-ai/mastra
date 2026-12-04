@@ -1,26 +1,20 @@
+// @vitest-environment jsdom
+import type { SessionActivityResponse } from '@mastra/client-js';
+import { factoryKeys } from '@mastra/react/hooks/factory';
+import { useQuery } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { queryKeys } from '../../../../../api/keys';
-import type { SessionActivity, SessionRowsRequest, SessionRowsResponse } from '../../../../../api/types';
-import { useSessionRowsQuery } from '../../../../../hooks/useSessionRows';
-import { server } from '../../../../../../e2e/ui/msw-server';
-import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
-import { saveDoneSound } from '../../../settings/services/doneSound';
-import { resetSessionRunObserverForTests, SessionRunObserver } from '../SessionRunObserver';
+import { saveDoneSound } from '../preferences/done-sound';
+import { SessionRunObserver } from './session-run-observer';
+import { resetSessionRunObserverForTests } from './session-run-state';
+import { server } from '@/test/msw-server';
+import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
 
 const FACTORY_ID = 'factory-1';
 const SESSION_ID = 'session-1';
-const ROWS_REQUEST: SessionRowsRequest = {
-  sort: 'activity',
-  groupBy: 'none',
-  owner: 'all',
-  children: false,
-  pin: [],
-  windows: {},
-};
-const NO_ROWS: SessionRowsResponse = { total: 0, matching: 0, groups: [], boards: [], owners: [] };
+const PROJECT_URL = `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`;
 const oscillatorStart = vi.fn();
 
 class AudioContextStub {
@@ -42,30 +36,34 @@ class AudioContextStub {
 function stubProject(runningSessionIds: () => string[]) {
   const rows = { requests: 0 };
   server.use(
-    http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/session-activity`, () =>
+    http.get(`${PROJECT_URL}/session-activity`, () =>
       HttpResponse.json({
         runningSessionIds: runningSessionIds(),
         parkedSessionIds: [],
         cardStatuses: {},
         sessionHeldCardIds: [],
         cards: { working: 0, waiting: 0 },
-      } satisfies SessionActivity),
+      } satisfies SessionActivityResponse),
     ),
-    http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/session-rows`, () => {
+    http.get(`${PROJECT_URL}/session-rows`, () => {
       rows.requests += 1;
-      return HttpResponse.json(NO_ROWS);
+      return HttpResponse.json({ groups: [] });
     }),
   );
   return rows;
 }
 
+/** A session list reads under the rows key the observer refreshes. */
 function SidebarWithObserver() {
-  useSessionRowsQuery(FACTORY_ID, ROWS_REQUEST);
+  useQuery({
+    queryKey: [...factoryKeys.sessionRowsRoot(FACTORY_ID), 'sidebar'],
+    queryFn: async ({ signal }) => (await fetch(`${PROJECT_URL}/session-rows`, { signal })).json(),
+  });
   return <SessionRunObserver factoryId={FACTORY_ID} />;
 }
 
 async function refetchActivity(client: QueryClient) {
-  await client.invalidateQueries({ queryKey: queryKeys.sessionActivity(FACTORY_ID) });
+  await client.invalidateQueries({ queryKey: factoryKeys.sessionActivity(FACTORY_ID) });
   await waitForMutationsIdle(client);
 }
 
@@ -77,34 +75,34 @@ beforeEach(() => {
 });
 
 describe('SessionRunObserver', () => {
-  it("rings and refreshes the sidebar's rows once when a run it watched in flight ends", async () => {
+  it('rings and refreshes the session list once when a run it watched in flight ends', async () => {
     let running = false;
     const rows = stubProject(() => (running ? [SESSION_ID] : []));
-    const { client } = renderWithProviders(<SidebarWithObserver />);
-    await waitForMutationsIdle(client);
+    const { queryClient } = renderWithProviders(<SidebarWithObserver />);
+    await waitForMutationsIdle(queryClient);
     expect(rows.requests).toBe(1);
 
     running = true;
-    await refetchActivity(client);
+    await refetchActivity(queryClient);
     expect(oscillatorStart).not.toHaveBeenCalled();
     expect(rows.requests).toBe(1);
 
     running = false;
-    await refetchActivity(client);
+    await refetchActivity(queryClient);
     expect(oscillatorStart).toHaveBeenCalled();
     expect(rows.requests).toBe(2);
 
     oscillatorStart.mockClear();
-    await refetchActivity(client);
+    await refetchActivity(queryClient);
     expect(oscillatorStart).not.toHaveBeenCalled();
     expect(rows.requests).toBe(2);
   });
 
   it('stays silent for a run already over when the tab opened', async () => {
     stubProject(() => []);
-    const { client } = renderWithProviders(<SidebarWithObserver />);
-    await waitForMutationsIdle(client);
-    await refetchActivity(client);
+    const { queryClient } = renderWithProviders(<SidebarWithObserver />);
+    await waitForMutationsIdle(queryClient);
+    await refetchActivity(queryClient);
     expect(oscillatorStart).not.toHaveBeenCalled();
   });
 
@@ -112,18 +110,18 @@ describe('SessionRunObserver', () => {
     let running = true;
     stubProject(() => (running ? [SESSION_ID] : []));
     const first = renderWithProviders(<SidebarWithObserver />);
-    await waitForMutationsIdle(first.client);
+    await waitForMutationsIdle(first.queryClient);
     first.unmount();
 
     running = false;
     const second = renderWithProviders(<SidebarWithObserver />);
-    await waitForMutationsIdle(second.client);
+    await waitForMutationsIdle(second.queryClient);
     expect(oscillatorStart).toHaveBeenCalled();
     oscillatorStart.mockClear();
     second.unmount();
 
     const third = renderWithProviders(<SidebarWithObserver />);
-    await waitForMutationsIdle(third.client);
+    await waitForMutationsIdle(third.queryClient);
     expect(oscillatorStart).not.toHaveBeenCalled();
   });
 });

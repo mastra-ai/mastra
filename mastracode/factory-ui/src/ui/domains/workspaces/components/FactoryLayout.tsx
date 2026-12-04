@@ -1,13 +1,13 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
+import { SessionRunObserver } from '@mastra/playground-ui/domains/factory';
+import { FeedEventsProvider } from '@mastra/react/hooks/factory';
 import { createContext, useContext } from 'react';
 import { Navigate, Outlet, useParams } from 'react-router';
 
 import { useFactoriesQuery } from '../../../../hooks/useFactories';
 import { AuthPendingSkeleton } from '../../auth/components/RootGuards';
-import { FeedEventsProvider } from '../../factory/context/FeedEventsProvider';
 import { GitHubAppCallbackHandler } from './GitHubAppCallbackHandler';
 import type { FactoryProject } from '../services/github';
-import { SessionRunObserver } from './SessionRunObserver';
 import { hasLinkedRepository } from '../services/factoryRepositories';
 
 const ActiveFactoryContext = createContext<FactoryProject | null>(null);

@@ -1,16 +1,16 @@
-import { factoryKeys, moveAnswered, moveAnswersMayBeMissed } from '@mastra/react/hooks/factory';
+import { MastraClientError } from '@mastra/client-js';
+import type { PullRequestSubscription } from '@mastra/client-js';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Query, QueryKey } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 
-import { useApiConfig } from '../../../../api/config';
-import { queryKeys } from '../../../../api/keys';
-import { useRecentlyVisible } from '../../../lib/hooks/useDocumentVisible';
-import { streamFeedEvents } from '../services/feedEvents';
-import type { PullRequestSubscription } from '../services/githubSubscriptions';
-import { MastraClientError } from '@mastra/client-js';
-import { RequestError } from '../services/request';
+import { useFactory } from './context';
+import { streamFeedEvents } from './feed-events';
+import { factoryKeys } from './keys';
+import { moveAnswered, moveAnswersMayBeMissed } from './submitted-moves';
+import { useRecentlyVisible } from './use-document-visible';
+import { factoryWebKeys } from './web-keys';
 
 const RETRY_MS = 3_000;
 /** Frames this close together refresh the board once. */
@@ -26,7 +26,7 @@ const FEED_SAFETY_POLL_MS = 60_000;
  * through their own authed GET.
  */
 export function FeedEventsProvider({ factoryProjectId, children }: { factoryProjectId: string; children: ReactNode }) {
-  const { baseUrl } = useApiConfig();
+  const factory = useFactory(factoryProjectId);
   const queryClient = useQueryClient();
   // A hidden tab must not hold a stream: browsers cap HTTP/1.1 at 6 connections
   // per host, so a few background tabs starve every other request to the app.
@@ -41,16 +41,16 @@ export function FeedEventsProvider({ factoryProjectId, children }: { factoryProj
     let settling: ReturnType<typeof setTimeout> | undefined;
     let lastRefreshAt = Number.NEGATIVE_INFINITY;
     let streaming = false;
-    const cardsKey = queryKeys.workItems(factoryProjectId);
-    const factsKey = queryKeys.boardFacts(factoryProjectId);
+    const cardsKey = factoryKeys.workItems(factoryProjectId);
+    const factsKey = factoryKeys.boardFacts(factoryProjectId);
     // The server settles a pull request's subscription on the event that settles its card.
-    const subscriptionsKey = queryKeys.sidebarPullRequestSubscriptionsAll();
+    const subscriptionsKey = factoryWebKeys.sidebarPullRequestSubscriptionsAll();
     const boardKeys = [
       cardsKey,
       factsKey,
-      queryKeys.factoryDecisionsRoot(factoryProjectId),
-      queryKeys.sessionRowsRoot(factoryProjectId),
-      queryKeys.sessionActivity(factoryProjectId),
+      factoryKeys.decisionsRoot(factoryProjectId),
+      factoryKeys.sessionRowsRoot(factoryProjectId),
+      factoryKeys.sessionActivity(factoryProjectId),
       subscriptionsKey,
     ];
     // One read per query at a time, with at most one more queued behind it: a frame cancelling a slow
@@ -104,9 +104,8 @@ export function FeedEventsProvider({ factoryProjectId, children }: { factoryProj
     }, BOARD_FALLBACK_POLL_MS);
 
     const connect = () => {
-      streamFeedEvents(
-        baseUrl,
-        factoryProjectId,
+      void streamFeedEvents(
+        factory,
         {
           onEvent: refreshBoard,
           onMove: moveAnswered,
@@ -121,7 +120,7 @@ export function FeedEventsProvider({ factoryProjectId, children }: { factoryProj
         abort.signal,
       )
         .then(() => false)
-        .catch((error: unknown) => error instanceof RequestError && error.status >= 400 && error.status < 500)
+        .catch((error: unknown) => error instanceof MastraClientError && error.status >= 400 && error.status < 500)
         .then(fatal => {
           if (abort.signal.aborted) return;
           streaming = false;
@@ -138,7 +137,7 @@ export function FeedEventsProvider({ factoryProjectId, children }: { factoryProj
       clearTimeout(settling);
       clearInterval(poll);
     };
-  }, [baseUrl, factoryProjectId, queryClient, visible]);
+  }, [factory, factoryProjectId, queryClient, visible]);
 
   return children;
 }

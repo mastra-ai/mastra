@@ -8,3 +8,4 @@ export * from './rename-session-dialog';
 export * from './delete-session-dialog';
 export * from './session-group-list';
 export * from './session-group-menu';
+export * from './session-run-observer';

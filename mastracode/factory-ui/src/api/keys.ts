@@ -111,10 +111,8 @@ export const queryKeys = {
   workItemStarters: factoryKeys.workItemStarters,
   workItemActivity: factoryKeys.workItemActivity,
   workItemFilterOptions: factoryKeys.workItemFilterOptions,
-  // Apart from a session page's read of the same route, so the feed refreshes only the sidebar's.
-  sidebarPullRequestSubscriptionsAll: () => ['sidebar-pull-request-subscriptions'] as const,
-  sidebarPullRequestSubscriptions: (provider: string, sessionId: string, threadId: string) =>
-    [...queryKeys.sidebarPullRequestSubscriptionsAll(), provider, sessionId, threadId] as const,
+  sidebarPullRequestSubscriptionsAll: factoryWebKeys.sidebarPullRequestSubscriptionsAll,
+  sidebarPullRequestSubscriptions: factoryWebKeys.sidebarPullRequestSubscriptions,
   knowledgeGraph: (factoryProjectId: string | undefined) =>
     ['factory', 'knowledge-graph', factoryProjectId ?? null] as const,
   knowledgePage: (factoryProjectId: string | undefined, pageId: string | null, noteCursor?: string) =>
