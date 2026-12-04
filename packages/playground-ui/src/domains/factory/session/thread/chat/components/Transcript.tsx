@@ -1,7 +1,8 @@
 import type { PlanResume } from '@mastra/client-js';
 import type { ComponentProps } from 'react';
-import { useCallback } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
 import { isEndedPrompt } from '../context/ChatSessionActionsContext';
+import { SessionHostContext } from '../context/SessionHostContext';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
@@ -35,8 +36,13 @@ const FACTORY_TRANSCRIPT_SLOTS: TranscriptSlots = {
 };
 
 export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEntries>) {
+  const HostSubmitPlan = useContext(SessionHostContext)?.slots?.SubmitPlan;
+  const slots = useMemo(
+    () => (HostSubmitPlan ? { ...FACTORY_TRANSCRIPT_SLOTS, SubmitPlan: HostSubmitPlan } : FACTORY_TRANSCRIPT_SLOTS),
+    [HostSubmitPlan],
+  );
   return (
-    <TranscriptSlotsProvider slots={FACTORY_TRANSCRIPT_SLOTS}>
+    <TranscriptSlotsProvider slots={slots}>
       <FactoryKnowledgeLinks>
         <HostTranscriptEntries {...props} />
       </FactoryKnowledgeLinks>

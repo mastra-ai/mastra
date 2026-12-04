@@ -32,7 +32,7 @@ import { formatFullNumber } from '@/lib/cost';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Table> = {
-  title: 'DataDisplay/Table',
+  title: 'Design System/DataDisplay/Table',
   component: Table,
   tags: ['!autodocs'],
   parameters: {

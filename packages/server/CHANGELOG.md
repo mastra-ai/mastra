@@ -1,5 +1,51 @@
 # @mastra/server
 
+## 1.88.0-alpha.3
+
+### Minor Changes
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+### Patch Changes
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/mcp-apps-components@0.3.2-alpha.0
+
+## 1.88.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/mcp-apps-components@0.3.2-alpha.0
+
+## 1.88.0-alpha.1
+
+### Patch Changes
+
+- Knowledge search now refuses a query that has any word longer than 128 characters, wherever the word is in the query. The search throws `KnowledgeInvalidSearchError`, and the message names the limit. Length counts code points as typed, so a decomposed character such as `e` plus a combining accent counts as two. Before, a very long word was searched as given, and each store scanned page text for it, which took up to 0.75 s for a 32,000-character word. A search still uses its first 16 distinct words as its keyword terms, so those terms total at most 2,048 characters as typed, or 4,096 code points after lowercasing, because some characters, such as `İ`, become two. The whole query is not capped: page-name ranking still compares each page's name with the entire normalized query, words after the 16th included. ([#32195](https://github.com/mastra-ai/mastra/pull/32195))
+
+  The `knowledge_search` tool returns that message to the agent, and the Knowledge search route answers HTTP 400 with it instead of 500. Catch the error by `name`, since each store adapter bundles its own copy of the class.
+
+- Fixed Cloudflare Workers with a compatibility date before 2026-11-17 failing to start when they import `@mastra/server` (for example through `@mastra/hono`) with the error "The argument 'path' must be a file URL object, a file URL string, or an absolute path string. Received 'undefined'". You no longer need to alias `module` in your Wrangler or Vite configuration. ([#32393](https://github.com/mastra-ai/mastra/pull/32393))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/mcp-apps-components@0.3.2-alpha.0
+  - @mastra/mcp@2.13.0-alpha.0
+
 ## 1.88.0-alpha.0
 
 ### Minor Changes

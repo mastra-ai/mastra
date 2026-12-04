@@ -79,7 +79,7 @@ const panels = (
 const slotArg = { control: false } as const;
 
 const meta = {
-  title: 'Layout/PageLayout',
+  title: 'Design System/Layout/PageLayout',
   component: PageLayout,
   tags: ['autodocs'],
   parameters: {

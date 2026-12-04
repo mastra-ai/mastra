@@ -1,44 +1,46 @@
-import { useApplyReroute, useReroutePreview } from '@mastra/react/hooks/factory';
-import { RerouteNotice as SharedRerouteNotice } from '..';
+import type { IntakeRerouteApplyResponse, IntakeRerouteResponse } from '@mastra/client-js';
 
+import { RerouteNotice as SharedRerouteNotice } from '..';
 import { toast } from '@/ds/components/Toaster';
+import { usePendingAction } from '@/hooks/use-pending-action';
 
 /**
  * After rules change, untouched cards (alone in their board's first phase, no session yet) may now belong on another
  * board. Offers to move them to the start of that board.
  */
 export function RoutingRerouteNotice({
-  factoryId,
+  preview,
   canEdit,
   boardNames,
+  onApply,
 }: {
-  factoryId: string;
+  /** The cards the current rules would now file elsewhere; absent, nothing shows. */
+  preview: IntakeRerouteResponse | undefined;
   canEdit: boolean;
   boardNames: ReadonlyMap<string, string>;
+  /** Moves the cards; answers with how many moved and how many changed meanwhile. */
+  onApply: () => Promise<IntakeRerouteApplyResponse>;
 }) {
-  const preview = useReroutePreview(factoryId);
-  const apply = useApplyReroute(factoryId);
+  const apply = usePendingAction(
+    async () => {
+      const { moved, skipped } = await onApply();
+      const stayed = skipped > 0 ? ` ${skipped} changed meanwhile and stayed.` : '';
+      toast.success(`Moved ${moved === 1 ? '1 card' : `${moved} cards`}.${stayed}`);
+    },
+    { onError: error => toast.error(error instanceof Error ? error.message : 'The cards didn’t move.') },
+  );
 
-  const targets = new Set(preview.data?.moves.map(move => move.toBoard));
+  const targets = new Set(preview?.moves.map(move => move.toBoard));
   const [only] = targets;
   const where = targets.size === 1 && only ? (boardNames.get(only) ?? only) : 'other boards';
 
-  const onMove = () =>
-    apply.mutate(undefined, {
-      onSuccess: ({ moved, skipped }) => {
-        const stayed = skipped > 0 ? ` ${skipped} changed meanwhile and stayed.` : '';
-        toast.success(`Moved ${moved === 1 ? '1 card' : `${moved} cards`}.${stayed}`);
-      },
-      onError: error => toast.error(error.message),
-    });
-
   return (
     <SharedRerouteNotice
-      total={preview.data?.total ?? 0}
+      total={preview?.total ?? 0}
       where={where}
       canEdit={canEdit}
-      moving={apply.isPending}
-      onMove={onMove}
+      moving={apply.isRunning}
+      onMove={() => void apply.run()}
     />
   );
 }

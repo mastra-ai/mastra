@@ -6,7 +6,7 @@ import { CopyButton } from './copy-button';
 import { CopyIcon, CopyLabel } from './copy-feedback';
 
 const meta: Meta<typeof CopyButton> = {
-  title: 'Composite/CopyButton',
+  title: 'Design System/Composite/CopyButton',
   component: CopyButton,
   decorators: [
     Story => (

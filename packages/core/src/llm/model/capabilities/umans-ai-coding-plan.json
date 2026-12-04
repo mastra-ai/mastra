@@ -31,22 +31,7 @@
     "umans-qwen3.6-35b-a3b"
   ],
   "reasoning": {
-    "umans-qwen3.6-35b-a3b": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "umans-glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-kimi-k3": [
+    "umans-kimi-k3.1-pro": [
       {
         "type": "toggle"
       },
@@ -64,10 +49,34 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-kimi-k3.1-pro": [
+    "umans-qwen3.6-35b-a3b": [
       {
         "type": "toggle"
       },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "umans-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "umans-kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "umans-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -77,12 +86,6 @@
       {
         "type": "toggle"
       },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -106,10 +109,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-flash": [
-      {
-        "type": "toggle"
-      },
+    "umans-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
