@@ -61,11 +61,11 @@ export const agent = new Agent({
 Anthropic accepts at most four cache marks per request. The processor places them in this order:
 
 1. The last system message ends the instructions and observational memory's context.
-1. The system message before observational memory's context keeps the instructions cached when memory rewrites its observations.
 1. The latest message caches the conversation so far.
+1. The system message before observational memory's context keeps the instructions cached when memory rewrites its observations.
 1. The last observation chunk of memory's context lets an update that only adds chunks read the older chunks back from the cache.
 
-The fourth mark is optional. The processor leaves it out when marks on tools, request-level automatic caching or marks already on the prompt would make it the fifth. A mark already on a message is kept as it is.
+Marks on tools, request-level automatic caching and marks already on the prompt count toward the four. The processor leaves out any mark that would make a fifth, starting from the end of the list. A mark already on a message is kept as it is.
 
 Observational memory tells the processor where its context starts and where its last chunk is, with hints on the messages it adds (`providerOptions.mastra.cacheBoundary`). The hints are never sent to the provider. Without them, the processor finds memory's context by the system messages memory tagged in the message list, and the last chunk by its text.
 

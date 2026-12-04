@@ -60,16 +60,17 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
 /**
  * Places Anthropic prompt-cache marks so a long-running agent reads its stable prefix back from the cache on each step.
  *
- * Marks, at most four (Anthropic's limit), on this model call's prompt only, so nothing is stored:
+ * Marks, at most four (Anthropic's limit), on this model call's prompt only, so nothing is stored. In this order:
  * 1. The last system message: the end of the instructions and memory's context.
- * 2. The system message just before observational memory's context, so the instructions stay cached when memory
+ * 2. The latest message: the conversation so far.
+ * 3. The system message just before observational memory's context, so the instructions stay cached when memory
  *    rewrites its observations. Memory hints it with `providerOptions.mastra.cacheBoundary: 'before-memory'`; without
  *    the hint, memory's context is found by the system messages it tagged `observational-memory` in the message list.
- * 3. The latest message: the conversation so far.
  * 4. The last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary:
- *    true`, else the last chunk by its text), so an update that only adds chunks still reads the older ones back. It is the
- *    one optional mark, left out when the tools' marks, request-level caching or marks already on the prompt would
- *    make it the fifth.
+ *    true`, else the last chunk by its text), so an update that only adds chunks still reads the older ones back.
+ *
+ * Marks the tools carry, request-level caching (`providerOptions.anthropic.cacheControl`) and marks already on the
+ * prompt count toward the four. A mark that would make a fifth is left out, from the end of the list first.
  *
  * Only requests to Anthropic models are changed. On Chat Completions routes (`*.chat`) core merges the leading system
  * messages into one, so only the last system message and the latest message are marked there. A mark already on a
@@ -114,10 +115,22 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     if (!isAnthropicRoute(apiProviderId, model)) return undefined;
 
     const out = [...prompt];
+    // Marks left for this processor once the tools', request-level and already-present marks are counted.
+    const otherMarks = typeof state?.[STATE_OTHER_MARKS_KEY] === 'number' ? state[STATE_OTHER_MARKS_KEY] : 0;
+    let budget = MAX_ANTHROPIC_CACHE_MARKS - otherMarks - countPromptMarks(out);
+    // Marks in order of value; a mark that would pass the limit is left out, and keeping one already there is free.
+    const markAt = (index: number) => {
+      const marked = this.#mark(out[index]!);
+      const added = countPromptMarks([marked]) - countPromptMarks([out[index]!]);
+      if (added > budget) return;
+      out[index] = marked;
+      budget -= added;
+    };
+
     const lastIndex = out.length - 1;
     const lastSystemIndex = out.findLastIndex(message => message.role === 'system');
-    if (lastSystemIndex >= 0) out[lastSystemIndex] = this.#mark(out[lastSystemIndex]!);
-    if (lastIndex >= 0 && lastIndex !== lastSystemIndex) out[lastIndex] = this.#mark(out[lastIndex]!);
+    if (lastSystemIndex >= 0) markAt(lastSystemIndex);
+    if (lastIndex >= 0 && lastIndex !== lastSystemIndex) markAt(lastIndex);
 
     const chatRoute = (apiProviderId ?? model?.provider)?.endsWith('.chat');
     if (chatRoute) return { prompt: out };
@@ -139,11 +152,8 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
 
     const beforeMemory = memoryStart - 1;
     if (beforeMemory >= 0 && beforeMemory !== lastSystemIndex && out[beforeMemory]!.role === 'system') {
-      out[beforeMemory] = this.#mark(out[beforeMemory]!);
+      markAt(beforeMemory);
     }
-
-    const otherMarks = typeof state?.[STATE_OTHER_MARKS_KEY] === 'number' ? state[STATE_OTHER_MARKS_KEY] : 0;
-    if (countPromptMarks(out) + otherMarks >= MAX_ANTHROPIC_CACHE_MARKS) return { prompt: out };
 
     const chunks = out
       .map((message, index) => ({ message, index }))
@@ -152,7 +162,7 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     const boundary =
       hinted ??
       chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
-    if (boundary) out[boundary.index] = this.#mark(boundary.message);
+    if (boundary) markAt(boundary.index);
 
     return { prompt: out };
   }
