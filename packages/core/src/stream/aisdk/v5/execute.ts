@@ -307,6 +307,11 @@ export function execute<OUTPUT = undefined>({
     component: 'LLM',
     name: model.modelId,
     generateId,
+    stripCitations:
+      model.provider === 'openai.responses' ||
+      model.provider === 'openai' ||
+      model.provider === 'azure.responses' ||
+      model.provider === 'azure-openai',
   });
 
   // Determine target version based on model's specificationVersion

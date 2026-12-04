@@ -1,10 +1,82 @@
+import { convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { describe, it, expect } from 'vitest';
 import { RegisteredLogger } from '../../../logger';
 import { ChunkFrom } from '../../types';
 import { AISDKV5InputStream } from './input';
 import { createTestModel } from './test-utils';
+import type { StreamPart } from './transform';
+
+async function collectSanitizedChunks(parts: StreamPart[]) {
+  const input = new AISDKV5InputStream({ component: RegisteredLogger.LLM, name: 'test', stripCitations: true });
+  const stream = input.initialize({
+    runId: 'citation-test',
+    createStream: async () => ({
+      stream: convertArrayToReadableStream(parts),
+      warnings: {},
+      request: {},
+      rawResponse: {},
+    }),
+    onResult: () => {},
+  });
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return chunks;
+}
 
 describe('AISDKV5InputStream', () => {
+  const marker = '\uE200cite\uE202turn0search0\uE201';
+
+  it('cleans split reasoning and argument values independently without changing keys', async () => {
+    const key = `label${marker}`;
+    const args = JSON.stringify({ label: `first${marker}`, [key]: `second${marker}`, ['__proto__']: `third${marker}` });
+    const expected = { label: 'first', [key]: 'second', ['__proto__']: 'third' };
+    const chunks = await collectSanitizedChunks([
+      { type: 'reasoning-delta', id: 'same', delta: `thinking${marker.slice(0, 4)}` },
+      { type: 'tool-input-delta', id: 'same', delta: args.slice(0, args.indexOf(key) + 8) },
+      { type: 'reasoning-delta', id: 'same', delta: `${marker.slice(4)}.` },
+      { type: 'tool-input-delta', id: 'same', delta: args.slice(args.indexOf(key) + 8) },
+      { type: 'tool-input-end', id: 'same' },
+      { type: 'reasoning-end', id: 'same' },
+      { type: 'tool-call', toolCallId: 'same', toolName: 'reply', input: args },
+      { type: 'tool-call', toolCallId: 'repair', toolName: 'reply', input: `{label: 'third${marker}',}` },
+    ]);
+    expect(
+      chunks
+        .filter(c => c.type === 'reasoning-delta')
+        .map(c => c.payload.text)
+        .join(''),
+    ).toBe('thinking.');
+    const deltas = chunks.filter(c => c.type === 'tool-call-delta');
+    const calls = chunks.filter(c => c.type === 'tool-call');
+    expect(JSON.parse(deltas.map(c => c.payload.argsTextDelta).join(''))).toEqual(expected);
+    expect(calls.map(c => c.payload.args)).toEqual([expected, { label: 'third' }]);
+  });
+
+  it('preserves held and releasing metadata, including a metadata-only delta at EOF', async () => {
+    const chunks = await collectSanitizedChunks([
+      { type: 'tool-input-delta', id: 'release', delta: '"' },
+      {
+        type: 'tool-input-delta',
+        id: 'release',
+        delta: marker.slice(0, 4),
+        providerMetadata: { one: { a: 1, conflict: 1 } },
+      },
+      {
+        type: 'tool-input-delta',
+        id: 'release',
+        delta: `${marker.slice(4)}ok"`,
+        providerMetadata: { one: { conflict: 2 }, two: { b: 2 } },
+      },
+      { type: 'tool-input-end', id: 'release' },
+      { type: 'tool-input-delta', id: 'eof', delta: '"' },
+      { type: 'tool-input-delta', id: 'eof', delta: marker, providerMetadata: { terminal: { a: 1 } } },
+    ]);
+    const deltas = chunks.filter(c => c.type === 'tool-call-delta');
+    expect(deltas.map(c => c.payload.argsTextDelta)).toEqual(['"', 'ok"', '"', '']);
+    expect(deltas[1]?.payload.providerMetadata).toEqual({ one: { a: 1, conflict: 2 }, two: { b: 2 } });
+    expect(deltas[3]?.payload.providerMetadata).toEqual({ terminal: { a: 1 } });
+  });
+
   it('should transform AI SDK v5 stream chunks to Mastra format', async () => {
     // Create the input stream instance
     const inputStream = new AISDKV5InputStream({

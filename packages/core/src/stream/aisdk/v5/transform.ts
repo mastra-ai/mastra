@@ -9,6 +9,7 @@ import type { ModelMessage, ObjectStreamPart, TextStreamPart, ToolSet } from '@i
 import type { AIV5ResponseMessage } from '../../../agent/message-list';
 import type { ChunkType, LanguageModelUsage } from '../../types';
 import { ChunkFrom } from '../../types';
+import { cleanCitationValues } from './citation-markup';
 import { isUrlString } from './compat/content';
 import { DefaultGeneratedFile, DefaultGeneratedFileWithType } from './file';
 
@@ -127,7 +128,10 @@ export type StreamPart =
       };
     };
 
-export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: string }): ChunkType | undefined {
+export function convertFullStreamChunkToMastra(
+  value: StreamPart,
+  ctx: { runId: string; stripCitations?: boolean },
+): ChunkType | undefined {
   switch (value.type) {
     // Intentionally not converted: warnings are surfaced separately by the input stream.
     case 'stream-start':
@@ -274,7 +278,7 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
         payload: {
           toolCallId: value.toolCallId,
           toolName: value.toolName,
-          args: toolCallInput,
+          args: ctx.stripCitations && toolCallInput !== undefined ? cleanCitationValues(toolCallInput) : toolCallInput,
           providerExecuted: value.providerExecuted,
           providerMetadata: value.providerMetadata,
           ...((value as { observability?: unknown }).observability
@@ -318,7 +322,7 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
       };
 
     case 'tool-input-delta':
-      if (value.delta) {
+      if (value.delta || (ctx.stripCitations && value.providerMetadata)) {
         return {
           type: 'tool-call-delta',
           runId: ctx.runId,

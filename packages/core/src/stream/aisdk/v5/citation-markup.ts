@@ -3,6 +3,8 @@ const END = '\uE201';
 const SEPARATOR = '\uE202';
 const marker = /\uE200[\w-]+(?:\uE202[\w-]+)+\uE201/g;
 
+export function cleanCitationValues(value: Record<string, unknown>): Record<string, unknown>;
+export function cleanCitationValues(value: unknown): unknown;
 export function cleanCitationValues(value: unknown): unknown {
   if (typeof value === 'string') return value.replace(marker, '');
   if (Array.isArray(value)) return value.map(cleanCitationValues);
@@ -18,6 +20,7 @@ class MarkerScanner {
   #hasId = false;
 
   push(raw: string, decoded = raw): string {
+    if (this.#pending.length === 0 && decoded !== START) return raw;
     if (this.#pending.length) {
       if (/^[\w-]$/.test(decoded)) {
         this.#hasWord = true;
