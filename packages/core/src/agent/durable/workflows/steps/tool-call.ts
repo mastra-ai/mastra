@@ -2107,11 +2107,13 @@ export function createDurableToolCallStep() {
       /**
        * Publishes a marked tool-error for the call with a fixed message and nothing from the tool, so
        * readers learn the call ended without seeing a result its processors did not clear.
+       * @param marks - `notForThread` when the run already parked or ended, as for the completion it replaces
        */
       const publishFixedToolError = async (
         bgRunId: string,
         task: { taskId: string; status: 'completed' | 'failed' },
         message: string,
+        marks?: { notForThread: true },
       ) => {
         if (!pubsub) return;
         try {
@@ -2130,6 +2132,7 @@ export function createDurableToolCallStep() {
               },
             } as ChunkType,
             true,
+            marks,
           );
         } catch (emitError) {
           logger?.error?.('[DurableAgent] Failed to publish a background task result', {
@@ -2181,7 +2184,13 @@ export function createDurableToolCallStep() {
           });
           if (completion.abandoned) return;
           completion.outcomePublished = true;
-          await publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE);
+          // It replaces the completion, so it reaches a produced thread only when the completion would have.
+          await publishFixedToolError(
+            bgRunId,
+            task,
+            BACKGROUND_RESULT_PROCESSOR_FAILURE,
+            afterRun ? { notForThread: true } : undefined,
+          );
         };
         let pipeline: DurableOutputPipeline = { final: false };
         // A completion that arrives once the run parked or ended is one plain drops, since its stream is closed. It
