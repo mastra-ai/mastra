@@ -203,8 +203,8 @@ describe('OM continue policy for input failures', () => {
         if (message.id !== history.id) continue;
         readded.push({
           sealed: (message.content.metadata as { mastra?: { sealed?: boolean } } | undefined)?.mastra?.sealed,
-          sealedAt: (message.content.parts?.[0] as { metadata?: { mastra?: { sealedAt?: unknown } } })?.metadata
-            ?.mastra?.sealedAt,
+          sealedAt: (message.content.parts?.[0] as { metadata?: { mastra?: { sealedAt?: unknown } } })?.metadata?.mastra
+            ?.sealedAt,
         });
       }
       return originalAdd.call(this, messages, source, options);
