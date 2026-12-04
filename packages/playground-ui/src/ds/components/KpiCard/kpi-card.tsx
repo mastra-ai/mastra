@@ -70,7 +70,7 @@ export function KpiCard({
         )}
       >
         {isLoading ? (
-          <Skeleton className="h-6 w-20" />
+          <Skeleton className="h-5 w-20" />
         ) : error ? (
           <Txt as="span" variant="meta" className="text-destructive-foreground">
             {error === true ? "Couldn't load" : error}
