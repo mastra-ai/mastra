@@ -37,7 +37,7 @@ async function startDev(app: string, port: number) {
     const timer = setTimeout(() => reject(new Error('mastra dev did not start within 3 minutes')), 3 * 60 * 1000);
     proc.stderr?.on('data', data => {
       const errMsg = data?.toString();
-      if (errMsg?.includes('punycode') || errMsg?.includes('falling back to an in-memory store')) {
+      if (errMsg?.includes('punycode') || errMsg?.includes('using in-memory storage')) {
         return;
       }
       clearTimeout(timer);
