@@ -150,6 +150,47 @@ The icons are committed to this package, so installing and building need no lice
 
 Only add icons from this one style, and only icons a screen uses. The license covers icons inside Mastra's products. It doesn't cover the complete library, or offering the icons on their own as an icon set or download. See [CENTRAL-ICONS-LICENSE.md](./CENTRAL-ICONS-LICENSE.md). Never commit the license key.
 
+### Icon picker
+
+`IconPicker` lets a user give an entity an icon and a color. The host stores the value as plain JSON, two slugs such as `{ "name": "rocket", "color": "orange" }`, never a component name or a CSS color.
+
+Parse the stored value on read, draw it with `IconTile`, and place `IconPicker` where the user edits it:
+
+```tsx
+import {
+  IconPicker,
+  IconPickerColors,
+  IconPickerContent,
+  IconPickerGrid,
+  IconPickerHeader,
+  IconPickerSearch,
+  IconPickerTrigger,
+  IconTile,
+  parseIconAppearance,
+} from '@mastra/playground-ui/components/IconPicker';
+
+const icon = parseIconAppearance(board.icon);
+
+<IconTile appearance={icon} fallback={<IconKanbanView />} />;
+
+<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+  <IconPickerTrigger label="Board icon" />
+  <IconPickerContent>
+    <IconPickerHeader>
+      <IconPickerSearch />
+      <IconPickerColors />
+    </IconPickerHeader>
+    <IconPickerGrid />
+  </IconPickerContent>
+</IconPicker>;
+```
+
+The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking it sends `undefined`, so the entity goes back to the host default.
+
+`parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
+
+Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
+
 ### Tool icons
 
 `presentTool` from `@mastra/playground-ui/components/ai/tool-call` gives a tool call its label,
