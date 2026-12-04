@@ -1,0 +1,48 @@
+export interface FlagDefinition {
+  readonly kind: 'boolean' | 'variant';
+  readonly defaultValue: boolean | string;
+  readonly isValue: (value: unknown) => value is boolean | string;
+  readonly experiment?: boolean;
+  readonly parsePayload?: (input: unknown) => unknown;
+}
+
+export function booleanFlag(defaultValue: boolean) {
+  return {
+    kind: 'boolean',
+    defaultValue,
+    isValue: (value: unknown): value is boolean => typeof value === 'boolean',
+  } as const;
+}
+
+export function variantFlag<const Variant extends string, Payload = never>(definition: {
+  variants: readonly Variant[];
+  defaultValue: NoInfer<Variant>;
+  experiment?: boolean;
+  parsePayload?: (input: unknown) => Payload | undefined;
+}) {
+  const { variants, defaultValue, experiment = false, parsePayload } = definition;
+  return {
+    kind: 'variant',
+    defaultValue,
+    experiment,
+    parsePayload,
+    isValue: (value: unknown): value is Variant => variants.some(variant => variant === value),
+  } as const;
+}
+
+export type FlagValue<Definition> = Definition extends { isValue: (value: unknown) => value is infer Value }
+  ? Value
+  : never;
+
+export type FlagPayload<Definition> = Definition extends { parsePayload?: (input: unknown) => infer Payload }
+  ? Exclude<Payload, undefined>
+  : never;
+
+export function parseModelPayload(input: unknown): Readonly<{ maxSteps: number }> | undefined {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
+  if (Object.keys(input).length !== 1 || !Object.hasOwn(input, 'maxSteps')) return undefined;
+
+  const { maxSteps } = input as Record<string, unknown>;
+  if (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 10) return undefined;
+  return Object.freeze({ maxSteps });
+}

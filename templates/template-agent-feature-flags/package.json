@@ -21,7 +21,8 @@
     "@libsql/core": "^0.18.0",
     "@mastra/core": "latest",
     "@mastra/libsql": "latest",
-    "@mastra/pg": "latest"
+    "@mastra/pg": "latest",
+    "posthog-node": "^6.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
