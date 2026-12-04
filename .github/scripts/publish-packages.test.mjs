@@ -422,6 +422,36 @@ test('a filtered release publishes only the selected packages and the packages t
   assert.ok(state.puts.every(put => put.distTags['snapshot-ui'] === '1.0.0'));
 });
 
+test('--only-prerelease publishes only the versions carrying that prerelease id', async t => {
+  const snapshot = '0.0.0-my-branch-20261204120000';
+  const packages = [
+    { name: '@fx/core' },
+    { name: '@fx/memory', version: snapshot, dependencies: { '@fx/core': 'workspace:*' } },
+    { name: '@fx/server', version: snapshot, peerDependencies: { '@fx/memory': 'workspace:*' } },
+    { name: '@fx/voice', version: '0.0.0-my-branch2-20261204120000' },
+    { name: '@fx/stable', version: '1.1.0-alpha.2' },
+  ];
+  const { url, state } = await startRegistry(t);
+  const cwd = makeWorkspace(t, url, packages);
+
+  const { status, output } = await run(cwd, url, ['--tag', 'my-branch', '--only-prerelease', 'my-branch']);
+
+  assert.equal(status, 0, output);
+  assert.deepEqual(state.puts.map(put => `${put.name}@${put.version}`).sort(), [
+    `@fx/memory@${snapshot}`,
+    `@fx/server@${snapshot}`,
+  ]);
+  assert.match(output, /Skipping 3 package\(s\) that are not my-branch prereleases/);
+
+  state.puts.length = 0;
+  const alpha = await run(cwd, url, ['--tag', 'alpha', '--only-prerelease', 'alpha']);
+  assert.equal(alpha.status, 0, alpha.output);
+  assert.deepEqual(
+    state.puts.map(put => `${put.name}@${put.version}`),
+    ['@fx/stable@1.1.0-alpha.2'],
+  );
+});
+
 test('a dry run packs every new version and uploads nothing', async t => {
   const { url, state } = await startRegistry(t, { published: ['@fx/stable@1.0.0'] });
   const cwd = makeWorkspace(t, url, releasePackages);

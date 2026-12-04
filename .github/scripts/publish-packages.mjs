@@ -38,12 +38,19 @@
 //
 // Usage:
 //   node publish-packages.mjs [--tag <dist-tag>] [--concurrency <n>] [--registry <url>]
-//                             [--pnpm-filter-prod <filter>]... [--move-latest] [--dry-run]
+//                             [--pnpm-filter-prod <filter>]... [--only-prerelease <id>]
+//                             [--move-latest] [--dry-run]
 //
 // --pnpm-filter-prod limits the release to the packages pnpm selects with
 // `--filter-prod` (for example '@mastra/playground-ui...' for a package and
 // its production dependencies). --dry-run runs every `pnpm publish` with
 // --dry-run: packages are packed and checked, nothing is uploaded.
+//
+// --only-prerelease limits the release to versions whose prerelease starts
+// with <id>: `alpha` matches 1.2.0-alpha.3, `my-branch` matches
+// 0.0.0-my-branch-20261204120000. Packages left at another version (a stable
+// one the run did not bump) are skipped, for a registry that should only get
+// the versions this run made.
 //
 // Lifecycle scripts (prepack etc.) and env such as NPM_CONFIG_PROVENANCE
 // apply exactly as they do for `pnpm publish -r`.
@@ -79,6 +86,7 @@ function parseArgs(argv) {
     concurrency: DEFAULT_CONCURRENCY,
     registry: undefined,
     pnpmFilters: [],
+    onlyPrerelease: undefined,
     moveLatest: false,
     dryRun: false,
   };
@@ -95,6 +103,7 @@ function parseArgs(argv) {
     else if (arg === '--concurrency') options.concurrency = Number(value(++i));
     else if (arg === '--registry') options.registry = value(++i).replace(/\/+$/, '');
     else if (arg === '--pnpm-filter-prod') options.pnpmFilters.push('--filter-prod', value(++i));
+    else if (arg === '--only-prerelease') options.onlyPrerelease = value(++i);
     else if (arg === '--move-latest') options.moveLatest = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else {
@@ -107,6 +116,15 @@ function parseArgs(argv) {
     process.exit(2);
   }
   return options;
+}
+
+// Whether `version`'s prerelease (after the first `-`, before any `+build`)
+// is `id` or starts with `id.` / `id-`.
+function hasPrerelease(version, id) {
+  const dash = version.indexOf('-');
+  if (dash === -1) return false;
+  const prerelease = version.slice(dash + 1).split('+')[0];
+  return prerelease === id || prerelease.startsWith(`${id}.`) || prerelease.startsWith(`${id}-`);
 }
 
 function discoverPublishablePackages(pnpmFilters) {
@@ -333,6 +351,11 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const registry = options.registry ?? DEFAULT_REGISTRY;
   const packages = discoverPublishablePackages(options.pnpmFilters);
+  if (options.onlyPrerelease) {
+    const skipped = [...packages.values()].filter(pkg => !hasPrerelease(pkg.version, options.onlyPrerelease));
+    for (const pkg of skipped) packages.delete(pkg.name);
+    console.log(`Skipping ${skipped.length} package(s) that are not ${options.onlyPrerelease} prereleases.`);
+  }
 
   const published = await mapConcurrent([...packages.values()], 16, pkg => isPublished(registry, pkg));
   const pending = new Map([...packages.values()].filter((_, i) => !published[i]).map(pkg => [pkg.name, pkg]));

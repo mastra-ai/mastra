@@ -264,7 +264,11 @@ jobs:
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
         run: |
           echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          args=(--registry "$GAR_NPM_REGISTRY" --tag "$TAG")
+          # Only the versions this run made: alpha prereleases, or this run's
+          # snapshot versions. Packages it left at a stable version (no
+          # changeset, or no .changeset/pre.json) stay npm-only; installs
+          # get them through the virtual repo's npmjs.org proxy.
+          args=(--registry "$GAR_NPM_REGISTRY" --tag "$TAG" --only-prerelease "$TAG")
           if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
             args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
           fi
