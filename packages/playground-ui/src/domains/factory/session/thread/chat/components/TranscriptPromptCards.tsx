@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { suspensionResumeSchema } from '../services/transcript';
+import { suspensionResumeSchema, suspensionToAnswer } from '../services/transcript';
 import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
@@ -79,7 +79,8 @@ function suspensionPayloadShape(payload: unknown): SuspendPayloadShape {
 /** The chat transcript's `Suspension` slot owns this contract, `isSubmitting` included. */
 type SuspensionCardProps = ComponentProps<NonNullable<TranscriptSlots['Suspension']>>;
 
-export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCardProps) {
+export function SuspensionCard({ prompt: suspended, isSubmitting, onRespond }: SuspensionCardProps) {
+  const prompt = suspensionToAnswer(suspended);
   const payload = suspensionPayloadShape(prompt.suspendPayload);
   const SubmitPlan = useTranscriptSlots().SubmitPlan ?? SubmitPlanCard;
 
