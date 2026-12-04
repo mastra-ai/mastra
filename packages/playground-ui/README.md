@@ -100,7 +100,7 @@ Use `variant="subtle"` for a persistent neutral fill, such as a selected view. I
 
 ### Loading buttons
 
-Pass `loading` to the button whose action is in progress. Don't put a `Spinner` in a button, swap its icon or change its label: the `playground-ui/button-loading` lint rule reports a loader inside a button and a label that depends on its `loading`.
+Pass `loading` to the button whose action is in progress. Don't put a `Spinner` in a button, swap its icon or change its label: the `playground-ui/button-loading` lint rule reports a loader inside a button, a label that depends on its `loading`, and a label that switches to a progress word ("Saving…") on the state the button is `disabled` by.
 
 ```tsx
 <Button variant="primary" icon={<IconPlusMedium />} loading={createProject.isPending} onClick={create}>
@@ -638,20 +638,21 @@ export default defineConfig({
 });
 ```
 
-| Rule                                   | Flags                                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                       |
-| `playground-ui/button-icon-prop`       | An icon beside a `<Button>` label as a child instead of `icon` / `iconEnd`                       |
-| `playground-ui/button-loading`         | A `Spinner` or spinning icon inside a `<Button>`, or a label that changes with its `loading`     |
-| `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                            |
-| `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`              |
-| `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string       |
-| `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel |
-| `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy  |
-| `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                             |
-| `playground-ui/date-locale`            | A pinned locale, a forced 12/24-hour clock or a date-fns display pattern on a date or time       |
+| Rule                                   | Flags                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                                                                                               |
+| `playground-ui/button-icon-prop`       | An icon beside a `<Button>` label as a child instead of `icon` / `iconEnd`                                                                                               |
+| `playground-ui/button-loading`         | A `Spinner` or spinning icon inside a `<Button>`, a label that changes with its `loading`, or a label that switches to "Saving…" on the state that disables it           |
+| `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                                                                                                    |
+| `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`                                                                                      |
+| `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string                                                                               |
+| `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel                                                                         |
+| `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy                                                                          |
+| `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                                                                                                     |
+| `playground-ui/date-locale`            | A pinned locale, a forced 12/24-hour clock or a date-fns display pattern on a date or time                                                                               |
+| `playground-ui/disclosure-chevron`     | A chevron rotated (`open && 'rotate-180'`, `group-aria-expanded:rotate-90`) or swapped (`open ? <Down /> : <Right />`) by an open state instead of `<DisclosureChevron>` |
 
-Turn rules off per glob in `overrides`, for example for tests and stories.
+Turn rules off per glob in `overrides`, for example for tests and stories. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
 
 #### Copy rules
 

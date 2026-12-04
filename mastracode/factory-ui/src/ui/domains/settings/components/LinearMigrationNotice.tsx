@@ -33,8 +33,8 @@ export function LinearMigrationNotice({ migration }: { migration: LinearMigratio
       title="Linear workspaces haven't moved to Mastra Connect"
       action={
         admin && (
-          <Notice.Button icon={<RotateCcw />} disabled={retry.isPending} onClick={() => retry.mutate()}>
-            {retry.isPending ? 'Retrying…' : 'Retry now'}
+          <Notice.Button icon={<RotateCcw />} loading={retry.isPending} onClick={() => retry.mutate()}>
+            Retry now
           </Notice.Button>
         )
       }

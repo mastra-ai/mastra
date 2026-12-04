@@ -12,6 +12,7 @@ export default defineConfig({
     'playground-ui/icon-button-size': 'error',
     'playground-ui/button-icon-prop': 'error',
     'playground-ui/button-loading': 'error',
+    'playground-ui/disclosure-chevron': 'error',
     'playground-ui/placeholder-text': 'error',
     'playground-ui/icon-size-from-parent': 'error',
     'playground-ui/page-layout-props': 'error',

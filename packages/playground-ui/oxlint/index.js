@@ -21,6 +21,7 @@
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
+//   playground-ui/disclosure-chevron a chevron that moves as its trigger opens is <DisclosureChevron>, not a hand-rotated icon
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -259,7 +260,8 @@ function buttonIconProp(context) {
 // --- button-loading ------------------------------------------------------------------------------------
 // A button shows that its action is running through `loading` alone: no loader of its own inside, and a label
 // that stays the same. A label is only held against the expression its button's `loading` gets, so one that
-// changes with any other state is fine.
+// changes with any other state is fine. A button without `loading` that switches its label to a progress word
+// ("Saving…", "Creating") on a state it is also `disabled` by is a hand-made loading state too.
 // Options: { components: ['Button'] }, the component names to check.
 const LOADING_BUTTONS = [...Object.keys(BUTTON_ICON_PROPS), 'AlertDialog.Action'];
 
@@ -469,6 +471,58 @@ function buttonLoading(context) {
     return changes || parts(node).some(part => changesWith(states, part));
   }
 
+  // The state a value reads: `save.isPending`, `pending` (with what a constant holds). A member chain counts whole,
+  // so `save.isPending` and `save.data` stay apart.
+  function statePaths(node, out = new Set()) {
+    switch (node?.type) {
+      case 'Identifier': {
+        out.add(node.name);
+        const value = constantValue(node);
+        if (value) statePaths(value, out);
+        break;
+      }
+      case 'MemberExpression':
+        if (!node.computed) out.add(tokensOf(node));
+        break;
+      case 'JSXExpressionContainer':
+      case 'ChainExpression':
+      case 'TSAsExpression':
+      case 'TSNonNullExpression':
+      case 'ParenthesizedExpression':
+        statePaths(node.expression, out);
+        break;
+      case 'UnaryExpression':
+        statePaths(node.argument, out);
+        break;
+      case 'BinaryExpression':
+      case 'LogicalExpression':
+        statePaths(node.left, out);
+        statePaths(node.right, out);
+        break;
+      case 'ConditionalExpression':
+        [node.test, node.consequent, node.alternate].forEach(part => statePaths(part, out));
+        break;
+    }
+    return out;
+  }
+
+  const PROGRESS_LABEL = /^\s*[A-Z]?[a-z]+ing\b/;
+  const sharesState = (disabledBy, test) => [...statePaths(test)].some(path => disabledBy.has(path));
+
+  // A label that turns into a progress word on a state the button is disabled by.
+  function switchesToProgress(disabledBy, node) {
+    const switches =
+      node.type === 'ConditionalExpression'
+        ? [labelText(node.consequent).trim(), labelText(node.alternate).trim()].some(
+            (text, index, both) => PROGRESS_LABEL.test(text) && text !== both[1 - index],
+          ) && sharesState(disabledBy, node.test)
+        : node.type === 'LogicalExpression' &&
+          node.operator === '&&' &&
+          PROGRESS_LABEL.test(labelText(node.right).trim()) &&
+          sharesState(disabledBy, node.left);
+    return switches || parts(node).some(part => switchesToProgress(disabledBy, part));
+  }
+
   // Its content, and the props that name it. An icon button without an `aria-label` is named by its tooltip.
   function labelsOf(element, attributes) {
     const labels = [...element.children, attributes.get('children'), attributes.get('aria-label')];
@@ -496,6 +550,16 @@ function buttonLoading(context) {
           message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
         });
       const states = loadingStates(node, attributes);
+      const disabled = attributes.get('disabled')?.value;
+      if (!states && !attributes.has('loading') && disabled && disabled.type !== 'Literal') {
+        const disabledBy = statePaths(disabled);
+        for (const label of labelsOf(node, attributes))
+          if (switchesToProgress(disabledBy, label.type === 'JSXAttribute' ? label.value : label))
+            context.report({
+              node: label,
+              message: `Show progress with <${name}>'s \`loading\` prop and keep its label, not a label that switches to say it's working.`,
+            });
+      }
       if (!states) return;
       for (const label of labelsOf(node, attributes))
         if (changesWith(states, label.type === 'JSXAttribute' ? label.value : label))
@@ -553,6 +617,107 @@ function iconSizeFromParent(context) {
           (name === 'className' && classValues(attribute.value).some(value => ICON_SIZE_CLASS.test(value)));
         if (sized) context.report({ node: attribute, message: ICON_SIZE_MESSAGE });
       }
+    },
+  };
+}
+
+// --- disclosure-chevron --------------------------------------------------------------------------------
+// The chevron in an expandable trigger is <DisclosureChevron>: it follows its trigger's `aria-expanded` (or an
+// `open` prop) and moves the same way everywhere. Reported, when the state it follows is an open/expanded one:
+//   a chevron rotated by state   className={cn(open && 'rotate-180')}, group-data-[panel-open]:rotate-90
+//   a chevron swapped by state   {expanded ? <ChevronDown /> : <ChevronRight />}, const Icon = open ? A : B
+// A rotation or swap on any other state (a sort direction, hover, a static `rotate-180`) is left alone.
+const CHEVRON_NAME = /Chevron|^Caret(Up|Down|Left|Right)/;
+const isChevronName = name => CHEVRON_NAME.test(name) && !/^DisclosureChevron$/.test(name);
+// The state a disclosure follows: `open`, `expanded`, `collapsed`, `showDetails`, data-[state=open], aria-expanded.
+const DISCLOSURE_STATE = /open|expand|collaps|show|visible/i;
+const ROTATION = /(^|:)-?rotate-|rotate\(|^rotate$/;
+const DISCLOSURE_CHEVRON_MESSAGE =
+  'Use <DisclosureChevron> from @mastra/playground-ui/components/DisclosureChevron for a chevron that moves as its trigger opens, not a chevron rotated or swapped by hand. It follows the trigger\'s aria-expanded on its own (or pass `open`); direction="right" for one that turns 90°.';
+
+function disclosureChevron(context) {
+  const { sourceCode } = context;
+  const textOf = node => sourceCode.getText(node);
+  const report = node => context.report({ node, message: DISCLOSURE_CHEVRON_MESSAGE });
+
+  // Every static class (or style value) in an attribute, with the conditions that switch it on.
+  function staticParts(node, conditions = [], out = []) {
+    if (!node) return out;
+    const next = (child, extra) => staticParts(child, extra === undefined ? conditions : [...conditions, extra], out);
+    switch (node.type) {
+      case 'Literal':
+        if (typeof node.value === 'string') out.push({ text: node.value, conditions });
+        break;
+      case 'TemplateLiteral':
+        for (const quasi of node.quasis) out.push({ text: quasi.value.raw, conditions });
+        node.expressions.forEach(expression => next(expression));
+        break;
+      case 'JSXExpressionContainer':
+      case 'ParenthesizedExpression':
+      case 'TSAsExpression':
+      case 'TSNonNullExpression':
+        next(node.expression);
+        break;
+      case 'CallExpression':
+        node.arguments.forEach(argument => next(argument));
+        break;
+      case 'ArrayExpression':
+        node.elements.forEach(element => element && next(element));
+        break;
+      case 'ObjectExpression':
+        for (const property of node.properties) {
+          if (property.type !== 'Property') continue;
+          // clsx's `{ 'rotate-180': open }`, or a style's `transform: open ? … : …`.
+          if (property.key.type === 'Literal') next(property.key, textOf(property.value));
+          next(property.value);
+        }
+        break;
+      case 'ConditionalExpression':
+        next(node.consequent, textOf(node.test));
+        next(node.alternate, textOf(node.test));
+        break;
+      case 'LogicalExpression':
+        if (node.operator === '&&') next(node.right, textOf(node.left));
+        else [node.left, node.right].forEach(side => next(side));
+        break;
+    }
+    return out;
+  }
+
+  // A rotation switched on by an open state: by a condition on it, or by a variant such as `group-aria-expanded:`.
+  function rotatesWithState(value) {
+    return staticParts(value).some(({ text, conditions }) =>
+      text
+        .split(/\s+/)
+        .filter(token => ROTATION.test(token))
+        .some(token => {
+          const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
+          return DISCLOSURE_STATE.test(variants) || conditions.some(condition => DISCLOSURE_STATE.test(condition));
+        }),
+    );
+  }
+
+  const chevronName = node => {
+    const value = node.type === 'JSXElement' ? node.openingElement.name : node;
+    const name = value.type === 'JSXIdentifier' || value.type === 'Identifier' ? value.name : '';
+    return isChevronName(name) ? name : undefined;
+  };
+  const unwrap = node =>
+    ['ParenthesizedExpression', 'TSAsExpression', 'TSNonNullExpression'].includes(node.type)
+      ? unwrap(node.expression)
+      : node;
+
+  return {
+    JSXOpeningElement(node) {
+      if (node.name.type !== 'JSXIdentifier' || !isChevronName(node.name.name)) return;
+      for (const attribute of node.attributes) {
+        if (attribute.type !== 'JSXAttribute' || !['className', 'style'].includes(attribute.name.name)) continue;
+        if (rotatesWithState(attribute.value)) report(attribute);
+      }
+    },
+    ConditionalExpression(node) {
+      const [a, b] = [chevronName(unwrap(node.consequent)), chevronName(unwrap(node.alternate))];
+      if (a && b && a !== b && DISCLOSURE_STATE.test(textOf(node.test))) report(node);
     },
   };
 }
@@ -981,6 +1146,7 @@ const plugin = {
     'page-layout-props': { meta: { type: 'problem', schema: false }, create: pageLayoutProps },
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
+    'disclosure-chevron': { meta: { type: 'suggestion', schema: false }, create: disclosureChevron },
   },
 };
 
@@ -1013,6 +1179,7 @@ export const recommended = {
   'playground-ui/page-layout-props': 'error',
   'playground-ui/date-locale': 'error',
   'playground-ui/no-page-spacing': 'error',
+  'playground-ui/disclosure-chevron': 'error',
   ...copyRules,
 };
 

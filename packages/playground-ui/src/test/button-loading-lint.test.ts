@@ -19,6 +19,9 @@ const loader = (name = 'Button') => ({
 const label = (name = 'Button') => ({
   message: `Keep <${name}>'s label the same while it loads: \`loading\` already shows it.`,
 });
+const progress = (name = 'Button') => ({
+  message: `Show progress with <${name}>'s \`loading\` prop and keep its label, not a label that switches to say it's working.`,
+});
 
 tester.run('button-loading', plugin.rules['button-loading'], {
   valid: [
@@ -32,8 +35,20 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={save.isPending}>{save.isError ? 'Try again' : 'Save'}</Button>"),
     },
     {
-      name: 'allows a label that changes without loading',
-      code: jsx("<Button disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>"),
+      name: 'allows a label that changes with a state the button is not disabled by',
+      code: jsx("<Button disabled={!form.isDirty}>{save.isPending ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
+      name: 'allows a disabled button whose label changes to something other than progress',
+      code: jsx("<Button disabled={plan.isCurrent}>{plan.isCurrent ? 'Current plan' : 'Upgrade'}</Button>"),
+    },
+    {
+      name: 'allows a progress label kept apart from another member of the same object',
+      code: jsx("<Button disabled={save.isPending}>{save.isError ? 'Retrying' : 'Save'}</Button>"),
+    },
+    {
+      name: 'allows a progress label on a button disabled by a literal',
+      code: jsx("<Button disabled>{saving ? 'Saving…' : 'Save'}</Button>"),
     },
     {
       name: 'allows a label that changes with one side of an && that loading gets',
@@ -136,6 +151,43 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     },
   ],
   invalid: [
+    {
+      name: 'flags a label that switches to progress on the state that disables the button',
+      code: jsx("<Button disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>"),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label when the disabled state has more to it',
+      code: jsx(
+        "<Button disabled={update.isPending || !form.isDirty}>{update.isPending ? 'Saving…' : 'Save changes'}</Button>",
+      ),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label on a comparison against the same state',
+      code: jsx("<Button disabled={pending !== null}>{pending === 'approve' ? 'Approving…' : 'Approve'}</Button>"),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label without an ellipsis, through a constant',
+      code: jsx(
+        "<Button disabled={busy}>{switching ? 'Signing out' : 'Switch account'}</Button>",
+        'const busy = switching || other;',
+      ),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label shown with &&',
+      code: jsx("<Button disabled={saving}>{saving && 'Saving'}{!saving && 'Save'}</Button>"),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a Notice.Button that switches to progress',
+      code: jsx(
+        "<Notice.Button disabled={retry.isPending}>{retry.isPending ? 'Retrying…' : 'Retry now'}</Notice.Button>",
+      ),
+      errors: [progress('Notice.Button')],
+    },
     { name: 'flags a Spinner child', code: jsx('<Button><Spinner /> Save</Button>'), errors: [loader()] },
     {
       name: 'flags a Spinner in icon and iconEnd',
