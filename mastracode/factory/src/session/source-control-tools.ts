@@ -29,6 +29,7 @@ import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
+import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type {
   ProjectRepository,
   SourceControlRepository,
@@ -259,6 +260,7 @@ export async function createSourceControlTools({
   providers,
   audit,
   workItems,
+  intake,
   workItem,
 }: {
   requestContext: RequestContext;
@@ -268,6 +270,7 @@ export async function createSourceControlTools({
     WorkItemsStorage,
     'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions'
   >;
+  intake?: Pick<IntakeStorage, 'getConfig'>;
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
@@ -354,7 +357,13 @@ export async function createSourceControlTools({
     if (!item || boardForWorkItem(item) !== 'work' || isPullRequestCard({ source })) {
       throw new Error('The followed card is not a Work item that owns a pull request.');
     }
-    const link = await resolveWorkItemRepository({ ...scope, sourceControl: provider.storage, item });
+    const intakeConfig = await intake?.getConfig({ orgId, integrationIds: ['linear'] });
+    const link = await resolveWorkItemRepository({
+      ...scope,
+      sourceControl: provider.storage,
+      item,
+      linearRepositoryMap: intakeConfig?.linear?.repositoryByLinearProject,
+    });
     if (link.status !== 'resolved' || link.projectRepositoryId !== projectRepository.id) {
       throw new Error('The work item does not resolve to the selected repository.');
     }
@@ -436,19 +445,31 @@ export async function createSourceControlTools({
         }
         if (destination) {
           const { branch, expectedHead } = destination;
-          const commit = await pushExistingRepositoryHead(sandbox, workdir, { branch, expectedHead, access });
+          const { commit, upToDate } = await pushExistingRepositoryHead(sandbox, workdir, {
+            branch,
+            expectedHead,
+            access,
+          });
           await emitAgentAudit(audit, requestContext, {
             action: 'factory.agent.push',
             targets: [{ type: 'repository', id: target.repository.slug }],
             metadata: {
               branch,
               commit,
+              upToDate,
               workItemId: input.workItem,
               provider: target.provider.id,
               repository: target.repository.slug,
             },
           });
-          return { pushed: true, branch, repository: target.repository.slug, workItemId: input.workItem, commit };
+          return {
+            pushed: true,
+            branch,
+            repository: target.repository.slug,
+            workItemId: input.workItem,
+            commit,
+            upToDate,
+          };
         }
         const branch = target.session.branch;
         // Materialize the session branch at the active HEAD without discarding

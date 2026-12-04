@@ -1404,13 +1404,13 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
     };
     const push = async (
       workItem?: string,
-      workItems?: Awaited<ReturnType<typeof createFactoryStorageForTests>>['workItems'],
+      cardStorage?: Pick<Awaited<ReturnType<typeof createFactoryStorageForTests>>, 'workItems' | 'intake'>,
     ) => {
       const built = await createSourceControlTools({
         requestContext: requestContext(),
         providers: [{ id: provider, storage: setup.storage, versionControl: setup.versionControl }],
         audit: setup.audit,
-        workItems,
+        ...cardStorage,
       });
       return (built.source_control_push_branch!.execute as any)(
         { ...(repository === 'acme/repo' ? {} : { repository }), ...(workItem ? { workItem } : {}) },
@@ -1425,11 +1425,19 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
     describe('followed Work card', () => {
       beforeAll(() => seedTemplate('acme/repo'));
 
-      async function followedCard({ followed = true, cardRepo = 'acme/repo' } = {}) {
+      async function followedCard({ followed = true, cardRepo = 'acme/repo', recorded = true, linear = false } = {}) {
         const setup = await checkoutFixture('acme/repo');
-        const { workItems } = await createFactoryStorageForTests();
+        const { workItems, intake } = await createFactoryStorageForTests();
         const orgId = 'org-1';
         const factoryProjectId = 'project-1';
+        if (linear) {
+          await intake.saveConfig({
+            orgId,
+            config: {
+              linear: { enabled: true, sourceIds: null, repositoryByLinearProject: { 'linear-project': cardRepo } },
+            },
+          });
+        }
         const { item } = await workItems.upsert({
           orgId,
           userId: 'user-1',
@@ -1438,7 +1446,11 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
             board: 'work',
             title: 'Followed fix',
             stages: ['pr-review'],
-            metadata: { repository: cardRepo, openPullRequestNumber: 17 },
+            ...(linear ? { externalSource: { integrationId: 'linear', type: 'issue', externalId: 'ENG-1' } } : {}),
+            metadata: {
+              ...(linear ? { linearProjectId: 'linear-project', identifier: 'ENG-1' } : { repository: cardRepo }),
+              ...(recorded ? { openPullRequestNumber: 17 } : {}),
+            },
           },
         });
         if (followed) {
@@ -1453,7 +1465,7 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
             reason: 'subscribed',
           });
         }
-        const target = workItemBranch({ id: item.id, source: 'manual' });
+        const target = linear ? 'factory/linear-eng-1' : workItemBranch({ id: item.id, source: 'manual' });
         const ref = 'refs/heads/' + target;
         const pr = {
           id: '17',
@@ -1465,7 +1477,7 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
         };
         setup.getPullRequest.mockResolvedValue(pr);
         setup.remote('update-ref', ref, setup.base);
-        return { ...setup, ref, pr, target, run: () => setup.push(item.id, workItems) };
+        return { ...setup, ref, pr, target, run: () => setup.push(item.id, { workItems, intake }) };
       }
 
       it('pushes a followed card fix without moving the caller branch or changing its state (#29811)', async () => {
@@ -1487,15 +1499,49 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
         );
       });
 
-      it.each(['not followed', 'different repository', 'missing recording', 'closed', 'fork', 'different branch'])(
+      it('updates the PR in the Linear project’s mapped repository', async () => {
+        const { commit, ref, remote, run } = await followedCard({ linear: true });
+        const head = commit('review fix');
+        await expect(run()).resolves.toMatchObject({ commit: head, upToDate: false });
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('updates the PR even when checkout config would push only submodules', async () => {
+        const { git, commit, ref, remote, run } = await followedCard();
+        git('config', 'push.recurseSubmodules', 'only');
+        const head = commit('review fix');
+        await run();
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('reports that the PR already has the commit', async () => {
+        const { base, ref, remote, run, emitAgent } = await followedCard();
+        await expect(run()).resolves.toMatchObject({ commit: base, upToDate: true });
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({ metadata: expect.objectContaining({ upToDate: true }) }),
+          }),
+        );
+      });
+
+      it('refuses a card with no recorded PR without looking up a PR', async () => {
+        const { base, commit, ref, remote, run, getPullRequest, emitAgent } = await followedCard({ recorded: false });
+        commit('review fix');
+        await expect(run()).rejects.toThrow('The work item has no recorded open pull request.');
+        expect(getPullRequest).not.toHaveBeenCalled();
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).not.toHaveBeenCalled();
+      });
+
+      it.each(['not followed', 'different repository', 'missing PR', 'closed', 'fork', 'different branch'])(
         'refuses to push when the destination is %s',
         async condition => {
           const setup = await followedCard({
             followed: condition !== 'not followed',
             cardRepo: condition === 'different repository' ? 'acme/other' : 'acme/repo',
           });
-          if (condition === 'missing recording')
-            (setup.versionControl.getPullRequest as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+          if (condition === 'missing PR') setup.getPullRequest.mockResolvedValue(null);
           if (condition === 'closed') setup.pr.state = 'closed';
           if (condition === 'fork') setup.pr.headRepositoryExternalId = 'fork';
           if (condition === 'different branch') setup.pr.headBranch = 'main';
