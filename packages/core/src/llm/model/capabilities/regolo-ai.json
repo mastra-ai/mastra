@@ -32,6 +32,12 @@
         "values": ["low", "medium", "high"]
       }
     ],
+    "gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "glm5.2": [
       {
         "type": "effort",
@@ -46,12 +52,6 @@
     "gemma4-31b": [
       {
         "type": "toggle"
-      }
-    ],
-    "gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ]
   }

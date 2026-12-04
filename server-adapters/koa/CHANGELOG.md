@@ -1,5 +1,13 @@
 # @mastra/koa
 
+## 1.7.32-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/server@1.88.0-alpha.2
+
 ## 1.7.32-alpha.1
 
 ### Patch Changes
