@@ -525,8 +525,11 @@ function buttonLoading(context) {
     for (const side of sides) {
       if (side.type === 'Identifier' || side.type === 'MemberExpression') truthy.add(textOf(side));
       if (isEquality(side) && side.operator.startsWith('!')) {
-        const [value, other] = isNothing(side.right) ? [side.left, side.right] : [side.right, side.left];
-        if (isNothing(other)) nonNull.add(textOf(value));
+        // Only null and undefined: `status !== false` still lets `status` be '' or 0.
+        const isNullish = node =>
+          (node.type === 'Literal' && node.value === null) || (node.type === 'Identifier' && node.name === 'undefined');
+        const [value, other] = isNullish(side.right) ? [side.left, side.right] : [side.right, side.left];
+        if (isNullish(other)) nonNull.add(textOf(value));
       }
     }
     return { held, truthy, nonNull };

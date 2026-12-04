@@ -59,6 +59,14 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button disabled={Boolean(status)}>{status === 0 ? 'Saving…' : 'Save'}</Button>"),
     },
     {
+      name: 'allows a progress label on false under a disabled that only rules out false',
+      code: jsx("<Button disabled={status !== false}>{status === false ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
+      name: 'allows a progress label on an empty string under a disabled that only rules it out',
+      code: jsx("<Button disabled={status !== ''}>{status === '' ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
       name: 'allows a loose comparison that also matches a falsy value',
       code: jsx("<Button disabled={Boolean(status)}>{status == '0' ? 'Saving…' : 'Save'}</Button>"),
     },
