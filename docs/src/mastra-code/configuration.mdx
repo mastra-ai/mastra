@@ -482,10 +482,10 @@ Some MCP servers implement the [MCP Tasks extension (SEP-2663)](https://modelcon
 
 `tasks` accepts `true` or an object with these optional fields:
 
-- `pollIntervalMs`: How often to poll a task, in milliseconds. Defaults to `5000`.
+- `pollIntervalMs`: How often to poll a task, in milliseconds, when the server doesn't suggest an interval. Defaults to `5000`. A server's suggestion takes precedence, and either value is kept between 100 ms and 1 hour.
 - `maxWaitMs`: The longest time to wait for a task, in milliseconds. When it runs out, Mastra Code cancels the task and the tool call fails. There is no limit by default, so set one for servers whose tasks can stall.
 
-Tasks are off by default. Mastra Code declines input requests from a task, so a server that needs user input mid-task gets a decline. A server with an invalid `tasks` value is skipped with a reason, like other invalid entries. See the [`MCPClient` `tasks` reference](/reference/tools/mcp-client#tasks-property-experimental) for how tasks behave.
+Tasks are off by default. Mastra Code can't answer a task that asks for user input, so that tool call fails and the task stays open on the server until its TTL ends. Enabling tasks doesn't tell the server that Mastra Code accepts input requests. A server with an invalid `tasks` value is skipped with a reason, like other invalid entries. See the [`MCPClient` `tasks` reference](https://mastra.ai/reference/tools/mcp-client#tasks-property-experimental) for how tasks behave.
 
 :::warning
 MCP Tasks support is experimental and may change in any release.

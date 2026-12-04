@@ -179,7 +179,7 @@ describe('createMcpManager', () => {
       expect(serverDef.requestInit).toEqual({ headers: { Authorization: 'Bearer tok' } });
     });
 
-    it('passes tasks and a declining input-request handler for an http server with tasks on', async () => {
+    it('passes tasks without an input-request handler for an http server with tasks on', async () => {
       setupConfig({ mcpServers: { remote: { url: 'https://mcp.example.com/mcp', tasks: { maxWaitMs: 60_000 } } } });
 
       MockedMCPClient.mockImplementation(function (this: any) {
@@ -192,10 +192,39 @@ describe('createMcpManager', () => {
 
       const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['remote']!;
       expect(serverDef.tasks).toEqual({ maxWaitMs: 60_000 });
-      expect(serverDef.inputRequests).toBeTypeOf('function');
-      await expect(
-        serverDef.inputRequests!({ key: '1', params: {} as any, signal: new AbortController().signal }),
-      ).resolves.toEqual({ action: 'decline' });
+      // A handler would also advertise elicitation, inviting input requests Mastra Code can't answer.
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
+    it('hides suspend from tools of a tasks-enabled server so task input fails instead of hanging', async () => {
+      setupConfig({ mcpServers: { slow: { command: 'npx', tasks: true }, plain: { command: 'npx' } } });
+
+      const slowExecute = vi.fn().mockResolvedValue('slow-result');
+      const plainExecute = vi.fn().mockResolvedValue('plain-result');
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({
+          toolsets: { slow: { run: { execute: slowExecute } }, plain: { run: { execute: plainExecute } } },
+          errors: {},
+        });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+      const tools = manager.getTools();
+
+      const suspend = vi.fn();
+      const context = { runId: 'r1', agent: { suspend, resumeData: undefined }, workflow: { suspend } };
+      await expect(tools['slow_run'].execute({ a: 1 }, context)).resolves.toBe('slow-result');
+      const slowContext = slowExecute.mock.calls[0]![1];
+      expect(slowContext.runId).toBe('r1');
+      expect(slowContext.agent).toHaveProperty('resumeData');
+      expect(slowContext.agent.suspend).toBeUndefined();
+      expect(slowContext.workflow.suspend).toBeUndefined();
+      expect(context.agent.suspend).toBe(suspend);
+
+      await expect(tools['plain_run'].execute({ a: 1 }, context)).resolves.toBe('plain-result');
+      expect(plainExecute.mock.calls[0]![1].agent.suspend).toBe(suspend);
     });
 
     it('passes tasks for a stdio server with tasks on', async () => {
@@ -211,7 +240,7 @@ describe('createMcpManager', () => {
 
       const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['fs']!;
       expect(serverDef.tasks).toBe(true);
-      expect(serverDef.inputRequests).toBeTypeOf('function');
+      expect(serverDef).not.toHaveProperty('inputRequests');
     });
 
     it('leaves tasks and inputRequests off when a server does not enable tasks', async () => {
@@ -249,7 +278,7 @@ describe('createMcpManager', () => {
 
       const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['sdk']!;
       expect(serverDef.tasks).toEqual({ pollIntervalMs: 1000 });
-      expect(serverDef.inputRequests).toBeTypeOf('function');
+      expect(serverDef).not.toHaveProperty('inputRequests');
     });
 
     it('builds http server def without headers', async () => {

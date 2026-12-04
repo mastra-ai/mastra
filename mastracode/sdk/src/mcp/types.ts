@@ -20,7 +20,7 @@ export interface McpStdioServerConfig {
    * Opts this server into MCP Tasks (SEP-2663). When enabled, Mastra Code advertises the
    * `io.modelcontextprotocol/tasks` extension, so the server may turn tool calls into
    * long-running tasks that are polled until they finish. Pass an object to tune polling.
-   * Off by default. Input requests from a task are declined.
+   * Off by default. A tool call whose task needs user input fails, since Mastra Code cannot answer it.
    *
    * @experimental SEP-2663 extension; this option may change.
    */
@@ -42,7 +42,7 @@ export interface McpHttpServerConfig {
    * Opts this server into MCP Tasks (SEP-2663). When enabled, Mastra Code advertises the
    * `io.modelcontextprotocol/tasks` extension, so the server may turn tool calls into
    * long-running tasks that are polled until they finish. Pass an object to tune polling.
-   * Off by default. Input requests from a task are declined.
+   * Off by default. A tool call whose task needs user input fails, since Mastra Code cannot answer it.
    *
    * @experimental SEP-2663 extension; this option may change.
    */

@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from '
 import { dirname, join } from 'node:path';
 import type {
   MCPClient,
-  MCPInputRequestHandler,
   MCPServerSettledResult,
   MastraMCPServerDefinition,
   OAuthClientInformation,
@@ -179,13 +178,30 @@ class FileOAuthStorage implements OAuthStorage {
  */
 const DEFAULT_OAUTH_CONFIG: McpHttpOAuthConfig = { redirectUrl: DEFAULT_OAUTH_REDIRECT_URL };
 
-// Mastra Code has no UI for answering MCP task input requests. Without a handler the MCP
-// client suspends the tool call, and nothing in Mastra Code resumes it, so the run would hang.
-// Declining lets the server fail or finish the task with a normal tool result or error.
-const declineInputRequests: MCPInputRequestHandler = async () => ({ action: 'decline' });
+function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks'> {
+  return cfg.tasks ? { tasks: cfg.tasks } : {};
+}
 
-function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks' | 'inputRequests'> {
-  return cfg.tasks ? { tasks: cfg.tasks, inputRequests: declineInputRequests } : {};
+/**
+ * Mastra Code has no UI for answering MCP task input requests. Given a `suspend`, the MCP client
+ * suspends a tool call whose task needs input, and nothing in Mastra Code resumes it, so the run
+ * would hang. Without one, the call fails with `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED` instead.
+ * An `inputRequests` handler is not used for this: setting one also advertises elicitation
+ * support, so servers would ask for input on ordinary calls and only ever get declines.
+ */
+function withoutTaskInputSuspend(tool: any): any {
+  const execute = tool?.execute;
+  if (typeof execute !== 'function') return tool;
+  tool.execute = (input: unknown, context?: any) => {
+    if (!context) return execute.call(tool, input, context);
+    const { agent, workflow } = context;
+    return execute.call(tool, input, {
+      ...context,
+      ...(agent ? { agent: { ...agent, suspend: undefined } } : {}),
+      ...(workflow ? { workflow: { ...workflow, suspend: undefined } } : {}),
+    });
+  };
+  return tool;
 }
 
 function getOAuthStoragePath(projectDir: string, name: string, cfg: McpHttpServerConfig): string {
@@ -475,7 +491,7 @@ export function createMcpManager(
     let status: McpServerStatus;
     if (outcome.error === undefined && toolNames.length > 0) {
       for (const [toolName, toolConfig] of Object.entries(serverTools)) {
-        tools[`${name}_${toolName}`] = toolConfig;
+        tools[`${name}_${toolName}`] = cfg.tasks ? withoutTaskInputSuspend(toolConfig) : toolConfig;
       }
       status = { name, connected: true, toolCount: toolNames.length, toolNames, transport };
     } else {
