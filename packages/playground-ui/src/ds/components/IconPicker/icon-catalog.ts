@@ -3,14 +3,19 @@ import type { IconName } from './lib/icon-appearance';
 import type { CentralIconProps } from '@/ds/icons/central/create-central-icon';
 import { IconAgents } from '@/ds/icons/central/IconAgents';
 import { IconArchive } from '@/ds/icons/central/IconArchive';
+import { IconAudio } from '@/ds/icons/central/IconAudio';
+import { IconBasket1 } from '@/ds/icons/central/IconBasket1';
 import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBlocks } from '@/ds/icons/central/IconBlocks';
 import { IconBook } from '@/ds/icons/central/IconBook';
 import { IconBox } from '@/ds/icons/central/IconBox';
 import { IconBrain } from '@/ds/icons/central/IconBrain';
 import { IconBranch } from '@/ds/icons/central/IconBranch';
 import { IconBug } from '@/ds/icons/central/IconBug';
 import { IconBuildings } from '@/ds/icons/central/IconBuildings';
+import { IconCalculator } from '@/ds/icons/central/IconCalculator';
 import { IconCalendar1 } from '@/ds/icons/central/IconCalendar1';
+import { IconCamera2 } from '@/ds/icons/central/IconCamera2';
 import { IconChart3 } from '@/ds/icons/central/IconChart3';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
@@ -19,45 +24,95 @@ import { IconChip } from '@/ds/icons/central/IconChip';
 import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconCloud } from '@/ds/icons/central/IconCloud';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
+import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
 import { IconCoins } from '@/ds/icons/central/IconCoins';
 import { IconCompassRound } from '@/ds/icons/central/IconCompassRound';
+import { IconComponents } from '@/ds/icons/central/IconComponents';
+import { IconConsole } from '@/ds/icons/central/IconConsole';
+import { IconCreditCard1 } from '@/ds/icons/central/IconCreditCard1';
+import { IconDices } from '@/ds/icons/central/IconDices';
+import { IconDollar } from '@/ds/icons/central/IconDollar';
+import { IconEarth } from '@/ds/icons/central/IconEarth';
+import { IconEmail2 } from '@/ds/icons/central/IconEmail2';
+import { IconEmojiSmile } from '@/ds/icons/central/IconEmojiSmile';
+import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
+import { IconFileText } from '@/ds/icons/central/IconFileText';
+import { IconFingerPrint1 } from '@/ds/icons/central/IconFingerPrint1';
 import { IconFire2 } from '@/ds/icons/central/IconFire2';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
 import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconFork } from '@/ds/icons/central/IconFork';
+import { IconGanttChart } from '@/ds/icons/central/IconGanttChart';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
 import { IconGift1 } from '@/ds/icons/central/IconGift1';
 import { IconGlobe } from '@/ds/icons/central/IconGlobe';
 import { IconGraduateCap } from '@/ds/icons/central/IconGraduateCap';
 import { IconHammer } from '@/ds/icons/central/IconHammer';
+import { IconHand5Finger } from '@/ds/icons/central/IconHand5Finger';
 import { IconHashtag } from '@/ds/icons/central/IconHashtag';
+import { IconHistory } from '@/ds/icons/central/IconHistory';
 import { IconHome } from '@/ds/icons/central/IconHome';
+import { IconHourglass } from '@/ds/icons/central/IconHourglass';
+import { IconImages1 } from '@/ds/icons/central/IconImages1';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
+import { IconInfinity } from '@/ds/icons/central/IconInfinity';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconKey2 } from '@/ds/icons/central/IconKey2';
+import { IconKeyboard } from '@/ds/icons/central/IconKeyboard';
 import { IconLab } from '@/ds/icons/central/IconLab';
 import { IconLaw } from '@/ds/icons/central/IconLaw';
 import { IconLayersThree } from '@/ds/icons/central/IconLayersThree';
+import { IconLayoutDashboard } from '@/ds/icons/central/IconLayoutDashboard';
+import { IconLibrary } from '@/ds/icons/central/IconLibrary';
 import { IconLightBulbSimple } from '@/ds/icons/central/IconLightBulbSimple';
+import { IconLineChart1 } from '@/ds/icons/central/IconLineChart1';
 import { IconLock } from '@/ds/icons/central/IconLock';
+import { IconMacbook } from '@/ds/icons/central/IconMacbook';
 import { IconMagicWand } from '@/ds/icons/central/IconMagicWand';
+import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
+import { IconMap } from '@/ds/icons/central/IconMap';
 import { IconMapPin } from '@/ds/icons/central/IconMapPin';
+import { IconMicrophone } from '@/ds/icons/central/IconMicrophone';
+import { IconMoon } from '@/ds/icons/central/IconMoon';
 import { IconPackage } from '@/ds/icons/central/IconPackage';
+import { IconPaperclip1 } from '@/ds/icons/central/IconPaperclip1';
+import { IconPencil } from '@/ds/icons/central/IconPencil';
+import { IconPersona } from '@/ds/icons/central/IconPersona';
+import { IconPhone } from '@/ds/icons/central/IconPhone';
+import { IconPin } from '@/ds/icons/central/IconPin';
+import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
 import { IconPullRequest } from '@/ds/icons/central/IconPullRequest';
 import { IconPuzzle } from '@/ds/icons/central/IconPuzzle';
 import { IconRadar } from '@/ds/icons/central/IconRadar';
+import { IconReceiptBill } from '@/ds/icons/central/IconReceiptBill';
+import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconRocket } from '@/ds/icons/central/IconRocket';
+import { IconRuler } from '@/ds/icons/central/IconRuler';
+import { IconScissors1 } from '@/ds/icons/central/IconScissors1';
 import { IconScript } from '@/ds/icons/central/IconScript';
+import { IconSend } from '@/ds/icons/central/IconSend';
 import { IconServer } from '@/ds/icons/central/IconServer';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { IconShield } from '@/ds/icons/central/IconShield';
+import { IconSignalTower } from '@/ds/icons/central/IconSignalTower';
 import { IconSiren } from '@/ds/icons/central/IconSiren';
+import { IconSnowFlakes } from '@/ds/icons/central/IconSnowFlakes';
 import { IconSparklesTwo } from '@/ds/icons/central/IconSparklesTwo';
 import { IconStar } from '@/ds/icons/central/IconStar';
+import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
+import { IconStorage } from '@/ds/icons/central/IconStorage';
+import { IconSun } from '@/ds/icons/central/IconSun';
+import { IconTable } from '@/ds/icons/central/IconTable';
+import { IconTag } from '@/ds/icons/central/IconTag';
 import { IconTarget } from '@/ds/icons/central/IconTarget';
 import { IconTicket } from '@/ds/icons/central/IconTicket';
+import { IconTodos } from '@/ds/icons/central/IconTodos';
+import { IconTrainFrontView } from '@/ds/icons/central/IconTrainFrontView';
 import { IconTrophy } from '@/ds/icons/central/IconTrophy';
 import { IconUser } from '@/ds/icons/central/IconUser';
 import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
+import { IconVideoClip } from '@/ds/icons/central/IconVideoClip';
 import { IconWallet3 } from '@/ds/icons/central/IconWallet3';
 import { IconWebhooks } from '@/ds/icons/central/IconWebhooks';
 import { IconZap } from '@/ds/icons/central/IconZap';
@@ -131,4 +186,59 @@ export const ICON_CATALOG = {
   wallet: { label: 'Wallet', keywords: ['money', 'billing', 'payment'], Glyph: IconWallet3 },
   webhook: { label: 'Webhook', keywords: ['integration', 'event', 'callback'], Glyph: IconWebhooks },
   zap: { label: 'Zap', keywords: ['lightning', 'fast', 'trigger', 'power'], Glyph: IconZap },
+  audio: { label: 'Audio', keywords: ['sound', 'wave', 'podcast', 'voice'], Glyph: IconAudio },
+  basket: { label: 'Basket', keywords: ['shop', 'cart', 'order', 'buy'], Glyph: IconBasket1 },
+  blocks: { label: 'Blocks', keywords: ['modules', 'build', 'parts', 'apps'], Glyph: IconBlocks },
+  calculator: { label: 'Calculator', keywords: ['math', 'numbers', 'finance'], Glyph: IconCalculator },
+  camera: { label: 'Camera', keywords: ['photo', 'picture', 'capture'], Glyph: IconCamera2 },
+  'code-tree': { label: 'Code tree', keywords: ['files', 'structure', 'repo'], Glyph: IconCodeTree },
+  components: { label: 'Components', keywords: ['design system', 'ui', 'parts'], Glyph: IconComponents },
+  console: { label: 'Console', keywords: ['terminal', 'shell', 'cli', 'command'], Glyph: IconConsole },
+  'credit-card': { label: 'Credit card', keywords: ['payment', 'billing', 'card'], Glyph: IconCreditCard1 },
+  dashboard: { label: 'Dashboard', keywords: ['layout', 'overview', 'panels'], Glyph: IconLayoutDashboard },
+  dice: { label: 'Dice', keywords: ['random', 'game', 'chance'], Glyph: IconDices },
+  dollar: { label: 'Dollar', keywords: ['money', 'price', 'revenue', 'cost'], Glyph: IconDollar },
+  earth: { label: 'Earth', keywords: ['world', 'planet', 'global'], Glyph: IconEarth },
+  email: { label: 'Email', keywords: ['mail', 'message', 'inbox'], Glyph: IconEmail2 },
+  eye: { label: 'Eye', keywords: ['view', 'watch', 'visibility', 'monitor'], Glyph: IconEyeOpen },
+  file: { label: 'File', keywords: ['document', 'page', 'text'], Glyph: IconFileText },
+  fingerprint: { label: 'Fingerprint', keywords: ['identity', 'auth', 'security'], Glyph: IconFingerPrint1 },
+  fork: { label: 'Fork', keywords: ['git', 'branch', 'split'], Glyph: IconFork },
+  gantt: { label: 'Gantt chart', keywords: ['timeline', 'roadmap', 'schedule', 'plan'], Glyph: IconGanttChart },
+  gear: { label: 'Gear', keywords: ['settings', 'config', 'preferences'], Glyph: IconSettingsGear5 },
+  hand: { label: 'Hand', keywords: ['stop', 'wave', 'hello', 'manual'], Glyph: IconHand5Finger },
+  history: { label: 'History', keywords: ['past', 'log', 'time', 'undo'], Glyph: IconHistory },
+  hourglass: { label: 'Hourglass', keywords: ['wait', 'time', 'pending'], Glyph: IconHourglass },
+  images: { label: 'Images', keywords: ['photos', 'gallery', 'media'], Glyph: IconImages1 },
+  infinity: { label: 'Infinity', keywords: ['loop', 'forever', 'endless'], Glyph: IconInfinity },
+  keyboard: { label: 'Keyboard', keywords: ['type', 'input', 'shortcut'], Glyph: IconKeyboard },
+  laptop: { label: 'Laptop', keywords: ['computer', 'device', 'macbook'], Glyph: IconMacbook },
+  library: { label: 'Library', keywords: ['books', 'collection', 'knowledge'], Glyph: IconLibrary },
+  'line-chart': { label: 'Line chart', keywords: ['trend', 'graph', 'metrics', 'analytics'], Glyph: IconLineChart1 },
+  map: { label: 'Map', keywords: ['location', 'route', 'navigation'], Glyph: IconMap },
+  microphone: { label: 'Microphone', keywords: ['voice', 'record', 'audio'], Glyph: IconMicrophone },
+  moon: { label: 'Moon', keywords: ['night', 'dark', 'sleep'], Glyph: IconMoon },
+  paperclip: { label: 'Paperclip', keywords: ['attachment', 'attach', 'file'], Glyph: IconPaperclip1 },
+  pencil: { label: 'Pencil', keywords: ['edit', 'write', 'draft'], Glyph: IconPencil },
+  persona: { label: 'Persona', keywords: ['profile', 'character', 'identity'], Glyph: IconPersona },
+  phone: { label: 'Phone', keywords: ['call', 'mobile', 'contact'], Glyph: IconPhone },
+  pin: { label: 'Pin', keywords: ['pinned', 'important', 'keep'], Glyph: IconPin },
+  plugin: { label: 'Plugin', keywords: ['integration', 'extension', 'connect'], Glyph: IconPlugin1 },
+  receipt: { label: 'Receipt', keywords: ['bill', 'invoice', 'expense'], Glyph: IconReceiptBill },
+  lifebuoy: { label: 'Lifebuoy', keywords: ['support', 'help', 'rescue'], Glyph: IconRescueRing },
+  ruler: { label: 'Ruler', keywords: ['measure', 'size', 'design'], Glyph: IconRuler },
+  scissors: { label: 'Scissors', keywords: ['cut', 'trim', 'clip'], Glyph: IconScissors1 },
+  send: { label: 'Send', keywords: ['share', 'submit', 'paper plane'], Glyph: IconSend },
+  signal: { label: 'Signal', keywords: ['broadcast', 'antenna', 'network', 'tower'], Glyph: IconSignalTower },
+  smile: { label: 'Smile', keywords: ['happy', 'emoji', 'feedback'], Glyph: IconEmojiSmile },
+  snowflake: { label: 'Snowflake', keywords: ['cold', 'freeze', 'winter'], Glyph: IconSnowFlakes },
+  stopwatch: { label: 'Stopwatch', keywords: ['timer', 'speed', 'latency'], Glyph: IconStopwatch },
+  storage: { label: 'Storage', keywords: ['database', 'data', 'disk'], Glyph: IconStorage },
+  sun: { label: 'Sun', keywords: ['day', 'light', 'weather'], Glyph: IconSun },
+  table: { label: 'Table', keywords: ['grid', 'rows', 'spreadsheet', 'data'], Glyph: IconTable },
+  tag: { label: 'Tag', keywords: ['label', 'category', 'price'], Glyph: IconTag },
+  todos: { label: 'Todos', keywords: ['tasks', 'checklist', 'list'], Glyph: IconTodos },
+  tools: { label: 'Tools', keywords: ['maintenance', 'wrench', 'fix', 'repair'], Glyph: IconMaintenance },
+  train: { label: 'Train', keywords: ['release', 'transport', 'schedule'], Glyph: IconTrainFrontView },
+  video: { label: 'Video', keywords: ['clip', 'movie', 'recording'], Glyph: IconVideoClip },
 } satisfies Record<IconName, IconCatalogEntry>;
