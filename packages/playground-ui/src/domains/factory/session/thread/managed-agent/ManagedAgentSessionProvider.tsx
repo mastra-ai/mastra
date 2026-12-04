@@ -11,12 +11,8 @@ import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
 import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
-import {
-  defaultModelQueryOptions,
-  useChatModelCatalogRead,
-  useDefaultModelQuery,
-  useFactoryWeb,
-} from '@mastra/react/hooks/factory';
+import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
+import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -128,6 +124,7 @@ export function ManagedAgentSessionProvider({
   threadId,
   baseUrl,
   activeModelId,
+  personalDefaults,
   modelFallback = false,
   onActivityChange,
   beforeFirstSend,
@@ -139,6 +136,8 @@ export function ManagedAgentSessionProvider({
   threadId?: string;
   baseUrl: string;
   activeModelId?: string;
+  /** The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`. */
+  personalDefaults: PersonalModelDefaults;
   /**
    * Whether the host's server falls back through a pack's models after the first. Off by default: a managed agent
    * runs one model per send, so the picker says that only a pack's first model runs.
@@ -187,22 +186,20 @@ export function ManagedAgentSessionProvider({
     () => (threadId ? readThreadModel(threadQuery.data?.metadata ?? undefined) : draftModel),
     [threadId, threadQuery.data, draftModel],
   );
-  const personalDefaults = useDefaultModelQuery();
-  const personal = personalDefaults.data;
-  const defaultsError = personalDefaults.error ?? undefined;
+  const { data: personal, error: defaultsError, load: readPersonalDefaults } = personalDefaults;
+  const defaultsPending = personal === undefined && defaultsError === undefined;
   const packs = useMemo(() => personalPacks(personal), [personal]);
   const resolvedModel = useMemo(() => resolveThreadModel(storedModel, packs), [storedModel, packs]);
   // Without the person's defaults, a thread on a pack has no known model; the picker shows the read's failure instead.
   const modelId = resolvedModel.modelId ?? (defaultsError ? undefined : activeModelId);
-  const web = useFactoryWeb();
   // Packs and the thinking default live in the person's defaults. A send or a pin that needs them waits for them,
   // and fails rather than guess a model when they can't be read.
   const loadPersonalDefaults = useCallback(
     () =>
-      queryClient.ensureQueryData(defaultModelQueryOptions(web)).catch((cause: unknown) => {
+      readPersonalDefaults().catch((cause: unknown) => {
         throw new Error('Unable to load your model defaults. Try again.', { cause });
       }),
-    [queryClient, web],
+    [readPersonalDefaults],
   );
   const saveThreadModel = useMutation({
     // Callers pass a change, not a whole value: the cached thread may not have loaded yet.
@@ -478,7 +475,7 @@ export function ManagedAgentSessionProvider({
       selection: threadSelection(storedModel),
       selectedThinkingLevel: resolvedModel.thinkingLevel,
       switching: saveThreadModel.isPending,
-      isLoading: (Boolean(threadId) && threadQuery.isPending) || personalDefaults.isPending,
+      isLoading: (Boolean(threadId) && threadQuery.isPending) || defaultsPending,
       error: defaultsError,
       select: selectModel,
     }),
@@ -492,7 +489,7 @@ export function ManagedAgentSessionProvider({
       saveThreadModel.isPending,
       threadId,
       threadQuery.isPending,
-      personalDefaults.isPending,
+      defaultsPending,
       defaultsError,
       selectModel,
     ],

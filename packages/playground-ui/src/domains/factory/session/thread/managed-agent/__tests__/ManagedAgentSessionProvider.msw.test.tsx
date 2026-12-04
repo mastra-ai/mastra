@@ -2,11 +2,12 @@
 import '@/test/inert-resize-observer';
 import type { CreateMemoryThreadResponse } from '@mastra/client-js';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
@@ -156,6 +157,11 @@ function serveThread(history: MastraDBMessage[]) {
   return { emit, ready, requests };
 }
 
+/** Reads the person's model defaults the way a host does and hands them to the session. */
+function HostedSession(props: Omit<ComponentProps<typeof ManagedAgentSessionProvider>, 'personalDefaults'>) {
+  return <ManagedAgentSessionProvider {...props} personalDefaults={usePersonalModelDefaults()} />;
+}
+
 function renderSession(
   children: ReactNode = <SessionView emptyState={<p>No messages yet</p>} />,
   onActivityChange?: (threadId: string, status: string | undefined) => void,
@@ -167,7 +173,7 @@ function renderSession(
     <SessionHostContext.Provider value={sessionHost}>
       <SidebarProvider>
         <OverlaysProvider>
-          <ManagedAgentSessionProvider
+          <HostedSession
             agentId={AGENT}
             resourceId={RESOURCE}
             threadId={sessionHost.threadId}
@@ -177,7 +183,7 @@ function renderSession(
             modelFallback={modelFallback}
           >
             {children}
-          </ManagedAgentSessionProvider>
+          </HostedSession>
         </OverlaysProvider>
       </SidebarProvider>
     </SessionHostContext.Provider>,

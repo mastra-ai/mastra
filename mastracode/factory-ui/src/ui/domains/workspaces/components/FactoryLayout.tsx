@@ -1,11 +1,11 @@
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { SessionRunObserver } from '@mastra/playground-ui/domains/factory';
-import { FeedEventsProvider } from '@mastra/react/hooks/factory';
+import { FeedEventsProvider, useSessionRunObserver } from '@mastra/react/hooks/factory';
 import { createContext, useContext } from 'react';
 import { Navigate, Outlet, useParams } from 'react-router';
 
 import { useFactoriesQuery } from '../../../../hooks/useFactories';
 import { AuthPendingSkeleton } from '../../auth/components/RootGuards';
+import { playDoneSound } from '../../settings/services/doneSound';
 import { GitHubAppCallbackHandler } from './GitHubAppCallbackHandler';
 import type { FactoryProject } from '../services/github';
 import { hasLinkedRepository } from '../services/factoryRepositories';
@@ -26,6 +26,11 @@ export function useActiveFactory(): FactoryProject {
 export function FactoryLayout() {
   const { factoryId } = useParams<{ factoryId: string }>();
   const { data: factories, isPending, isError } = useFactoriesQuery();
+  const factory = factories?.find(candidate => candidate.id === factoryId);
+  // Only a factory with a repository runs sessions.
+  useSessionRunObserver(factory && hasLinkedRepository(factory) ? factory.id : undefined, {
+    onRunFinished: playDoneSound,
+  });
 
   if (isPending) return <AuthPendingSkeleton label="Loading factories" />;
 
@@ -39,7 +44,6 @@ export function FactoryLayout() {
     );
   }
 
-  const factory = factories?.find(candidate => candidate.id === factoryId);
   // Unknown/deleted factory: bounce to the landing route, which redirects to
   // the first available factory (or onboarding when none exist).
   if (!factoryId || !factory) {
@@ -50,7 +54,6 @@ export function FactoryLayout() {
     <ActiveFactoryContext.Provider value={factory}>
       <GitHubAppCallbackHandler />
       <FeedEventsProvider factoryProjectId={factory.id}>
-        {hasLinkedRepository(factory) && <SessionRunObserver factoryId={factory.id} />}
         <Outlet />
       </FeedEventsProvider>
     </ActiveFactoryContext.Provider>

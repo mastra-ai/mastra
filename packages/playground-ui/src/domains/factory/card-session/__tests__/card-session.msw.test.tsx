@@ -8,7 +8,13 @@ import type {
   RunQueueResponse,
   SessionActivityResponse,
 } from '@mastra/client-js';
-import { useBindCardSession, useCardControls, useCardSessionPanel, useDraftCard } from '@mastra/react/hooks/factory';
+import {
+  useBindCardSession,
+  useCardControls,
+  useCardSessionPanel,
+  useDraftCard,
+  usePersonalModelDefaults,
+} from '@mastra/react/hooks/factory';
 import type { QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -158,6 +164,9 @@ function serveCard(served: WireCard) {
     ),
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
+    http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+      HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+    ),
     http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
       HttpResponse.json({ threads: [], total: 0, page: 0, perPage: 100, hasMore: false }),
     ),
@@ -167,19 +176,29 @@ function serveCard(served: WireCard) {
   );
 }
 
+/** The managed session as a host mounts it: the host reads the person's model defaults and hands them down. */
+function HostedSession({ threadId, children }: { threadId: string | undefined; children: ReactNode }) {
+  return (
+    <ManagedAgentSessionProvider
+      agentId={AGENT}
+      resourceId="user-1"
+      threadId={threadId}
+      baseUrl={TEST_BASE_URL}
+      personalDefaults={usePersonalModelDefaults()}
+    >
+      {children}
+    </ManagedAgentSessionProvider>
+  );
+}
+
 function renderHost(host: SessionHost, children: ReactNode) {
   return renderWithProviders(
     <SessionHostContext.Provider value={host}>
       <SidebarProvider>
         <OverlaysProvider>
-          <ManagedAgentSessionProvider
-            agentId={AGENT}
-            resourceId="user-1"
-            threadId={host.threadId}
-            baseUrl={TEST_BASE_URL}
-          >
+          <HostedSession threadId={host.threadId}>
             <CardPanelHostContext.Provider value={cardPanelHost}>{children}</CardPanelHostContext.Provider>
-          </ManagedAgentSessionProvider>
+          </HostedSession>
         </OverlaysProvider>
       </SidebarProvider>
     </SessionHostContext.Provider>,
