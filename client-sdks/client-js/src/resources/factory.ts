@@ -229,6 +229,11 @@ function readKnowledgeChange({ event, data }: SseFrame): KnowledgeChangeNotice |
   return value as KnowledgeChangeNotice;
 }
 
+/** The error a feed fails with when nothing, not even a ping, arrives for `idleTimeoutMs`. */
+function idleError(idleTimeoutMs: number): FactoryRequestError {
+  return new FactoryRequestError(0, '', `The feed sent nothing, not even a ping, for ${idleTimeoutMs} ms.`);
+}
+
 /**
  * What `read` makes of each frame. With `idleTimeoutMs`, every frame, a ping included, says the server is still there,
  * and a stream that goes that long without one fails with a {@link FactoryRequestError}.
@@ -240,6 +245,11 @@ function readFrames<T>(
 ): TransformStream<SseFrame, T> {
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const stopTimer = () => clearTimeout(idleTimer);
+  // A caller may reuse one signal across connections, so a finished stream lets go of it.
+  const finish = () => {
+    stopTimer();
+    signal?.removeEventListener('abort', stopTimer);
+  };
   let heard = () => {};
   return new TransformStream<SseFrame, T>({
     start(controller) {
@@ -247,10 +257,8 @@ function readFrames<T>(
       heard = () => {
         stopTimer();
         idleTimer = setTimeout(() => {
-          signal?.removeEventListener('abort', stopTimer);
-          controller.error(
-            new FactoryRequestError(0, '', `The feed sent nothing, not even a ping, for ${idleTimeoutMs} ms.`),
-          );
+          finish();
+          controller.error(idleError(idleTimeoutMs));
         }, idleTimeoutMs);
       };
       signal?.addEventListener('abort', stopTimer, { once: true });
@@ -261,8 +269,8 @@ function readFrames<T>(
       const value = read(frame);
       if (value !== undefined) controller.enqueue(value);
     },
-    flush: stopTimer,
-    cancel: stopTimer,
+    flush: finish,
+    cancel: finish,
   });
 }
 
@@ -542,11 +550,24 @@ export class Factory extends BaseResource {
     signal: AbortSignal | undefined,
     idleTimeoutMs?: number,
   ): Promise<ReadableStream<T>> {
-    const response = await this.request<Response>(path, {
-      stream: true,
-      headers: { Accept: 'text/event-stream' },
-      signal,
-    });
+    // A server that never answers fails like a silent one, so the caller can reconnect.
+    const connecting = new AbortController();
+    const connectTimer =
+      idleTimeoutMs === undefined
+        ? undefined
+        : setTimeout(() => connecting.abort(idleError(idleTimeoutMs)), idleTimeoutMs);
+    let response: Response;
+    try {
+      response = await this.request<Response>(path, {
+        stream: true,
+        headers: { Accept: 'text/event-stream' },
+        signal: signal ? AbortSignal.any([signal, connecting.signal]) : connecting.signal,
+      });
+    } catch (error) {
+      throw connecting.signal.aborted ? connecting.signal.reason : error;
+    } finally {
+      clearTimeout(connectTimer);
+    }
     if (!response.body) {
       throw new FactoryRequestError(response.status, response.statusText, 'The stream has no body.');
     }

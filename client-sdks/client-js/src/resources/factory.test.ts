@@ -363,6 +363,23 @@ describe('Factory resource', () => {
         vi.useRealTimers();
       });
 
+      it('fails with a Factory error when the server never answers within the idle timeout', async () => {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn((_url: string, init: RequestInit) => {
+            const { promise, reject } = Promise.withResolvers<Response>();
+            init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            return promise;
+          }),
+        );
+        const opening = client.getFactory('fp-1').feedEvents({ idleTimeoutMs: 1_000 });
+        opening.catch(() => {});
+
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        await expect(opening).rejects.toThrow('1000 ms');
+      });
+
       it('fails with a Factory error once nothing arrives for the idle timeout', async () => {
         liveFeed();
         const reader = (await client.getFactory('fp-1').feedEvents({ idleTimeoutMs: 1_000 })).getReader();

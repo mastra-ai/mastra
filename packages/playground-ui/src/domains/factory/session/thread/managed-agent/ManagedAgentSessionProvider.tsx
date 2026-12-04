@@ -292,7 +292,6 @@ export function ManagedAgentSessionProvider({
     mutationFn: async (message: OutgoingMessage | string) => {
       const outgoing = typeof message === 'string' ? { text: message } : message;
       const sendThreadId = threadId ?? draftThreadId.current;
-      draftThreadId.current = undefined;
       if (beforeFirstSend && chat.messages.length === 0 && !historyLoading && !historyError) await beforeFirstSend();
       // A message sent before the thread or the person's defaults load still goes out on the thread's own model.
       const sendStored = await savedModel();
@@ -323,6 +322,8 @@ export function ManagedAgentSessionProvider({
             ]
           : undefined,
       });
+      // Kept until the send lands, so a retry after a failed first send reuses the thread the draft created.
+      draftThreadId.current = undefined;
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
