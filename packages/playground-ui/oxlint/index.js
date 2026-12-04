@@ -1231,22 +1231,6 @@ const isImportant = raw => /(^|:)!|!$/.test(raw);
 // Class strings in an attribute value: literals and template parts, through cn()/clsx() calls, ternaries,
 // `&&`, arrays and clsx object keys. A comparison's operands are values, not classes. A constant declared in the
 // same file (`const ROW_CLASS = '…'`, `ROW_CLASSES.header`) is read through to its value.
-// The value of the `const` an identifier refers to, found through the identifier's own scopes, so a constant of the
-// same name in another function of the file is never read. Undefined for anything else (a parameter, a `let`).
-function constantInit(sourceCode, identifier) {
-  for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
-    const variable = scope.set.get(identifier.name);
-    if (!variable) continue;
-    const [definition] = variable.defs;
-    const isConst =
-      definition?.type === 'Variable' &&
-      definition.parent?.kind === 'const' &&
-      definition.node.id?.type === 'Identifier';
-    return isConst ? (definition.node.init ?? undefined) : undefined;
-  }
-  return undefined;
-}
-
 function attributeClassStrings(node, out = [], resolve = () => undefined, seen = new Set()) {
   if (!node) return out;
   const recurse = child => attributeClassStrings(child, out, resolve, seen);

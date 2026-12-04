@@ -61,7 +61,7 @@ function InstallBanner() {
         <Txt tone="ink" as="p" variant="subheading">
           Install app
         </Txt>
-        <Txt tone="muted" as="p" variant="caption" className="truncate">
+        <Txt tone="muted" as="p" variant="caption" truncate>
           Get faster access from your home screen
         </Txt>
       </div>
