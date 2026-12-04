@@ -2,32 +2,40 @@
 
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { IconTile } from './icon-tile';
 import { ICON_COLORS, ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
+import type { IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
 
-const tileIn = (container: HTMLElement) => container.querySelector('[data-slot="icon-tile"]');
+function tileIn(container: HTMLElement) {
+  const tile = container.querySelector<HTMLElement>('[data-slot="icon-tile"]');
+  if (!tile) throw new Error('IconTile rendered no tile');
+  return tile;
+}
+
+/** Written out rather than read from ICON_COLOR_STYLES, so a wrong or missing entry there fails. */
+function expectedClasses(color: IconColor) {
+  if (color === 'neutral') return ['bg-fill-subtle', 'text-muted-foreground'];
+  return [`bg-badge-${color}-subtle`, `text-badge-${color}-indicator`];
+}
 
 describe('IconTile', () => {
   it.each(ICON_NAMES)('draws a glyph for %s', name => {
     const { container } = render(<IconTile appearance={{ name, color: 'neutral' }} fallback="fallback" />);
-    expect(tileIn(container)?.querySelector('svg')).not.toBeNull();
+    expect(tileIn(container).querySelector('svg')).not.toBeNull();
     expect(screen.queryByText('fallback')).toBeNull();
   });
 
   it.each(ICON_COLORS)('tints the tile and glyph %s', color => {
     const { container } = render(<IconTile appearance={{ name: 'rocket', color }} fallback={null} />);
-    const tile = tileIn(container);
-    expect(tile?.classList.contains(ICON_COLOR_STYLES[color].tile)).toBe(true);
-    expect(tile?.classList.contains(ICON_COLOR_STYLES[color].glyph)).toBe(true);
+    expect([...tileIn(container).classList]).toEqual(expect.arrayContaining(expectedClasses(color)));
   });
 
   it('draws the fallback on a neutral tile when there is no appearance', () => {
     const { container } = render(<IconTile appearance={undefined} fallback={<svg data-testid="host-default" />} />);
     expect(screen.getByTestId('host-default')).toBeDefined();
-    expect(tileIn(container)?.classList.contains(ICON_COLOR_STYLES.neutral.tile)).toBe(true);
+    expect(tileIn(container).classList.contains('bg-fill-subtle')).toBe(true);
   });
 
   it('draws the fallback for a stored name this build does not know', () => {
@@ -42,7 +50,7 @@ describe('IconTile', () => {
 
   it('is hidden from screen readers without a label', () => {
     const { container } = render(<IconTile appearance={{ name: 'rocket', color: 'orange' }} fallback={null} />);
-    expect(tileIn(container)?.getAttribute('aria-hidden')).toBe('true');
+    expect(tileIn(container).getAttribute('aria-hidden')).toBe('true');
     expect(screen.queryByRole('img')).toBeNull();
   });
 

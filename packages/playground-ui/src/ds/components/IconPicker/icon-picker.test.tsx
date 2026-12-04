@@ -152,6 +152,18 @@ describe('IconPicker', () => {
     expect(delays.size).toBe(cells.length - 1);
   });
 
+  it('folds the colors when Tab moves on to the icons, giving the row back to the search', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+    const toggle = screen.getByRole('button', { name: 'Color: Blue' });
+    await user.click(toggle);
+
+    await user.tab();
+
+    expect(gridCells()).toContain(document.activeElement);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('searchbox', { name: 'Search icons' }).closest('[inert]')).toBeNull();
+  });
+
   it('closes the colors by playing their opening backwards', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
     await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
@@ -179,12 +191,15 @@ describe('IconPicker', () => {
     expect(emitted).toHaveBeenLastCalledWith({ name: 'star', color: 'pink' });
   });
 
-  it('says so when nothing matches', async () => {
+  it('says so when nothing matches, in a live region that was already there', async () => {
     const user = await open();
+    const status = screen.getByRole('status');
+    expect(status.textContent).toBe('');
 
     await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), 'zebra');
 
-    expect(screen.getByRole('status').textContent).toBe('No icons match “zebra”');
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status.textContent).toBe('No icons match “zebra”');
     expect(screen.queryByRole('toolbar')).toBeNull();
   });
 

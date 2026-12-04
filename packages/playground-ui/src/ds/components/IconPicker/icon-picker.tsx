@@ -1,3 +1,5 @@
+'use client';
+
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
@@ -314,6 +316,10 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
           event.stopPropagation();
           close();
         }}
+        // Tabbing on to the icons folds the colors, so Escape there closes the picker as anywhere else.
+        onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setColorsOpen(false);
+        }}
         style={swapDelay(colorsOpen)}
         className={cn(
           'absolute inset-0 flex justify-between gap-0 rounded-full bg-fill-subtle transition-[clip-path,opacity] duration-200 ease-out-custom motion-reduce:transition-none',
@@ -400,14 +406,6 @@ export function IconPickerGrid({
     }
   }, [color, count, withDefault]);
 
-  if (names.length === 0) {
-    return (
-      <Txt variant="body-sm" tone="muted" role="status" className={cn('py-6 text-center', className)}>
-        {empty ?? `No icons match “${search.trim()}”`}
-      </Txt>
-    );
-  }
-
   const cellRef = (index: number) => (cell: HTMLButtonElement | null) => {
     cells.current[index] = cell;
   };
@@ -422,50 +420,63 @@ export function IconPickerGrid({
   };
 
   return (
-    <TooltipProvider delay={400}>
-      <ToolbarPrimitive.Root
-        aria-label={label}
-        loopFocus={false}
-        onKeyDownCapture={moveFocus}
-        className={cn('grid gap-0.5', className)}
-        style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
+    <>
+      {/* Always mounted, so a screen reader hears the message when the last match goes, not a region that arrived full. */}
+      <Txt
+        variant="body-sm"
+        tone="muted"
+        role="status"
+        className={cn(names.length > 0 ? 'sr-only' : ['py-6 text-center', className])}
       >
-        {withDefault ? (
-          <GridCell
-            ref={cellRef(0)}
-            label={defaultLabel}
-            pressed={!value}
-            onPick={clear}
-            // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
-            className={cn(
-              'border border-dashed border-border',
-              ICON_COLOR_STYLES.neutral.glyph,
-              !value && ICON_COLOR_STYLES.neutral.tile,
-            )}
+        {names.length > 0 ? null : (empty ?? `No icons match “${search.trim()}”`)}
+      </Txt>
+      {names.length > 0 ? (
+        <TooltipProvider delay={400}>
+          <ToolbarPrimitive.Root
+            aria-label={label}
+            loopFocus={false}
+            onKeyDownCapture={moveFocus}
+            className={cn('grid gap-0.5', className)}
+            style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
           >
-            {fallback}
-          </GridCell>
-        ) : null}
-        {names.map((name, index) => {
-          const { label: iconLabel, Glyph } = ICON_CATALOG[name];
-          const pressed = value?.name === name;
-          const cell = index + (withDefault ? 1 : 0);
-          return (
-            <GridCell
-              key={name}
-              ref={cellRef(cell)}
-              colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
-              label={iconLabel}
-              pressed={pressed}
-              onPick={() => pickIcon(name)}
-              className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
-            >
-              <Glyph />
-            </GridCell>
-          );
-        })}
-      </ToolbarPrimitive.Root>
-    </TooltipProvider>
+            {withDefault ? (
+              <GridCell
+                ref={cellRef(0)}
+                label={defaultLabel}
+                pressed={!value}
+                onPick={clear}
+                // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
+                className={cn(
+                  'border border-dashed border-border',
+                  ICON_COLOR_STYLES.neutral.glyph,
+                  !value && ICON_COLOR_STYLES.neutral.tile,
+                )}
+              >
+                {fallback}
+              </GridCell>
+            ) : null}
+            {names.map((name, index) => {
+              const { label: iconLabel, Glyph } = ICON_CATALOG[name];
+              const pressed = value?.name === name;
+              const cell = index + (withDefault ? 1 : 0);
+              return (
+                <GridCell
+                  key={name}
+                  ref={cellRef(cell)}
+                  colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
+                  label={iconLabel}
+                  pressed={pressed}
+                  onPick={() => pickIcon(name)}
+                  className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
+                >
+                  <Glyph />
+                </GridCell>
+              );
+            })}
+          </ToolbarPrimitive.Root>
+        </TooltipProvider>
+      ) : null}
+    </>
   );
 }
 
