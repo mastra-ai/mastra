@@ -843,10 +843,12 @@ export async function knowledgeSequenceItemPosition(
     }
     return input.position;
   }
-  // A replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if items arrived
-  // around it since. A different anchor at the same edit time is a move.
+  // An unversioned replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if
+  // items arrived around it since. A different anchor at the same edit time is a move. A version-checked edit was
+  // made against what the writer read, so it is always placed against where its anchor is now.
   if (
     (input.after !== undefined || input.before !== undefined) &&
+    input.expectedVersion === undefined &&
     stored?.position &&
     !stored.deletedAt &&
     input.editedAt &&
@@ -859,6 +861,12 @@ export async function knowledgeSequenceItemPosition(
     if (anchor === undefined) continue;
     const found = await find.neighbour(anchor, side);
     if (!found) invalid('position', `names no item ${JSON.stringify(anchor)} to go ${side}.`);
+    // Already right beside the anchor on that side: keep the key.
+    const kept = stored && !stored.deletedAt ? stored.position : null;
+    if (kept !== null && input.expectedVersion !== undefined) {
+      const [low, high] = side === 'after' ? [found.position, found.next] : [found.next, found.position];
+      if ((low === null || kept > low) && (high === null || kept < high)) return kept;
+    }
     return side === 'after'
       ? knowledgePositionBetween(found.position, found.next ?? undefined)
       : knowledgePositionBetween(found.next ?? undefined, found.position);
