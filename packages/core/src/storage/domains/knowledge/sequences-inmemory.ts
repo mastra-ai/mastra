@@ -192,6 +192,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       ...fields,
       pageId: page.id,
       placementIdentity: null,
+      stampScopeIds: null,
       deletedAt: null,
       writtenBy: actor ?? page.updatedBy.author,
       version: (stored?.version ?? 0) + 1,
@@ -262,6 +263,15 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return record;
   }
 
+  /** Unstamped, or a stamp scope is live and readable under `read`. */
+  #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
+    if (read === 'all' || item.stampScopeIds === null) return true;
+    return item.stampScopeIds.some(id => {
+      const found = this.lookup(id, read);
+      return !!found?.readable && found.page.isScope;
+    });
+  }
+
   #positioned(sequenceId: string, skip: string): KnowledgeSequenceItemRecord[] {
     return [...this.#s.items.values()]
       .filter(item => item.sequenceId === sequenceId && item.externalId !== skip && item.position !== null)
@@ -291,6 +301,11 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
               : [],
           ),
         last: async () => positioned('').at(-1)?.position ?? null,
+        scopes: async ids =>
+          ids.filter(id => {
+            const page = this.lookup(id)?.page;
+            return !!page && page.isScope && !page.deletedAt;
+          }),
         nearest: async requests => {
           const held = positioned('').map(item => ({ position: item.position!, externalId: item.externalId }));
           return requests.map(({ position, side, exclude = [] }) => {
@@ -344,7 +359,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   }): Promise<KnowledgeSequenceItemRecord | null> {
     if (!this.#s.sequences.has(input.sequenceId) || !this.lookup(input.sequenceId, input.read)?.readable) return null;
     const item = [...this.#s.items.values()].find(e => e.id === input.id && e.sequenceId === input.sequenceId);
-    return item ? copy(item) : null;
+    return item && this.#stampVisible(item, input.read) ? copy(item) : null;
   }
 
   async listItems(input: ListKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemsPage> {
@@ -367,6 +382,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       .filter(item => {
         if (item.sequenceId !== input.sequenceId) return false;
         if (item.deletedAt && !input.includeDeleted) return false;
+        if (!this.#stampVisible(item, input.read)) return false;
         const time = item.occurredAt?.getTime();
         if (since !== undefined && (time === undefined || time < since)) return false;
         if (until !== undefined && (time === undefined || time >= until)) return false;
@@ -406,6 +422,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return [...this.#s.items.values()]
       .filter(item => {
         if (!visible.has(item.sequenceId) || item.deletedAt) return false;
+        if (!this.#stampVisible(item, input.read)) return false;
         if (!knowledgeSequenceTypeMatches(typeFilter, item.type)) return false;
         const time = item.occurredAt?.getTime();
         if (time === undefined) return since === undefined && until === undefined;

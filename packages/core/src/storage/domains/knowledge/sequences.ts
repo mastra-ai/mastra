@@ -18,8 +18,9 @@ export { parseKnowledgeSequenceTime };
  * the source's ID, instead of one page per item. Reached through {@link KnowledgeStorage.sequences},
  * so on a transaction view it writes in the same transaction as the page writes.
  *
- * Items carry no scope: they are read through their sequence page, so moving or deleting the page
- * moves or hides every item at once, with no item rewritten.
+ * Items are read through their sequence page, so moving or deleting the page moves or hides every
+ * item at once, with no item rewritten. An item may also carry stamps (`stampScopeIds`), like a
+ * note: it is then visible only to readers of at least one stamp scope as well. Stamps only narrow.
  *
  * @experimental
  */
@@ -29,6 +30,8 @@ export const MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT = 100;
 
 /** At most this many links on one item. */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS = 10;
+/** At most this many stamp scopes on one item. */
+export const MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS = 8;
 /** At most this many characters in an item's one-line title (and a link's title). */
 export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE = 300;
 /** At most this many bytes of an item's properties, serialized as JSON. */
@@ -123,6 +126,11 @@ export interface KnowledgeSequenceItemRecord {
    * when none was given since the item was created or restored, and on page items.
    */
   placementIdentity: string | null;
+  /**
+   * The scope page ids that may see the item (any of them), sorted; null when unstamped, readable to
+   * every reader of the sequence page. A stamp never widens past the page. A delete keeps them.
+   */
+  stampScopeIds: string[] | null;
 }
 
 /**
@@ -154,6 +162,13 @@ export interface UpsertKnowledgeSequenceItemInput {
   writtenBy: string;
   /** Bring back an item the source deleted. Without it, a deleted item stays deleted. */
   restore?: boolean;
+  /**
+   * Scope page ids that may see the item (any of them), at most
+   * {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}, each a live scope page. Unlike the other fields,
+   * left out keeps the stored stamps, so a replay that doesn't know them can't widen the item; `null`
+   * clears them. `[]` is refused.
+   */
+  stampScopeIds?: string[] | null;
   /**
    * The property schema the item's properties meet: the one the sequence's `itemSchema` names,
    * resolved from config by the caller, or `null` for free-form. Required: left out, the write is
@@ -488,8 +503,19 @@ export function sameKnowledgeSequenceItem(
     stored.body === next.body &&
     canonicalJson(stored.links) === canonicalJson(next.links) &&
     canonicalJson(stored.properties) === canonicalJson(next.properties) &&
+    canonicalJson(stored.stampScopeIds) === canonicalJson(knowledgeSequenceItemStamps(input, stored)) &&
     stored.placementIdentity === knowledgeSequencePlacementIdentity(input, stored)
   );
+}
+
+/** The stamps an upsert stores: the input's, sorted and de-duplicated, or the stored ones when left out. */
+export function knowledgeSequenceItemStamps(
+  input: Pick<UpsertKnowledgeSequenceItemInput, 'stampScopeIds'>,
+  stored: Pick<KnowledgeSequenceItemRecord, 'stampScopeIds'> | undefined,
+): string[] | null {
+  if (input.stampScopeIds === undefined) return stored?.stampScopeIds ?? null;
+  if (input.stampScopeIds === null) return null;
+  return [...new Set(input.stampScopeIds)].sort();
 }
 
 /**
@@ -621,7 +647,16 @@ export function checkKnowledgeSequenceItemInput(
       throw new TypeError(`A sequence item's ${name} must be a valid Date.`);
     }
   }
-  const { title, links, properties, type } = input;
+  const { title, links, properties, type, stampScopeIds } = input;
+  if (stampScopeIds != null) {
+    if (!Array.isArray(stampScopeIds) || stampScopeIds.length === 0) {
+      invalid('stampScopeIds', 'must be a non-empty list, or null for none.');
+    }
+    if (stampScopeIds.some(id => typeof id !== 'string' || !id)) invalid('stampScopeIds', 'must be scope page ids.');
+    if (new Set(stampScopeIds).size > MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS) {
+      invalid('stampScopeIds', `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}.`);
+    }
+  }
   if (title && (title.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE || /[\r\n]/.test(title))) {
     invalid('title', `must be one line of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TITLE} characters.`);
   }
@@ -810,6 +845,8 @@ export interface KnowledgeSequenceItemReads {
    * there are fewer. In request order.
    */
   nearest(requests: KnowledgeSequenceNearestRequest[]): Promise<KnowledgeSequenceHolder[][]>;
+  /** The live scope pages among `ids`; called once per call, only when an item sets stamps. */
+  scopes(ids: string[]): Promise<string[]>;
 }
 
 /** A position to look past, for {@link KnowledgeSequenceItemReads.nearest}. */
@@ -841,6 +878,7 @@ export function copyKnowledgeSequenceItem(item: KnowledgeSequenceItemRecord): Kn
     editedAt: item.editedAt && new Date(item.editedAt),
     deletedAt: item.deletedAt && new Date(item.deletedAt),
     links: item.links.map(link => ({ ...link })),
+    stampScopeIds: item.stampScopeIds && [...item.stampScopeIds],
     properties: item.properties === null ? null : JSON.parse(JSON.stringify(item.properties)),
   };
 }
@@ -933,6 +971,8 @@ export async function planKnowledgeSequenceItemUpserts(
     holders.set(position, [...(holders.get(position) ?? []), externalId]);
   }
   let storedLast: Promise<string | null> | undefined;
+  const stampIds = [...new Set(valid.flatMap(input => input.stampScopeIds ?? []))];
+  const liveScopes = new Set(stampIds.length > 0 ? await reads.scopes(stampIds) : []);
 
   // Stored neighbours past anchor keys. One grouped read covers every anchor stored before the call;
   // an anchor the call itself placed lands inside a gap already read, so it needs no read of its own.
@@ -1060,6 +1100,14 @@ export async function planKnowledgeSequenceItemUpserts(
       results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
       continue;
     }
+    const stampScopeIds = knowledgeSequenceItemStamps(input, stored);
+    const deadStamp = input.stampScopeIds?.find(id => !liveScopes.has(id));
+    if (deadStamp !== undefined) {
+      throw new KnowledgeSequenceItemInvalidError(
+        'stampScopeIds',
+        `A sequence item's stamp ${deadStamp} is not a live scope.`,
+      );
+    }
     const position = positioned ? await place(input, stored) : null;
     const fields = {
       occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
@@ -1069,6 +1117,7 @@ export async function planKnowledgeSequenceItemUpserts(
       writtenBy: input.writtenBy,
       pageId: null,
       placementIdentity: knowledgeSequencePlacementIdentity(input, stored),
+      stampScopeIds,
     };
     let item: KnowledgeSequenceItemRecord;
     let status: 'created' | 'updated';
