@@ -370,6 +370,42 @@ describe('notification inbox', () => {
     });
   });
 
+  it('read throws when the stored agent fails to load', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    await storage.createNotification({
+      id: 'n1',
+      threadId: 'thread-1',
+      source: 'email',
+      kind: 'direct-message',
+      summary: 'Pending update',
+      resourceId: 'resource-1',
+      agentId: 'stored-agent',
+    });
+    const tool = createNotificationInboxTool({ storage });
+    const mastra = {
+      getAgentById: vi.fn(() => {
+        throw new Error('Agent with id stored-agent not found');
+      }),
+      getEditor: () => ({
+        agent: {
+          getById: vi.fn(async () => {
+            throw new Error('editor unavailable');
+          }),
+        },
+      }),
+    };
+
+    await expect(
+      tool.execute?.({ action: 'read', id: 'n1' }, {
+        agent: { agentId: 'stored-agent', threadId: 'thread-1', resourceId: 'resource-1' },
+        mastra,
+      } as any),
+    ).rejects.toThrow('editor unavailable');
+    await expect(storage.getNotification({ threadId: 'thread-1', id: 'n1' })).resolves.toMatchObject({
+      status: 'pending',
+    });
+  });
+
   it('bounds list results, drains unread pages without repeating them, and reports hasMore', async () => {
     const storage = new InMemoryNotificationsStorage();
     for (let index = 0; index < 25; index += 1) {
@@ -680,6 +716,7 @@ describe('notification inbox', () => {
     const result = await dispatchDueNotifications({ mastra, storage, now });
 
     expect(result.failed).toEqual([]);
+    expect(editorGetById).toHaveBeenCalledTimes(1);
     expect(editorGetById).toHaveBeenCalledWith('stored-agent', undefined);
     expect(sendSignal).toHaveBeenCalledTimes(1);
     await expect(storage.getNotification({ threadId: 'thread-1', id: 'n1' })).resolves.toMatchObject({

@@ -189,19 +189,21 @@ async function sendNotificationRecord({
   record,
   now,
   batchThreadState,
+  groupAgent,
 }: {
   mastra: Mastra;
   storage: NotificationsStorage;
   record: NotificationRecord;
   now: Date;
   batchThreadState?: NotificationDeliveryThreadState;
+  groupAgent?: NotificationDispatchAgent;
 }): Promise<{ record: NotificationRecord; signal: CreatedAgentSignal } | null> {
   const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
   if (!current || current.status !== 'pending' || current.deliveredSignalId) return null;
   if (!current.agentId) throw new Error(`Notification ${current.id} is missing agentId`);
   if (!current.resourceId) throw new Error(`Notification ${current.id} is missing resourceId`);
 
-  const agent = await resolveDispatchAgent(mastra, current.agentId);
+  const agent = groupAgent ?? (await resolveDispatchAgent(mastra, current.agentId));
   const threadState =
     batchThreadState ??
     agentThreadStreamRuntime.getThreadState(
@@ -248,21 +250,21 @@ async function sendNotificationRecord({
 }
 
 async function sendNotificationSummary({
-  mastra,
   storage,
   records,
   now,
+  groupAgent,
 }: {
-  mastra: Mastra;
   storage: NotificationsStorage;
   records: NotificationRecord[];
   now: Date;
+  groupAgent: NotificationDispatchAgent;
 }): Promise<{ records: NotificationRecord[]; signal: CreatedAgentSignal } | null> {
   const first = records[0];
   if (!first?.agentId) throw new Error('Notification summary is missing agentId');
   if (!first.resourceId) throw new Error('Notification summary is missing resourceId');
 
-  const agent = await resolveDispatchAgent(mastra, first.agentId);
+  const agent = groupAgent;
   const decision = await resolveDeliveryTimeDecision(agent, {
     record: first,
     threadState: agentThreadStreamRuntime.getThreadState(
@@ -324,14 +326,10 @@ async function sendNotificationSummary({
   return { records: updatedRecords, signal: result.signal };
 }
 
-async function getBatchThreadState({
-  mastra,
-  group,
-}: {
-  mastra: Mastra;
-  group: DueDispatchGroup;
-}): Promise<NotificationDeliveryThreadState> {
-  const agent = await resolveDispatchAgent(mastra, group.agentId);
+function getBatchThreadState(
+  group: DueDispatchGroup,
+  agent: NotificationDispatchAgent,
+): NotificationDeliveryThreadState {
   return agentThreadStreamRuntime.getThreadState(
     { resourceId: group.resourceId, threadId: group.threadId },
     agent.getPubSub?.(),
@@ -420,9 +418,11 @@ async function dispatchRecords({
 
   for (const group of groups.values()) {
     const records = [...group.summaryRecords, ...group.individualRecords];
+    let groupAgent: NotificationDispatchAgent;
     let batchThreadState: NotificationDeliveryThreadState;
     try {
-      batchThreadState = await getBatchThreadState({ mastra, group });
+      groupAgent = await resolveDispatchAgent(mastra, group.agentId);
+      batchThreadState = getBatchThreadState(group, groupAgent);
     } catch (error) {
       for (const record of records) {
         await recordDeliveryFailure({ storage, record, now, error });
@@ -450,7 +450,7 @@ async function dispatchRecords({
     for (const item of items) {
       if (item.type === 'summary') {
         try {
-          const result = await sendNotificationSummary({ mastra, storage, records: item.records, now });
+          const result = await sendNotificationSummary({ storage, records: item.records, now, groupAgent });
           if (!result) continue;
           delivered.push(...result.records);
           signals.push(result.signal);
@@ -464,7 +464,14 @@ async function dispatchRecords({
       }
 
       try {
-        const result = await sendNotificationRecord({ mastra, storage, record: item.record, now, batchThreadState });
+        const result = await sendNotificationRecord({
+          mastra,
+          storage,
+          record: item.record,
+          now,
+          batchThreadState,
+          groupAgent,
+        });
         if (!result) continue;
         delivered.push(result.record);
         signals.push(result.signal);
