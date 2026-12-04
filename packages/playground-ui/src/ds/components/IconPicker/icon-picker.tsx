@@ -1,4 +1,3 @@
-import { Popover as PopoverPrimitive } from '@base-ui/react/popover';
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
 import { createContext, useContext, useRef, useState } from 'react';
@@ -6,12 +5,12 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { IconTile } from './icon-tile';
-import { cellInNextRow, isRowKey } from './lib/grid-navigation';
+import { cellForKey, isGridKey } from './lib/grid-navigation';
 import { ICON_COLORS, ICON_NAMES } from './lib/icon-appearance';
 import type { IconAppearance, IconColor, IconName } from './lib/icon-appearance';
 import { searchIcons } from './lib/icon-search';
 import { Button } from '@/ds/components/Button';
-import { PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { RadioGroup } from '@/ds/components/RadioGroup';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
@@ -74,6 +73,8 @@ export function IconPicker({ value, onValueChange, defaultColor = 'neutral', chi
       if (value) onValueChange({ name: value.name, color: next });
     },
     clear: () => {
+      // The next pick keeps the color the cleared icon had.
+      setChosenColor(color);
       onValueChange(undefined);
       setOpen(false);
     },
@@ -81,7 +82,7 @@ export function IconPicker({ value, onValueChange, defaultColor = 'neutral', chi
 
   return (
     <IconPickerContext value={picker}>
-      <PopoverPrimitive.Root
+      <Popover
         open={open}
         onOpenChange={setOpen}
         // Cleared once hidden, so the grid does not jump back to every icon while it fades out.
@@ -90,7 +91,7 @@ export function IconPicker({ value, onValueChange, defaultColor = 'neutral', chi
         }}
       >
         {children}
-      </PopoverPrimitive.Root>
+      </Popover>
     </IconPickerContext>
   );
 }
@@ -147,7 +148,7 @@ export interface IconPickerSearchProps {
   className?: string;
 }
 
-/** Filters the grid by icon name and keywords. Enter picks the first match. */
+/** Filters the grid by icon name and keywords. Enter picks the first match of a typed search. */
 export function IconPickerSearch({ label = 'Search icons', className }: IconPickerSearchProps) {
   const { search, setSearch, pickIcon } = useIconPicker();
 
@@ -162,7 +163,7 @@ export function IconPickerSearch({ label = 'Search icons', className }: IconPick
       value={search}
       onValueChange={setSearch}
       onKeyDown={event => {
-        if (event.key !== 'Enter') return;
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search.trim()) return;
         const [first] = searchIcons(ICON_NAMES, ICON_CATALOG, search);
         if (!first) return;
         event.preventDefault();
@@ -191,6 +192,7 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
       }}
       className={cn('flex justify-between gap-0', className)}
     >
+      {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
       {ICON_COLORS.map(swatch => (
         <RadioPrimitive.Root
           key={swatch}
@@ -218,7 +220,7 @@ export interface IconPickerGridProps {
   className?: string;
 }
 
-/** The icons matching the search, drawn in the current color. Arrow keys move by one and by a row. */
+/** The icons matching the search, drawn in the current color. Arrow keys move by one and by a row, Home/End to the ends. */
 export function IconPickerGrid({ label = 'Icons', empty, className }: IconPickerGridProps) {
   const { value, color, search, pickIcon } = useIconPicker();
   const names = searchIcons(ICON_NAMES, ICON_CATALOG, search);
@@ -232,12 +234,12 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
     );
   }
 
-  const moveByRow = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!isRowKey(event.key)) return;
+  const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!isGridKey(event.key)) return;
     const index = cells.current.findIndex(cell => cell === event.target);
     if (index < 0) return;
     event.preventDefault();
-    const target = cellInNextRow({ index, key: event.key, count: names.length, columns: GRID_COLUMNS });
+    const target = cellForKey({ index, key: event.key, count: names.length, columns: GRID_COLUMNS });
     if (target !== undefined) cells.current[target]?.focus();
   };
 
@@ -247,45 +249,43 @@ export function IconPickerGrid({ label = 'Icons', empty, className }: IconPicker
         <ToolbarPrimitive.Root
           aria-label={label}
           loopFocus={false}
-          onKeyDownCapture={moveByRow}
+          onKeyDownCapture={moveFocus}
           className="grid gap-0.5"
           style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, minmax(0, 1fr))` }}
         >
-          {names.map((name, index) => (
-            <Tooltip key={name}>
-              <TooltipTrigger
-                render={
-                  <ToolbarPrimitive.Button
-                    ref={cell => {
-                      cells.current[index] = cell;
-                    }}
-                    aria-label={ICON_CATALOG[name].label}
-                    aria-pressed={value?.name === name}
-                    onClick={() => pickIcon(name)}
-                    className={cn(
-                      'flex aspect-square cursor-pointer items-center justify-center rounded-md hover:bg-fill-hover',
-                      iconSizeClasses.md,
-                      ICON_COLOR_STYLES[color].glyph,
-                      value?.name === name && ICON_COLOR_STYLES[color].tile,
-                      focusRingInset,
-                    )}
-                  />
-                }
-              >
-                <IconGlyph name={name} />
-              </TooltipTrigger>
-              <TooltipContent>{ICON_CATALOG[name].label}</TooltipContent>
-            </Tooltip>
-          ))}
+          {names.map((name, index) => {
+            const { label: iconLabel, Glyph } = ICON_CATALOG[name];
+            return (
+              <Tooltip key={name}>
+                <TooltipTrigger
+                  render={
+                    <ToolbarPrimitive.Button
+                      ref={cell => {
+                        cells.current[index] = cell;
+                      }}
+                      aria-label={iconLabel}
+                      aria-pressed={value?.name === name}
+                      onClick={() => pickIcon(name)}
+                      className={cn(
+                        'flex aspect-square cursor-pointer items-center justify-center rounded-md aria-[pressed=false]:hover:bg-fill-hover',
+                        iconSizeClasses.md,
+                        ICON_COLOR_STYLES[color].glyph,
+                        value?.name === name && ICON_COLOR_STYLES[color].tile,
+                        focusRingInset,
+                      )}
+                    />
+                  }
+                >
+                  <Glyph />
+                </TooltipTrigger>
+                <TooltipContent>{iconLabel}</TooltipContent>
+              </Tooltip>
+            );
+          })}
         </ToolbarPrimitive.Root>
       </TooltipProvider>
     </ScrollArea>
   );
-}
-
-function IconGlyph({ name }: { name: IconName }) {
-  const { Glyph } = ICON_CATALOG[name];
-  return <Glyph />;
 }
 
 export interface IconPickerClearProps {

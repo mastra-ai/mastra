@@ -13,7 +13,7 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
-import { ICON_NAMES } from './lib/icon-appearance';
+import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
 import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
@@ -76,6 +76,15 @@ describe('IconPicker', () => {
     expect(emitted).toHaveBeenLastCalledWith({ name: 'rocket', color: 'neutral' });
   });
 
+  it('does nothing on Enter before anything is typed', async () => {
+    const user = await open();
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search icons' }), '{Enter}');
+
+    expect(emitted).not.toHaveBeenCalled();
+    expect(screen.getByRole('toolbar', { name: 'Icons' })).toBeTruthy();
+  });
+
   it('applies a color at once when an icon is set', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
 
@@ -125,6 +134,17 @@ describe('IconPicker', () => {
     expect(emitted).toHaveBeenLastCalledWith({ name: ICON_NAMES[2], color: 'neutral' });
   });
 
+  it('jumps to the first and last icon with Home and End', async () => {
+    const user = await open();
+    const cells = screen.getAllByRole('button', { pressed: false });
+
+    act(() => cells[3]?.focus());
+    await user.keyboard('{End}');
+    expect(document.activeElement).toBe(cells.at(-1));
+    await user.keyboard('{Home}');
+    expect(document.activeElement).toBe(cells[0]);
+  });
+
   it('moves down into a shorter last row onto its last icon', async () => {
     const user = await open();
     const cells = screen.getAllByRole('button', { pressed: false });
@@ -143,6 +163,22 @@ describe('IconPicker', () => {
 
     expect(emitted).toHaveBeenLastCalledWith(undefined);
     expect(screen.getByRole('button', { name: 'Board icon' }).textContent).toBe('default');
+  });
+
+  it('keeps the cleared icon color for the next pick', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('button', { name: 'Use default icon' }));
+    await user.click(screen.getByRole('button', { name: 'Board icon' }));
+    await user.click(await screen.findByRole('button', { name: 'Star' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'star', color: 'blue' });
+  });
+
+  it('names a stored color this build does not know as Neutral', async () => {
+    await open(parseIconAppearance({ name: 'rocket', color: 'teal' }));
+
+    expect(screen.getByRole('button', { name: 'Board icon: Rocket, Neutral' })).toBeTruthy();
   });
 
   it('disables Clear while the host default is in use', async () => {
