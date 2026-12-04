@@ -237,28 +237,23 @@ describe('Mastra.recoverAllDurableAgents', () => {
   });
 
   it('removes a settled boot traversal so shutdown does not consume its drain budget', async () => {
-    vi.useFakeTimers();
     const agent = makeDurable('settled-boot');
     const mastra = new Mastra({ agents: { agent: agent as any }, storage: store });
     stubRecover(agent, emptyRecovery);
     await mastra.recoverAllDurableAgents();
-    // A drain timer is told apart by its delay: timers other tests left behind in this worker can
-    // still be pending, so the timer count says nothing about this shutdown.
-    const drainTimeout = 4_321;
+    // Real timers: spying on a faked setTimeout leaves it installed after useRealTimers() for every
+    // later file in this worker. The drain timer is told apart by its delay, what is left of the
+    // budget, since timers other tests left behind can still be scheduled meanwhile.
+    const drainTimeout = 43_210;
     const timers = vi.spyOn(globalThis, 'setTimeout');
-    let settled = false;
-    const shutdown = mastra.shutdown({ drainTimeout }).then(() => {
-      settled = true;
-    });
     try {
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settled).toBe(true);
-      await shutdown;
-      expect(timers.mock.calls.filter(([, delay]) => delay === drainTimeout)).toEqual([]);
+      await mastra.shutdown({ drainTimeout });
+      const drainTimers = timers.mock.calls.filter(
+        ([, delay]) => typeof delay === 'number' && delay > drainTimeout - 1_000 && delay <= drainTimeout,
+      );
+      expect(drainTimers).toEqual([]);
     } finally {
       timers.mockRestore();
-      await vi.advanceTimersByTimeAsync(drainTimeout);
-      await shutdown;
     }
   });
 
