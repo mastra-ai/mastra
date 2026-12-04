@@ -876,6 +876,68 @@ describe('durable preparation', () => {
       },
     );
 
+    // A lookup that starts after a value was changed and put back, while an earlier lookup is still
+    // pending, must not join it: that resolver may have read the passing value.
+    it.each(['workspace', 'memory'] as const)(
+      'does not join a pending %s resolution after a value was changed and restored',
+      async resolver => {
+        const read = deferred();
+        const picked = deferred();
+        const settle = deferred();
+        const values = {
+          workspace: {
+            a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath }) }),
+            b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+          },
+          memory: { a: new MockMemory(), b: new MockMemory() },
+        }[resolver] as Record<string, unknown>;
+        let calls = 0;
+        // The first call reads the tenant once released and settles only when told to; later calls
+        // answer at once.
+        const slowFirstResolver = async ({ requestContext }: { requestContext: RequestContext }) => {
+          calls++;
+          if (calls > 1) return values[requestContext.get('tenant') as string];
+          await read.promise;
+          const value = values[requestContext.get('tenant') as string];
+          picked.resolve();
+          await settle.promise;
+          return value;
+        };
+        const agent = new Agent({
+          id: 'overlapping-lookups-agent',
+          name: 'Overlapping Lookups Agent',
+          instructions: 'You are a helpful assistant.',
+          model: createTextModel() as LanguageModelV2,
+          [resolver]: slowFirstResolver,
+        } as ConstructorParameters<typeof Agent>[0]);
+        const lookUp = (requestContext: RequestContext): Promise<unknown> =>
+          resolver === 'workspace' ? agent.getWorkspace({ requestContext }) : agent.getMemory({ requestContext });
+        const requestContext = new RequestContext();
+        requestContext.set('tenant', 'a');
+        const close = agent.__openPreparationScope(requestContext);
+        const seen: unknown[] = [];
+        try {
+          const pending = lookUp(requestContext);
+          requestContext.set('tenant', 'b');
+          read.resolve();
+          await picked.promise;
+          requestContext.set('tenant', 'a');
+          // Starts before the first lookup settles.
+          const second = lookUp(requestContext);
+          settle.resolve();
+          seen.push(await second, await pending);
+          seen.push(await lookUp(requestContext));
+        } finally {
+          close();
+        }
+        expect(seen).toEqual([values.a, values.b, values.a]);
+        // Compared by identity too: the two memories are equal in value.
+        expect(seen[0]).toBe(values.a);
+        expect(seen[1]).toBe(values.b);
+        expect(seen[2]).toBe(values.a);
+      },
+    );
+
     // The entries a resolution is checked against are copied when it starts, so a write made
     // while it runs, by the resolver itself or by anyone else, counts as a change.
     it('resolves again after a factory that writes the context', async () => {

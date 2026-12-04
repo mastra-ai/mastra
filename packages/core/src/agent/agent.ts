@@ -1204,7 +1204,10 @@ export class Agent<
       openCount: number;
       overlapped: boolean;
       paused: boolean;
-      resolutions: Map<string, { promise: Promise<unknown>; entries: Map<string, unknown> }>;
+      resolutions: Map<
+        string,
+        { promise: Promise<unknown>; entries: Map<string, unknown>; writeCount: number; settled: boolean }
+      >;
     }
   >();
   #workflows?: DynamicArgument<Record<string, AnyWorkflow>, TRequestContext>;
@@ -2608,10 +2611,15 @@ export class Agent<
     if (!entries || writeCount === undefined) return resolve();
 
     const cached = scope.resolutions.get(key);
-    if (cached && sameContextEntries(cached.entries, entries)) return cached.promise as Promise<Awaited<R>>;
+    // A pending resolution is joined only if nothing wrote the context since it started; one that
+    // has seen a write may have read a passing value, so this call resolves on its own and takes
+    // the slot instead.
+    if (cached && sameContextEntries(cached.entries, entries) && (cached.settled || cached.writeCount === writeCount)) {
+      return cached.promise as Promise<Awaited<R>>;
+    }
 
     const resolution = Promise.resolve(resolve());
-    const entry = { promise: resolution, entries };
+    const entry = { promise: resolution, entries, writeCount, settled: false };
     scope.resolutions.set(key, entry);
     const drop = () => {
       if (scope.resolutions.get(key) === entry) scope.resolutions.delete(key);
@@ -2622,6 +2630,7 @@ export class Agent<
     // resume with the entry already checked.
     resolution.then(() => {
       if (contextWriteCountOf(requestContext) !== writeCount) drop();
+      else entry.settled = true;
     }, drop);
     return resolution;
   }
