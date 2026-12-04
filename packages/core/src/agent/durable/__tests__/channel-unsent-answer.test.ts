@@ -234,6 +234,15 @@ describe('a channel run that answers in plain text', () => {
     },
   );
 
+  // Technical: a progress note can be the run's last action before it writes the answer
+  // ("Posting the write-up now." then plain text), so text after a reply is not taken as a sign-off.
+  it.each(replyTopologies)(
+    'posts the answer written right after a progress note, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: NOTE }, { text: ANSWER }])).toEqual([NOTE, ANSWER]);
+    },
+  );
+
   // Technical: a run that replies alongside other work (like `task_complete`) and then writes text may
   // be adding its answer after a progress note, or signing off after posting the answer. The ending is
   // posted unless it is shorter than the reply or repeats most of its words.

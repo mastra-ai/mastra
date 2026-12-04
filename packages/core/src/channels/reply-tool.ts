@@ -282,42 +282,34 @@ const EMPTY_MESSAGE = '<empty_message>';
 const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
 
 /**
- * The text a run ended its turn with, unless the thread already has it:
- * - a run that posted no reply gets its ending posted;
- * - a run whose last action was a posted reply doesn't: text after a reply is a sign-off;
- * - a run that did more work alongside or after its last reply gets its ending posted,
- *   unless the ending restates what it posted.
+ * The text a run ended its turn with, unless the thread already has it: the ending is
+ * posted unless it restates a reply the run posted. A sign-off after the answer stays
+ * out; an answer written after a progress note goes in, wherever the note came.
  * Only a call whose result says it posted counts as a reply. A call the tool refused
  * records an error result, and one whose post failed records a tool error.
  */
 function unsentAnswer(steps: OutputResult['steps']): string | undefined {
   const posted: string[] = [];
-  let workedSinceReply = false;
   let ending = '';
   for (const step of steps) {
     ending = '';
     const replyTexts = new Map<string, string>();
-    let replied = false;
-    let worked = false;
     for (const part of step.content ?? []) {
       if (part.type === 'text') {
         ending += part.text;
       } else if (part.type === 'tool-call') {
         ending = '';
-        if (part.toolName !== REPLY_TOOL_NAME) worked = true;
-        else replyTexts.set(part.toolCallId, String((part.input as { text?: unknown } | undefined)?.text ?? ''));
+        if (part.toolName === REPLY_TOOL_NAME) {
+          replyTexts.set(part.toolCallId, String((part.input as { text?: unknown } | undefined)?.text ?? ''));
+        }
       } else if (part.type === 'tool-result' && part.toolName === REPLY_TOOL_NAME && postedReply(part.output)) {
-        replied = true;
         posted.push(replyTexts.get(part.toolCallId) ?? '');
       }
     }
-    if (replied) workedSinceReply = worked;
-    else if (worked) workedSinceReply = true;
   }
   const text = ending.trim();
   if (!text || text === EMPTY_MESSAGE) return undefined;
-  if (!posted.length) return text;
-  if (!workedSinceReply || restates(text, posted)) return undefined;
+  if (posted.length && restates(text, posted)) return undefined;
   return text;
 }
 
@@ -330,8 +322,8 @@ function postedReply(output: unknown): boolean {
 /**
  * Whether a run's ending repeats its posted replies rather than adding to them: it is
  * shorter than the last one, like "Done — I posted the write-up", or most of its words
- * are already in them. Live, endings that repeated a posted answer shared 79–86% of
- * their words with it; new answers after a progress note shared under 10%.
+ * are already in them. Live, endings longer than the answer they repeated shared 67–86%
+ * of their words with it; new answers after a progress note shared under 10%.
  */
 function restates(text: string, posted: string[]): boolean {
   if (text.length <= posted.at(-1)!.trim().length) return true;
