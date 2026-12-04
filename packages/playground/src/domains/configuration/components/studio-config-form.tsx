@@ -3,6 +3,7 @@ import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
+import { toast } from '@mastra/playground-ui/utils/toast';
 import { useRef, useState } from 'react';
 import { useStudioConfig } from '../context/studio-config-state';
 import type { StudioConfig } from '../types';
@@ -12,11 +13,9 @@ import { HeaderListForm } from './header-list-form';
 export interface StudioConfigFormProps {
   initialConfig?: StudioConfig;
   onSave?: () => void;
-  onCancel?: () => void;
-  onReset?: () => void;
 }
 
-export const StudioConfigForm = ({ initialConfig, onSave, onCancel, onReset }: StudioConfigFormProps) => {
+export const StudioConfigForm = ({ initialConfig, onSave }: StudioConfigFormProps) => {
   const { setConfig } = useStudioConfig();
   // Rows keep an id so removing one doesn't hand its inputs to the next.
   const nextHeaderId = useRef(0);
@@ -30,7 +29,7 @@ export const StudioConfigForm = ({ initialConfig, onSave, onCancel, onReset }: S
     event.preventDefault();
 
     const formData = new FormData(event.currentTarget);
-    const url = readFormText(formData, 'url').trim();
+    const url = readFormText(formData, 'url');
     const rawApiPrefix = readFormText(formData, 'apiPrefix').trim();
     const apiPrefix = rawApiPrefix.length ? rawApiPrefix : undefined;
 
@@ -43,6 +42,7 @@ export const StudioConfigForm = ({ initialConfig, onSave, onCancel, onReset }: S
 
     setConfig({ headers: formHeaders, baseUrl: url, apiPrefix });
     onSave?.();
+    toast.success('Configuration saved');
   };
 
   const handleAddHeader = (header: HeaderListFormItem) => {
@@ -80,25 +80,9 @@ export const StudioConfigForm = ({ initialConfig, onSave, onCancel, onReset }: S
 
         <HeaderListForm headers={headers} onAddHeader={handleAddHeader} onRemoveHeader={handleRemoveHeader} />
 
-        <div className="flex flex-col gap-2">
-          <Button type="submit" variant="primary" size="lg">
-            Connect
-          </Button>
-          {(onCancel || onReset) && (
-            <div className="flex flex-wrap justify-center gap-2">
-              {onCancel && (
-                <Button type="button" variant="ghost" onClick={onCancel}>
-                  Cancel
-                </Button>
-              )}
-              {onReset && (
-                <Button type="button" variant="ghost" onClick={onReset}>
-                  Reset to default
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
+        <Button type="submit" variant="primary" size="lg">
+          Connect
+        </Button>
       </Form>
     </TooltipProvider>
   );
