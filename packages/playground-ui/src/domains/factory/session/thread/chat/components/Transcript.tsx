@@ -1,4 +1,3 @@
-import type { PlanResume } from '@mastra/client-js';
 import type { ComponentProps } from 'react';
 import { useCallback, useContext, useMemo } from 'react';
 import { isEndedPrompt } from '../context/ChatSessionActionsContext';
@@ -8,6 +7,7 @@ import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 
 import { drawsRoutingSwitch } from '../services/routingSwitch';
+import type { SuspensionResumeData } from '../services/transcript';
 import { FactoryKnowledgeLinks } from './knowledge/FactoryKnowledgeLinks';
 import { RoutingSwitchPart } from './RoutingSwitchActivity';
 import { RunErrorNotice } from './RunErrorNotice';
@@ -70,7 +70,7 @@ export function Transcript({ tail }: { tail?: TranscriptTail }) {
     [approve, resolvePrompt],
   );
   const onRespond = useCallback(
-    async (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => {
+    async (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => {
       const done = await respond(toolCallId, resumeData).then(
         () => true,
         // The mutation already reported it. Drop a prompt whose run has ended;
