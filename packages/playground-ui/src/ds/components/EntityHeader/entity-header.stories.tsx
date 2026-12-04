@@ -7,7 +7,7 @@ import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 
 const meta: Meta<typeof EntityHeader> = {
-  title: 'Composite/EntityHeader',
+  title: 'Design System/Composite/EntityHeader',
   component: EntityHeader,
   parameters: {
     layout: 'centered',

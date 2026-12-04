@@ -10,7 +10,7 @@
  *   - `mutate`   — the mutation reaches the model request and the persisted user message.
  *   - `tripwire` — `processInput` aborts, no model call happens, and the stream carries the tripwire
  *     chunk. Plain emits the `tripwire` chunk alone while durable and evented emit `start` before it,
- *     declared below against COR-1390 (the widened chunk-sequence ticket); the tripwire chunk's own
+ *     declared below; the tripwire chunk's own
  *     content is compared exactly.
  *   - `throws`   — `processInput` throws. Every engine fails closed: the run rejects
  *     `[Agent:script] - Input processor error` with no model call, finish chunk, completed step, or
@@ -44,7 +44,7 @@ const MUTATION = '[in:in-a]';
 const PROCESSOR_ID = 'in-a';
 
 /**
- * COR-1390 — durable and evented emit an empty-payload `start` chunk before the tripwire chunk,
+ * Durable and evented emit an empty-payload `start` chunk before the tripwire chunk,
  * where plain emits the tripwire chunk alone; the tripwire chunk's own payload (`processorId` and
  * `reason`) is identical on all three engines. The `expect` reproduces the wrapped shape from
  * plain's, leaving every other field exactly compared. When the wrapped stream stops emitting the
@@ -53,7 +53,7 @@ const PROCESSOR_ID = 'in-a';
  */
 const TRIPWIRE_SHAPE: EngineDifference = {
   reason:
-    'COR-1390: durable and evented emit a `start` chunk with an empty payload before the tripwire chunk; plain emits the tripwire chunk alone.',
+    'durable and evented emit a `start` chunk with an empty payload before the tripwire chunk; plain emits the tripwire chunk alone.',
   expect: plain => ({
     ...plain,
     turns: plain.turns.map(turn => {

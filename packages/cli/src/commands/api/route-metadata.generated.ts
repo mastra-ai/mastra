@@ -6097,6 +6097,7 @@ export const API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
+      "agentModel",
       "attempt",
       "requestContext"
     ],

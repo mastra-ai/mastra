@@ -19,7 +19,7 @@ import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horiz
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 const meta: Meta<typeof RuleCard> = {
-  title: 'Elements/RuleCard',
+  title: 'Design System/Elements/RuleCard',
   component: RuleCard,
   parameters: {
     layout: 'padded',
