@@ -501,6 +501,21 @@ function buttonLoading(context) {
     return `{${textOf(value)}}`;
   }
 
+  // `{saving || 'Save'}` shows nothing while saving and "Save" otherwise; `{(saving && 'Save') || 'Save'}` shows
+  // "Save" either way. A state on its own renders nothing; `a && b` renders `b` when it holds.
+  function fallbackChanges(node) {
+    const left = unwrap(node.left);
+    const shown =
+      left.type === 'LogicalExpression' && left.operator === '&&'
+        ? labelText(left.right)
+        : hasText(left) && !isStateLike(left)
+          ? labelText(left)
+          : '';
+    return shown.trim() !== labelText(node.right).trim();
+  }
+  const isStateLike = node =>
+    ['Identifier', 'MemberExpression', 'UnaryExpression', 'BinaryExpression', 'CallExpression'].includes(node.type);
+
   function changesWith(states, node) {
     const changes =
       node.type === 'ConditionalExpression'
@@ -508,10 +523,16 @@ function buttonLoading(context) {
           parts(node).some(hasText) &&
           isDecidedBy(states, node.test)
         : node.type === 'LogicalExpression' &&
-          (node.operator === '&&' || node.operator === '||') &&
+          (node.operator === '&&' || (node.operator === '||' && fallbackChanges(node))) &&
           hasText(node.right) &&
           isDecidedBy(states, node.left);
-    return changes || parts(node).some(part => changesWith(states, part));
+    if (changes) return true;
+    // A fallback that renders the same either way hides what its left side does on its own.
+    const kept =
+      node.type === 'LogicalExpression' && node.operator === '||' && !fallbackChanges(node)
+        ? [node.right]
+        : parts(node);
+    return kept.some(part => changesWith(states, part));
   }
 
   // The state a value reads: `save.isPending`, `pending` (with what a constant holds). A member chain counts whole,
