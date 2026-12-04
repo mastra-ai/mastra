@@ -12,7 +12,7 @@ export interface SidebarNavSkeletonProps {
 }
 
 /** One nav row with skeletons in it, the size of a real one. */
-export function SidebarNavSkeletonRow({ description = false }: { description?: boolean }) {
+function SidebarNavSkeletonRow({ description = false }: { description?: boolean }) {
   return (
     <SidebarNavLink
       aria-hidden

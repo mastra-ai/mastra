@@ -3,8 +3,6 @@ import { useBuilderAgentAccess } from './use-builder-agent-access';
 
 export interface UseAgentBuilderSidebarVisibilityResult {
   isVisible: boolean;
-  /** Whether the answer is still loading (`isVisible` is false meanwhile). */
-  isLoading: boolean;
 }
 
 /**
@@ -25,17 +23,17 @@ export function useAgentBuilderSidebarVisibility(): UseAgentBuilderSidebarVisibi
   const { isLoading: builderAccessLoading, canAccessAgentBuilder } = useBuilderAgentAccess();
 
   if (capabilitiesLoading || builderAccessLoading) {
-    return { isVisible: false, isLoading: true };
+    return { isVisible: false };
   }
 
   if (!capabilities) {
-    return { isVisible: false, isLoading: false };
+    return { isVisible: false };
   }
 
   const isAuthDisabled = !capabilities.enabled;
   if (!isAuthDisabled && !isAuthenticated(capabilities)) {
-    return { isVisible: false, isLoading: false };
+    return { isVisible: false };
   }
 
-  return { isVisible: canAccessAgentBuilder, isLoading: false };
+  return { isVisible: canAccessAgentBuilder };
 }

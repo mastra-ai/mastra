@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { sessionBeltLabel } from './session-belt-label';
-import { SidebarEmptyNote, SidebarLoadError } from './sidebar-list-states';
+import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
 import { ActivityBelt } from '@/ds/components/Activity';
 import type { ActivityStatus } from '@/ds/components/Activity';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
@@ -63,7 +63,7 @@ export function FactorySessionsNav({
           </li>
         ) : !sessions ? (
           <li>
-            <Sidebar.NavSkeleton label="Loading sessions" description />
+            <SidebarNavigationSkeleton label="Loading sessions" description />
           </li>
         ) : sessions.length === 0 ? (
           <li>

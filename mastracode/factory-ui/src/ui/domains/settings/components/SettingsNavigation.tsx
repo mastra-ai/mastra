@@ -125,14 +125,9 @@ const SETTINGS_GROUPS: SettingsNavGroup[] = [
   },
 ];
 
-/**
- * The Settings sections in the sidebar. `factoryId` defaults to the route's; the boot shell passes the one in the URL,
- * before the routes that name it have matched, so it draws this same nav from the first frame.
- */
-export function SettingsNavigation({ factoryId: bootFactoryId }: { factoryId?: string } = {}) {
+export function SettingsNavigation() {
   const section = useSettingsSection();
-  const params = useParams<{ factoryId: string }>();
-  const factoryId = bootFactoryId ?? params.factoryId;
+  const { factoryId } = useParams<{ factoryId: string }>();
   const location = useLocation();
   const closeSettings = useCloseSettings();
   const RouterLink = useMemo(() => routerLink(location.state), [location.state]);

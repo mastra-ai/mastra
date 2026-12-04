@@ -1,3 +1,4 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { FactoryWebTelemetry } from '../../telemetry/FactoryWebTelemetry';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
@@ -6,7 +7,6 @@ import { hasResumableFactoryOnboarding } from '../../workspaces/services/onboard
 import { Navigate, Outlet, ScrollRestoration, useLocation } from 'react-router';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useState } from 'react';
-import { FactoryBootShell } from '../../../layouts/FactoryBootShell';
 import { SessionExpiredDialog } from './SessionExpiredDialog';
 
 export const RootGuards = () => {
@@ -26,9 +26,8 @@ const AuthGuard = () => {
 
   if (data?.authenticated && !wasSignedIn) setWasSignedIn(true);
 
-  if (isPending) return <FactoryBootShell />;
-  // The check retries on its own; the shell stays while it does.
-  if (isError && !data) return <FactoryBootShell label="Unable to reach MastraCode server" />;
+  if (isPending) return <AuthPendingSkeleton />;
+  if (isError && !data) return <AuthPendingSkeleton label="Unable to reach MastraCode server" />;
   if (!data?.authEnabled) return <AuthNotConfiguredScreen />;
 
   const returnTo = `${location.pathname}${location.search}${location.hash}`;
@@ -48,7 +47,7 @@ const OnboardingGuard = () => {
   const pathname = useLocation().pathname;
   const { data: factories, isPending: factoriesPending, isFetching, refetch } = useFactoriesQuery();
 
-  if (factoriesPending) return <FactoryBootShell label="Loading factories" />;
+  if (factoriesPending) return <AuthPendingSkeleton label="Loading factories" />;
   if (!factories) return <FactoriesUnavailableScreen retrying={isFetching} onRetry={() => void refetch()} />;
   if (factories.length === 0 && pathname !== '/onboarding') return <Navigate to="/onboarding" replace />;
   if (factories.length > 0 && pathname === '/onboarding' && !hasResumableFactoryOnboarding(factories)) {
@@ -93,6 +92,15 @@ function FactoriesUnavailableScreen({ retrying, onRetry }: { retrying: boolean; 
           Retry
         </Button>
       </div>
+    </div>
+  );
+}
+
+export function AuthPendingSkeleton({ label = 'Checking sign-in' }: { label?: string }) {
+  return (
+    <div className="bg-sidebar">
+      {/* oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work */}
+      <BrandLoader fill="screen" aria-label={label} />
     </div>
   );
 }

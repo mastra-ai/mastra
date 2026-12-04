@@ -1,4 +1,5 @@
 import { coreFeatures } from '@mastra/core/features';
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { KeyboardShortcutsProvider } from '@mastra/playground-ui/keyboard/keyboard-shortcuts-context';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { MastraReactProvider } from '@mastra/react';
@@ -6,7 +7,6 @@ import { createFetchWithRefresh } from '@mastra/react/hooks/auth';
 import { useMemo } from 'react';
 import { createBrowserRouter, RouterProvider, Outlet, useNavigate, redirect } from 'react-router';
 import type { LoaderFunctionArgs, RouteObject } from 'react-router';
-import { StudioBootShell } from './components/studio-boot-shell';
 import { AgentBuilderRootLayout } from './domains/agent-builder/layouts/agent-builder-root-layout';
 import { RoutePermissionGuard } from './domains/auth/components/route-permission-guard';
 import { RoutePermissionsGate } from './domains/auth/components/route-permissions-gate';
@@ -23,7 +23,6 @@ import {
   workspaceSkillFileLink,
 } from './lib/app-routing';
 import { Link } from './lib/link';
-import { getStudioEndpoint } from './lib/studio-endpoint';
 import { StudioIndexRedirect } from './lib/studio-index-redirect';
 import { AgentBuilderRoot } from './pages/agent-builder';
 import AgentBuilderAgents from './pages/agent-builder/agents';
@@ -537,8 +536,9 @@ function App() {
   if (isLoading) {
     // Config is loaded from localStorage. However, there might be a race condition
     // between the first tanstack resolution and the React useLayoutEffect where headers are not set yet on the first HTTP request.
-    // The instance probe can also be slow, so show the shell (as RoutePermissionsGate does) instead of a blank page.
-    return <StudioBootShell />;
+    // The instance probe can also be slow, so show the same spinner as RoutePermissionsGate instead of a blank page.
+    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
+    return <BrandLoader fill="screen" />;
   }
 
   if (!baseUrl) {
@@ -559,8 +559,13 @@ function App() {
 }
 
 export default function AppWrapper() {
+  const protocol = window.MASTRA_SERVER_PROTOCOL || 'http';
+  const host = window.MASTRA_SERVER_HOST || 'localhost';
+  const port = window.MASTRA_SERVER_PORT || 4111;
   const apiPrefix = window.MASTRA_API_PREFIX || '/api';
-  const endpoint = getStudioEndpoint();
+  const cloudApiEndpoint = window.MASTRA_CLOUD_API_ENDPOINT || '';
+  const autoDetectUrl = window.MASTRA_AUTO_DETECT_URL === 'true';
+  const endpoint = cloudApiEndpoint || (autoDetectUrl ? window.location.origin : `${protocol}://${host}:${port}`);
 
   return (
     <PlaygroundQueryClient>

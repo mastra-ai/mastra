@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
  *
  * The gate is the single fetch-spinner-validate-or-throw boundary that replaces
  * the old static `P()` validator:
- * - while patterns load, it shows the boot shell and never renders children;
+ * - while patterns load, it shows the loader and never renders children;
  * - once loaded with a complete pattern set, it renders children;
  * - when RBAC is off it renders children without ever requesting patterns;
  * - if a route literal isn't in the server's pattern set, it throws (surfacing
@@ -123,7 +123,7 @@ describe('RoutePermissionsGate', () => {
     vi.clearAllMocks();
   });
 
-  it('shows the boot shell (not the children) while permission patterns load', async () => {
+  it('shows the loader (not the children) while permission patterns load', async () => {
     const gate = new Promise<void>(resolve => {
       releaseGate = resolve;
     });
@@ -131,7 +131,7 @@ describe('RoutePermissionsGate', () => {
 
     renderGate();
 
-    expect((await screen.findAllByRole('status', { name: 'Loading Studio' })).length).toBeGreaterThan(0);
+    expect(await screen.findByRole('status', { name: 'Loading' })).toBeTruthy();
     expect(screen.queryByTestId('app-content')).toBeNull();
   });
 

@@ -7,13 +7,8 @@ import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMag
 import { useGlobalSearchControls } from '@mastra/playground-ui/domains/factory/session/thread/search/hooks/useGlobalSearchControls';
 
 export function MobileHeader() {
-  const { openSearch } = useGlobalSearchControls();
-  return <MobileHeaderFrame onSearch={openSearch} />;
-}
-
-/** The phone header; without `onSearch` (while the app boots) its search waits, disabled. */
-export function MobileHeaderFrame({ onSearch }: { onSearch?: (trigger: HTMLElement) => void }) {
   const { isMobile } = useSidebar();
+  const { openSearch } = useGlobalSearchControls();
   if (!isMobile) return null;
 
   return (
@@ -32,9 +27,8 @@ export function MobileHeaderFrame({ onSearch }: { onSearch?: (trigger: HTMLEleme
         variant="ghost"
         size="icon-md"
         tooltip="Search"
-        aria-label={onSearch ? 'Search and navigate' : 'Search'}
-        disabled={!onSearch}
-        onClick={event => onSearch?.(event.currentTarget)}
+        aria-label="Search and navigate"
+        onClick={event => openSearch(event.currentTarget)}
         className="shrink-0"
       >
         <IconMagnifyingGlass />

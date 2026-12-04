@@ -9,7 +9,6 @@ import { useServerStatus } from '../../hooks/useServerStatus';
 import { OverlaysProvider } from '../lib/overlays';
 import { PwaInstallBanner } from '../lib/pwa';
 import { AppSidebar } from '../AppSidebar';
-import { SIDEBAR_STORAGE_KEY } from './FactoryBootShell';
 import { MobileHeader } from './MobileHeader';
 import { ServerProblemBanner } from './ServerProblemBanner';
 
@@ -46,7 +45,7 @@ export function AppLayout() {
       {problem ? <ServerProblemBanner problem={problem} /> : null}
       <PwaInstallBanner />
       <div className="min-h-0 flex-1">
-        <Sidebar.Provider storageKey={SIDEBAR_STORAGE_KEY} collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
+        <Sidebar.Provider storageKey="mastracode-web" collapsedWidth={0} collapseBelow={SIDEBAR_WIDTHS.min}>
           <SidebarShortcuts />
           <OverlaysProvider>
             <ChatSessionRouteProvider>

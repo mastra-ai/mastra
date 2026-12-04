@@ -1,3 +1,4 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Navigate, useLocation } from 'react-router';
 
 import { usePermissions } from '../hooks/use-permissions';
@@ -19,9 +20,9 @@ export function RoutePermissionGuard({ children }: { children: React.ReactNode }
   // While the user's permissions load, be defensive: don't leak protected
   // content before gating can run. The authoritative permission patterns are
   // already loaded and validated by RoutePermissionsGate higher in the tree.
-  // The shell stays; the content area waits empty, then shows the page's own skeleton.
   if (isLoading) {
-    return null;
+    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
+    return <BrandLoader fill />;
   }
 
   // No RBAC or not authenticated — no gating

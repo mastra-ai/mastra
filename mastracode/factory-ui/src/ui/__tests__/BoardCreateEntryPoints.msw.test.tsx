@@ -71,11 +71,7 @@ function renderWorkBoard() {
   return router;
 }
 
-// The app's sidebar, not the boot shell's, which draws the same Boards section while the app starts.
-const boardsNav = async () =>
-  within(
-    within(await screen.findByRole('complementary', { name: 'Main sidebar' })).getByRole('region', { name: 'Boards' }),
-  );
+const boardsNav = async () => within(await screen.findByRole('region', { name: 'Boards' }));
 
 describe('Board entry points', () => {
   it('takes an admin from the sidebar to the new-board form', async () => {
@@ -126,43 +122,5 @@ describe('Board entry points', () => {
     expect(await screen.findByText('Only organization admins can change this board.')).toBeInTheDocument();
     expect(nav.queryByRole('link', { name: 'New board' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add phase' })).not.toBeInTheDocument();
-  });
-
-  it('shows New board at once on a reload, as the last visit saw it, while the permission check runs', async () => {
-    stubFactory({ admin: true });
-    // The permission check never answers here.
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/intake-routes`, () => new Promise(() => {})),
-    );
-    localStorage.setItem(`factory:${FACTORY_ID}:nav:canCreateBoard`, 'true');
-    renderWorkBoard();
-
-    const nav = await boardsNav();
-    expect(await nav.findByRole('link', { name: 'New board' })).toBeInTheDocument();
-    expect(nav.queryByRole('status', { name: 'Loading board actions' })).not.toBeInTheDocument();
-  });
-
-  it('holds the place of New board with a skeleton row on a first visit until the permission check answers', async () => {
-    stubFactory({ admin: true });
-    let answer = () => {};
-    const answered = new Promise<void>(resolve => {
-      answer = resolve;
-    });
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/intake-routes`, async () => {
-        await answered;
-        return HttpResponse.json({ intakeRoutes: [], canEdit: true });
-      }),
-    );
-    renderWorkBoard();
-
-    const nav = await boardsNav();
-    expect(await nav.findByRole('status', { name: 'Loading board actions' })).toBeInTheDocument();
-    expect(nav.queryByRole('link', { name: 'New board' })).not.toBeInTheDocument();
-
-    answer();
-    expect(await nav.findByRole('link', { name: 'New board' })).toBeInTheDocument();
-    expect(nav.queryByRole('status', { name: 'Loading board actions' })).not.toBeInTheDocument();
-    expect(localStorage.getItem(`factory:${FACTORY_ID}:nav:canCreateBoard`)).toBe('true');
   });
 });

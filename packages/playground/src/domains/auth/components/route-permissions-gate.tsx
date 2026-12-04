@@ -1,10 +1,10 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
 import { usePermissionPatterns } from '@mastra/react/hooks/auth';
 import { ALL_SIDEBAR_PERMISSIONS } from '../route-permissions';
-import { StudioBootShell } from '@/components/studio-boot-shell';
 import { MASTRA_STUDIO_CONFIG_LOCAL_STORAGE_KEY } from '@/domains/configuration/context/studio-config-context';
 
 /**
@@ -17,7 +17,7 @@ import { MASTRA_STUDIO_CONFIG_LOCAL_STORAGE_KEY } from '@/domains/configuration/
  * vocabulary is fetched from `GET /auth/permission-patterns` instead.
  *
  * This gate is the single place that bridges that gap:
- * - while the patterns load, it renders the boot shell (no children, no gating
+ * - while the patterns load, it renders a spinner (no children, no gating
  *   decisions made against an empty pattern set);
  * - once loaded, it validates every route-permission literal and throws on an
  *   invalid one (same fail-fast semantics as the old `P()`), surfacing via the
@@ -43,7 +43,8 @@ export function RoutePermissionsGate({ children, baseUrl }: RoutePermissionsGate
   const { patterns, isLoading, error } = usePermissionPatterns();
 
   if (isLoading) {
-    return <StudioBootShell />;
+    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
+    return <BrandLoader fill="screen" />;
   }
 
   if (error) {

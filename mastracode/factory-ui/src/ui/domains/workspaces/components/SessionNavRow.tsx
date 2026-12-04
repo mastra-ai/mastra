@@ -6,6 +6,7 @@ import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/Ic
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
 import { IconUserDuo } from '@mastra/playground-ui/icons/central/IconUserDuo';
+import { cn } from '@mastra/playground-ui/utils/cn';
 import { useId, useMemo } from 'react';
 import type { AnchorHTMLAttributes, ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -215,7 +216,6 @@ export function SessionNavRow({
             <>
               {onRegenerateTitle ? (
                 <Items.Item disabled={regeneratingTitle} onClick={onRegenerateTitle}>
-                  {/* Disabled while the title regenerates; the row's title changes when it lands. */}
                   <IconArrowRotateClockwise />
                   Regenerate title
                 </Items.Item>

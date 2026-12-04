@@ -9,17 +9,6 @@
     <meta name="theme-color" content="#0f0f0f" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Mastra Factory</title>
-    <style>
-      /* The app's sidebar colour (--background-1) before the stylesheet loads, so the first frame isn't white. */
-      html.dark {
-        background: oklch(17.3% 0 0);
-        color-scheme: dark;
-      }
-      html.light {
-        background: oklch(95.21% 0 0);
-        color-scheme: light;
-      }
-    </style>
     <script>
       // Apply the persisted/system theme class before paint to avoid a flash.
       // Mirrors @mastra/playground-ui's ThemeProvider, which keys off the

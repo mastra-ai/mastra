@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import { buildAuthCapabilities, buildCurrentUserResponse } from '../__utils__/auth';
 import type { MockAuthConfig } from '../__utils__/auth';
@@ -68,27 +68,13 @@ async function gateAuth(page: Page, config: MockAuthConfig): Promise<() => void>
   return release;
 }
 
-/** The element's box once it's attached and laid out; a sidebar being swapped in has none for a moment. */
-async function settledBox(locator: Locator) {
-  const last: { box: Awaited<ReturnType<Locator['boundingBox']>> } = { box: null };
-  await expect
-    .poll(async () => {
-      last.box = await locator.boundingBox();
-      return last.box?.width ?? 0;
-    })
-    .toBeGreaterThan(0);
-  return last.box!;
-}
-
 test.describe('Studio Layout - Cold-Load Stability', () => {
   test.afterEach(async () => {
     await resetStorage();
   });
 
   test.describe('when auth is still in flight on cold load', () => {
-    test('shows the shell while auth resolves, and the real sidebar takes its place (no cold-load layout jump)', async ({
-      page,
-    }) => {
+    test('holds the layout behind a spinner until auth resolves (no cold-load layout jump)', async ({ page }) => {
       // ARRANGE: Stall the auth routes so the page renders its first paint with auth
       // still in flight. Auth disabled so the gate resolves to children without an
       // RBAC permission-patterns request.
@@ -97,12 +83,11 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
 
       const sidebar = page.locator('.sidebar-layout').first();
 
-      // ASSERT 1 (pre-resolution): The shell is up while auth is still in flight, with the sidebar already in its
-      // final place. Which shell it is (the boot shell or the app's own) depends on timing; either way it never goes
-      // away, only its contents fill in.
-      await expect(sidebar).toBeVisible({ timeout: 5000 });
-      await expect(page.getByText('Mastra Studio').first()).toBeVisible();
-      const bootBox = await settledBox(sidebar);
+      // ASSERT 1 (pre-resolution): The gate is showing its spinner and the sidebar
+      // has NOT been mounted yet. This is the boundary that prevents a half-resolved
+      // layout from painting and then snapping.
+      await expect(page.getByRole('status', { name: 'Loading' })).toBeVisible({ timeout: 5000 });
+      await expect(sidebar).toHaveCount(0);
 
       // ACT: Release the auth response. Register the waiter BEFORE calling release()
       // so the response cannot be flushed before we are listening for it.
@@ -113,21 +98,20 @@ test.describe('Studio Layout - Cold-Load Stability', () => {
       // ASSERT 2 (post-resolution): The sidebar now mounts at a real width.
       // SidebarProvider hydrates width synchronously from localStorage (default
       // 240px); anything smaller would mean the sidebar collapsed or was unmounted.
-      // The boot shell's sidebar is swapped for the app's around here, so measure once one is in place.
-      const boxBefore = await settledBox(sidebar);
-      expect(boxBefore.width).toBeGreaterThan(100);
-      // The real sidebar took the boot shell's place exactly.
-      expect(Math.abs(boxBefore.x - bootBox.x)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
-      expect(Math.abs(boxBefore.width - bootBox.width)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
+      await expect(sidebar).toBeVisible({ timeout: 5000 });
+      const boxBefore = await sidebar.boundingBox();
+      expect(boxBefore).not.toBeNull();
+      expect(boxBefore!.width).toBeGreaterThan(100);
 
       // Flush one frame so any subsequent React commit has been painted before we
       // re-measure, then prove the sidebar position/width is unchanged within
       // sub-pixel tolerance — i.e. it mounted once, in its final position.
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 
-      const boxAfter = await settledBox(sidebar);
-      expect(Math.abs(boxAfter.x - boxBefore.x)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
-      expect(Math.abs(boxAfter.width - boxBefore.width)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
+      const boxAfter = await sidebar.boundingBox();
+      expect(boxAfter).not.toBeNull();
+      expect(Math.abs(boxAfter!.x - boxBefore!.x)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
+      expect(Math.abs(boxAfter!.width - boxBefore!.width)).toBeLessThanOrEqual(LAYOUT_TOLERANCE_PX);
     });
   });
 });

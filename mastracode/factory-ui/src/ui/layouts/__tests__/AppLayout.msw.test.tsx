@@ -3,7 +3,7 @@ import { focusManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from 'react-router';
+import { createMemoryRouter, Link, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { listedRepository } from '../../../../e2e/ui/factory-projects';
@@ -13,33 +13,9 @@ import { useSidebarHeaderSlots } from '../../domains/chat/components/useSidebarH
 import { captureInstallPrompt, takeCapturedInstallPrompt } from '../../lib/pwa/installPromptCapture';
 import { AppLayout } from '../AppLayout';
 import { AppPageLoader } from '../AppPageLoader';
-import { FactoryBootShell } from '../FactoryBootShell';
 import { lazyPage } from '../PageSuspense';
-import { createAppRoutes } from '../../router';
-import type { BoardCatalogResponse } from '../../../api/types';
 
 const FACTORY_ID = 'fp-1';
-
-const roadmapCatalog: BoardCatalogResponse = {
-  boards: [
-    {
-      id: 'board-1',
-      name: 'Roadmap',
-      title: 'Roadmap',
-      initialPhase: 'queued',
-      phases: [
-        {
-          id: 'queued',
-          name: 'Queued',
-          title: 'Queued',
-          kind: 'resting',
-          nextPhases: [],
-          transitions: [],
-        },
-      ],
-    },
-  ],
-};
 
 function stubFactory() {
   server.use(
@@ -425,115 +401,5 @@ describe('AppLayout', () => {
     const banner = await screen.findByRole('region', { name: 'Install app' });
     await userEvent.click(within(banner).getByRole('button', { name: 'Install' }));
     expect(event.prompt).toHaveBeenCalledTimes(1);
-  });
-
-  it('boots into the shell, not a full-screen loader: sidebar frame and nav skeletons while sign-in is checked', async () => {
-    stubFactory();
-    let answer = () => {};
-    const answered = new Promise<void>(resolve => {
-      answer = resolve;
-    });
-    server.use(
-      http.get(`${TEST_BASE_URL}/auth/me`, async () => {
-        await answered;
-        return HttpResponse.json({ authenticated: true, authEnabled: true, user: { userId: 'user-1' } });
-      }),
-    );
-    const router = createMemoryRouter(createAppRoutes(), { initialEntries: [`/factories/${FACTORY_ID}/slots`] });
-    renderWithProviders(<RouterProvider router={router} />);
-
-    const bootSidebar = await screen.findByRole('complementary', { name: 'Sidebar' });
-    expect(within(bootSidebar).getByRole('status', { name: 'Loading Factory' })).toBeInTheDocument();
-    expect(within(bootSidebar).getByText('Boards')).toBeInTheDocument();
-    expect(document.querySelector('[data-slot="main-card"]')).toBeInTheDocument();
-
-    answer();
-    expect(await screen.findByRole('complementary', { name: 'Main sidebar' })).toBeInTheDocument();
-    expect(screen.queryByRole('complementary', { name: 'Sidebar' })).not.toBeInTheDocument();
-  });
-
-  it('boots with the sidebar the app will open with, so a collapsed sidebar stays collapsed', () => {
-    window.localStorage.setItem('mastracode-web:sidebar:state', 'collapsed');
-    renderWithProviders(
-      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
-        <FactoryBootShell />
-      </MemoryRouter>,
-    );
-
-    expect(sidebarIsCollapsed()).toBe(true);
-  });
-
-  it('boots a settings route into the settings nav, not the main nav it would swap out', () => {
-    renderWithProviders(
-      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/models`]}>
-        <FactoryBootShell />
-      </MemoryRouter>,
-    );
-
-    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-    expect(within(sidebar).getByRole('button', { name: 'Back to app' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'Models' })).toHaveAttribute('aria-current', 'page');
-    expect(within(sidebar).queryByText('Boards')).not.toBeInTheDocument();
-  });
-
-  it('boots the main nav as the Factory last showed it: its name, boards by name, New session, New board and account', () => {
-    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:name`, JSON.stringify('Acme Factory'));
-    window.localStorage.setItem(
-      `factory:${FACTORY_ID}:nav:boards`,
-      JSON.stringify([
-        { id: 'board-1', title: 'Roadmap' },
-        { id: 'board-2', title: 'Bugs' },
-      ]),
-    );
-    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:canCreateBoard`, 'true');
-    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:hasRepositories`, 'true');
-    window.localStorage.setItem('factory:nav:account', JSON.stringify({ name: 'Ada Lovelace' }));
-    renderWithProviders(
-      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
-        <FactoryBootShell />
-      </MemoryRouter>,
-    );
-
-    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-    expect(within(sidebar).getByText('Acme Factory')).toBeInTheDocument();
-    expect(within(sidebar).getByRole('button', { name: 'New session' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'Roadmap' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'Bugs' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'New board' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'Board settings' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: 'Settings for Ada Lovelace' })).toBeInTheDocument();
-    // Everything was remembered, so nothing waits behind a skeleton.
-    expect(within(sidebar).queryByRole('status', { name: 'Loading boards' })).not.toBeInTheDocument();
-    expect(within(sidebar).queryByRole('status', { name: 'Loading board actions' })).not.toBeInTheDocument();
-    expect(within(sidebar).queryByRole('status', { name: 'Checking sign-in' })).not.toBeInTheDocument();
-  });
-
-  it('boots a first visit with the static nav for real and skeleton rows only where data goes', () => {
-    renderWithProviders(
-      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
-        <FactoryBootShell />
-      </MemoryRouter>,
-    );
-
-    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-    expect(within(sidebar).getByText('Boards')).toBeInTheDocument();
-    expect(within(sidebar).getByRole('status', { name: 'Loading boards' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('status', { name: 'Loading board actions' })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('status', { name: 'Checking sign-in' })).toBeInTheDocument();
-    expect(within(sidebar).queryByRole('button', { name: 'New session' })).not.toBeInTheDocument();
-  });
-
-  it('remembers the board names the sidebar listed, so the next boot lists them at once', async () => {
-    stubFactory();
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () => HttpResponse.json(roadmapCatalog)),
-    );
-    renderApp();
-
-    await waitFor(() =>
-      expect(JSON.parse(window.localStorage.getItem(`factory:${FACTORY_ID}:nav:boards`) ?? 'null')).toEqual([
-        { id: 'board-1', title: 'Roadmap' },
-      ]),
-    );
   });
 });

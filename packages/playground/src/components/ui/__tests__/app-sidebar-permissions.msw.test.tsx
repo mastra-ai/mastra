@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { noMcpServers, noWorkspaces } from './fixtures/nav-more';
@@ -11,8 +11,6 @@ import {
 import { authHandler, BASE_URL, builderHandler, renderSidebar, systemPackagesHandler } from './render-sidebar';
 import { providersResponse } from '@/pages/connections/__tests__/fixtures/user-connect';
 import { server } from '@/test/msw-server';
-
-const NAV_KEY = 'mastra:studio::nav';
 
 beforeEach(() => {
   window.MASTRA_CLOUD_API_ENDPOINT = '';
@@ -84,49 +82,6 @@ describe('AppSidebar permissions', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'More' }));
       expect((await screen.findByRole('menuitem', { name: 'Tools' })).getAttribute('href')).toBe('/tools');
       expect(screen.getByRole('menuitem', { name: 'MCP Servers' }).getAttribute('href')).toBe('/mcps');
-    });
-  });
-
-  describe('while the permissions load', () => {
-    it('renders the items this server showed last time at once, and never flashes one the user lacks', async () => {
-      // Keyed by the configured server; these tests render without a Studio config, so it is empty.
-      localStorage.setItem(NAV_KEY, JSON.stringify(['/agents', '/settings', '/resources']));
-      let release = () => {};
-      const gate = new Promise<void>(resolve => {
-        release = resolve;
-      });
-      server.use(authHandler(viewerSidebarCapabilities, { gate }));
-      renderSidebar();
-
-      const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-      expect(within(sidebar).getByRole('link', { name: 'Agents' }).getAttribute('href')).toBe('/agents');
-      expect(within(sidebar).queryByRole('link', { name: 'Workflows' })).toBeNull();
-      expect(within(sidebar).queryByRole('link', { name: 'Scorers' })).toBeNull();
-
-      release();
-      expect(await within(sidebar).findByRole('link', { name: 'Workflows' })).toBeTruthy();
-      expect(within(sidebar).getByRole('link', { name: 'Agents' })).toBeTruthy();
-      expect(within(sidebar).queryByRole('link', { name: 'Scorers' })).toBeNull();
-      // The settled nav is remembered for the next load.
-      await waitFor(() => expect(JSON.parse(localStorage.getItem(NAV_KEY) ?? '[]')).toContain('/workflows'));
-    });
-
-    it('on a first visit, renders only the items that need no permission until the permissions answer', async () => {
-      let release = () => {};
-      const gate = new Promise<void>(resolve => {
-        release = resolve;
-      });
-      server.use(authHandler(viewerSidebarCapabilities, { gate }));
-      renderSidebar();
-
-      const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
-      expect(within(sidebar).getByRole('link', { name: 'Settings' })).toBeTruthy();
-      expect(within(sidebar).queryByRole('link', { name: 'Agents' })).toBeNull();
-      expect(within(sidebar).queryByRole('link', { name: 'Tools' })).toBeNull();
-
-      release();
-      expect(await within(sidebar).findByRole('link', { name: 'Agents' })).toBeTruthy();
-      expect(within(sidebar).queryByRole('link', { name: 'Tools' })).toBeNull();
     });
   });
 });

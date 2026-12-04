@@ -7,7 +7,6 @@ import { IconCircleDashed } from '@mastra/playground-ui/icons/central/IconCircle
 import { IconClock } from '@mastra/playground-ui/icons/central/IconClock';
 import { IconKanbanView } from '@mastra/playground-ui/icons/central/IconKanbanView';
 import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
-import { useLastKnown } from '@mastra/playground-ui/hooks/use-last-known';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { useParams } from 'react-router';
@@ -34,7 +33,6 @@ import { SessionGroupMenu } from './SessionGroupMenu';
 import { SessionListItem } from './SessionListItem';
 import { SidebarEmptyNote, SidebarLoadError } from '../../../ui/LoadErrorState';
 import { PropertiesMenu } from '../../../ui/PropertiesMenu';
-import { isStoredBoolean, navMemoryKeys } from '../../../layouts/navMemory';
 import {
   SESSION_SORT_MENU_OPTIONS,
   SESSION_STATUS_MENU_OPTIONS,
@@ -127,15 +125,8 @@ export function SessionsSection() {
   const loaded = rowsRead.isSuccess;
   const loadFailed = rowsRead.isError;
   const hasRepositories = (factory.data?.repositories.length ?? 0) > 0;
-  // A Factory without repositories lists sessions only once it has some. Until the rows say so, the section shows
-  // as it did last time, so the nav doesn't move when they arrive. A first visit shows nothing until then: the
-  // section is last in the nav, so it appearing moves nothing, where a placeholder could vanish.
-  const shown = useLastKnown(
-    navMemoryKeys.sessionsShown(factoryId ?? ''),
-    hasRepositories || loadFailed ? true : loaded && response ? response.total > 0 : undefined,
-    isStoredBoolean,
-  );
-  if (!factoryId || !shown) return null;
+  const nothingToList = loaded && !hasRepositories && response?.total === 0 && !loadFailed;
+  if (!factoryId || nothingToList) return null;
 
   const emptyMessage = rowsRead.data
     ? emptyListMessage({ total: rowsRead.data.total, matching: rowsRead.data.matching, groupCount: groups.length })

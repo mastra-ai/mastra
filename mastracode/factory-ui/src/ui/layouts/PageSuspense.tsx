@@ -1,18 +1,10 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { lazy, Suspense, useState } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 
-/**
- * A page's place while its code loads: announced, and otherwise empty. The frame around it (the shell, a session's
- * panels) is already on screen, and the page brings its own skeletons once its code arrives, so nothing here could
- * match what it draws.
- */
 export function PageLoader() {
-  return <div role="status" aria-label="Loading page" className="min-h-0 flex-1" />;
-}
-
-/** A full-screen page (sign-in, onboarding) while its code or its check loads: the page's background, announced. */
-export function ScreenLoader({ label = 'Loading page' }: { label?: string }) {
-  return <div role="status" aria-label={label} className="bg-background min-h-dvh" />;
+  // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the route-chunk fallback, part of the parked app-shell work
+  return <BrandLoader fill aria-label="Loading page" className="transition-opacity delay-150 starting:opacity-0" />;
 }
 
 export type LazyPageComponent = ComponentType & { preload: () => Promise<unknown> };

@@ -421,9 +421,7 @@ describe('Global search', () => {
     const user = userEvent.setup();
     renderSearchRoute();
 
-    // The header's search answers once the app has booted out of its shell, whose header waits.
-    await screen.findByRole('button', { name: 'Search and navigate' }, { timeout: 5_000 });
-    await user.click(screen.getByRole('button', { name: 'Open navigation menu' }));
+    await user.click(await screen.findByRole('button', { name: 'Open navigation menu' }, { timeout: 5_000 }));
     const navigation = await screen.findByRole('dialog', { name: 'Navigation' });
     await user.click(within(navigation).getByRole('button', { name: 'Search and navigate' }));
     await screen.findByRole('dialog', { name: 'Global search' });

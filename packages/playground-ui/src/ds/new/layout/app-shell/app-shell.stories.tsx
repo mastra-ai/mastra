@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 
 import { PageHeader } from '../page-header';
 import { AppShell } from './app-shell';
-import { AppShellSkeleton } from './app-shell-skeleton';
 import { MainCard } from './main-card';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
 import { LogoWithoutText } from '@/ds/components/Logo';
@@ -121,24 +120,6 @@ export const StandardDesktop: Story = {
           </AppShell>
         </div>
       </SidebarProvider>
-    </TooltipProvider>
-  ),
-};
-
-/** While the app boots: the shell and brand from the first frame, the nav as skeleton rows. */
-export const Booting: Story = {
-  render: () => (
-    <TooltipProvider>
-      <div className="h-dvh w-dvw bg-sidebar font-body">
-        <AppShellSkeleton
-          header={
-            <Sidebar.Header collapsedLogo={<LogoWithoutText className="size-6" />}>
-              <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Workspace" />
-              <Sidebar.Trigger />
-            </Sidebar.Header>
-          }
-        />
-      </div>
     </TooltipProvider>
   ),
 };

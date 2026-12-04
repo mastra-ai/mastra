@@ -24,8 +24,6 @@ export type SidebarLink = {
   opensView?: boolean;
   /** @deprecated Prefer nested `children`; accepted for callers still rendering manual sublinks. */
   indent?: boolean;
-  /** Whether the link exists isn't known yet (it depends on data never seen in this browser): a skeleton row holds its place. */
-  isPending?: boolean;
 };
 
 export type SidebarNavLinkProps = Omit<ComponentProps<'li'>, 'children'> & {

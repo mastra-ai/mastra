@@ -2,7 +2,6 @@ import type { ComponentProps } from 'react';
 import type { SidebarLink } from '../nav/sidebar-nav-link';
 import { SidebarNavLink } from '../nav/sidebar-nav-link';
 import { SidebarNavList } from '../nav/sidebar-nav-list';
-import { SidebarNavSkeletonRow } from '../nav/sidebar-nav-skeleton';
 import { getSidebarLinkKey } from './sidebar-visibility';
 
 export type SidebarSectionLinkProps = Omit<ComponentProps<'li'>, 'children'> & {
@@ -13,8 +12,6 @@ export type SidebarSectionLinkProps = Omit<ComponentProps<'li'>, 'children'> & {
 };
 
 export function SidebarSectionLink({ link, activeCandidates, level = 0, isActive, ...props }: SidebarSectionLinkProps) {
-  if (link.isPending) return <SidebarNavSkeletonRow />;
-
   const childLinks = link.children ?? [];
 
   return (

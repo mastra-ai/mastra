@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { SidebarEmptyNote, SidebarLoadError } from './sidebar-list-states';
+import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -13,7 +13,7 @@ export type FactoryBoardsNavBoard = {
 };
 
 export type FactoryBoardsNavProps = {
-  /** Undefined while loading and none are known: skeleton rows. Hosts pass the boards listed last time meanwhile. */
+  /** Undefined while loading. */
   boards: FactoryBoardsNavBoard[] | undefined;
   error?: boolean;
   onRetry?: () => void;
@@ -21,8 +21,6 @@ export type FactoryBoardsNavProps = {
   isActive?: (href: string) => boolean;
   /** Shown only to people who may add a board. */
   newBoardHref?: string;
-  /** Whether the viewer may add a board isn't known yet: a skeleton row holds New board's place. */
-  newBoardPending?: boolean;
   /** Beside the Boards header, e.g. board settings. */
   headerAction?: ReactNode;
   /** Revealed beside a board on hover or focus. */
@@ -44,7 +42,6 @@ export function FactoryBoardsNav({
   retrying,
   isActive,
   newBoardHref,
-  newBoardPending = false,
   headerAction,
   boardAction,
   onNavigate,
@@ -66,7 +63,7 @@ export function FactoryBoardsNav({
           </li>
         ) : !boards ? (
           <li>
-            <Sidebar.NavSkeleton label="Loading boards" rows={2} />
+            <SidebarNavigationSkeleton label="Loading boards" rows={2} />
           </li>
         ) : boards.length === 0 ? (
           <li>
@@ -87,11 +84,6 @@ export function FactoryBoardsNav({
               }
             />
           ))
-        )}
-        {!newBoardHref && newBoardPending && (
-          <li>
-            <Sidebar.NavSkeleton label="Loading board actions" rows={1} />
-          </li>
         )}
         {newBoardHref && (
           <Sidebar.NavLink

@@ -11,12 +11,11 @@ afterEach(() => {
 });
 
 describe('Studio cold load', () => {
-  it('shows the shell, with its brand and skeleton nav, while the instance probe is in flight', async () => {
+  it('shows a loading spinner while the instance probe is in flight', async () => {
     server.use(http.get('http://localhost:4111/api/auth/capabilities', () => delay('infinite')));
 
     render(<AppWrapper />);
 
-    expect((await screen.findAllByRole('status', { name: 'Loading Studio' })).length).toBeGreaterThan(0);
-    expect(screen.getByText('Mastra Studio')).toBeTruthy();
+    expect(await screen.findByRole('status', { name: 'Loading' })).toBeTruthy();
   });
 });

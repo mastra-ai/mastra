@@ -20,7 +20,7 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from '../domains/auth/services/auth';
-import { ScreenLoader } from '../layouts/PageSuspense';
+import { AuthPendingSkeleton } from '../domains/auth/components/RootGuards';
 
 // Browsers can normalize backslashes into cross-origin redirects.
 export function safeReturnTo(raw?: string): string {
@@ -181,7 +181,7 @@ export function SignInPage() {
 
   // A cached signed-in result may predate the redirect here. Check the cookie
   // again before sending the user back into the protected app.
-  if (auth.isPending || !auth.isFetchedAfterMount) return <ScreenLoader label="Checking sign-in" />;
+  if (auth.isPending || !auth.isFetchedAfterMount) return <AuthPendingSkeleton />;
 
   const canReturnToApp = auth.data && (!auth.data.authEnabled || auth.data.authenticated);
   if (!auth.isFetching && !auth.isError && canReturnToApp) {

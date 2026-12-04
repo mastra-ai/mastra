@@ -18,8 +18,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
  * is the user's own permissions (GET /auth/capabilities).
  *
  * Behavior under test:
- * - While the user's permissions are still loading, the guard renders nothing
- *   (the shell around it stays) and never leaks the protected children.
+ * - While the user's permissions are still loading, the guard shows the loader
+ *   and never leaks the protected children.
  * - Once resolved, it applies normal gating: allows accessible routes,
  *   redirects denied routes to the first accessible route, and avoids an
  *   infinite redirect loop when the fallback is the current page.
@@ -45,11 +45,8 @@ vi.mock('react-router', async importOriginal => {
 import { RoutePermissionGuard } from '../route-permission-guard';
 import { server } from '@/test/msw-server';
 
-let requestedCapabilities = false;
-
 const authHandler = (capabilities: AuthCapabilities, opts?: { hang?: boolean }) =>
   http.get(`${BASE_URL}/api/auth/capabilities`, async () => {
-    requestedCapabilities = true;
     if (opts?.hang) await new Promise(() => {});
     return HttpResponse.json(capabilities);
   });
@@ -121,21 +118,19 @@ function renderGuard(initialPath: string) {
 
 describe('RoutePermissionGuard', () => {
   afterEach(() => {
-    requestedCapabilities = false;
     cleanup();
     vi.clearAllMocks();
   });
 
-  it('renders nothing (not the protected children) while the user permissions load', async () => {
+  it('shows the loader (not the protected children) while the user permissions load', async () => {
     server.use(authHandler(adminCapabilities, { hang: true }));
 
     renderGuard('/agents');
 
     // The capabilities request hangs, so the guard stays in its loading branch
     // and never leaks the children.
-    await waitFor(() => expect(requestedCapabilities).toBe(true));
+    expect(await screen.findByRole('status', { name: 'Loading' })).toBeTruthy();
     expect(screen.queryByTestId('protected-content')).toBeNull();
-    expect(screen.queryByTestId('navigate')).toBeNull();
   });
 
   it('renders the protected children once permissions load and the user has access', async () => {
