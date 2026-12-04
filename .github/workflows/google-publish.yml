@@ -1,9 +1,10 @@
 name: Publish to Google Artifact Registry
-run-name: GAR publish ${{ inputs.publish_type || 'prerelease' }} on ${{ github.ref_name }}
+run-name: GAR publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
-# Publishes alpha prereleases and snapshots to Google Artifact Registry next to
-# npm (npm-publish.yml). Stable releases stay npm-only: users install those
-# with trusted-publisher and provenance checks that only npmjs.org can give.
+# Publishes branch snapshots and Playground UI snapshots to Google Artifact
+# Registry. Alphas and stable releases stay on npm (npm-publish.yml): users
+# install those with trusted-publisher and provenance checks that only
+# npmjs.org can give.
 #
 # Artifact Registry makes a version installable within seconds of the upload;
 # npm takes 1-25 minutes. It needs no npm trusted publishing (OIDC on a
@@ -25,7 +26,6 @@ on:
         required: true
         type: choice
         options:
-          - prerelease
           - snapshot
           - playground-snapshot
         default: snapshot
@@ -38,9 +38,6 @@ on:
         required: false
         type: boolean
         default: false
-  push:
-    branches:
-      - main
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
@@ -51,19 +48,14 @@ env:
 
 jobs:
   publish:
-    if: |
-      github.repository == 'mastra-ai/mastra' &&
-      (
-        (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore: version packages') && github.event.head_commit.author.username == 'dane-ai-mastra[bot]') ||
-        (github.event_name == 'workflow_dispatch' && (inputs.publish_type == 'prerelease' || github.ref != 'refs/heads/main'))
-      )
+    if: github.repository == 'mastra-ai/mastra' && github.ref != 'refs/heads/main'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
     env:
-      PUBLISH_TYPE: ${{ inputs.publish_type || 'prerelease' }}
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
       # Docusaurus starts one page-rendering thread per CPU and each holds its
@@ -94,30 +86,10 @@ jobs:
           cache: 'pnpm'
           package-manager-cache: false
 
-      - name: Verify alpha prerelease state
-        if: env.PUBLISH_TYPE == 'prerelease'
-        run: |
-          node <<'NODE'
-          const { existsSync, readFileSync } = require('node:fs');
-          if (!existsSync('.changeset/pre.json')) {
-            console.error('::error::.changeset/pre.json is missing. Run the Cron Alpha Version workflow first to restore alpha prerelease mode.');
-            process.exit(1);
-          }
-          const pre = JSON.parse(readFileSync('.changeset/pre.json', 'utf8'));
-          if (pre.mode !== 'pre' || pre.tag !== 'alpha') {
-            console.error(`::error::Expected .changeset/pre.json to be in alpha pre mode, got mode=${pre.mode} tag=${pre.tag}`);
-            process.exit(1);
-          }
-          NODE
-
       - name: Determine dist-tag
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "$PUBLISH_TYPE" == 'prerelease' ]]; then
-            echo "TAG=alpha" >> "$GITHUB_ENV"
-            exit 0
-          fi
           SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
           TAG="${REQUESTED_TAG:-$SLUG}"
           if [[ ! "$TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]]; then
@@ -132,7 +104,6 @@ jobs:
       - name: Build
         run: |
           case "$PUBLISH_TYPE" in
-            prerelease) pnpm build ;;
             snapshot) pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build ;;
             playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
           esac
@@ -192,9 +163,11 @@ jobs:
           '@mastra/observability': patch
           '@mastra/auth-studio': patch
           '@mastra/core': patch
+          'mastra': patch
+          'create-mastra': patch
           ---
 
-          Include observability, auth studio, and core in snapshot publishes.
+          Include observability, auth studio, core, and the create-mastra CLI in snapshot publishes.
           EOF
           pnpm changeset-cli version --snapshot "$TAG"
         env:
@@ -256,18 +229,15 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
-          # Any non-empty value turns it on (scripts/generate-package-docs.ts).
-          REQUIRE_PACKAGE_DOCS: ${{ env.PUBLISH_TYPE == 'prerelease' && 'true' || '' }}
           # With id-token: write, `pnpm publish` first tries an npm OIDC token
           # exchange for every package; Artifact Registry takes no such token.
           ACTIONS_ID_TOKEN_REQUEST_URL: ''
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
         run: |
           echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          # Only the versions this run made: alpha prereleases, or this run's
-          # snapshot versions. Packages it left at a stable version (no
-          # changeset, or no .changeset/pre.json) stay npm-only; installs
-          # get them through the virtual repo's npmjs.org proxy.
+          # Only this run's snapshot versions. Packages it left at their npm
+          # version stay npm-only; installs get them through the virtual
+          # repo's npmjs.org proxy.
           args=(--registry "$GAR_NPM_REGISTRY" --tag "$TAG" --only-prerelease "$TAG")
           if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
             args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
@@ -288,4 +258,9 @@ jobs:
             echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo '```'
             echo "Then: \`pnpm add @mastra/core@$TAG\`"
+            echo
+            echo 'Or start a new project from it (the project keeps the registry in its .npmrc):'
+            echo '```'
+            echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
