@@ -36,13 +36,14 @@ function AppFrame() {
  * around the routed page. Pages render only their body (see `PageLayout`).
  * Mounted under `FactoryLayout` so the sidebar only ever sees a valid factory.
  * Banners take the rows above the app shell, so neither the page nor the mobile sidebar covers them.
+ * The open mobile sidebar makes them inert, so they fade to show their buttons are out of reach until it closes.
  * `viewport-fit=cover` lets the app run under the notch: the frame clears it once, for whichever row is on top.
  */
 export function AppLayout() {
   const problem = useServerStatus().data?.problems[0];
 
   return (
-    <div className="bg-sidebar flex h-dvh flex-col pt-[env(safe-area-inset-top)]">
+    <div className="bg-sidebar flex h-dvh flex-col pt-[env(safe-area-inset-top)] *:transition-opacity *:inert:opacity-50">
       {problem ? <ServerProblemBanner problem={problem} /> : null}
       <PwaInstallBanner />
       <div className="min-h-0 flex-1">
