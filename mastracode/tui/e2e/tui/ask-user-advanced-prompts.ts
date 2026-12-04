@@ -70,7 +70,7 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
           }
         }),
     );
-    if (!toolResults.some(result => result.endsWith(answer))) {
+    if (!toolResults.includes(`User answered: ${answer}`)) {
       throw new Error(
         `Expected the multiline ask_user answer to reach the tool with its indentation and trailing newline:\n${JSON.stringify(toolResults)}`,
       );
