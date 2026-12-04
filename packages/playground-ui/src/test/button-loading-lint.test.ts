@@ -50,6 +50,10 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={Boolean(label)}>{label || 'Save'}</Button>", "const label = saving ? 'Save' : '';"),
     },
     {
+      name: 'allows a fallback to a prop that a constant shows while loading',
+      code: `${imports} function Localized({ saving, title }) { const caption = saving ? title : ''; return <Button loading={Boolean(caption)}>{caption || title}</Button>; }`,
+    },
+    {
       name: 'allows a localized fallback that renders the same label either way',
       code: jsx("<Button loading={saving}>{(saving && t('save')) || t('save')}</Button>"),
     },
