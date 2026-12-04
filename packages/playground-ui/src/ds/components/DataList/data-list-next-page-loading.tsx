@@ -1,32 +1,29 @@
-import { cn } from '@/lib/utils';
+import { DataListLoadingRows } from './data-list-skeleton';
 
 export type DataListNextPageLoadingProps = {
   isLoading?: boolean;
   hasMore?: boolean;
   setEndOfListElement?: (element: HTMLDivElement | null) => void;
+  /** Announced while the next page loads. */
   loadingText?: string;
 };
 
+/** The infinite-scroll sentinel; while the next page loads it shows the same skeleton rows as the first load. */
 export function DataListNextPageLoading({
   isLoading,
   setEndOfListElement,
-  hasMore,
-  loadingText = 'Loading more data...',
+  loadingText = 'Loading more',
 }: DataListNextPageLoadingProps) {
   if (!setEndOfListElement) {
     return null;
   }
 
   return (
-    <div
-      ref={setEndOfListElement}
-      // Zero-height when idle so it adds no trailing space below the last row;
-      // IntersectionObserver still fires for a zero-area target at the viewport edge.
-      className={cn('col-span-full -mt-px flex justify-center text-body text-muted-foreground opacity-50', {
-        'py-4': isLoading,
-      })}
-    >
-      {isLoading && loadingText}
-    </div>
+    <>
+      {isLoading && <DataListLoadingRows label={loadingText} rows={3} />}
+      {/* Zero-height, so it adds no trailing space below the last row; IntersectionObserver still fires for a
+          zero-area target at the viewport edge. */}
+      <div ref={setEndOfListElement} className="col-span-full -mt-px" />
+    </>
   );
 }

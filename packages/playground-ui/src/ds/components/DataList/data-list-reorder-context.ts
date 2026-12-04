@@ -15,3 +15,8 @@ export const DataListReorderContext = createContext<DataListReorderContextValue>
 });
 
 export const useDataListReorder = () => useContext(DataListReorderContext);
+
+/** How many column tracks the list has, so loading rows can fill every column without being told. */
+export const DataListColumnCountContext = createContext(0);
+
+export const useDataListColumnCount = () => useContext(DataListColumnCountContext);
