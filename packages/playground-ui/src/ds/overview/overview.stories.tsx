@@ -835,7 +835,7 @@ function InstallCard() {
               <Txt variant="label" font="mono">
                 <Truncate charCount={18}>sk_live_7f3a9c19e2b04d</Truncate>
               </Txt>
-              <CopyButton content="sk_live_7f3a9c19e2b04d" tooltip="Copy key" />
+              <CopyButton content="sk_live_7f3a9c19e2b04d" label="key" />
             </div>
           </Steps.Step>
         </Steps>
