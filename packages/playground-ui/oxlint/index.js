@@ -225,6 +225,12 @@ const setsSize = attribute => attribute.type === 'JSXSpreadAttribute' || attribu
 function buttonIconProp(context) {
   const { components = BUTTON_ICON_PROPS } = context.options[0] ?? {};
   const iconImports = new Set();
+  // `{leadingIcon}` where `const leadingIcon = <Spinner />` is a loader too.
+  const resolveConstants = node => {
+    const value = node.type === 'JSXExpressionContainer' ? node.expression : node;
+    if (value.type !== 'Identifier') return node;
+    return constantInit(context.sourceCode, value) ?? node;
+  };
   return {
     ImportDeclaration(node) {
       if (!iconModulePattern.test(node.source.value)) return;
@@ -245,7 +251,7 @@ function buttonIconProp(context) {
         if (attributes.has(prop)) continue;
         for (const icon of iconsAtEdge(content, prop, iconImports)) {
           // A loader belongs to `loading`, not to `icon`: button-loading reports it.
-          if (holdsLoader(icon)) continue;
+          if (holdsLoader(icon) || holdsLoader(resolveConstants(icon))) continue;
           context.report({
             node: icon,
             message: `Pass this icon through <${name}>'s \`${prop}\` prop, not as a child beside the label.`,
@@ -254,6 +260,45 @@ function buttonIconProp(context) {
       }
     },
   };
+}
+
+// The `const` declarator a name refers to, or undefined for a prop, a `let` or a destructured value.
+function constDeclarator(sourceCode, identifier) {
+  for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+    const variable = scope.set.get(identifier.name);
+    if (!variable) continue;
+    const declarator = variable.defs.length === 1 ? variable.defs[0].node : undefined;
+    const isConst = declarator?.type === 'VariableDeclarator' && declarator.parent.kind === 'const';
+    return isConst && declarator.id.type === 'Identifier' && declarator.init ? declarator : undefined;
+  }
+  return undefined;
+}
+
+// What `const name = …` holds. A constant that refers back to itself through other constants
+// (`const glyph = on ? <Icon /> : false && glyph`) stays unknown, so walking it ends.
+function constantInit(sourceCode, identifier) {
+  const declarator = constDeclarator(sourceCode, identifier);
+  return declarator && !refersBack(sourceCode, declarator.init, [declarator]) ? declarator.init : undefined;
+}
+
+function refersBack(sourceCode, node, path) {
+  if (!node || typeof node.type !== 'string') return false;
+  if (node.type === 'Identifier') {
+    const declarator = constDeclarator(sourceCode, node);
+    if (!declarator) return false;
+    return path.includes(declarator) || refersBack(sourceCode, declarator.init, [...path, declarator]);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || !value || typeof value !== 'object') continue;
+    // A member's property and an object's key are names, not references.
+    if (
+      !node.computed &&
+      ((node.type === 'MemberExpression' && key === 'property') || (node.type === 'Property' && key === 'key'))
+    )
+      continue;
+    for (const child of Array.isArray(value) ? value : [value]) if (refersBack(sourceCode, child, path)) return true;
+  }
+  return false;
 }
 
 // --- button-loading ------------------------------------------------------------------------------------
@@ -294,16 +339,7 @@ function buttonLoading(context) {
   const { sourceCode } = context;
 
   // What `const label = …` holds. A prop, a destructured value or anything reassignable stays unknown.
-  function constantValue(identifier) {
-    for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
-      const variable = scope.set.get(identifier.name);
-      if (!variable) continue;
-      const declarator = variable.defs.length === 1 ? variable.defs[0].node : undefined;
-      if (declarator?.type !== 'VariableDeclarator' || declarator.parent.kind !== 'const') return undefined;
-      return declarator.id.type === 'Identifier' ? declarator.init : undefined;
-    }
-    return undefined;
-  }
+  const constantValue = identifier => constantInit(sourceCode, identifier);
 
   // The pieces a node renders: its children, the results of its conditions, the values in its template. Props,
   // callbacks and tests render nothing.
@@ -450,8 +486,16 @@ function buttonLoading(context) {
     const value = unwrap(node);
     if (isIcon(value, iconImports) || isNothing(value)) return '';
     if (value.type === 'JSXElement' || value.type === 'JSXFragment') return value.children.map(labelText).join('');
-    // JSX drops a line break and its indentation.
-    if (value.type === 'JSXText') return value.value.replace(/\s*\n\s*/g, '').replace(/\s+/g, ' ');
+    // JSX trims each line, drops the empty ones and joins the rest with a space: `Save` and `draft` on two lines
+    // read "Save draft".
+    if (value.type === 'JSXText') {
+      const lines = value.value.split(/\r\n|\n|\r/);
+      const trimmed = lines.map((line, index) => {
+        const start = index > 0 ? line.replace(/^[ \t]+/, '') : line;
+        return index < lines.length - 1 ? start.replace(/[ \t]+$/, '') : start;
+      });
+      return (lines.length === 1 ? trimmed : trimmed.filter(Boolean)).join(' ').replace(/\s+/g, ' ');
+    }
     // HTML collapses runs of whitespace, so `'Save  draft'` reads as `'Save draft'`.
     if (value.type === 'Literal') return String(value.value).replace(/\s+/g, ' ');
     return `{${textOf(value)}}`;
@@ -464,7 +508,7 @@ function buttonLoading(context) {
           parts(node).some(hasText) &&
           isDecidedBy(states, node.test)
         : node.type === 'LogicalExpression' &&
-          node.operator === '&&' &&
+          (node.operator === '&&' || node.operator === '||') &&
           hasText(node.right) &&
           isDecidedBy(states, node.left);
     return changes || parts(node).some(part => changesWith(states, part));

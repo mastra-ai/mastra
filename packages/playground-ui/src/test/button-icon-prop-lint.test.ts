@@ -33,6 +33,10 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     },
     { name: 'allows the icon props', code: jsx('<Button icon={<IconPlusMedium />} iconEnd={<Trash2 />}>Add</Button>') },
     { name: 'allows a label alone', code: jsx('<Button>Add</Button>') },
+    {
+      name: 'leaves a loader held in a constant to button-loading',
+      code: `${imports} const leadingIcon = <Spinner />; const view = <Button>{leadingIcon} Save</Button>;`,
+    },
     { name: 'allows an icon-only button', code: jsx('<Button size="icon-md"><IconPlusMedium /></Button>') },
     { name: 'leaves an icon with no label to icon-button-size', code: jsx('<Button><IconPlusMedium /></Button>') },
     {
@@ -98,6 +102,11 @@ tester.run('button-icon-prop', plugin.rules['button-icon-prop'], {
     },
   ],
   invalid: [
+    {
+      name: 'flags an icon held in a constant',
+      code: `${imports} const leadingIcon = <IconPlusMedium />; const view = <Button>{leadingIcon} Save</Button>;`,
+      errors: [error('icon')],
+    },
     { name: 'flags a leading icon', code: jsx('<Button><IconPlusMedium /> Add</Button>'), errors: [error('icon')] },
     { name: 'flags a trailing icon', code: jsx('<Button>Add <Trash2 /></Button>'), errors: [error('iconEnd')] },
     {

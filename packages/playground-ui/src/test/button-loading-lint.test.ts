@@ -35,6 +35,21 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button loading={save.isPending}>{save.isError ? 'Try again' : 'Save'}</Button>"),
     },
     {
+      name: 'stops at a constant that refers back to itself',
+      code: jsx(
+        '<Button loading={saving} icon={glyph}>Save</Button>',
+        'const glyph = enabled ? <IconPlusMedium /> : false && glyph;',
+      ),
+    },
+    {
+      name: 'reads a label split over lines the way JSX renders it',
+      code: jsx("<Button loading={saving}>{saving ? <>Save\n  draft</> : 'Save draft'}</Button>"),
+    },
+    {
+      name: 'allows a fallback on state other than loading',
+      code: jsx("<Button loading={saving}>{label || 'Save'}</Button>"),
+    },
+    {
       name: 'allows a label that changes with a state the button is not disabled by',
       code: jsx("<Button disabled={!form.isDirty}>{save.isPending ? 'Saving…' : 'Save'}</Button>"),
     },
@@ -179,6 +194,16 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     },
   ],
   invalid: [
+    {
+      name: 'flags a label whose words differ once JSX joins its lines',
+      code: jsx("<Button loading={saving}>{saving ? <span>Save\n  draft</span> : 'Savedraft'}</Button>"),
+      errors: [label()],
+    },
+    {
+      name: 'flags a fallback that loading switches off',
+      code: jsx("<Button loading={saving}>{saving || 'Save'}</Button>"),
+      errors: [label()],
+    },
     {
       name: 'flags a label that switches to progress on the state that disables the button',
       code: jsx("<Button disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save'}</Button>"),
