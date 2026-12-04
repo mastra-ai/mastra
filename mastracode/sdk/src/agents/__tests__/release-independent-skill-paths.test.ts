@@ -15,7 +15,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { OBSERVATION_CONTEXT_PROMPT } from '@mastra/memory/processors';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createPromptCacheMiddleware } from '../../providers/claude-max.js';
+import { MastraCodeAnthropicCacheProcessor } from '../../providers/anthropic-prompt-cache.js';
 // A namespace import, so the file still loads where the skills processor helper does not exist yet:
 // the Agent then adds its default skills processor, and the assertions below show what that costs.
 import * as workspaceModule from '../workspace.js';
@@ -147,16 +147,21 @@ describe('plugin skill paths in the system prompt', () => {
 
   const systemOf = (prompt: any[]) => prompt.filter(m => m.role === 'system').map(m => String(m.content));
 
-  /** The prompt as memory would extend it, passed through Mastra Code's Anthropic cache middleware. */
+  /** The prompt as memory would extend and hint it, marked by Mastra Code's Anthropic cache processor. */
   async function markedPrompt(prompt: any[]) {
     const lastSystem = prompt.map(m => m.role).lastIndexOf('system');
     const withMemory = [
-      ...prompt.slice(0, lastSystem + 1),
+      ...prompt.slice(0, lastSystem),
+      { ...prompt[lastSystem], providerOptions: { mastra: { cacheBoundary: 'before-memory' } } },
       { role: 'system', content: `${OBSERVATION_CONTEXT_PROMPT}\n<observations>synthetic</observations>` },
       ...prompt.slice(lastSystem + 1),
     ];
-    const transform = createPromptCacheMiddleware('conversation').transformParams!;
-    const { prompt: marked } = (await transform({ params: { prompt: withMemory } } as any, undefined as any)) as any;
+    const result = new MastraCodeAnthropicCacheProcessor().processLLMRequest({
+      prompt: withMemory,
+      apiProviderId: 'anthropic.messages',
+      state: {},
+    } as any);
+    const marked = result!.prompt;
     const marks = (marked as any[]).flatMap((m, i) => {
       const own = m.providerOptions?.anthropic?.cacheControl;
       const part = Array.isArray(m.content) ? m.content.at(-1)?.providerOptions?.anthropic?.cacheControl : undefined;

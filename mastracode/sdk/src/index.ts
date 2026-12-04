@@ -129,6 +129,7 @@ import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
+import { MastraCodeAnthropicCacheProcessor } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -1610,6 +1611,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           new AccountStartNoticeProcessor({ credentialStore: authStorage }),
           ...readPluginProcessors().input.map(entry => entry.value),
           ...(pluginSignalLane?.getInputProcessors() ?? []),
+          // Last, so its cache marks see the prompt every other processor built.
+          new MastraCodeAnthropicCacheProcessor(),
         ];
         const providesSkills = (p: (typeof rest)[number]) =>
           p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');

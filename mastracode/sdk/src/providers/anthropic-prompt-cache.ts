@@ -1,3 +1,6 @@
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
+import type { ProcessLLMRequestArgs } from '@mastra/core/processors';
+
 /**
  * TTL for the main agent's Anthropic prompt-cache breakpoints.
  * Observational memory's idle activation for Anthropic is set to the same value,
@@ -17,3 +20,21 @@ export const ANTHROPIC_PROMPT_CACHE_TTL = '1h' as const;
  *   write that is never read.
  */
 export type AnthropicPromptCacheScope = 'conversation' | 'system';
+
+/**
+ * The main agent's Anthropic prompt-cache marks, with {@link ANTHROPIC_PROMPT_CACHE_TTL}.
+ *
+ * Only native Anthropic Messages routes (`anthropic.messages`) are marked. The Mastra gateway's Chat Completions
+ * routes keep their own layout: with a project key the gateway owns the cache, and with an organization key the
+ * model's prompt-cache middleware marks it.
+ */
+export class MastraCodeAnthropicCacheProcessor extends AnthropicCacheProcessor {
+  constructor() {
+    super({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+  }
+
+  override processLLMRequest(args: ProcessLLMRequestArgs) {
+    if (!args.apiProviderId?.split('.').includes('anthropic')) return undefined;
+    return super.processLLMRequest(args);
+  }
+}

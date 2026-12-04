@@ -301,6 +301,9 @@ const streamErrorRetryProcessorConstructorMock = vi.fn();
 const agentsMdInjectorConstructorMock = vi.fn();
 
 vi.mock('@mastra/core/processors', () => ({
+  AnthropicCacheProcessor: class {
+    readonly id = 'anthropic-cache';
+  },
   AgentsMDInjector: class {
     readonly id = 'agents-md-injector';
     constructor(options?: unknown) {
@@ -2395,6 +2398,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2433,6 +2437,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
   });
 
@@ -2489,6 +2494,7 @@ describe('createMastraCode', () => {
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([expect.objectContaining({ id: 'cyber-refusal-handler' }), pluginOutput]);
 
@@ -2500,6 +2506,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2544,6 +2551,7 @@ describe('createMastraCode', () => {
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-provider-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([
       expect.objectContaining({ id: 'cyber-refusal-handler' }),
@@ -2647,6 +2655,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
     // Warned once, not once per request: this is the hot path.

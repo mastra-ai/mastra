@@ -1,13 +1,10 @@
 import { MessageList } from '@mastra/core/agent';
 import { InMemoryStore } from '@mastra/core/storage';
-import {
-  OBSERVATION_CONTEXT_PROMPT,
-  OBSERVATION_CONTEXT_PROMPT_THREAD,
-  ObservationalMemory,
-} from '@mastra/memory/processors';
+import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { AuthCredential, CredentialStore } from '../../auth/types.js';
+import { MastraCodeAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
 import { createPromptCacheMiddleware, opencodeClaudeMaxProvider } from '../claude-max.js';
 
 function fakeStore(data: Record<string, AuthCredential>): CredentialStore {
@@ -74,55 +71,54 @@ describe('createPromptCacheMiddleware', () => {
   });
 });
 
-// Observational memory adds its context as the last system messages: a preamble, then the
-// observations. When memory rewrites them, a breakpoint on the last system message alone
-// matches nothing, so Anthropic reads none of the unchanged instructions in front of them.
-const memoryPrompt = (observations: string, preamble = OBSERVATION_CONTEXT_PROMPT_THREAD) => [
-  { role: 'system', content: 'Instructions' },
-  { role: 'system', content: 'Skills' },
-  { role: 'system', content: `${preamble}\n\nIMPORTANT: reference these observations.` },
-  { role: 'system', content: '<observations>' },
-  { role: 'system', content: observations },
-  { role: 'system', content: '</observations>' },
-  { role: 'user', content: [{ type: 'text', text: 'Next question' }] },
-];
-
 const cachedIndexes = (prompt: any[]) =>
   prompt.flatMap((message, index) => {
     const parts = typeof message.content === 'string' ? [message] : message.content;
     return parts.some((part: any) => part.providerOptions?.anthropic?.cacheControl) ? [index] : [];
   });
 
-describe('createPromptCacheMiddleware with observational memory', () => {
-  it('also marks the last system message before memory context, so a memory rewrite keeps the instructions cached', async () => {
-    const result = await createPromptCacheMiddleware('conversation').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea') },
-      type: 'stream',
+// The main agent's AnthropicCacheProcessor marks the prompt before the model's middleware sees it.
+describe('MastraCodeAnthropicCacheProcessor', () => {
+  const run = (apiProviderId: string | undefined) =>
+    new MastraCodeAnthropicCacheProcessor().processLLMRequest({
+      prompt: conversationPrompt(),
+      model: { provider: apiProviderId ?? 'mastracode', modelId: 'anthropic/claude-sonnet-4-5' },
+      apiProviderId,
+      state: {},
     } as any);
-    const out = result.prompt as any[];
 
-    expect(cachedIndexes(out)).toEqual([1, 5, 6]);
+  it('marks native Anthropic Messages routes with 1h marks', () => {
+    const out = run('anthropic.messages')?.prompt as any[];
+
+    expect(cachedIndexes(out)).toEqual([1, 4]);
     expect(out[1].providerOptions).toEqual(oneHourCache);
   });
 
-  it('recognises resource-scoped memory context too', async () => {
-    const result = await createPromptCacheMiddleware('system').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea', OBSERVATION_CONTEXT_PROMPT) },
-      type: 'generate',
+  // Project keys: the gateway owns the cache. Organization keys: the model's middleware marks it.
+  it.each([['openrouter.chat'], [undefined]])('leaves the Mastra gateway route (%s) alone', apiProviderId => {
+    expect(run(apiProviderId)).toBeUndefined();
+  });
+});
+
+describe('createPromptCacheMiddleware after the cache processor', () => {
+  it('keeps the marks already on the prompt and adds none of its own', async () => {
+    const prompt: any[] = conversationPrompt();
+    prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+    prompt[1] = { ...prompt[1], providerOptions: fiveMinuteCache };
+    prompt[4] = {
+      ...prompt[4],
+      content: [prompt[4].content[0], { ...prompt[4].content[1], providerOptions: fiveMinuteCache }],
+    };
+
+    const result = await createPromptCacheMiddleware('conversation').transformParams!({
+      params: { prompt },
+      type: 'stream',
     } as any);
     const out = result.prompt as any[];
 
-    expect(cachedIndexes(out)).toEqual([1, 5]);
+    expect(cachedIndexes(out)).toEqual([0, 1, 4]);
     expect(out[1].providerOptions).toEqual(fiveMinuteCache);
-  });
-
-  it('adds nothing when memory context is the first system message', async () => {
-    const result = await createPromptCacheMiddleware('conversation').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea').slice(2) },
-      type: 'stream',
-    } as any);
-
-    expect(cachedIndexes(result.prompt as any[])).toEqual([3, 4]);
+    expect(out[4].content[1].providerOptions).toEqual(fiveMinuteCache);
   });
 });
 
@@ -193,7 +189,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     return JSON.stringify(bodies[0]).match(/"cache_control":\{[^}]*\}/g);
   }
 
-  async function sentBodies(prompts: any[][]) {
+  async function sentBodies(prompts: { prompt: any[]; messageList: MessageList }[]) {
     const bodies: any[] = [];
     vi.stubGlobal(
       'fetch',
@@ -224,28 +220,20 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       modelId: 'claude-haiku-4-5',
       apiKey: 'test',
     });
-    for (const prompt of prompts) await (model as any).doGenerate({ prompt });
+    // The main agent's processor marks each prompt, then the model's middleware sees it.
+    const processor = new MastraCodeAnthropicCacheProcessor();
+    for (const { prompt, messageList } of prompts) {
+      const marked = processor.processLLMRequest({
+        prompt,
+        model,
+        apiProviderId: model.provider,
+        messageList,
+        state: {},
+      } as any);
+      await (model as any).doGenerate({ prompt: marked?.prompt ?? prompt });
+    }
     return bodies;
   }
-
-  it('keeps a breakpoint on unchanged system text when memory rewrites its observations', async () => {
-    const [before, after] = await sentBodies([
-      memoryPrompt('- user likes tea'),
-      memoryPrompt('- user likes tea\n- user moved to Sooke'),
-    ]);
-    // Everything up to and including the first marked system block: what Anthropic can read back.
-    const cachedPrefix = (body: any) => {
-      const first = body.system.findIndex((block: any) => block.cache_control);
-      return first < 0 ? undefined : JSON.stringify(body.system.slice(0, first + 1));
-    };
-
-    expect(JSON.stringify(before.system)).not.toBe(JSON.stringify(after.system));
-    expect(cachedPrefix(before)).toBeDefined();
-    expect(cachedPrefix(before)).toContain('Skills');
-    expect(cachedPrefix(before)).not.toContain('observations');
-    expect(cachedPrefix(after)).toBe(cachedPrefix(before));
-    expect(JSON.stringify(after).match(/"cache_control"/g)).toHaveLength(3);
-  });
 
   it('finds the context observational memory really renders', async () => {
     const store = await new InMemoryStore().getStore('memory');
@@ -268,7 +256,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       list.addSystem('Skills');
       for (const message of context ?? []) list.addSystem(message, 'observational-memory');
       list.add({ role: 'user', content: 'Next question' }, 'input');
-      return list.get.all.aiV5.prompt();
+      return { prompt: list.get.all.aiV5.prompt(), messageList: list };
     };
     const [before, after] = await sentBodies([
       await promptWith('Date: Nov 21, 2026\n* 🔴 (09:00) User likes tea'),
@@ -282,6 +270,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     expect(JSON.stringify(after.system.slice(0, firstMarked(after) + 1))).toBe(
       JSON.stringify(before.system.slice(0, firstMarked(before) + 1)),
     );
+    expect(JSON.stringify(after).match(/"cache_control"/g)).toHaveLength(4);
   });
 
   it('sends two 1h breakpoints by default', async () => {
