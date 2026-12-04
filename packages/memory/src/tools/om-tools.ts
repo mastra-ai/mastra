@@ -196,7 +196,7 @@ async function resolveCursorMessage(
       return {
         hint: rangeIds
           ? `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`
-          : `The cursor "${cursor}" looks like a range, but its message IDs contain colons, so they can't be split out of it. Use one individual message ID from that range as the cursor instead.`,
+          : `The cursor "${cursor}" looks like a range, but it can't be split into a start and end ID unambiguously. Use one individual message ID from that range as the cursor instead.`,
       };
     }
 
