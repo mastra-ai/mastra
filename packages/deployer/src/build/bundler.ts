@@ -1,9 +1,11 @@
-import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { optimizeLodashImports } from '@optimize-lodash/rollup-plugin';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
 import nodeResolve from '@rollup/plugin-node-resolve';
+import { file as findFile } from 'empathic/find';
 import { rollup } from 'rollup';
 import type { InputOptions, OutputOptions, Plugin } from 'rollup';
 import { minify as esbuildMinify } from 'rollup-plugin-esbuild';
@@ -23,24 +25,55 @@ import type { BundlerPlatform } from './utils';
 
 export function mastraInternalAliasPlugin(entryFile: string): Plugin {
   const normalizedEntryFile = slash(entryFile);
+  const serverModules = new Map<string, string>();
 
   return {
     name: 'mastra-internal-alias',
+    buildStart() {
+      serverModules.clear();
+    },
     resolveId: {
       order: 'pre',
-      handler(id) {
+      async handler(id) {
         if (id === '#server') {
           return slash(fileURLToPath(import.meta.resolve('@mastra/deployer/server')));
         }
 
         if (id.startsWith('@mastra/server/')) {
-          return fileURLToPath(import.meta.resolve(id));
+          const resolved = fileURLToPath(import.meta.resolve(id));
+          // Walk from the file actually selected for bundling, not the app's installed server.
+          let directory = dirname(resolved);
+          while (true) {
+            const manifest = findFile('package.json', { cwd: directory });
+            if (!manifest) break;
+            const metadata = JSON.parse(await readFile(manifest, 'utf8'));
+            if (metadata.name === '@mastra/server') {
+              if (typeof metadata.version === 'string') serverModules.set(resolved, metadata.version);
+              break;
+            }
+            const parent = dirname(dirname(manifest));
+            if (parent === directory) break;
+            directory = parent;
+          }
+          return resolved;
         }
 
         if (id === '#mastra') {
           return normalizedEntryFile;
         }
       },
+    },
+    generateBundle() {
+      const versions = new Set(
+        [...serverModules].filter(([id]) => this.getModuleInfo(id)?.isIncluded).map(([, version]) => version),
+      );
+      if (!versions.size) return;
+      if (versions.size !== 1) this.error('The bundle contains conflicting @mastra/server versions');
+      this.emitFile({
+        type: 'asset',
+        fileName: 'mastra-build.json',
+        source: JSON.stringify({ version: 1, packages: { '@mastra/server': [...versions][0] } }),
+      });
     },
   } satisfies Plugin;
 }

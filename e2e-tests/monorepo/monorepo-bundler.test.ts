@@ -12,6 +12,42 @@ describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgMan
     process.env.pnpm_config_registry = inject('registry');
   });
 
+  it(
+    'records the bundled server version without a runtime server dependency',
+    async () => {
+      const fixture = await mkdtemp(join(tmpdir(), 'mastra-bundled-server-version-'));
+      try {
+        await setupMonorepo(fixture, pkgManager);
+        const appDir = join(fixture, 'apps', 'custom');
+        const build = await execa(pkgManager, ['build'], {
+          cwd: appDir,
+          env: { MASTRA_BUILD_SKIP_INSTALL: 'true' },
+          reject: false,
+        });
+        expect(build.exitCode, `${build.stdout}\n${build.stderr}`).toBe(0);
+        const output = join(appDir, '.mastra', 'output');
+        const metadata = JSON.parse(await readFile(join(output, 'mastra-build.json'), 'utf-8'));
+        const manifest = JSON.parse(await readFile(join(output, 'package.json'), 'utf-8'));
+        const { stdout } = await execaNode(
+          '--input-type=module',
+          [
+            '-e',
+            `import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const deployerRequire = createRequire(require.resolve('@mastra/deployer'));
+console.log(deployerRequire('@mastra/server/package.json').version);`,
+          ],
+          { cwd: appDir },
+        );
+        expect(metadata).toEqual({ version: 1, packages: { '@mastra/server': stdout.trim() } });
+        expect(manifest.dependencies?.['@mastra/server']).toBeUndefined();
+      } finally {
+        await rm(fixture, { recursive: true, force: true });
+      }
+    },
+    timeout,
+  );
+
   describe('deployer module aliases', { concurrent: false }, () => {
     it(
       'should replace aliased dependencies in every bundling pass',
