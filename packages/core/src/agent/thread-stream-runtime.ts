@@ -4104,21 +4104,6 @@ export class AgentThreadStreamRuntime {
     }
   }
 
-  /**
-   * Run `then` once a produced run's workers released the thread lease (see {@link #waitForProducedRunRelease}): they
-   * renew it under the run's owner until their last step settles, and this process's end of the run comes first. Any
-   * other run's `then` runs at once, in this turn, as the code after it expects.
-   */
-  #afterProducedRunRelease(
-    pubsub: PubSub | undefined,
-    key: string,
-    record: AgentThreadRunRecord<any>,
-    then: () => void,
-  ): void {
-    if (!record.produced) return then();
-    void this.#waitForProducedRunRelease(pubsub, key, record.runId).then(then);
-  }
-
   async #leaseMayStillName(pubsub: PubSub | undefined, key: string, runId: string): Promise<boolean> {
     const { provider } = this.#resolveLeaseProvider(pubsub);
     try {
@@ -7681,15 +7666,11 @@ export class AgentThreadStreamRuntime {
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
-          // leftovers takes the lease again. A produced run's workers release it themselves once they settled.
-          this.#afterProducedRunRelease(pubsub, key, record, () => {
-            this.#releaseEndedStoredRun(state, pubsub, key, record);
-            void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
-          });
+          // leftovers takes the lease again.
+          this.#releaseEndedStoredRun(state, pubsub, key, record);
+          void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
         } else {
-          this.#afterProducedRunRelease(pubsub, key, record, () =>
-            this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner),
-          );
+          this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }
       });
     });
