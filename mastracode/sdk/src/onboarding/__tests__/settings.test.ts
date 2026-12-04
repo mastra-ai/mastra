@@ -658,6 +658,21 @@ describe('customProviders parsing/persistence', () => {
     });
   });
 
+  it('keeps experimental Code Mode off unless the setting is exactly true, and persists it', () => {
+    withTempSettingsFile(filePath => {
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, models: {}, preferences: {}, storage: {} }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
+
+      const settings = loadSettings(filePath);
+      settings.experimentalCodeMode = true;
+      saveSettings(settings, filePath);
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(true);
+
+      writeFileSync(filePath, JSON.stringify({ onboarding: {}, experimentalCodeMode: 'yes' }), 'utf-8');
+      expect(loadSettings(filePath).experimentalCodeMode).toBe(false);
+    });
+  });
+
   it('persists experimental GitHub signals enable and disable across reloads', () => {
     withTempSettingsFile(filePath => {
       const settings = createSettings();

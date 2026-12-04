@@ -67,6 +67,8 @@ export interface AskQuestionInlineOptions {
    * into the input itself (submitTypedAnswer); the card in the chat keeps one row for the answer.
    */
   inSlot?: boolean;
+  /** What Esc does, shown in the hint as `Esc to <escapeLabel>`. Defaults to `skip`. */
+  escapeLabel?: string;
   onSubmit: (answer: string) => void;
   /**
    * Called instead of `onSubmit` when the prompt is multi-select, with every selected
@@ -305,6 +307,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable, 
   private inSlot = false;
   /** Waiting for free text typed into the input itself. */
   private typedAnswer = false;
+  private escapeLabel = 'skip';
 
   /**
    * Create a pre-answered instance for rendering from chat history.
@@ -380,6 +383,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable, 
       this.allowCustomResponse = options.allowCustomResponse ?? true;
       this.multiSelect = options.selectionMode === 'multi_select';
       this.inSlot = Boolean(options.inSlot);
+      this.escapeLabel = options.escapeLabel ?? 'skip';
 
       const questionLines = options.question.split('\n');
 
@@ -482,16 +486,16 @@ export class AskQuestionInlineComponent extends Container implements Focusable, 
   private selectHintText(): string {
     if (this.inSlot) return 'Pick an answer below';
     return this.multiSelect
-      ? 'Space to toggle · Enter to confirm · Esc to skip'
-      : '↑↓ to navigate · Enter to select · Esc to skip';
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `↑↓ to navigate · Enter to select · Esc to ${this.escapeLabel}`;
   }
 
   /** Hint line for a free-text answer. */
   private inputHintText(): string {
-    if (this.inSlot) return 'Type your answer below · Esc to skip';
+    if (this.inSlot) return `Type your answer below · Esc to ${this.escapeLabel}`;
     return this.useMultiline()
-      ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-      : 'Enter to submit · Esc to skip';
+      ? `Enter to submit · Shift+Enter/\\+Enter for new line · Esc to ${this.escapeLabel}`
+      : `Enter to submit · Esc to ${this.escapeLabel}`;
   }
 
   private buildSelectMode(opts: Array<{ label: string; description?: string; recommended?: boolean }>): void {
@@ -680,8 +684,8 @@ export class AskQuestionInlineComponent extends Container implements Focusable, 
   renderChoices(width: number): string[] {
     if (!this.selectList) return [];
     const hint = this.multiSelect
-      ? 'Space to toggle · Enter to confirm · Esc to skip'
-      : 'Enter to select · Esc to skip';
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `Enter to select · Esc to ${this.escapeLabel}`;
     return [...this.selectList.render(width), '', theme.fg('dim', hint)];
   }
 

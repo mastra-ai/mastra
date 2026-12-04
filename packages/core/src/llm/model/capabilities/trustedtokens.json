@@ -31,16 +31,22 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
+    "google/gemma-4-26B-A4B-it": [
+      {
+        "type": "effort",
+        "values": ["none", "medium"]
+      }
+    ],
     "google/diffusiongemma-26B-A4B-it": [
       {
         "type": "effort",
         "values": ["none", "medium"]
       }
     ],
-    "google/gemma-4-26B-A4B-it": [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
       {
         "type": "effort",
-        "values": ["none", "medium"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "openai/gpt-oss-120b": [
@@ -65,12 +71,6 @@
       {
         "type": "effort",
         "values": ["none", "medium"]
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.3-Flash": [

@@ -259,11 +259,13 @@ Returns: `string | null`
 
 #### `abort()`
 
-Abort the active run and clear pending suspension display state.
+Abort the active run and clear pending suspension display state. The returned promise resolves once tool calls that were waiting on approval or parked in `suspend()` are stored as denied, so you can read the thread right after awaiting it. It never rejects.
 
 ```typescript
-session.abort()
+await session.abort()
 ```
+
+Returns: `Promise<void>`
 
 ### Workspace
 

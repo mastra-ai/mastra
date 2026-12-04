@@ -1,9 +1,10 @@
-import type { AgentControllerEvent, AgentControllerTaskSnapshot } from '@mastra/client-js';
+import type { AgentControllerEvent, AgentControllerTaskSnapshot, PlanResume } from '@mastra/client-js';
 import { isKnownAgentControllerEvent } from '@mastra/client-js';
 import type { MastraErrorPart } from '@mastra/core/agent/message-list';
 import type { MastraDBMessage, MastraMessagePart } from '@mastra/core/agent-controller';
 import { z } from 'zod';
 import { sentByOther } from './message-author';
+import { resumeSchemaOf } from '@/domains/chat/tools/badges/tool-resume-schema';
 import type { ActivityStatus } from '@/ds/components/ai/activity';
 import { stripAnsi } from '@/ds/components/ai/tool-call';
 
@@ -62,6 +63,27 @@ export interface SuspensionPrompt {
   suspendPayload: unknown;
   /** The run the call is parked on, when the server names it. */
   runId?: string;
+  /** JSON Schema (as JSON text) of the resume data the tool accepts, when it declares one. */
+  resumeSchema?: string;
+}
+
+/**
+ * What answers a suspended tool, sent to it as is: a string (or strings) for `ask_user`, "Yes"/"No"
+ * for `request_access`, a {@link PlanResume} for `submit_plan`, and for any other tool any JSON value
+ * its resume schema accepts (an object, but also a boolean, number, null or array).
+ */
+export type SuspensionResumeData = unknown;
+
+/** Tools with their own answer card, whatever resume schema they declare. */
+const OWN_ANSWER_CARD = new Set(['ask_user', 'submit_plan', 'request_access']);
+
+/**
+ * The resume schema a suspension is answered through: its payload's `resumeSchema` (a Code Mode
+ * payload carries its nested tool's), else the one core sent with it. None for tools with their own card.
+ */
+export function suspensionResumeSchema(prompt: SuspensionPrompt): Record<string, unknown> | undefined {
+  if (OWN_ANSWER_CARD.has(prompt.toolName)) return undefined;
+  return resumeSchemaOf(prompt.suspendPayload, prompt.resumeSchema);
 }
 
 export interface NotificationEntry {
@@ -378,6 +400,7 @@ function applyEvent(
         args: event.args,
         suspendPayload: event.suspendPayload,
         ...(event.runId ? { runId: event.runId } : {}),
+        ...(typeof event.resumeSchema === 'string' ? { resumeSchema: event.resumeSchema } : {}),
       });
     case 'tool_suspension_cancelled':
       // The server retracted the prompt (its run ended or can no longer be resumed). A prompt
@@ -657,6 +680,9 @@ function persistedSuspensionPrompts(message: MastraDBMessage): SuspensionPrompt[
         toolName: suspension.toolName,
         args: 'args' in suspension ? suspension.args : undefined,
         suspendPayload: 'suspendPayload' in suspension ? suspension.suspendPayload : undefined,
+        ...('resumeSchema' in suspension && typeof suspension.resumeSchema === 'string'
+          ? { resumeSchema: suspension.resumeSchema }
+          : {}),
       },
     ];
   });
