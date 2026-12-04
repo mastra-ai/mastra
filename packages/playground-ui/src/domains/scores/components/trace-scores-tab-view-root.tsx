@@ -1,8 +1,8 @@
 import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 import { useState } from 'react';
 import { TraceScoresTabViewEmpty } from './trace-scores-tab-view-empty';
+import { Card } from '@/ds/components/Card';
 import { Metadata } from '@/ds/components/Metadata';
-import { MetricsKpiCard } from '@/ds/components/MetricsKpiCard';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { getShortId } from '@/ds/components/Text';
 import { Txt } from '@/ds/components/Txt';
@@ -39,15 +39,19 @@ function TraceScoreCard({ score, onSelect }: { score: ClientScoreRowData; onSele
   const scorerName = String(score.scorer?.name || score.scorer?.id || 'Scorer');
 
   return (
-    <MetricsKpiCard className="relative min-w-0 cursor-pointer">
+    <Card className="relative grid min-w-0 cursor-pointer gap-1.5 px-4 py-3">
       <button
         type="button"
         onClick={onSelect}
         aria-label={`Score ${getShortId(score.id)}`}
         className="grid cursor-pointer gap-1 text-left after:absolute after:inset-0 after:content-['']"
       >
-        <MetricsKpiCard.Label>{scorerName}</MetricsKpiCard.Label>
-        <MetricsKpiCard.Value>{String(score.score)}</MetricsKpiCard.Value>
+        <Txt as="span" variant="subheading" tone="ink">
+          {scorerName}
+        </Txt>
+        <strong className="text-title text-foreground tabular-nums [text-box:trim-both_cap_alphabetic]">
+          {String(score.score)}
+        </strong>
         <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
           <Metadata>
             <Metadata.Item>
@@ -60,7 +64,7 @@ function TraceScoreCard({ score, onSelect }: { score: ClientScoreRowData; onSele
         </Txt>
       </button>
       {score.reason && <TraceScoreReason reason={score.reason} />}
-    </MetricsKpiCard>
+    </Card>
   );
 }
 
