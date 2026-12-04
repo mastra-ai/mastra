@@ -141,6 +141,58 @@ describe('a start whose dispatch publish rejected', () => {
   });
 });
 
+describe('a start whose run left pending before its rejected publish settled', () => {
+  // A cancel while the start's publish still retries: cancel() publishes workflow.cancel and only then writes the run
+  // canceled, so the worker that handles the cancel ends the run canceled for the caller, as for a dispatched run.
+  // A start that arrives after is dropped by the processor's check for canceled runs, before the start is admitted.
+  it('canceled meanwhile: the caller gets the canceled result, not the rejection', async () => {
+    const h = await host();
+    const rejected = Promise.withResolvers<void>();
+    const held: Array<Omit<Event, 'id' | 'createdAt'>> = [];
+    const publish = h.pubsub.publish.bind(h.pubsub);
+    h.pubsub.publish = async (topic, event, options) => {
+      if (topic === 'workflows' && event.type === 'workflow.start' && held.length === 0) {
+        held.push(event);
+        await rejected.promise;
+        throw new Error('retry budget exhausted');
+      }
+      return publish(topic, event, options);
+    };
+    const run = await h.workflow.createRun();
+    const started = run.start({ inputData: { city: 'Paris' } });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    await run.cancel();
+    expect(await h.status(run.runId)).toBe('canceled');
+    rejected.resolve();
+
+    expect((await started).status).toBe('canceled');
+    expect(h.state.executions).toBe(0);
+    expect(await h.status(run.runId)).toBe('canceled');
+  });
+
+  // A fast run finishes while its publish is still waiting on a reply that never comes: its finish already reached
+  // the caller, which keeps it.
+  it('finished meanwhile: the caller gets the run result', async () => {
+    const h = await host();
+    const publish = h.pubsub.publish.bind(h.pubsub);
+    let runId = '';
+    h.pubsub.publish = async (topic, event, options) => {
+      await publish(topic, event, options);
+      if (topic === 'workflows' && event.type === 'workflow.start') {
+        await vi.waitFor(async () => expect(await h.status(runId)).toBe('success'));
+        throw new Error('lost reply');
+      }
+    };
+    const run = await h.workflow.createRun();
+    runId = run.runId;
+
+    const result = await run.start({ inputData: { city: 'Paris' } });
+    expect(result.status).toBe('success');
+    expect(h.state.executions).toBe(1);
+  });
+});
+
 describe('a start delivered twice', () => {
   // A broker that stored the start twice delivers the same event again while the run is past its start.
   it('runs once when the copy arrives after the step started', async () => {

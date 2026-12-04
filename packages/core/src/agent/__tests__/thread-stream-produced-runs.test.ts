@@ -1925,6 +1925,38 @@ describe('a start lost with the process that started it', () => {
   }, 60_000);
 });
 
+describe('a stop while the start publish still retries', () => {
+  // The start never reached a worker and its publish hangs, as during a broker outage; the user stops the run, then
+  // the publish rejects. An agent's stop asks the workers and doesn't write the run canceled, so the run is still
+  // pending and its caller settles it: the caller and followers each get one failed end.
+  it('the caller and followers each get one end', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    worker.connection.dropDelivery = (topic, event) => topic === 'workflows' && event.type === 'workflow.start';
+    const outage = Promise.withResolvers<void>();
+    api.connection.rejectAfterPublish = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start' ? outage.promise : undefined;
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    await waitFor(() =>
+      expect(c.published.some(event => event.process === 'api' && event.topic === 'workflows')).toBe(true),
+    );
+    api.agent.abortRunStream(runId);
+    outage.resolve();
+
+    await reader.done;
+    expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    await expectEnds(c, [['api', 'failed']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+    const workflows = await api.mastra.getStorage()!.getStore('workflows');
+    expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
+  }, 60_000);
+});
+
 describe('a dispatch whose publish rejected after the broker took it', () => {
   // The run is either settled failed by the process that started it or run by a worker, never both: a worker that
   // already took the start keeps it, and the starting process reads the run as for any dispatch.

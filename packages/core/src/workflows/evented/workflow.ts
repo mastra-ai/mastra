@@ -2615,7 +2615,11 @@ export class EventedRun<
         error: getErrorFromUnknown(error).toJSON(),
       });
       if (failed) return true;
-      // Not written: either nothing is stored to race on, or a worker already took the start.
+      // Not written: either nothing is stored to race on, or the run left `pending` without this caller. A worker that
+      // took the start, or one that ran it to its end already, publishes the run's finish. So does a cancel: `cancel()`
+      // writes `canceled` only once its `workflow.cancel` went out, and the worker that handles it ends the run
+      // canceled. Either way the caller gets that finish, as for a dispatched run, and settling here too would end
+      // the run twice.
       return (await this.runStorage.loadHeader()) === null;
     } catch (persistError) {
       // Whether a worker took the start is unknown; the caller reports its error as it did before the guard.
