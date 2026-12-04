@@ -179,6 +179,56 @@ describe('agent-controller experiment target', () => {
     expect(withoutModel.results[0]!.output).toEqual({ text: 'Fixed it.' });
   });
 
+  it('applies agentModel to a fallback list only when every enabled entry reads the session model', async () => {
+    const answer = () =>
+      streamModel([
+        { type: 'text-start', id: 't' },
+        { type: 'text-delta', id: 't', delta: 'Fixed it.' },
+        { type: 'text-end', id: 't' },
+        { type: 'finish', finishReason: 'stop', usage },
+      ]);
+    const run = async (entries: (seenModelIds: string[], fixedModel: MockLanguageModelV2) => any[]) => {
+      const seenModelIds: string[] = [];
+      const fixedModel = answer();
+      const agent = new Agent({
+        id: 'fallback-agent',
+        name: 'fallback-agent',
+        instructions: 'You write code.',
+        model: entries(seenModelIds, fixedModel),
+      });
+      const { dataset } = await setup(agent);
+      const summary = await dataset.startExperiment({
+        targetType: 'agent-controller',
+        targetId: 'code',
+        agentModel: 'anthropic/claude-sonnet-5-5',
+      });
+      return { result: summary.results[0]!, fixedCalls: fixedModel.doStreamCalls.length, seenModelIds };
+    };
+    const readsSession =
+      (seenModelIds: string[], model = answer()) =>
+      ({ requestContext }: { requestContext: RequestContext }) => {
+        seenModelIds.push((requestContext.get('controller') as AgentControllerRequestContext<{}>).session.modelId);
+        return model;
+      };
+
+    // A disabled entry that reads the session model must not let the fixed one answer.
+    const disabledReader = await run((seen, fixed) => [
+      { model: readsSession(seen), enabled: false },
+      { model: fixed },
+    ]);
+    expect(disabledReader.result.error?.message).toContain("agentModel can't change this controller's agent");
+    expect(disabledReader.fixedCalls).toBe(0);
+
+    // A fixed fallback could answer when the first entry fails.
+    const fixedFallback = await run((seen, fixed) => [{ model: readsSession(seen) }, { model: fixed }]);
+    expect(fixedFallback.result.error?.message).toContain("agentModel can't change this controller's agent");
+
+    const allReaders = await run((seen, fixed) => [{ model: readsSession(seen) }, { model: fixed, enabled: false }]);
+    expect(allReaders.result.error).toBeNull();
+    expect(allReaders.fixedCalls).toBe(0);
+    expect([...new Set(allReaders.seenModelIds)]).toEqual(['anthropic/claude-sonnet-5-5']);
+  });
+
   it("doesn't retry items that can never pass", async () => {
     const executed: string[] = [];
     const runShell = createTool({

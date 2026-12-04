@@ -438,13 +438,14 @@ export const AGENT_CONTROLLER_UNSUPPORTED = 'AGENT_CONTROLLER_UNSUPPORTED';
 export const AGENT_CONTROLLER_TOOL_BLOCKED = 'AGENT_CONTROLLER_TOOL_BLOCKED';
 
 /**
- * Whether an agent's model ignores the session's selected model. Only a model function can read
- * the selection from the live controller context, as Mastra Code's does.
+ * Whether an agent can answer on a model other than the session's selected one. Only a model
+ * function can read the selection from the live controller context, as Mastra Code's does. In a
+ * fallback list, any enabled entry can answer when the ones before it fail, so each must read it.
  */
 function hasFixedModel(agent: Agent): boolean {
   const { model } = agent;
-  if (typeof model === 'function') return false;
-  return !Array.isArray(model) || !model.some(entry => typeof entry.model === 'function');
+  if (!Array.isArray(model)) return typeof model !== 'function';
+  return model.some(entry => entry.enabled !== false && typeof entry.model !== 'function');
 }
 
 /** Unprefixed keys a controller session's authorization reads: who runs it, and for a trusted actor, its tenant. */
