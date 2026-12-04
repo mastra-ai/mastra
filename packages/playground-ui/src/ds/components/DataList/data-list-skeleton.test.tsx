@@ -11,3 +11,24 @@ describe('DataListSkeleton', () => {
     expect(top?.children).toHaveLength(4);
   });
 });
+
+describe('DataList.LoadingRows', () => {
+  it('fills every column of its list under the real header', async () => {
+    const { DataList } = await import('./data-list');
+    const { getByRole, container } = render(
+      <DataList columns="auto minmax(0, 1fr) auto">
+        <DataList.Top>
+          <DataList.TopCell>Name</DataList.TopCell>
+          <DataList.TopCell>Purpose</DataList.TopCell>
+          <DataList.TopCell>Provider</DataList.TopCell>
+        </DataList.Top>
+        <DataList.LoadingRows label="Loading agents" rows={4} />
+      </DataList>,
+    );
+
+    const status = getByRole('status', { name: 'Loading agents' });
+    expect(status.children).toHaveLength(4);
+    expect(status.children[0]?.children).toHaveLength(3);
+    expect(container.querySelector('.data-list-top')?.textContent).toBe('NamePurposeProvider');
+  });
+});
