@@ -35,6 +35,7 @@ import type { GradientAnimator } from './components/obi-loader.js';
 import type { OMMarkerComponent, OMMarkerData } from './components/om-marker.js';
 import type { OMProgressComponent } from './components/om-progress.js';
 import type { PlanApprovalInlineComponent } from './components/plan-approval-inline.js';
+import type { InlinePrompt } from './components/prompt-choices.js';
 import type { ShellStreamComponent } from './components/shell-output.js';
 import type { SlashCommandComponent } from './components/slash-command.js';
 import type { SubagentExecutionComponent } from './components/subagent-execution.js';
@@ -43,8 +44,8 @@ import type { TaskProgressComponent } from './components/task-progress.js';
 import type { TemporalGapComponent } from './components/temporal-gap.js';
 import type { IToolExecutionComponent } from './components/tool-execution-interface.js';
 import type { UserMessageComponent } from './components/user-message.js';
-import { showError, showInfo } from './display.js';
 
+import { showError, showInfo } from './display.js';
 import type { FooterAnimationRenderer } from './footer-animation-renderer.js';
 import { GoalManager } from './goal-manager.js';
 import { MouseController } from './mouse/controller.js';
@@ -349,6 +350,8 @@ export interface TUIState {
   pendingApprovalDismiss: ((context?: { reason?: string; message?: string }) => void) | null;
   /** Inline tool approval prompt currently waiting for y / a / Y / n. */
   activeInlineApproval?: { handleInput(data: string): void; handlesExpand?(): boolean };
+  /** Prompts whose choices are open in the prompt slot, and how to close them. */
+  inlinePromptChoices: Map<InlinePrompt, () => void>;
 
   // ── Status line ───────────────────────────────────────────────────────
   projectInfo: ProjectInfo;
@@ -535,6 +538,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     pendingSlashCommandMessageIds: [],
     pendingQueueSubmissions: 0,
     pendingApprovalDismiss: null,
+    inlinePromptChoices: new Map(),
 
     // Status line
     projectInfo: detectProject(process.cwd()),

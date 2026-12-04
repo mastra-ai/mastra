@@ -16,6 +16,7 @@ import { keyHint } from './components/surface.js';
 import { TaskProgressComponent } from './components/task-progress.js';
 import { notifyForInputRequest, runPermissionHooksForEvent, showError, showInfo } from './display.js';
 import { isGoalJudgeInputLocked, showGoalJudgeInputLockInfo } from './goal-input-lock.js';
+import { closeAllPromptChoices } from './inline-prompt-choices.js';
 import { switchModeWithPack } from './model-packs/apply.js';
 import { isLocalOnlyCommand } from './runtime.js';
 import type { TUIState } from './state.js';
@@ -62,6 +63,7 @@ export function setupKeyboardShortcuts(
       state.activeInlinePlanApproval = undefined;
       state.activeInlineQuestion = undefined;
       state.pendingInlineQuestions.length = 0;
+      closeAllPromptChoices(state);
     } else if (state.session.run.isRunning() || state.session.suspensions.hasPending()) {
       // Clean up active inline components on abort. suspensions.hasPending() covers
       // the case where the run is parked in a tool suspend() (e.g. ask_user) —
@@ -71,6 +73,7 @@ export function setupKeyboardShortcuts(
       state.activeInlineQuestion = undefined;
       state.pendingInlineQuestions.length = 0;
       state.pendingAskUserComponents?.clear();
+      closeAllPromptChoices(state);
       state.userInitiatedAbort = true;
       state.hookManager?.runInterrupt('user_interrupt').catch(() => {});
       state.session.abort();

@@ -7,6 +7,7 @@ import { CustomEditor } from '../components/custom-editor.js';
 import { MenuList } from '../components/menu-list.js';
 import { PlanApprovalInlineComponent } from '../components/plan-approval-inline.js';
 import { SettingsMenu } from '../components/settings-menu.js';
+import { openPromptChoices } from '../inline-prompt-choices.js';
 import { MouseController } from '../mouse/controller.js';
 import { showModalOverlay } from '../overlay.js';
 import { MastraTUI, PromptSlot } from '../prompt-slot.js';
@@ -148,38 +149,34 @@ describe('the composer layout rule', () => {
 });
 
 describe('approval prompts on screen', () => {
-  it('keep the screen above them in place when they resolve, leaving the freed rows empty at the bottom', async () => {
+  it('ask in place of the input, and put the input back on the same row once answered', async () => {
     app = createApp();
     await app.render();
+    const inputRow = () => app!.screen().findLastIndex(row => row.startsWith('▄▄▄'));
     const approval = new PlanApprovalInlineComponent(
       { toolCallId: 'tc', title: 'Ship it', plan: 'Step one\nStep two', onApprove: () => {}, onReject: () => {} },
       app.ui,
     );
     app.chat.addChild(approval);
-    app.ui.setFocus(approval);
+    openPromptChoices({ ui: app.ui, editor: app.editor, inlinePromptChoices: new Map() }, approval);
     await app.render();
-    // The input's panel starts with its ▄ edge.
-    const inputRow = () => app!.screen().findLastIndex(row => row.startsWith('▄▄▄'));
-    const input = inputRow();
-    const title = rowWith(app.screen(), 'Ship it');
-    const above = app.screen().slice(0, title + 1);
-    expect(input).toBeGreaterThan(rowWith(app.screen(), 'Request changes'));
+    // The plan is in the chat; Approve / Request changes take the input's place.
+    const choices = inputRow();
+    expect(rowWith(app.screen(), 'Request changes')).toBeGreaterThan(choices);
+    expect(rowWith(app.screen(), 'Ship it')).toBeLessThan(choices);
+    const above = app.screen().slice(0, choices);
 
-    // Moving through the options doesn't change the height: nothing moves.
-    app.send('\x1b[B');
-    await app.render();
-    expect(inputRow()).toBe(input);
-
-    app.send('\x1b[A');
     app.send('\r');
     await app.render();
     expect(rowWith(app.screen(), 'Request changes')).toBe(-1);
-    expect(rowWith(app.screen(), 'Approved')).toBeGreaterThan(title);
-    // The approval sits in the chat above the input, so the input follows its shorter result up; the screen
-    // above it stays put and the freed rows are empty under the status line.
-    expect(app.screen().slice(0, title + 1)).toEqual(above);
-    expect(inputRow()).toBeLessThanOrEqual(input);
-    expect(app.screen().at(-1)).toBe('');
+    expect(rowWith(app.screen(), 'Approved')).toBeLessThan(choices);
+    expect(inputRow()).toBe(choices);
+    expect(
+      app
+        .screen()
+        .slice(0, choices)
+        .filter(row => !row.includes('Approve')),
+    ).toEqual(above.filter(row => !row.includes('Approve')));
   });
 });
 

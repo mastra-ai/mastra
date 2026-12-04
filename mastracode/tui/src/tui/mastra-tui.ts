@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { getKeybindings } from '@earendil-works/pi-tui';
 import type { Component } from '@earendil-works/pi-tui';
 import type { BackgroundCompletionEvent } from '@mastra/code-sdk/agents/background-completion-events';
 import { onEmbedderPackageMissing } from '@mastra/code-sdk/agents/fastembed-subprocess';
@@ -304,6 +305,13 @@ export class MastraTUI {
       } else if (this.state.activeInlinePlanApproval) {
         if (data !== '\x03') {
           this.state.activeInlinePlanApproval.handleInput(data);
+          return;
+        }
+      }
+      // A free-text answer is typed into the input itself: only Esc (skip) goes to the question.
+      else if (this.state.activeInlineQuestion?.takesTypedAnswer) {
+        if (getKeybindings().matches(data, 'tui.select.cancel')) {
+          this.state.activeInlineQuestion.handleInput(data);
           return;
         }
       }
@@ -1432,6 +1440,14 @@ export class MastraTUI {
       if (isGoalJudgeInputLocked(this.state)) {
         this.state.editor.setText(text);
         showGoalJudgeInputLockInfo(this.state);
+        flushRender(this.state);
+        return;
+      }
+
+      // A question waiting for free text takes what was typed as its answer.
+      const question = this.state.activeInlineQuestion;
+      if (question?.takesTypedAnswer) {
+        if (question.submitTypedAnswer(text)) this.state.editor.setText('');
         flushRender(this.state);
         return;
       }

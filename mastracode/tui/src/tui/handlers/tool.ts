@@ -22,6 +22,7 @@ import { ToolApprovalDialogComponent } from '../components/tool-approval-dialog.
 import type { ApprovalAction } from '../components/tool-approval-dialog.js';
 import { ToolExecutionComponentEnhanced } from '../components/tool-execution-enhanced.js';
 import type { ToolResult } from '../components/tool-execution-enhanced.js';
+import { closePromptChoices, openPromptChoices } from '../inline-prompt-choices.js';
 import { DEFAULT_RENDER_COALESCE_MS, requestRender, flushRender } from '../render-scheduler.js';
 import { sanitizeAnsiForRendering } from '../sanitize-ansi.js';
 import { getMarkdownTheme } from '../theme.js';
@@ -404,9 +405,10 @@ export function handleToolApprovalRequired(
     },
   });
 
-  // The prompt lives inline in the chat; keys reach it through the editor (see activeInlineApproval).
+  // The question lives in the chat and its choices in the prompt slot, in place of the input.
   const removeApproval = () => {
     if (state.activeInlineApproval === dialog) state.activeInlineApproval = undefined;
+    closePromptChoices(state, dialog);
     state.chatContainer.removeChild(dialog);
     state.ui.requestRender();
   };
@@ -423,6 +425,7 @@ export function handleToolApprovalRequired(
   ctx.addChildBeforeFollowUps(dialog);
   state.activeInlineApproval = dialog;
   dialog.focused = true;
+  openPromptChoices(state, dialog);
   flushRender(state);
 }
 

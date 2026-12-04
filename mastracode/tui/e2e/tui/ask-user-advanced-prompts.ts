@@ -14,7 +14,8 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
 
     terminal.submit('Exercise advanced ask_user prompts in the TUI.');
     await runtime.waitForScreenText(/Write a two-line e2e answer\?/i, terminal);
-    await runtime.waitForScreenText(/Shift\+Enter\/\\\+Enter for new line/i, terminal);
+    // Free text is typed into the input itself, with the question above it.
+    await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
     runtime.printScreen('multiline prompt visible', terminal);
 
     terminal.write('First ask_user e2e line\\');
@@ -30,7 +31,7 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
     terminal.write('\x1b[B');
     terminal.write('\x1b[B');
     terminal.write('\r');
-    await runtime.waitForScreenText(/Enter to submit · Shift\+Enter\/\\\+Enter for new line · Esc to skip/i, terminal);
+    await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
     terminal.write('Preview channel');
     terminal.write('\r');
     await runtime.waitForScreenText(/Preview channel/i, terminal);
