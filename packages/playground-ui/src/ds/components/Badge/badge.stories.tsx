@@ -11,7 +11,7 @@ import { IconTag } from '@/ds/icons/central/IconTag';
 import { cn } from '@/lib/utils';
 
 const meta = {
-  title: 'Elements/Badge',
+  title: 'Design System/Elements/Badge',
   component: Badge,
   parameters: {
     layout: 'centered',

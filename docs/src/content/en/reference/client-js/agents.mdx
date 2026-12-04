@@ -515,6 +515,8 @@ The server must use a core version supporting thread-wide cancellation and clear
 
 ### `streamUntilIdle()`
 
+Deprecated. Use `stream(messages, { untilIdle: true })` instead.
+
 Stream a response and keep the stream open until every [background task](/docs/harness/background-tasks) dispatched during the run completes. The server re-enters the agentic loop on each task completion so the LLM can react to results in the same call. Requires background tasks to be [enabled on the Mastra instance](/reference/configuration#backgroundtasks) and a memory thread; otherwise the call uses a plain `stream()`.
 
 ```typescript
@@ -536,6 +538,8 @@ response.processDataStream({
 ```
 
 ### `resumeStreamUntilIdle()`
+
+Deprecated. Use `resumeStream(resumeData, { untilIdle: true, ... })` instead.
 
 Resume a suspended agent stream with custom data and keep the stream open until every [background task](/docs/harness/background-tasks) dispatched during the run completes. Use this to continue execution after a suspension point, such as a workflow suspend within an agent. Requires background tasks to be [enabled on the Mastra instance](/reference/configuration#backgroundtasks) and a memory thread; otherwise the call uses a plain `resumeStream()`:
 

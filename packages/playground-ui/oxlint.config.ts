@@ -2,14 +2,98 @@ import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/pl
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
+// Domain components never fetch (see AGENTS.md): the host calls the data hooks and hands each part
+// the records it draws. They never take loading or error flags either: the host picks the part to
+// render (`XxxSkeleton` while loading, `XxxError` on failure, the part itself once data arrives).
+const NEVER_FETCH_MESSAGE =
+  'Domain components never fetch. The host app calls the data hook from `@mastra/react/hooks/<domain>` ' +
+  'and passes the records down as props.';
+const NO_LOADING_PROPS_MESSAGE =
+  'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
+  'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
+  'For an action, return a promise from the callback and let the component track it.';
+
+// Modules whose hooks read from the server.
+const SERVER_HOOK_MODULES = ['^@mastra\\/react(\\/|$)', '^@tanstack\\/react-query$'];
+// Value imports of hooks that read from the server, or that only a host calls. Pure UI hooks (useState,
+// useTracePanel…) pass.
+const FETCHING_HOOK_MODULES = [
+  ...SERVER_HOOK_MODULES,
+  '(^|\\/)use-[a-z-]+-(query|list-source|data)$',
+  '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|target-filter-fields|target-agent-tools)$',
+];
+const LOADING_PROP_NAMES =
+  '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData|Flagging|Tagging|Requesting|Importing|Creating|Duplicating|Renaming)\\w*|is[A-Z]\\w*Loading|loading)$';
+
+/**
+ * Flags a value import of a hook whose name matches `names` from one of `modules`, and a value
+ * re-export of a server hook: a domain barrel hands hosts its own hooks, never `@mastra/react`'s.
+ */
+const fetchingHookImports = (names: string, modules = FETCHING_HOOK_MODULES) =>
+  [
+    ...modules.map(
+      pattern =>
+        `ImportDeclaration[importKind!="type"][source.value=/${pattern}/] > ImportSpecifier[importKind!="type"][imported.name=/${names}/]`,
+    ),
+    ...SERVER_HOOK_MODULES.flatMap(pattern => [
+      `ExportNamedDeclaration[exportKind!="type"][source.value=/${pattern}/] > ExportSpecifier[exportKind!="type"][local.name=/${names}/]`,
+      `ExportAllDeclaration[exportKind!="type"][source.value=/${pattern}/]`,
+    ]),
+  ].join(', ');
+
+const neverFetchSelectors = [
+  {
+    selector: fetchingHookImports('^use[A-Z]'),
+    message: NEVER_FETCH_MESSAGE,
+  },
+  {
+    selector: `TSPropertySignature[key.name=/${LOADING_PROP_NAMES}/]`,
+    message: NO_LOADING_PROPS_MESSAGE,
+  },
+  {
+    // An `XxxError` part takes the error it draws; every other part leaves failures to the host.
+    selector: [
+      'TSInterfaceDeclaration[id.name=/Props$/]:not([id.name=/Error(Content)?Props$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+      'TSTypeAliasDeclaration[id.name=/Props$/]:not([id.name=/Error(Content)?Props$/]) TSPropertySignature[key.name=/^(error|isError)$/]',
+    ].join(', '),
+    message: NO_LOADING_PROPS_MESSAGE,
+  },
+];
+
+// A hook passed through props or context still fetches inside the part. Hosts hand over values and callbacks.
+const NO_HOOK_MEMBERS_MESSAGE =
+  'Domain components never take hooks through props or context. The host calls its data hook and ' +
+  'passes the value, or a callback returning a promise for an action.';
+const noHookMemberSelector = {
+  selector: 'TSPropertySignature[key.name=/^use[A-Z]/], TSMethodSignature[key.name=/^use[A-Z]/]',
+  message: NO_HOOK_MEMBERS_MESSAGE,
+};
+
 export default defineConfig({
   extends: [rootConfig],
   jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook', '@mastra/playground-ui/oxlint'],
   settings: { tailwindcss: { entryPoint: './src/index.css' } },
   ignorePatterns: ['storybook-static/**'],
   rules: {
+    // Off in tests (root config), which run in Node.
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          {
+            name: '@mastra/core/storage',
+            allowTypeImports: true,
+            message:
+              'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
+              'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
+              '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
+          },
+        ],
+      },
+    ],
     'playground-ui/icon-button-size': 'error',
     'playground-ui/button-icon-prop': 'error',
+    'playground-ui/button-loading': 'error',
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -47,6 +131,68 @@ export default defineConfig({
     {
       files: ['src/ds/**/*.{ts,tsx}'],
       rules: { 'playground-ui/font-mono': 'off' },
+    },
+    {
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{ts,tsx}',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/*.{ts,tsx}',
+        'src/domains/factory/models/**/*.{ts,tsx}',
+      ],
+      rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
+    },
+    {
+      files: [
+        'src/domains/factory/card-panel/**/*.{ts,tsx}',
+        'src/domains/factory/card-session/**/*.{ts,tsx}',
+        'src/domains/factory/session/{thread,frame}/**/*.{ts,tsx}',
+        'src/domains/factory/session/{card-description,card-overview,card-stage-bar,description-markdown,empty-thread-state,moves-graph,moves-graph-model,panel-frame,session-layout,session-panel}.{ts,tsx}',
+      ],
+      rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors, noHookMemberSelector] },
+    },
+    {
+      // The `Chat*Context` seam is the chat engine's own state, loading and errors included.
+      files: ['src/domains/factory/session/thread/chat/context/Chat*Context.ts'],
+      rules: { 'mastra/restricted-syntax': ['error', neverFetchSelectors[0], noHookMemberSelector] },
+    },
+    {
+      // A domain's own hooks hold UI state (picks, columns, saved views) and may return loading flags,
+      // but they don't fetch either. `useMetricsQueryFilters` only turns the page's picks into a window.
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/hooks/**',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/use-*.{ts,tsx}',
+      ],
+      rules: {
+        'mastra/restricted-syntax': [
+          'error',
+          {
+            selector: fetchingHookImports('^use(?!MetricsQueryFilters$)[A-Z]', SERVER_HOOK_MODULES),
+            message: NEVER_FETCH_MESSAGE,
+          },
+        ],
+      },
+    },
+    {
+      // Tests and stories play the host.
+      files: [
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/__tests__/**',
+        // Pure helpers over records: a record's own `isError` field is data, not a loading flag.
+        'src/domains/{datasets,experiments}/**/utils/**',
+        // A pure field builder: `loading` turns on a filter field's suggestion spinner, a design-system state.
+        'src/domains/{logs/log-filters,metrics/metrics-filters}.ts',
+        'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/card-session/**/__tests__/**',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/__tests__/**',
+        'src/domains/factory/{settings,settings-pages}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/models/**/__tests__/**',
+        'src/domains/factory/models/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/session/**/__tests__/**',
+        'src/domains/factory/session/**/*.test.{ts,tsx}',
+        // The Platform's chat engine sits behind the `Chat*Context` seam and reads its own data.
+        'src/domains/factory/session/thread/managed-agent/ManagedAgentSessionProvider.tsx',
+      ],
+      rules: { 'mastra/restricted-syntax': 'off' },
     },
     {
       files: ['src/**/*.test.*', 'src/**/*.stories.*'],

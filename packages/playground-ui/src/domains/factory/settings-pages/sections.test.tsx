@@ -25,17 +25,13 @@ describe('ModelsSection', () => {
     withHost(
       {
         models: {
-          routing: {
-            scope: 'factory',
-            loading: false,
-            personal: { packs: <p>personal packs</p>, providers: null },
-            factory: { packs: <p>factory packs</p>, providers: null },
-          },
+          routing: <p>model routing</p>,
           voice: <p>voice input</p>,
         },
       },
       <ModelsSection />,
     );
+    expect(screen.getByText('model routing')).toBeTruthy();
     expect(screen.getByText('voice input')).toBeTruthy();
   });
 

@@ -250,7 +250,7 @@ protocol feature. Live-provider authentication remains a separate integration te
 
 ### Experimental durable and evented agents
 
-Mastra Code can run its coding agent through `DurableAgent` or `EventedAgent` for experimental validation. The experiment is off by default. Select an implementation with the `MASTRACODE_EXPERIMENTAL_AGENT` environment variable:
+Mastra Code can run its coding agent through the `DurableAgent` wrapper or the native evented engine. The experiment is off by default. Select a mode with the `MASTRACODE_EXPERIMENTAL_AGENT` environment variable:
 
 ```bash
 MASTRACODE_EXPERIMENTAL_AGENT=durable mastracode
@@ -267,9 +267,25 @@ Or persist the selection in the Mastra Code settings file:
 
 The environment variable takes precedence over the persisted setting. Unset the variable and store `null` to use the standard coding agent. Any other value fails at startup instead of silently disabling or changing the requested experiment.
 
-The `evented` selection also fails at startup unless the agent is registered on a Mastra host whose workflow storage reports atomic concurrent-update support. LibSQL and PostgreSQL satisfy this requirement. On successful startup, Mastra Code prints the selected implementation and resolved workflow engine, for example `Experimental agent: evented (workflow engine: evented)`.
+The `evented` selection also fails at startup unless the agent is registered on a Mastra host whose workflow storage reports atomic concurrent-update support. LibSQL and PostgreSQL satisfy this requirement. New evented runs use workflow storage version 2 (a run header plus per-step entries); runs created before the switch keep the version they were stored with. Set `MASTRACODE_EVENTED_STORAGE_VERSION=1` to store new evented runs with version 1 instead; `2` or unset uses version 2, and any other value fails at startup. The variable is ignored unless `evented` is selected. On successful startup, Mastra Code prints `Experimental agent: native evented (workflow engine policy: evented)`.
+
+`MASTRACODE_AGENT_STREAMS` only applies to the standard coding agent. With `evented` selected, `MASTRACODE_AGENT_STREAMS=off` has no effect, because evented runs always use durable agent streams.
 
 This experiment does not make controller-local approvals or adopted background-operation handles restart-safe. Restarting the TUI still ends in-flight background operations, stale task recovery remains disabled, and distributed ownership, lease-loss, and pubsub limitations remain unchanged.
+
+### Experimental Code Mode
+
+Code Mode gives the coding agent an `execute` tool that runs a JavaScript program calling the agent's other tools, using [`@mastra/psychoscript`](https://mastra.ai/docs/agents/psychoscript-code-mode). The experiment is off by default. Turn it on from `/settings` in the TUI, or in the Mastra Code settings file:
+
+```json
+{
+  "experimentalCodeMode": true
+}
+```
+
+`createMastraCode({ experimentalCodeMode })` overrides the setting. Changes apply after a restart.
+
+The `execute` call itself does not ask for approval. Each tool call inside the program follows your approval rules and PreToolUse hooks under its own tool name, so a shell command run from a program asks for approval the same way a direct one does. A per-tool rule for `execute` still applies: set it to `ask` to approve each program, or `deny` to block programs.
 
 ## Documentation
 

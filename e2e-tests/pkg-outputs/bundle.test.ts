@@ -8,13 +8,7 @@ import { getPackages, type Package } from '@manypkg/get-packages';
 
 const { packages: allPackages } = await getPackages(resolve(__dirname, '..', '..'));
 
-const globalIgnore = [
-  '@mastra/longmemeval',
-  '@mastra/dane',
-  '@mastra/mcp-docs-server',
-  '@mastra/mcp-registry-registry',
-  'mastra-docs',
-];
+const globalIgnore = ['@mastra/dane', '@mastra/mcp-docs-server', '@mastra/mcp-registry-registry', 'mastra-docs'];
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

@@ -1,9 +1,7 @@
-import type { TaskItem } from '@mastra/core/signals';
-
 import { PinnedKnowledgeActivity } from '../knowledge/pinned-knowledge';
 import { pinnedKnowledgeFromSignal } from '../knowledge/pinned-knowledge-data';
 import { NotificationSignalNotice } from './notification-signal-notice';
-import { formatSignalValue, isRecord, isSignalData, signalContentsToText } from './signal-data';
+import { formatSignalValue, getTaskSignalData, isRecord, isSignalData, signalContentsToText } from './signal-data';
 import type { SignalData } from './signal-data';
 import { parseSkillBody } from './skill-activation';
 import { SkillMessage } from './skill-message';
@@ -21,33 +19,6 @@ const getStateLabel = (signal: SignalData) => {
     mode: formatSignalValue(state?.mode) ?? formatSignalValue(signal.attributes?.mode),
   };
 };
-
-function isTaskItemArray(value: unknown): value is TaskItem[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      item =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.content === 'string' &&
-        (item.status === 'pending' || item.status === 'in_progress' || item.status === 'completed') &&
-        typeof item.activeForm === 'string',
-    )
-  );
-}
-
-function getTaskSignalData(signal: SignalData): TaskItem[] | undefined {
-  const isTaskSignal =
-    signal.id === 'tasks' || signal.tagName === 'current-task-list' || signal.tagName === 'task-list-update';
-  if (!isTaskSignal) return undefined;
-
-  const metadata = signal.metadata;
-  const value = isRecord(metadata?.value) ? metadata.value : undefined;
-  const tasks = value?.tasks;
-  if (!isTaskItemArray(tasks)) return undefined;
-
-  return tasks;
-}
 
 /** A typed skill signal (`tagName: 'skill'`, skill name in `attributes.name`), parsed into its activation. */
 function getSkillActivation(signal: SignalData, text: string) {

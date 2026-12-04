@@ -1,5 +1,5 @@
-import { useVoiceSettings } from '@mastra/react/hooks/factory';
 import { useSessionHost } from '../context/SessionHostContext';
+import type { SessionVoice } from '../context/SessionHostContext';
 
 import { VOICE_INPUT_ANCHOR } from '../services/sessionSettings';
 import { voiceDictationSupported } from './useVoiceDictation';
@@ -17,7 +17,7 @@ const TOOLTIPS: Record<VoiceDictationState, string> = {
 };
 
 interface ComposerVoiceButtonProps {
-  factoryId: string;
+  voice: SessionVoice;
   disabled: boolean;
   dictation: VoiceDictation;
 }
@@ -27,11 +27,10 @@ function VoiceIcon({ state }: { state: VoiceDictationState }) {
   return <IconMicrophone className="size-icon-sm" />;
 }
 
-function VoiceButton({ factoryId, disabled, dictation }: ComposerVoiceButtonProps) {
+function VoiceButton({ voice, disabled, dictation }: ComposerVoiceButtonProps) {
   const { navigate, links } = useSessionHost();
-  const settingsQuery = useVoiceSettings(factoryId);
   const { state, start, stop } = dictation;
-  const needsSetup = settingsQuery.data !== undefined && settingsQuery.data.effective === null;
+  const { needsSetup } = voice;
 
   if (needsSetup && state === 'idle') {
     return (
@@ -49,8 +48,7 @@ function VoiceButton({ factoryId, disabled, dictation }: ComposerVoiceButtonProp
 
   const recording = state === 'recording';
   // Stopping must always work, so a recording clip can be ended even after the composer locks.
-  const blocked =
-    state === 'requesting' || state === 'transcribing' || (!recording && (disabled || settingsQuery.isPending));
+  const blocked = state === 'requesting' || state === 'transcribing' || (!recording && disabled);
   return (
     <Button
       type="button"

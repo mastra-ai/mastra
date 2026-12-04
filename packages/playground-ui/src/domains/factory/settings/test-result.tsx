@@ -1,5 +1,4 @@
-import type { IntakeTestResponse } from '@mastra/client-js';
-import { useBoardCatalog } from '@mastra/react/hooks/factory';
+import type { InstalledBoardInfo, IntakeTestResponse } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
 import { IntakeTestResult, phaseName } from '..';
@@ -9,23 +8,23 @@ import { eventLabel, moveRuleVerdictLabel, moveVerdictLabel, ruleVerdictLabel } 
 /** An intake test's answer, its boards' and phases' names resolved and every verdict put in words. */
 export function TestResult({
   result,
-  factoryId,
+  boards,
   boardId,
   close,
   onEditRule,
 }: {
   result: IntakeTestResponse;
-  factoryId: string;
+  /** The project's boards, from the catalog, to name a placement's phase. */
+  boards: readonly InstalledBoardInfo[];
   boardId: string;
   close: ReactNode;
   onEditRule: (routeId: string) => void;
 }) {
   const host = useBoardSettingsHost();
   const boardName = (key: string) => result.boards.find(board => board.boardKey === key)?.name ?? key;
-  const catalog = useBoardCatalog(factoryId).data ?? [];
   const place = (boardKey: string, phaseKey: string | null) => {
     if (!phaseKey) return boardName(boardKey);
-    const board = catalog.find(candidate => candidate.id === boardKey);
+    const board = boards.find(candidate => candidate.id === boardKey);
     return `${boardName(boardKey)} › ${phaseName(board, phaseKey) ?? phaseKey}`;
   };
   const ruleNames = new Map(

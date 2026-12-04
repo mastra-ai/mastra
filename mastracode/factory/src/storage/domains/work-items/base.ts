@@ -110,6 +110,7 @@ function isWorkItemSource(value: unknown): value is WorkItemSource {
     value === 'github-dependabot-alert' ||
     value === 'vanta-vulnerability' ||
     value === 'detail-finding' ||
+    value === 'platform-alert' ||
     value === 'manual'
   );
 }
@@ -735,7 +736,8 @@ function toWorkItem(row: WorkItemDbRow): Card {
   const fallback = row.work_item ? null : splitCardRows(row, { workItemId: row.id });
   const work = row.work_item ?? fallback!.workItem;
   const sources = (row.work_item_sources ?? (fallback?.source ? [fallback.source] : [])).map(toSource);
-  const source = primarySource({ workItem: { sources } });
+  // Sources read origin first; a card with no origin (`external_source` null) has no primary one.
+  const source = row.external_source ? primarySource({ workItem: { sources } }) : null;
   return {
     workItem: {
       sources,
@@ -1746,7 +1748,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CardRevisionMoved();
       previous = priorState(current);
       const item = toWorkItem(current);
-      const source = primarySource(item);
+      const source = item.externalSource ? primarySource(item) : null;
       if (this.#legacyMode || !source) {
         const metadata = fillOnly
           ? Object.fromEntries(

@@ -128,7 +128,8 @@ Mastra span types are automatically mapped to Datadog LLM Observability span kin
 | - | - |
 | `AGENT_RUN` | `agent` |
 | `MODEL_GENERATION` | `workflow` |
-| `MODEL_STEP` | `llm` |
+| `MODEL_STEP` | `llm` (`workflow` when `MODEL_INFERENCE` spans are emitted) |
+| `MODEL_INFERENCE` | `llm` |
 | `TOOL_CALL` | `tool` |
 | `MCP_TOOL_CALL` | `tool` |
 | `WORKFLOW_RUN` | `workflow` |
@@ -136,6 +137,8 @@ Mastra span types are automatically mapped to Datadog LLM Observability span kin
 | `GENERIC` | `task` |
 
 Other/future Mastra span types will default to 'task' when mapped unless specified.
+
+When your installed `@mastra/core` and `@mastra/observability` versions emit `MODEL_INFERENCE` spans, the LLM call is reported as the `MODEL_INFERENCE` span (`llm`), and `MODEL_STEP` becomes a `workflow` span that wraps it. With older versions, `MODEL_STEP` is reported as `llm`.
 
 ### Application performance monitoring
 

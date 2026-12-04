@@ -6,7 +6,7 @@ import { FoundationPage, FoundationSection, Specimen } from './foundations-layou
 import { cn } from '@/lib/utils';
 
 const meta: Meta = {
-  title: 'Foundations/Typography',
+  title: 'Design System/Foundations/Typography',
   parameters: {
     layout: 'fullscreen',
   },

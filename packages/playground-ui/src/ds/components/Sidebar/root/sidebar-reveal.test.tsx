@@ -34,18 +34,18 @@ const navigationSidebar = (
   </Sidebar>
 );
 
-function app(page: ReactNode, sidebar: ReactNode) {
+function app(page: ReactNode, sidebar: ReactNode, banner?: ReactNode) {
   return (
     <SidebarProvider>
-      <AppShell mobileHeader={<Sidebar.MobileTrigger />} sidebar={sidebar}>
+      <AppShell banner={banner} mobileHeader={<Sidebar.MobileTrigger />} sidebar={sidebar}>
         {page}
       </AppShell>
     </SidebarProvider>
   );
 }
 
-function renderApp(page: ReactNode = <p>Agent overview</p>) {
-  const view = render(app(page, navigationSidebar));
+function renderApp(page: ReactNode = <p>Agent overview</p>, banner?: ReactNode) {
+  const view = render(app(page, navigationSidebar, banner));
   const panel = document.querySelector('[data-sidebar-reveal-layer="panel"]');
   if (!panel) throw new Error('Sidebar reveal panel was not rendered');
   Object.defineProperty(panel, 'offsetWidth', { configurable: true, value: PANEL_WIDTH });
@@ -297,6 +297,46 @@ describe('Sidebar mobile reveal', () => {
 
       fireEvent.click(scrim());
       expect(dismiss.closest('[inert]')).toBeNull();
+    });
+  });
+
+  describe('when the shell has a banner', () => {
+    it('keeps the banner out of reach until navigation closes', () => {
+      renderApp(<p>Agent overview</p>, <button type="button">Install app</button>);
+      const install = screen.getByRole('button', { name: 'Install app' });
+
+      fireEvent.click(trigger());
+      expect(install.closest('[inert]')).not.toBeNull();
+
+      fireEvent.click(scrim());
+      expect(install.closest('[inert]')).toBeNull();
+    });
+
+    it('opens inside the shell frame, leaving the banner above it uncovered', () => {
+      renderApp(<p>Agent overview</p>, <button type="button">Install app</button>);
+      const frame = document.querySelector('[data-slot="app-shell-frame"]');
+
+      expect(frame?.contains(screen.getByRole('button', { name: 'Install app' }))).toBe(false);
+      for (const layer of ['panel', 'scrim']) {
+        const element = document.querySelector(`[data-sidebar-reveal-layer="${layer}"]`);
+        expect(element?.closest('[data-sidebar-reveal-container]')).toBe(frame);
+        expect(element?.classList.contains('in-data-[sidebar-reveal-container]:absolute')).toBe(true);
+      }
+    });
+  });
+
+  describe('when the sidebar is used without AppShell', () => {
+    it('covers the viewport and clears the notch itself, like any drawer', () => {
+      render(<SidebarProvider>{navigationSidebar}</SidebarProvider>);
+      const panel = document.querySelector('[data-sidebar-reveal-layer="panel"]');
+      const scrimLayer = document.querySelector('[data-sidebar-reveal-layer="scrim"]');
+
+      for (const element of [panel, scrimLayer]) {
+        expect(element?.closest('[data-sidebar-reveal-container]')).toBeNull();
+        expect(element?.classList.contains('fixed')).toBe(true);
+      }
+      expect(panel?.classList.contains('pt-[env(safe-area-inset-top)]')).toBe(true);
+      expect(panel?.classList.contains('bg-sidebar')).toBe(true);
     });
   });
 

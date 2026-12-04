@@ -1,5 +1,10 @@
 import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
-import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleHandler, WorkItemSourceRow } from '@internal/factory-contract';
+import type {
+  FactoryGithubEventName,
+  FactoryGithubRuleContext,
+  FactoryRuleHandler,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
 import {
   isPullRequestCard,
   isOpenPullRequestSource,
@@ -236,9 +241,9 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
   // from self-review once it approved the very head the pull request opens
   // with. Opening the pull request writes it onto the card, so the agent's own
   // move at its pre-PR revision always loses that race; the event moves the
-  // card instead. It rests in the board's pull request review phase through
-  // every round of feedback — the builder is woken in place — until the merge
-  // closes it.
+  // card instead. It rests in the board's pull request review phase until the
+  // merge closes it, except when Factory's reviewer requests changes: its
+  // verdict sends the card back to the build phase once the review run ends.
   if (context.item && context.pullRequestIntake !== true) {
     if (!authoringCard(context) || context.pullRequest.state !== 'open') return;
     const { build, selfReview, pullRequestReview } = context.flow ?? {};
@@ -246,9 +251,8 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
     if (!context.item.stages.includes(build) && !(selfReview && selfReviewApprovedHead(context, selfReview))) return;
     // Someone else's pull request attached to the issue does not mean this card's build is out.
     if (attachedPullRequest(context) && !context.pullRequest.factoryAuthored) return;
-    // Resolution can match a card by branch alone, so a fork's pull
-    // request must not be able to move it: same bar as auto-starting a review.
-    if (!trustedGithubActor(context) && !context.pullRequest.factoryAuthored) return;
+    // Resolution can match a card by branch alone; the project's routes decide whether a fork's
+    // pull request moves it (`actor.trusted`, `pullRequest.working`).
     return pullRequestMoveByRoutes('pull_request.opened', {
       idempotencyKey: `${context.ingress.id}:out-for-review`,
       board: context.board,
@@ -349,16 +353,26 @@ function addressReviewFeedback(context: FactoryGithubRuleContext) {
   // subscribes automatically), so it can read the individual line comments
   // from its own notification inbox — the message only has to wake it and
   // point at the review.
-  return {
-    type: 'sendMessage',
-    idempotencyKey: `${context.ingress.id}:address-review-feedback`,
-    role,
-    priority: 'high',
-    message:
-      `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
-      'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
-      'Reply on GitHub to anything you are deliberately not changing, explaining why.',
-  } as const;
+  const idempotencyKey = `${context.ingress.id}:address-review-feedback`;
+  const message =
+    `Changes were requested on pull request #${context.pullRequest.number} (${context.review.url}). ` +
+    'Read the review comments on this PR, address the ones you agree with, and push the fixes to the PR branch. ' +
+    'Reply on GitHub to anything you are deliberately not changing, explaining why.';
+  // A change request sends a card resting in review back to the build phase, but only once no run
+  // is in flight on it: Factory's reviewer posts its review before it records its verdict, so the
+  // review run still records it, and a person's request made meanwhile reaches the build pass
+  // alongside it. A card the verdict already sent back gets the message in its build pass instead.
+  if (context.board && context.flow?.build && inPullRequestReview(context)) {
+    return {
+      type: 'transition',
+      idempotencyKey,
+      board: context.board,
+      stage: context.flow.build,
+      afterRun: true,
+      message: { text: message, role },
+    } as const;
+  }
+  return { type: 'sendMessage', idempotencyKey, role, priority: 'high', message } as const;
 }
 
 /**
@@ -469,21 +483,15 @@ function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
   const factoryReviewEntry = context.reviewRequest?.factoryReviewer || context.reviewCommand !== undefined;
   if ((context.item && !reviewsPullRequest(context)) || !factoryReviewEntry) return;
   if (!context.pullRequest || context.pullRequest.state !== 'open' || context.pullRequest.merged) return;
-  // Trusted (write/admin) requesters only: creating or re-entering review checks
-  // out and executes PR code, the same bar pullRequestOpened applies to auto-review.
-  if (!trustedGithubActor(context)) return;
+  // Factory requesting its own review would loop.
   if (context.actor.type === 'github' && context.actor.factoryAuthored) return;
-  // A maintainer vouches for an outsider's pull request on an issue's card by making it the card's
-  // working pull request ("Use this pull request"); a review request alone does not.
-  if (unpickedOutsiderPullRequest(context)) return;
   if (!context.item) {
-    // On this path the actor is the *requester*, so the materialized
-    // `authorTrusted` stamp records their trust (always true past the gate
-    // above), not the PR author's: a trusted maintainer requesting a Factory
-    // review vouches for the PR, so the project's pull request route sends it to review.
+    // On this path the actor is the *requester*, so the materialized `authorTrusted` stamp records
+    // their trust, not the PR author's: a trusted maintainer requesting a Factory review vouches
+    // for the PR, and the project's intake routes place the card by that stamp.
     return materializePullRequestIntake(context, {
       idempotencyKey: `${context.ingress.id}:pull-request-review-requested-intake`,
-      autoStartCandidate: true,
+      autoStartCandidate: trustedGithubActor(context),
     });
   }
   // Already in review with no verdict yet: a pass is pending or running.
@@ -513,15 +521,10 @@ function reReviewUpdatedPullRequest(context: FactoryGithubRuleContext) {
   // An issue card re-reviews only while its PR review covers this pull request: a push to the
   // builder's own pull request while it builds or self-reviews is the build, not a review cue.
   if (!isPullRequestCard(context.item) && !(reviewing && reviewsThisPullRequest(context))) return;
-  // A resting card has not started a review pass yet, so a push there is just
-  // more of the code the first pass will read. A push to a card sitting in
-  // review is different: it invalidates whatever that pass is reading, so
-  // re-enter the phase to supersede it. The phase runner cancels the stale run
-  // and the review skill picks the right skill for the entry it sees.
-  if (context.phase?.kind === 'resting') return;
-  // A fork's author controls its head branch, so an untrusted push must not be
-  // able to start review passes on demand; a maintainer can still request one.
-  if (!trustedGithubActor(context) && !context.pullRequest.factoryAuthored) return;
+  // The project's routes decide which pushes re-review (by `card.phase` and `actor.trusted`): a
+  // push to a card sitting in review invalidates whatever that pass is reading, so the move
+  // re-enters the phase. The phase runner cancels the stale run and the review skill picks the
+  // right skill for the entry it sees.
   return pullRequestMoveByRoutes('pull_request.synchronized', {
     idempotencyKey: `${context.ingress.id}:re-review-updated`,
     board: context.board,

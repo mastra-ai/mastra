@@ -1,5 +1,4 @@
-import { useSessionActivityQuery } from '@mastra/react/hooks/factory';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useSessionHost } from '../context/SessionHostContext';
 import type { NotificationEntry, NotificationSummaryEntry } from '../services/transcript';
@@ -88,30 +87,43 @@ function waitingSession(entry: NotificationEntry): WaitingSession | undefined {
   };
 }
 
+type ParkedAnswer =
+  | { status: 'answering' | 'answered'; decision: 'approve' | 'decline' }
+  | { status: 'failed'; message: string };
+
 /**
  * Opens the waiting session, and answers its call from here where a yes or no is all it needs.
  * The server decides who may answer; its refusal is shown in place of the buttons.
  */
 function WaitingSessionActions({ factoryId, waiting }: { factoryId: string; waiting: WaitingSession }) {
   const { LinkComponent, links, data } = useSessionHost();
-  const parked = useSessionActivityQuery(factoryId).data?.parkedSessionIds.includes(waiting.sessionId);
+  const parked = data.parkedSessionIds?.includes(waiting.sessionId);
   const { toolCallId } = waiting;
-  const answer = useMutation({
-    mutationKey: ['answer-parked-approval', waiting.sessionId, toolCallId],
-    mutationFn: (decision: 'approve' | 'decline') => data.answerParkedApproval(waiting.sessionId, decision, toolCallId),
-    onSettled: () => {
+  const [answer, setAnswer] = useState<ParkedAnswer>();
+  const answering = answer?.status === 'answering';
+
+  const decide = async (decision: 'approve' | 'decline') => {
+    setAnswer({ status: 'answering', decision });
+    try {
+      await data.answerParkedApproval(waiting.sessionId, decision, toolCallId);
+      setAnswer({ status: 'answered', decision });
+    } catch (error) {
+      setAnswer({ status: 'failed', message: error instanceof Error ? error.message : 'Failed to answer' });
+    } finally {
       void data.invalidateSessions(factoryId);
-    },
-  });
-  const outcome = answer.isSuccess
-    ? answer.variables === 'approve'
-      ? 'Approved'
-      : 'Declined'
-    : answer.isError
-      ? answer.error.message
-      : parked === false
-        ? 'Answered'
-        : undefined;
+    }
+  };
+
+  const outcome =
+    answer?.status === 'answered'
+      ? answer.decision === 'approve'
+        ? 'Approved'
+        : 'Declined'
+      : answer?.status === 'failed'
+        ? answer.message
+        : parked === false
+          ? 'Answered'
+          : undefined;
 
   return (
     <div role="group" aria-label="Waiting session" className="flex flex-wrap items-center gap-2 pl-6">
@@ -120,17 +132,17 @@ function WaitingSessionActions({ factoryId, waiting }: { factoryId: string; wait
           <Button
             size="sm"
             variant="primary"
-            disabled={answer.isPending}
-            loading={answer.isPending && answer.variables === 'approve'}
-            onClick={() => answer.mutate('approve')}
+            disabled={answering}
+            loading={answering && answer.decision === 'approve'}
+            onClick={() => void decide('approve')}
           >
             Approve
           </Button>
           <Button
             size="sm"
-            disabled={answer.isPending}
-            loading={answer.isPending && answer.variables === 'decline'}
-            onClick={() => answer.mutate('decline')}
+            disabled={answering}
+            loading={answering && answer.decision === 'decline'}
+            onClick={() => void decide('decline')}
           >
             Decline
           </Button>

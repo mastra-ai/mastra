@@ -9,6 +9,8 @@ export default defineConfig({
     'src/json-to-zod.ts',
     'src/standard-schema/adapters/ai-sdk.ts',
     'src/standard-schema/adapters/json-schema.ts',
+    'src/standard-schema/adapters/validation-runtime.ts',
+    'src/standard-schema/adapters/validation-runtime.workerd.ts',
     'src/standard-schema/adapters/zod-v3.ts',
   ],
   format: ['esm', 'cjs'],
@@ -20,8 +22,13 @@ export default defineConfig({
   deps: {
     // json-schema-to-zod and zod-to-json-schema only expose a real default export in their ESM
     // builds; when externalized, the CJS output calls `require(...).default` which is undefined.
+    // The JSON Schema adapter imports its validation runtime by package name so that export conditions
+    // can swap it (see `./validation-runtime` in package.json). Bundling it would pin Ajv.
+    neverBundle: ['@mastra/schema-compat/validation-runtime'],
     alwaysBundle: [
       '@internal/ai-sdk-v4',
+      // Only the `workerd` runtime imports it; bundled so installs that never run on Workers skip it.
+      '@cfworker/json-schema',
       'ajv',
       'ajv-formats',
       'json-schema-to-zod',
