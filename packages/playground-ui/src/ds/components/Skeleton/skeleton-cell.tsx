@@ -4,7 +4,8 @@ import { cn } from '@/lib/utils';
 /** Rows a loading table or list shows by default: about a page of a typical list, so most grow little or not at all. */
 export const LOADING_ROWS = 10;
 
-const CELL_WIDTHS = ['w-24', 'w-16', 'w-20', 'w-28', 'w-14'] as const;
+// Caps, not widths: the bar fills its cell up to the cap, so it never sets a column's width or overflows a narrow one.
+const CELL_WIDTHS = ['max-w-24', 'max-w-16', 'max-w-20', 'max-w-28', 'max-w-14'] as const;
 
 export interface SkeletonCellProps {
   row: number;
@@ -17,5 +18,10 @@ export interface SkeletonCellProps {
  * row looks the same: a text-height bar whose width varies by position so rows don't read as stripes.
  */
 export function SkeletonCell({ row, column, className }: SkeletonCellProps) {
-  return <SkeletonText className={cn('max-w-full', CELL_WIDTHS[(row + column * 2) % CELL_WIDTHS.length], className)} />;
+  return (
+    <SkeletonText
+      lineClassName="min-w-0"
+      className={cn('w-full', CELL_WIDTHS[(row + column * 2) % CELL_WIDTHS.length], className)}
+    />
+  );
 }

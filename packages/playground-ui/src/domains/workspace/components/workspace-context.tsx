@@ -24,8 +24,8 @@ export interface WorkspaceProviderProps {
   searchSkills?: boolean;
   /** Shown as `N Files` in the aside title. */
   fileCount?: number;
-  /** Shown as `N Skills` in the aside title. */
-  skillCount?: number;
+  /** Shown as `N Skills` in the aside title; `'loading'` holds its place while the skills load. */
+  skillCount?: number | 'loading';
   /** Enables the "Add skill" action and its skills.sh dialog. Omit to hide it. */
   addSkill?: WorkspaceAddSkillOptions;
   children: ReactNode;

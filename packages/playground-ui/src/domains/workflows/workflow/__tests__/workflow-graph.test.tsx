@@ -100,6 +100,17 @@ describe('WorkflowGraph fallback', () => {
   });
 });
 
+describe('WorkflowGraph while the workflow loads', () => {
+  it('shows the real canvas, with its zoom controls inert, under a loading column', () => {
+    render(<WorkflowGraph workflowId="wf" isLoading requestContext={{}} />);
+
+    const status = screen.getByRole('status', { name: 'Loading workflow' });
+    expect(status.querySelector('[data-testid="react-flow-stub"]')).not.toBeNull();
+    const zoomIn = screen.getByRole('button', { name: 'Zoom in' });
+    expect(zoomIn.closest('[inert]')).not.toBeNull();
+  });
+});
+
 const twoStepWorkflow: GetWorkflowResponse = {
   ...baseWorkflow,
   name: 'Wf',

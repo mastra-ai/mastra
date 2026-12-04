@@ -12,8 +12,10 @@ import { z } from 'zod';
 import { useMcpServerTaskSurfaces } from '../hooks/use-mcp-server-tasks';
 import { ToolIconMap } from '@/domains/tools/components/ToolIcon';
 
-const COLUMNS = 'auto minmax(0, 1fr) auto';
-const COLUMNS_WITH_TASKS = 'auto minmax(0, 1fr) auto auto';
+// Type holds one icon: a fixed track, so loading rows don't widen it and its header stays put when the rows land.
+const TYPE_TRACK = '4rem';
+const COLUMNS = `auto minmax(0, 1fr) ${TYPE_TRACK}`;
+const COLUMNS_WITH_TASKS = `auto minmax(0, 1fr) ${TYPE_TRACK} auto`;
 
 const TOOL_TYPE_LABELS = { tool: 'Tool', agent: 'Agent', workflow: 'Workflow' } as const;
 

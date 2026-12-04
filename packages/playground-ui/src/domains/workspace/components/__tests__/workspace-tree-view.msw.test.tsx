@@ -280,6 +280,17 @@ describe('WorkspaceTreeView', () => {
     });
   });
 
+  describe('when the skills are still loading', () => {
+    it('holds the skill count in place', async () => {
+      server.use(listHandler({ '.': rootListing }));
+
+      renderView({ skillCount: 'loading' });
+
+      expect(await screen.findByRole('status', { name: 'Loading skills' })).toBeTruthy();
+      expect(screen.queryByText(/Skill/)).toBeNull();
+    });
+  });
+
   describe('when no counts are provided', () => {
     it('shows a plain Files title', async () => {
       server.use(listHandler({ '.': rootListing }));

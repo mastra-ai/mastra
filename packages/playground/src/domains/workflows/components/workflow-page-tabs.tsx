@@ -15,11 +15,23 @@ interface WorkflowPageTabsProps {
   /** `'none'` leaves the bar unhighlighted. */
   activeTab: WorkflowPageTab | 'none';
   showObservability?: boolean;
+  /** Whether the server records traces is not known yet: the Traces tab holds its place, disabled. */
+  observabilityPending?: boolean;
 }
 
-function WorkflowTab({ value, icon, label }: { value: WorkflowPageTab; icon: React.ReactNode; label: string }) {
+function WorkflowTab({
+  value,
+  icon,
+  label,
+  disabled,
+}: {
+  value: WorkflowPageTab;
+  icon: React.ReactNode;
+  label: string;
+  disabled?: boolean;
+}) {
   return (
-    <Tab value={value}>
+    <Tab value={value} disabled={disabled}>
       <Icon size="xs">{icon}</Icon>
       <Txt variant="caption" className="text-inherit">
         {label}
@@ -28,7 +40,12 @@ function WorkflowTab({ value, icon, label }: { value: WorkflowPageTab; icon: Rea
   );
 }
 
-export function WorkflowPageTabs({ workflowId, activeTab, showObservability = false }: WorkflowPageTabsProps) {
+export function WorkflowPageTabs({
+  workflowId,
+  activeTab,
+  showObservability = false,
+  observabilityPending = false,
+}: WorkflowPageTabsProps) {
   const { navigate } = useLinkComponent();
   const { data: schedules, isSuccess: schedulesLoaded, isError: schedulesFailed } = useSchedules({ workflowId });
   const scheduleCount = schedules?.length ?? 0;
@@ -47,16 +64,36 @@ export function WorkflowPageTabs({ workflowId, activeTab, showObservability = fa
 
   // The Schedules tab waits for the schedules: a tab that showed while they load and then moved into a disabled button
   // would jump. Graph and Traces don't depend on it, so they render from the first frame. On the Schedules route, or
-  // when availability is unknown (the request failed), the tab stays.
+  // when availability is unknown (the request failed), the tab stays. While they load, the disabled Schedules button
+  // (what most workflows show) holds its place, inert.
+  const schedulesPending = !schedulesLoaded && !schedulesFailed && activeTab !== 'schedules';
   const schedulesDisabled = schedulesLoaded && scheduleCount === 0 && activeTab !== 'schedules';
   const schedulesTab = activeTab === 'schedules' || schedulesFailed || (schedulesLoaded && scheduleCount > 0);
+  const tracesTab = showObservability || observabilityPending;
+  const tracesDisabled = !tracesTab;
+
+  const schedulesButton = (
+    <DisabledFeatureButton
+      icon={<IconCalendarClock4 />}
+      label="Schedules"
+      tooltipContent="Configure a schedule on this workflow to enable Schedules."
+      docsHref="https://mastra.ai/docs/workflows/scheduled-workflows"
+    />
+  );
 
   return (
     <div className="flex min-w-0 items-center justify-between gap-2 p-1.5">
       <Tabs value={activeTab} defaultTab={activeTab} onValueChange={handleTabChange} className="min-w-0">
         <TabList variant="pill-ghost">
           <WorkflowTab value="graph" icon={<WorkflowIcon />} label="Graph" />
-          {showObservability && <WorkflowTab value="traces" icon={<TraceIcon />} label="Traces" />}
+          {tracesTab && (
+            <WorkflowTab
+              value="traces"
+              icon={<TraceIcon />}
+              label="Traces"
+              disabled={observabilityPending && !showObservability}
+            />
+          )}
           {schedulesTab && (
             <WorkflowTab
               value="schedules"
@@ -66,9 +103,9 @@ export function WorkflowPageTabs({ workflowId, activeTab, showObservability = fa
           )}
         </TabList>
       </Tabs>
-      {(!showObservability || schedulesDisabled) && (
+      {(tracesDisabled || schedulesDisabled || schedulesPending) && (
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {!showObservability && (
+          {tracesDisabled && (
             <DisabledFeatureButton
               icon={<TraceIcon />}
               label="Traces"
@@ -80,13 +117,11 @@ export function WorkflowPageTabs({ workflowId, activeTab, showObservability = fa
               docsHref="https://mastra.ai/docs/observability/overview"
             />
           )}
-          {schedulesDisabled && (
-            <DisabledFeatureButton
-              icon={<IconCalendarClock4 />}
-              label="Schedules"
-              tooltipContent="Configure a schedule on this workflow to enable Schedules."
-              docsHref="https://mastra.ai/docs/workflows/scheduled-workflows"
-            />
+          {schedulesDisabled && schedulesButton}
+          {schedulesPending && (
+            <span inert className="flex">
+              {schedulesButton}
+            </span>
           )}
         </div>
       )}

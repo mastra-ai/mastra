@@ -127,23 +127,46 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
   );
 };
 
-/** The detail while the servers load: the Connect card and the tools list, in place. */
+const SKELETON_ENDPOINTS = [
+  { value: 'http', label: 'HTTP' },
+  { value: 'cli', label: 'CLI' },
+];
+
+/**
+ * The detail while the servers load: the Connect card with its endpoint switch (HTTP and CLI, what current servers
+ * offer) disabled and the HTTP endpoint's description, the URL as a skeleton, and the tools list, in place.
+ */
 function MCPDetailSkeleton() {
   return (
     <div className="flex flex-col gap-6">
       <Card>
-        <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 border-b border-border">
-          <CardTitle className="shrink-0">Connect</CardTitle>
-          <div aria-hidden className="flex gap-1">
-            <SkeletonText line="" className="h-6 w-12" />
-            <SkeletonText line="" className="h-6 w-10" />
-            <SkeletonText line="" className="h-6 w-10" />
-          </div>
-        </CardHeader>
-        <CardContent role="status" aria-label="Loading the server" className="flex flex-col gap-3">
-          <SkeletonText line="text-body" className="w-72 max-w-full" />
-          <SkeletonText line="" className="h-11 w-full rounded-lg" />
-        </CardContent>
+        <Tabs defaultTab="http">
+          <CardHeader className="flex-row items-center justify-between gap-3 space-y-0 border-b border-border">
+            <CardTitle className="shrink-0">Connect</CardTitle>
+            <div inert className="min-w-0">
+              <TabList variant="pill-ghost" size="sm">
+                {SKELETON_ENDPOINTS.map(endpoint => (
+                  <Tab key={endpoint.value} value={endpoint.value} disabled>
+                    {endpoint.label}
+                  </Tab>
+                ))}
+              </TabList>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <Txt tone="muted">Use for stateless HTTP transport with streamable responses.</Txt>
+            <div
+              role="status"
+              aria-label="Loading the server"
+              className="flex items-center justify-between gap-3 rounded-lg bg-muted py-2 pr-2 pl-3"
+            >
+              <SkeletonText line="text-body" className="w-96 max-w-full" />
+              <span inert>
+                <CopyButton content="" />
+              </span>
+            </div>
+          </CardContent>
+        </Tabs>
       </Card>
       <McpServerToolsListSkeleton />
     </div>

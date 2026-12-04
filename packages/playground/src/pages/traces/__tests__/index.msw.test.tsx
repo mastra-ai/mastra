@@ -1915,7 +1915,7 @@ describe('Agent traces page opened from a conversation', () => {
 
 describe('Traces page metadata filter discovery', () => {
   describe('when field discovery is still pending', () => {
-    it('shows the page skeleton instead of the filter bar and list', async () => {
+    it('shows the page skeleton, its filter bar inert, until the explorer takes over', async () => {
       let releaseFields: () => void = () => {};
       const fieldsGate = new Promise<void>(resolve => {
         releaseFields = resolve;
@@ -1931,7 +1931,8 @@ describe('Traces page metadata filter discovery', () => {
       const { queryClient } = renderPage();
 
       expect(screen.getByTestId('traces-page-skeleton')).not.toBeNull();
-      expect(screen.queryByRole('combobox', { name: 'Add filter' })).toBeNull();
+      expect(screen.getByRole('combobox', { name: 'Add filter' }).closest('[inert]')).not.toBeNull();
+      expect(screen.getByRole('group', { name: 'Time range' }).textContent).toContain('Last 7 days');
 
       releaseFields();
       await waitFor(() => expect(screen.queryByTestId('traces-page-skeleton')).toBeNull());

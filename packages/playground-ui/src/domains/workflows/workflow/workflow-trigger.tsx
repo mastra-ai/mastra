@@ -9,19 +9,25 @@ import { useSuspendedSteps, useWorkflowSchemas } from './use-workflow-trigger';
 import { WorkflowCancelButton } from './workflow-cancel-button';
 import { WorkflowDebugModeSwitch } from './workflow-debug-mode-switch';
 import { WorkflowDebugStepControls } from './workflow-debug-step-controls';
+import { WorkflowInputTypeToggle } from './workflow-input-type-toggle';
 import { WorkflowRunData } from './workflow-run-data';
 import { WorkflowRunError } from './workflow-run-error';
 import { RunWorkflowHeader } from './workflow-run-header';
 import { WorkflowTriggerForm } from './workflow-trigger-form';
 import type { WorkflowTriggerFormProps } from './workflow-trigger-form';
 import { InitialWorkflowHeader } from './workflow-trigger-header';
-import { ScrollArea } from '@/ds/components/ScrollArea';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { Button } from '@/ds/components/Button';
+import { CopyButton } from '@/ds/components/CopyButton';
+import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { statusDotClass } from '@/ds/components/StatusIndicators';
 import { Txt } from '@/ds/components/Txt';
+import { IconPlay } from '@/ds/icons/central/IconPlay';
 import { Icon } from '@/ds/icons/Icon';
+import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { toast } from '@/utils/toast';
+
+const noop = () => {};
 
 export type WorkflowTriggerProps = Pick<
   WorkflowRunContextType,
@@ -153,16 +159,7 @@ export function WorkflowTrigger({
     observeWorkflowStream({ workflowId, runId: paramsRunId });
   }, [paramsRunId, observeWorkflowStream, workflowId]);
 
-  if (isLoading) {
-    return (
-      <ScrollArea className="h-[calc(100vh-126px)] px-4 pt-2 pb-4">
-        <div className="space-y-4">
-          <Skeleton className="h-10" />
-          <Skeleton className="h-10" />
-        </div>
-      </ScrollArea>
-    );
-  }
+  if (isLoading) return <WorkflowTriggerSkeleton withDebugSwitch={!paramsRunId} />;
 
   if (!workflow) return null;
 
@@ -252,6 +249,43 @@ export function WorkflowTrigger({
           </div>
         )}
         {streamResultToUse && <WorkflowRunData key={activeRunId} input={payload} result={streamResultToUse} />}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The run form while the workflow definition loads: its heading (icon, name, step count), the input type row, one
+ * field and the submit row, at their loaded sizes, so the panel neither grows nor shrinks once it lands.
+ */
+function WorkflowTriggerSkeleton({ withDebugSwitch }: { withDebugSwitch: boolean }) {
+  return (
+    <div role="status" aria-label="Loading workflow" className="pt-3">
+      <div aria-hidden inert className="flex items-center gap-2 border-b border-border px-5 pb-3">
+        <Icon className="shrink-0 text-muted-foreground">
+          <WorkflowIcon />
+        </Icon>
+        <SkeletonText line="text-subheading" className="w-32" />
+        <CopyButton content="" variant="ghost" className="shrink-0" />
+        <Skeleton className="ml-auto h-5 w-14 rounded-md" />
+      </div>
+      <div inert className="flex justify-between gap-3 px-5 py-3">
+        <Txt as="p" variant="caption" tone="muted">
+          Next run input
+        </Txt>
+        <div className="shrink-0">
+          <WorkflowInputTypeToggle value="form" onChange={noop} disabled compact />
+        </div>
+      </div>
+      <div inert className="flex flex-col gap-2 px-5 pb-4">
+        <SkeletonText className="w-20" />
+        <Skeleton className="h-control-md w-full rounded-lg" />
+        <div className="mt-6 flex items-center justify-between gap-1 border-t border-border pt-3">
+          {withDebugSwitch ? <WorkflowDebugModeSwitch /> : <div />}
+          <Button variant="primary" icon={<IconPlay />} disabled>
+            Run
+          </Button>
+        </div>
       </div>
     </div>
   );

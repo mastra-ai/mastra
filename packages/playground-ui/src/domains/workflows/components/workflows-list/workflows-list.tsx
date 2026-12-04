@@ -10,6 +10,7 @@ import { Badge } from '@/ds/components/Badge';
 import type { DataListSort } from '@/ds/components/DataList';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
+import { LOADING_ROWS, SkeletonCell } from '@/ds/components/Skeleton';
 import { statusDotClass } from '@/ds/components/StatusIndicators/status-dot-styles';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
@@ -102,6 +103,41 @@ function TreeToggleCell({
 }
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
+// Running, Pending input and Steps hold short numbers: their bars stay narrower than the headers, so the auto tracks
+// keep the width the headers give them and don't move when the rows land.
+const NUMBER_BAR = 'w-6';
+
+/**
+ * The list's rows while the workflows load, laid out like the loaded rows: the expander gutter stays empty, so the
+ * columns sit where they will once the rows land.
+ */
+function WorkflowsListLoadingRows() {
+  return (
+    <div role="status" aria-label="Loading workflows" className="contents">
+      {Array.from({ length: LOADING_ROWS }, (_, row) => (
+        <DataList.RowStatic key={row} aria-hidden className="gap-0 px-0">
+          <div className="flex items-center pl-5">
+            <span className="size-5 shrink-0" />
+          </div>
+          <div className="col-span-5 col-start-2 grid grid-cols-subgrid gap-4 px-3">
+            <DataList.Cell>
+              <SkeletonCell row={row} column={0} />
+            </DataList.Cell>
+            <DataList.Cell>
+              <SkeletonCell row={row} column={1} />
+            </DataList.Cell>
+            {[2, 3, 4].map(column => (
+              <DataList.Cell key={column}>
+                <SkeletonCell row={row} column={column} className={NUMBER_BAR} />
+              </DataList.Cell>
+            ))}
+          </div>
+        </DataList.RowStatic>
+      ))}
+    </div>
+  );
+}
 
 /** Sortable header when the parent owns sort state; plain header otherwise. */
 function SortHeader({
@@ -301,7 +337,7 @@ export function WorkflowsList({
       </DataList.Top>
 
       {isLoading ? (
-        <DataList.LoadingRows label="Loading workflows" />
+        <WorkflowsListLoadingRows />
       ) : (
         <>
           {rows.length === 0 && search ? <DataList.NoMatch message="No Workflows match your search" /> : null}

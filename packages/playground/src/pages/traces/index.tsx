@@ -80,7 +80,13 @@ export default function TracesPage({ scopedEntityId, scopedEntityType }: TracesP
     return (
       <TracesPageFrame isScoped={isScoped}>
         <h1 className="sr-only">Traces</h1>
-        <TracesPageSkeleton columnPreferences={columns.preferences} listId={tracesListIdForScope(scope)} />
+        <TracesPageSkeleton
+          columnPreferences={columns.preferences}
+          listId={tracesListIdForScope(scope)}
+          datePreset={route.filters.datePreset}
+          dateFrom={route.filters.dateFrom}
+          dateTo={route.filters.dateTo}
+        />
       </TracesPageFrame>
     );
   }

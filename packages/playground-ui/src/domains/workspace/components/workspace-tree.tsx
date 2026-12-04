@@ -114,7 +114,7 @@ function TreeRowSkeleton({ width = 'w-24' }: { width?: string }) {
 }
 
 /** The file tree while the workspace's root listing loads: rows at the tree's own height, indent and icon size. */
-export function WorkspaceTreeSkeleton({ rows = 8 }: { rows?: number }) {
+export function WorkspaceTreeSkeleton({ rows = 3 }: { rows?: number }) {
   return (
     <div role="status" aria-label="Loading files" className="mx-2 min-h-0 flex-1 overflow-hidden pt-2">
       {Array.from({ length: rows }, (_, index) => (
