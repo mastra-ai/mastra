@@ -30,6 +30,17 @@ type StreamOwner = Pick<Agent, '__getStreamBus' | '__getRunOwner' | '__usesShare
 const streamOwnerKey = createRunScopeKey<StreamOwner>('execution-stream-owner');
 // Proxies must forward this transport while retaining their fences, without re-entering a publisher's queue.
 export const executionTransport = Symbol('execution-stream-publisher-transport');
+/**
+ * A fenced or producer-wrapped bus answers this with whether its execution or step lost the run, combined with what
+ * the bus it wraps answers. A producer that rewraps such a bus reads it, so its thread writes stop with the fence
+ * however many times the bus is wrapped.
+ */
+export const executionLost = Symbol('execution-stream-publisher-lost');
+
+/** The lost check `pubsub` carries, if it is a fenced or producer-wrapped bus. */
+export function lostCheckOf(pubsub: PubSub): (() => boolean) | undefined {
+  return Reflect.get(pubsub, executionLost) as (() => boolean) | undefined;
+}
 
 interface ExecutionPublisherOptions {
   runId: string;
@@ -325,19 +336,23 @@ export function withExecutionStreamProducer(
     threadState?: ProducedThreadState;
     /**
      * Whether the step's guard was lost. `pubsub` already drops the run-stream event then; the thread part, written on
-     * the owner's own bus, is skipped with it, so a worker that lost its step puts nothing on either stream.
+     * the owner's own bus, is skipped with it, so a worker that lost its step puts nothing on either stream. Combined
+     * with the check the wrapped bus carries (see {@link executionLost}), so a rewrap keeps every fence below it.
      */
     isLost?: () => boolean;
   },
 ): PubSub {
   const transport: PubSub = Reflect.get(pubsub, executionTransport) ?? pubsub;
   const threadState = options.threadState ?? { closed: false };
-  /** Write the thread part of `event` unless the step's guard was lost. */
+  const innerLost = lostCheckOf(pubsub);
+  const isLost = () => options.isLost?.() === true || innerLost?.() === true;
+  /** Write the thread part of `event` unless the step's guard, or a fence of the bus it wraps, was lost. */
   const writeThread = (thread: ProducedThreadWrite, event: Omit<Event, 'id' | 'createdAt'>) =>
-    options.isLost?.() ? Promise.resolve() : writeProducedThreadParts(thread, event);
+    isLost() ? Promise.resolve() : writeProducedThreadParts(thread, event);
   return new Proxy(pubsub, {
     get(target, property) {
       if (property === executionTransport) return transport;
+      if (property === executionLost) return isLost;
       if (property === 'publish') {
         return async (
           topic: string,
@@ -362,8 +377,10 @@ export function withExecutionStreamProducer(
                 throw error;
               }
             }
-            // No producer to queue behind: the thread part still goes first.
+            // No producer to queue behind: the thread part still goes first. The event then goes on the transport,
+            // which keeps the fences below; a wrapped producer would write the thread part again.
             if (thread) await writeThread(thread, event);
+            return transport.publish(topic, event, publishOptions);
           }
           return target.publish(topic, event, publishOptions);
         };

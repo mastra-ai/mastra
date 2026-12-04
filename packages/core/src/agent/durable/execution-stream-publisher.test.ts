@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../streams/constants';
 import { agentThreadStreamTopic } from '../thread-stream-topic';
+import { fencePubSub } from './execution-fence';
 import { withExecutionStreamProducer, writeProducedThreadParts } from './execution-stream-publisher';
 
 // The writer is what puts a produced run's output on its thread. What it writes for a run-stream event is all a
@@ -77,8 +79,20 @@ describe('withExecutionStreamProducer', () => {
     threadStream: { streamId: 'stream-1', mode: 'produced' as const, threadId: 'thread-1', resourceId: 'user-1' },
   };
 
+  type Wrap = (bus: EventEmitterPubSub, options: Parameters<typeof withExecutionStreamProducer>[1]) => PubSub;
+  /** The step's own publisher, as the step guard wraps the run's bus. */
+  const stepPublisher: Wrap = (bus, options) => withExecutionStreamProducer(bus, options);
+  /** The step's publisher rewrapped without the guard, as the loop runtime and the final step rewrap it. */
+  const rewrappedStepPublisher: Wrap = (bus, options) => {
+    const { isLost: _guard, ...rest } = options;
+    return withExecutionStreamProducer(withExecutionStreamProducer(bus, options), rest);
+  };
+  /** A producer over the guard's fenced bus, given no lost check of its own. */
+  const producerOverFencedBus: Wrap = (bus, { isLost, ...rest }) =>
+    withExecutionStreamProducer(fencePubSub(bus, { isLost: () => isLost?.() === true }), rest);
+
   /** The thread events a step publishing one chunk writes, its guard lost or not. */
-  async function threadEventsOfStep(lost: boolean) {
+  async function threadEventsOfStep(lost: boolean, wrap: Wrap = stepPublisher) {
     const bus = new EventEmitterPubSub();
     const events: any[] = [];
     await bus.subscribe(agentThreadStreamTopic('user-1', 'thread-1'), (published: Event) =>
@@ -90,7 +104,7 @@ describe('withExecutionStreamProducer', () => {
       pubsub: bus,
       getAgentById: () => ({ getPubSub: () => bus, __getStreamBus: () => undefined }),
     };
-    const step = withExecutionStreamProducer(bus, {
+    const step = wrap(bus, {
       runId,
       agentId: 'agent',
       mastra: mastra as never,
@@ -112,5 +126,14 @@ describe('withExecutionStreamProducer', () => {
 
   it('writes no thread part once the step lost its guard', async () => {
     expect(await threadEventsOfStep(true)).toEqual([]);
+  });
+
+  // A producer that rewraps a guarded or fenced bus is given no guard of its own; it must still stop with it.
+  it.each([
+    ['the step publisher rewrapped', rewrappedStepPublisher],
+    ['a producer over the fenced bus', producerOverFencedBus],
+  ])('through %s, writes one thread part while held and none once lost', async (_name, wrap) => {
+    expect(await threadEventsOfStep(false, wrap)).toHaveLength(1);
+    expect(await threadEventsOfStep(true, wrap)).toEqual([]);
   });
 });

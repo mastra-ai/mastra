@@ -39,7 +39,12 @@ import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from '../run-owners
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DurableStepIds } from './constants';
 import { ExecutionOwnershipGuard } from './execution-ownership-guard';
-import { executionTransport, withExecutionStreamProducer } from './execution-stream-publisher';
+import {
+  executionLost,
+  executionTransport,
+  lostCheckOf,
+  withExecutionStreamProducer,
+} from './execution-stream-publisher';
 import { currentRunFenceScope, runInRunFenceScope } from './run-fence-scope';
 import { getRunRegistryEntry } from './run-registry';
 
@@ -1631,6 +1636,11 @@ export function fencePubSub(pubsub: PubSub, fence: Pick<ExecutionFence, 'isLost'
       if (property === executionTransport) {
         const transport: PubSub | undefined = Reflect.get(target, executionTransport);
         return transport ? fencePubSub(transport, fence) : undefined;
+      }
+      // A producer that rewraps this bus reads it, so its thread writes stop once this fence, or one below it, is lost.
+      if (property === executionLost) {
+        const inner = lostCheckOf(target);
+        return () => fence.isLost() || inner?.() === true;
       }
       const value = Reflect.get(target, property, target);
       if (typeof value !== 'function') return value;
