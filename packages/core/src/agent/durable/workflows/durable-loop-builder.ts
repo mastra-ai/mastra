@@ -26,6 +26,7 @@ import { PUBSUB_SYMBOL } from '../../../workflows/constants';
 import { createEventedWorkflow, createWorkflow } from '../../../workflows/create';
 import { markNonRedeliverable } from '../../../workflows/evented/helpers';
 import { markFrameworkCondition } from '../../../workflows/framework-condition';
+import { readDurableRunScopeGrant } from '../../scopes';
 import type { ShouldPersistSnapshotFn } from '../../../workflows/types';
 import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
@@ -697,6 +698,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             });
             return (llmOutput.toolCalls ?? []).map(toolCall => ({
               ...toolCall,
+              scopeGrant: llmOutput.state?.scopeGrant,
               stepSpanData: llmOutput.stepSpanData,
               completionStartTime: llmOutput.completionStartTime,
               timeToFirstTokenMs: llmOutput.timeToFirstTokenMs,
@@ -732,6 +734,10 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // so snapshot pruning keeps it for a crash-restart.
             const llmOutput = (await getStepResultAsync(llmExecutionStep.id)) as DurableLLMStepOutput;
             const initData = getInitData() as IterationState;
+            const state = llmOutput?.state ?? initData.state;
+            const scopes = readDurableRunScopeGrant(state?.scopeGrant).filter(scope =>
+              toolResults.every(result => readDurableRunScopeGrant(result.scopeGrant).includes(scope)),
+            );
 
             return {
               llmOutput,
@@ -739,7 +745,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               runId: initData.runId,
               agentId: initData.agentId,
               messageId: llmOutput?.stepResult?.messageId ?? initData.messageId,
-              state: llmOutput?.state ?? initData.state,
+              state: { ...state, scopeGrant: { version: 1 as const, scopes } },
             };
           },
           { id: COLLECT_TOOL_RESULTS_STEP_ID },
@@ -1251,7 +1257,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
             const finishResult = await runDurableFinishSideEffects({
               runId: state.runId,
-              initData,
+              initData: { ...initData, state: state.state },
               messageListState,
               mastra: mastra as Mastra | undefined,
               requestContext,

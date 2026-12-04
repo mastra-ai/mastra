@@ -133,8 +133,15 @@ async function runInProcess(scenario: Scenario) {
 }
 
 /** Starts the run on a replica that runs no workers; a second replica's worker runs its steps. */
-async function runOnWorker(scenario: Scenario) {
-  const { seen, toolSaw, agent } = parts(scenario);
+async function runOnWorker(scenario: Scenario, returnToOrigin = false) {
+  let activeReplica = 'worker';
+  const { seen, toolSaw, agent } = parts({
+    ...scenario,
+    inTool: context => {
+      scenario.inTool?.(context);
+      if (returnToOrigin) activeReplica = 'origin';
+    },
+  });
   const events = new EventEmitter();
   const storage = new InMemoryStore();
   const replica = (workers: boolean) => {
@@ -153,10 +160,34 @@ async function runOnWorker(scenario: Scenario) {
     return mastra;
   };
   const api = replica(false);
-  await replica(true).startWorkers();
-  await consume(await api.getAgent(AGENT_ID).stream('hello', { maxSteps: 3 }));
+  const worker = replica(!returnToOrigin);
+  const agentOnOrigin = api.getAgent(AGENT_ID);
+  if (returnToOrigin) {
+    const router = new SerializingPubSub(events);
+    const completed = Promise.withResolvers<void>();
+    await router.subscribe('workflows', async event => {
+      try {
+        const result = await (activeReplica === 'origin' ? api : worker).handleWorkflowEvent(event);
+        expect(result).toEqual({ ok: true });
+        if (event.type === 'workflow.end' && event.data?.workflowId === 'durable-agentic-loop') completed.resolve();
+      } catch (error) {
+        completed.reject(error);
+      }
+    });
+    closers.push(() => router.close());
+    await agentOnOrigin.stream('hello', { maxSteps: 3 });
+    await completed.promise;
+  } else {
+    await worker.startWorkers();
+    await consume(await agentOnOrigin.stream('hello', { maxSteps: 3 }));
+  }
   return { seen, toolSaw };
 }
+
+it('a grant cleared on the worker is not revived on return to the originating replica', async () => {
+  const result = await runOnWorker({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:a']) }, true);
+  expect(result).toEqual({ seen: [['org:a'], []], toolSaw: [['org:a']] });
+}, 10_000);
 
 describe.each([
   ['default engine', runInProcess],
@@ -171,14 +202,21 @@ describe.each([
     expect(seen).toEqual([['org:a'], []]);
   });
 
+  it('a same-value replacement is not a verified grant', async () => {
+    const { seen, toolSaw } = await run({ inStep: context => context.set(MASTRA_SCOPES_KEY, ['org:a']) });
+    expect(seen).toEqual([['org:a'], []]);
+    expect(toolSaw).toEqual([[]]);
+  });
+
   it('scopes deleted in a model step give later steps nothing', async () => {
     const { seen } = await run({ inStep: context => context.delete(MASTRA_SCOPES_KEY) });
     expect(seen).toEqual([['org:a'], []]);
   });
 
-  it('scopes replaced by a tool never reach later steps', async () => {
-    const { seen } = await run({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:evil']) });
-    expect(seen.flat()).not.toContain('org:evil');
+  it('a same-value replacement by a tool leaves later steps without scopes', async () => {
+    const { seen, toolSaw } = await run({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:a']) });
+    expect(toolSaw).toEqual([['org:a']]);
+    expect(seen).toEqual([['org:a'], []]);
   });
 
   it('scopes replaced while the run is prepared give no step or tool anything', async () => {

@@ -15,6 +15,7 @@ import {
   applyBackgroundToolResult,
 } from '../../../../loop/shared/steps/background-task-result-core';
 import { executeToolCall } from '../../../../loop/shared/steps/execute-tool-core';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT, narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
 import {
   computeModelOutputProviderMetadata,
@@ -138,6 +139,7 @@ import type { AccumulatedUsage, BaseIterationState } from '../shared/schemas';
 const durableToolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
+  scopeGrant: z.object({ version: z.literal(1), scopes: z.array(z.string()) }).optional(),
   args: z.record(z.string(), z.any()).optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
@@ -497,7 +499,7 @@ export function createDurableToolCallStep() {
         mastra,
         suspend,
         resumeData: workflowResumeData,
-        requestContext,
+        requestContext: stepRequestContext,
         actor,
         getInitData,
         getStepResultAsync,
@@ -509,6 +511,15 @@ export function createDurableToolCallStep() {
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
       const typedInput = inputData as DurableToolCallInput;
+      const liveContext = getLiveRunRequestContext(
+        getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
+        params.runId,
+        stepRequestContext,
+      );
+      const requestContext = liveContext ?? stepRequestContext;
+      restoreRunAgentScopes(requestContext, typedInput.scopeGrant, Boolean(liveContext));
+      let toolRequestContext = requestContext;
+      const effectiveScopeGrant = () => narrowDurableRunScopeGrant(typedInput.scopeGrant, toolRequestContext);
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
 
@@ -799,7 +810,7 @@ export function createDurableToolCallStep() {
           runId,
           agentId: initData.agentId,
           agentVersionId: initData.agentVersionId,
-          state: state as any,
+          state: { ...state, scopeGrant: typedInput.scopeGrant } as any,
           options: agentOptions,
           requestContextEntries: initData.requestContextEntries,
           requestContext,
@@ -1763,6 +1774,12 @@ export function createDurableToolCallStep() {
         getMessages: messageList ? () => messageList.get.all.db() : undefined,
         workspace,
         requestContext,
+        [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {
+          if (context !== requestContext) {
+            restoreRunAgentScopes(context, narrowDurableRunScopeGrant(typedInput.scopeGrant, requestContext));
+          }
+          toolRequestContext = context;
+        },
         mcp: registryEntry?.mcp,
         tracingContext: toolTracingContext,
         // Use the actor supplied for this workflow segment. A resumed segment
@@ -2283,6 +2300,7 @@ export function createDurableToolCallStep() {
                     initData.requestContextEntries,
                     requestContext,
                     getLiveRunRequestContext(registryEntry, runId, requestContext),
+                    typedInput.scopeGrant,
                   ),
                 });
               }
@@ -2882,6 +2900,7 @@ export function createDurableToolCallStep() {
 
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           providerMetadata,
           result,
           ...(outcome.status === 'aborted' ? { aborted: true } : {}),
@@ -2918,6 +2937,7 @@ export function createDurableToolCallStep() {
         if (mappingFailure?.error === error) {
           return {
             ...typedInput,
+            scopeGrant: effectiveScopeGrant(),
             mappingError: serializeError(error),
             ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           };
@@ -2978,6 +2998,7 @@ export function createDurableToolCallStep() {
 
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           error: toolError,
           ...(approvalGrant ?? {}),
           ...(processorDataParts.length ? { processorDataParts } : {}),

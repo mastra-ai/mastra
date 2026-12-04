@@ -275,7 +275,9 @@ async function rebuildProcessorPipeline(options: {
 export async function resolveRunMemory(options: {
   mastra: Mastra;
   runId: string;
-  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'> & {
+    state?: Pick<SerializableDurableState, 'scopeGrant'>;
+  };
   requestContext?: RequestContext;
 }): Promise<MastraMemory | undefined> {
   const { mastra, runId, input } = options;
@@ -283,7 +285,7 @@ export async function resolveRunMemory(options: {
   if (entry?.memory) return entry.memory;
   const agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
   return agent.getMemory({
-    requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+    requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext, undefined, input.state?.scopeGrant),
   });
 }
 
@@ -446,7 +448,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         runId,
         agentId,
         input,
-        requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+        requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext, undefined, input.state?.scopeGrant),
       });
       globalEntry.toolsSegment = stepSegment;
     }
@@ -459,7 +461,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // the workflow input (mirrors durable-agent.ts resume handling), so
       // request-scoped tools / workspace / memory / processors resolve with
       // the same configuration as the original call site.
-      const resolveRequestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
+      const resolveRequestContext = restoreRequestContext(input.requestContextEntries, options.requestContext, undefined, input.state?.scopeGrant);
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
 
       tools = await agent.getToolsForExecution({
@@ -672,7 +674,7 @@ export async function rebuildRunToolsFromMastra(options: {
     const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
     // Restore the caller's request context so request-scoped tools, workspace
     // and memory resolve with the same configuration as the original call.
-    const resolveRequestContext = restoreRequestContext(requestContextEntries, requestContext);
+    const resolveRequestContext = restoreRequestContext(requestContextEntries, requestContext, undefined, state.scopeGrant);
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
 
     const tools = await agent.getToolsForExecution({

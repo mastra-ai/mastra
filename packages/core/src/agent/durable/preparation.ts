@@ -712,9 +712,10 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
   // omits the key when the run has no non-identity scopes, so only the persisted entries
   // carry the empty marker. Persist the scopes Core trusts, not the raw key: every restore
   // marks the persisted copy, so an input processor's write must not land in it.
+  const verifiedScopes = getRunAgentScopes(requestContext);
   requestContextEntriesSnapshot = {
     ...requestContextEntriesSnapshot,
-    [MASTRA_SCOPES_KEY]: getRunAgentScopes(requestContext),
+    [MASTRA_SCOPES_KEY]: verifiedScopes,
   };
   if (requestVersions !== undefined) {
     const requestVersionsJson = boundedStringify(requestVersions);
@@ -1012,6 +1013,7 @@ export async function prepareForDurableExecution<OUTPUT = undefined>(
       savePerStep,
       observationalMemory,
       fixedMemory: typedAgent.__hasFixedMemory(),
+      scopeGrant: { version: 1, scopes: verifiedScopes },
     },
     messageId,
     agentSpanData: agentSpan?.snapshot?.() ?? agentSpan?.exportSpan(),

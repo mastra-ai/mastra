@@ -294,17 +294,53 @@ describe.each([
       first = {},
       second = {},
       outdatedServer = false,
+      legacySnapshot = false,
       requestContext,
     }: {
       first?: Partial<ConstructorParameters<typeof Agent>[0]>;
       second?: Partial<ConstructorParameters<typeof Agent>[0]>;
       outdatedServer?: boolean;
+      legacySnapshot?: boolean;
       requestContext?: RequestContext;
     } = {},
   ) {
     const storage = new MockStore();
     const memory = new MockMemory({ storage: new InMemoryStore() });
     const { initial } = await suspendForApproval(scopes, { ...first, memory }, storage);
+    let sawSavedScopes = false;
+    if (legacySnapshot) {
+      const workflows = (await storage.getStore('workflows'))!;
+      const getRun = workflows.getWorkflowRunById.bind(workflows);
+      const load = workflows.loadWorkflowSnapshot.bind(workflows);
+      // V2 loads step results and state independently of the assembled snapshot.
+      const loadRun = workflows.loadWorkflowRun.bind(workflows);
+      const loadSteps = workflows.loadWorkflowRunSteps.bind(workflows);
+      const loadStep = workflows.loadWorkflowRunStep.bind(workflows);
+      const loadState = workflows.loadWorkflowRunState.bind(workflows);
+      const legacy = <T,>(snapshot: T): T =>
+        snapshot == null
+          ? snapshot
+          : JSON.parse(
+              JSON.stringify(snapshot, (key, value) => {
+                if (key === MASTRA_SCOPES_KEY && Array.isArray(value) && value.includes('org:a')) sawSavedScopes = true;
+                return key === 'scopeGrant' ? undefined : value;
+              }),
+            );
+      workflows.loadWorkflowRun = async input => legacy(await loadRun(input));
+      workflows.loadWorkflowRunSteps = async input => legacy(await loadSteps(input));
+      workflows.loadWorkflowRunStep = async input => legacy(await loadStep(input));
+      workflows.loadWorkflowRunState = async input => legacy(await loadState(input));
+      workflows.getWorkflowRunById = async input => {
+        const run = await getRun(input);
+        if (!run?.snapshot) return run;
+        const snapshot = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;
+        return { ...run, snapshot: legacy(snapshot) };
+      };
+      workflows.loadWorkflowSnapshot = async input => {
+        const snapshot = await load(input);
+        return snapshot && legacy(snapshot);
+      };
+    }
     initial.cleanup();
     globalRunRegistry.clear();
 
@@ -324,6 +360,7 @@ describe.each([
     );
     await vi.waitFor(() => expect(finished).toBe(true));
     resumed.cleanup();
+    if (legacySnapshot) expect(sawSavedScopes).toBe(true);
     return toolSeen;
   }
 
@@ -331,6 +368,10 @@ describe.each([
     expect(await resumeOnFreshProcess(['org:a', 'resource:u1', 'thread:t1', 'team:core'])).toEqual([
       ['org:a', 'team:core'],
     ]);
+  });
+
+  it('resume on a fresh process does not restore a legacy scope entry without a grant', async () => {
+    expect(await resumeOnFreshProcess(['org:a'], { legacySnapshot: true })).toEqual([undefined]);
   });
 
   it('resume on a fresh process keeps the persisted scopes when the caller passes its own context', async () => {
@@ -362,7 +403,7 @@ describe('restoreRequestContext', () => {
 
   it('restores persisted run scopes as Core-written, unlike a context built from the same JSON', () => {
     const entries = JSON.parse(JSON.stringify({ [MASTRA_SCOPES_KEY]: ['org:a'] })) as Record<string, unknown>;
-    const restored = restoreRequestContext(entries);
+    const restored = restoreRequestContext(entries, undefined, undefined, { version: 1, scopes: ['org:a'] });
     expect(restored.get(MASTRA_SCOPES_KEY)).toEqual(['org:a']);
     expect(() => resolveAgentScopes({ requestContext: restored, mastra: outdated })).not.toThrow();
     expect(() =>

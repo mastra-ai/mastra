@@ -25,7 +25,9 @@ describe('getRunAgentScopes', () => {
   it('trusts scopes again after Core restores them from its own persisted state', () => {
     const context = new RequestContext();
     context.set(MASTRA_SCOPES_KEY, JSON.parse(JSON.stringify(['org:acme'])));
-    restoreRunAgentScopes(context);
+    restoreRunAgentScopes(context, undefined);
+    expect(getRunAgentScopes(context)).toEqual([]);
+    restoreRunAgentScopes(context, { version: 1, scopes: ['org:acme'] });
     expect(getRunAgentScopes(context)).toEqual(['org:acme']);
   });
 
@@ -35,7 +37,7 @@ describe('getRunAgentScopes', () => {
     const persisted = new RequestContext(
       Object.entries(JSON.parse(JSON.stringify(Object.fromEntries(context.entries())))),
     );
-    restoreRunAgentScopes(persisted);
+    restoreRunAgentScopes(persisted, { version: 1, scopes: getRunAgentScopes(context) });
     expect(getRunAgentScopes(persisted)).toEqual(['org:self', 'team:self:x']);
   });
 });
