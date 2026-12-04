@@ -14,31 +14,48 @@ type PromptMessage = LanguageModelV2Prompt[number];
 /** Anthropic accepts at most four cache marks per request and the adapter drops every mark after the fourth. */
 const MAX_ANTHROPIC_CACHE_MARKS = 4;
 
-/** Marks this step's request carries outside the prompt (tool marks, request-level caching), counted on the input step. */
+/** Marks this step's request carries outside the prompt (tool marks, request-level caching), read on the input step. */
 const STATE_OTHER_MARKS_KEY = '__mastra_anthropic_cache_other_marks__';
 
 const OBSERVATIONAL_MEMORY_TAG = 'observational-memory';
 
-const hasCacheMark = (providerOptions: unknown) => {
+const cacheControlOf = (providerOptions: unknown) => {
   const anthropic = (providerOptions as { anthropic?: Record<string, unknown> } | undefined)?.anthropic;
-  return Boolean(anthropic?.cacheControl ?? anthropic?.cache_control);
+  return (anthropic?.cacheControl ?? anthropic?.cache_control) as { ttl?: unknown } | undefined;
 };
 
-// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
-const countPromptMarks = (prompt: LanguageModelV2Prompt) => {
-  let count = 0;
-  for (const message of prompt) {
+const hasCacheMark = (providerOptions: unknown) => Boolean(cacheControlOf(providerOptions));
+
+/** A mark's TTL; Anthropic defaults a mark without one to `5m`. */
+const ttlOf = (providerOptions: unknown): AnthropicCacheTTL =>
+  cacheControlOf(providerOptions)?.ttl === '1h' ? '1h' : '5m';
+
+/**
+ * A mark's place in the request Anthropic receives: tools first, then the prompt by message and part, then
+ * request-level caching, which Anthropic applies to the last block.
+ */
+type CacheMark = { message: number; part: number; ttl: AnthropicCacheTTL };
+
+const isBefore = (a: CacheMark, b: CacheMark) => a.message < b.message || (a.message === b.message && a.part < b.part);
+
+// Finds marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
+const promptMarks = (prompt: LanguageModelV2Prompt) =>
+  prompt.flatMap((message, index): CacheMark[] => {
     if (typeof message.content === 'string') {
-      if (hasCacheMark(message.providerOptions)) count++;
-      continue;
+      return hasCacheMark(message.providerOptions)
+        ? [{ message: index, part: 0, ttl: ttlOf(message.providerOptions) }]
+        : [];
     }
     const parts = message.content as Array<{ providerOptions?: unknown }>;
-    count += parts.filter(part => hasCacheMark(part.providerOptions)).length;
-    const lastPart = parts.at(-1);
-    if (lastPart && !hasCacheMark(lastPart.providerOptions) && hasCacheMark(message.providerOptions)) count++;
-  }
-  return count;
-};
+    return parts.flatMap((part, i): CacheMark[] => {
+      const options = hasCacheMark(part.providerOptions)
+        ? part.providerOptions
+        : i === parts.length - 1 && hasCacheMark(message.providerOptions)
+          ? message.providerOptions
+          : undefined;
+      return options ? [{ message: index, part: i, ttl: ttlOf(options) }] : [];
+    });
+  });
 
 /**
  * Which boundary memory hinted on this message for this call: `'before-observations'` on the message before its context,
@@ -102,6 +119,10 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * Marks the tools carry, request-level caching (`providerOptions.anthropic.cacheControl`) and marks already on the
  * prompt count toward the four. A mark that would make a fifth is left out, from the end of the list first.
  *
+ * Anthropic rejects a `1h` mark that comes after a `5m` one (tools, then system, then messages, then request-level
+ * caching; a mark without a TTL is `5m`). So a mark after an existing `5m` mark is written as `5m`, and a `5m` mark that
+ * would come before an existing `1h` mark is left out.
+ *
  * Only requests to Anthropic models are changed. On Chat Completions routes (`*.chat`) core merges the leading system
  * messages into one, so only the last system message and the latest message are marked there. A mark already on a
  * message is kept as it is.
@@ -111,6 +132,7 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * @example
  * ```ts
  * const agent = new Agent({
+ *   name: 'Support agent',
  *   model: 'anthropic/claude-sonnet-5-5',
  *   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
  * });
@@ -119,20 +141,25 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
 export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
   readonly id = 'anthropic-cache' as const;
   readonly name = 'Anthropic Cache';
-  readonly #cacheControl: { type: 'ephemeral'; ttl: AnthropicCacheTTL };
+  readonly #ttl: AnthropicCacheTTL;
 
   constructor({ ttl = '1h' }: AnthropicCacheProcessorOptions = {}) {
     if (ttl !== '5m' && ttl !== '1h') {
       throw new Error(`AnthropicCacheProcessor: ttl must be '5m' or '1h', got ${JSON.stringify(ttl)}`);
     }
-    this.#cacheControl = { type: 'ephemeral', ttl };
+    this.#ttl = ttl;
   }
 
   processInputStep({ tools, providerOptions, state }: ProcessInputStepArgs) {
-    const toolMarks = Object.values(tools ?? {}).filter(tool =>
-      hasCacheMark((tool as { providerOptions?: unknown } | undefined)?.providerOptions),
-    ).length;
-    if (state) state[STATE_OTHER_MARKS_KEY] = toolMarks + (hasCacheMark(providerOptions) ? 1 : 0);
+    if (!state) return;
+    const toolMarks = Object.values(tools ?? {})
+      .map(tool => (tool as { providerOptions?: unknown } | undefined)?.providerOptions)
+      .filter(hasCacheMark)
+      .map((options): CacheMark => ({ message: -1, part: 0, ttl: ttlOf(options) }));
+    const requestMark: CacheMark[] = hasCacheMark(providerOptions)
+      ? [{ message: Number.MAX_SAFE_INTEGER, part: 0, ttl: ttlOf(providerOptions) }]
+      : [];
+    state[STATE_OTHER_MARKS_KEY] = [...toolMarks, ...requestMark];
   }
 
   processLLMRequest({
@@ -147,35 +174,35 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     const out = [...prompt];
     const chatRoute = Boolean((apiProviderId ?? model?.provider)?.endsWith('.chat'));
     const memory = new Set(messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG).map(message => message.content));
-    // The four marks less the tools', request-level and already-present ones. Keeping a mark already there is free.
-    const otherMarks = typeof state?.[STATE_OTHER_MARKS_KEY] === 'number' ? state[STATE_OTHER_MARKS_KEY] : 0;
-    let budget = MAX_ANTHROPIC_CACHE_MARKS - otherMarks - countPromptMarks(out);
+    const otherMarks = Array.isArray(state?.[STATE_OTHER_MARKS_KEY]) ? (state[STATE_OTHER_MARKS_KEY] as CacheMark[]) : [];
+    const marks = [...otherMarks, ...promptMarks(out)];
     for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
-      if (index < 0) continue;
-      const marked = this.#mark(out[index]!);
-      const added = countPromptMarks([marked]) - countPromptMarks([out[index]!]);
-      if (added > budget) continue;
-      out[index] = marked;
-      budget -= added;
+      if (index < 0 || marks.length >= MAX_ANTHROPIC_CACHE_MARKS) continue;
+      const message = out[index]!;
+      const part = typeof message.content === 'string' ? 0 : message.content.length - 1;
+      // A mark already there is kept as it is.
+      if (part < 0 || marks.some(mark => mark.message === index && mark.part === part)) continue;
+      // Anthropic rejects a 1h mark after a 5m one: after a 5m mark write 5m, and leave out a 5m mark before a 1h one.
+      const at: CacheMark = { message: index, part, ttl: this.#ttl };
+      if (marks.some(mark => mark.ttl === '5m' && isBefore(mark, at))) at.ttl = '5m';
+      if (at.ttl === '5m' && marks.some(mark => mark.ttl === '1h' && isBefore(at, mark))) continue;
+      out[index] = this.#mark(message, at.ttl);
+      marks.push(at);
     }
     return { prompt: out };
   }
 
-  /** Adds this processor's cache mark to a message, on its last part when it has parts. Keeps a mark already there. */
-  #mark(message: PromptMessage): PromptMessage {
-    const withMark = <T extends { providerOptions?: PromptMessage['providerOptions'] }>(target: T): T =>
-      hasCacheMark(target.providerOptions)
-        ? target
-        : {
-            ...target,
-            providerOptions: {
-              ...target.providerOptions,
-              anthropic: { ...target.providerOptions?.anthropic, cacheControl: { ...this.#cacheControl } },
-            },
-          };
+  /** Adds a cache mark to a message, on its last part when it has parts. */
+  #mark(message: PromptMessage, ttl: AnthropicCacheTTL): PromptMessage {
+    const withMark = <T extends { providerOptions?: PromptMessage['providerOptions'] }>(target: T): T => ({
+      ...target,
+      providerOptions: {
+        ...target.providerOptions,
+        anthropic: { ...target.providerOptions?.anthropic, cacheControl: { type: 'ephemeral', ttl } },
+      },
+    });
 
     if (typeof message.content === 'string') return withMark(message);
-    if (message.content.length === 0 || hasCacheMark(message.providerOptions)) return message;
     const content = [...message.content];
     content[content.length - 1] = withMark(content[content.length - 1]!);
     return { ...message, content } as PromptMessage;

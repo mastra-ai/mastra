@@ -146,6 +146,50 @@ describe('createPromptCacheMiddleware after the cache processor', () => {
     expect(cachedIndexes(await transform({ prompt, tools, providerOptions: fiveMinuteCache }))).toEqual([0, 1]);
     expect(cachedIndexes(await transform({ prompt, tools, providerOptions: { anthropic: {} } }))).toEqual([0, 1, 4]);
   });
+
+  // Anthropic rejects a 1h mark that comes after a 5m one (tools, then system, then messages; no TTL means 5m).
+  describe('TTL order', () => {
+    const ttlAt = (message: any) => {
+      const part = typeof message.content === 'string' ? message : message.content.at(-1);
+      return (part.providerOptions ?? message.providerOptions)?.anthropic?.cacheControl?.ttl ?? '5m';
+    };
+
+    it('writes 5m after a caller 5m system mark', async () => {
+      const prompt: any[] = conversationPrompt();
+      prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+
+      const out = await transform({ prompt });
+      expect(cachedIndexes(out)).toEqual([0, 1, 4]);
+      expect([0, 1, 4].map(i => ttlAt(out[i]))).toEqual(['5m', '5m', '5m']);
+    });
+
+    it('writes 5m after a tool mark without a TTL', async () => {
+      const tools = [{ type: 'function', name: 'lookup', inputSchema: {}, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } }];
+
+      const out = await transform({ prompt: conversationPrompt(), tools });
+      expect(cachedIndexes(out)).toEqual([1, 4]);
+      expect([1, 4].map(i => ttlAt(out[i]))).toEqual(['5m', '5m']);
+    });
+
+    it('keeps 1h marks before request-level 5m caching', async () => {
+      const out = await transform({ prompt: conversationPrompt(), providerOptions: fiveMinuteCache });
+      expect([1, 4].map(i => ttlAt(out[i]))).toEqual(['1h', '1h']);
+    });
+
+    it('leaves out a 5m system mark before a caller 1h mark', async () => {
+      const prompt: any[] = conversationPrompt();
+      prompt[4] = {
+        ...prompt[4],
+        content: [prompt[4].content[0], { ...prompt[4].content[1], providerOptions: oneHourCache }],
+      };
+
+      const result = await createPromptCacheMiddleware('system').transformParams!({
+        params: { prompt },
+        type: 'generate',
+      } as any);
+      expect(cachedIndexes(result.prompt as any[])).toEqual([4]);
+    });
+  });
 });
 
 const routes = {
@@ -356,7 +400,11 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     const body = bodies[0];
 
     expect(body.cache_control).toEqual({ type: 'ephemeral' });
-    expect(body.system.find((block: any) => block.text === 'Workspace').cache_control).toBeDefined();
+    // The caller's marks carry no TTL (5m), so the processor's Workspace mark after them must be 5m too.
+    expect(body.system.find((block: any) => block.text === 'Workspace').cache_control).toEqual({
+      type: 'ephemeral',
+      ttl: '5m',
+    });
     expect(JSON.stringify(body).match(/"cache_control"/g)).toHaveLength(4);
     expect((result.warnings ?? []).filter((w: any) => JSON.stringify(w).includes('breakpoint'))).toEqual([]);
   });

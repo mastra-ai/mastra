@@ -278,6 +278,105 @@ describe('AnthropicCacheProcessor', () => {
     expect(out).toBeUndefined();
   });
 
+  describe('TTL order (Anthropic rejects a 1h mark after a 5m mark)', () => {
+    /** TTLs of the prompt's marks in wire order; a mark without a TTL is Anthropic's default 5m. */
+    const promptTtls = (prompt: LanguageModelV2Prompt | undefined) =>
+      (prompt ?? []).flatMap(message => {
+        const ttl = (options: any) => {
+          const mark = options?.anthropic?.cacheControl;
+          return mark ? [mark.ttl ?? '5m'] : [];
+        };
+        if (typeof message.content === 'string') return ttl(message.providerOptions);
+        const parts = message.content as { providerOptions?: unknown }[];
+        return parts.flatMap((part, i) => {
+          const own = ttl(part.providerOptions);
+          return own.length || i < parts.length - 1 ? own : ttl(message.providerOptions);
+        });
+      });
+
+    const inputStep = async (
+      processor: AnthropicCacheProcessor,
+      tools: Record<string, unknown>,
+      providerOptions: Record<string, unknown>,
+    ) => {
+      const state: Record<string, unknown> = {};
+      await processor.processInputStep({ tools, providerOptions, state } as never);
+      return state;
+    };
+
+    it("writes 5m marks after a caller's 5m mark instead of 1h", async () => {
+      const prompt = plainPrompt();
+      prompt[0] = { ...prompt[0]!, providerOptions: fiveMinutes } as LanguageModelV2Prompt[number];
+
+      const out = await run(new AnthropicCacheProcessor(), prompt);
+
+      expect(markedIndexes(out)).toEqual([0, 1, 4]);
+      expect(promptTtls(out)).toEqual(['5m', '5m', '5m']);
+    });
+
+    it('treats a caller mark without a TTL as 5m', async () => {
+      const prompt = plainPrompt();
+      prompt[0] = {
+        ...prompt[0]!,
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      } as LanguageModelV2Prompt[number];
+
+      const out = await run(new AnthropicCacheProcessor(), prompt);
+
+      expect(promptTtls(out)).toEqual(['5m', '5m', '5m']);
+    });
+
+    it("keeps 1h on marks before the caller's 5m mark and 5m after it", async () => {
+      const { prompt, messageList } = memoryRequest('new');
+      prompt[3] = { ...prompt[3]!, providerOptions: fiveMinutes } as LanguageModelV2Prompt[number];
+
+      const out = await run(new AnthropicCacheProcessor(), prompt, { messageList });
+
+      // Caller's 3 (5m); the instructions end (1) stays 1h; memory end (5) and latest (8) drop to 5m; chunk 4 is a fifth.
+      expect(markedIndexes(out)).toEqual([1, 3, 5, 8]);
+      expect(promptTtls(out)).toEqual(['1h', '5m', '5m', '5m']);
+    });
+
+    it('writes 5m marks after a 5m tool mark', async () => {
+      const processor = new AnthropicCacheProcessor();
+      const state = await inputStep(processor, { search: { providerOptions: fiveMinutes } }, {});
+
+      const out = await run(processor, plainPrompt(), { state });
+
+      expect(promptTtls(out)).toEqual(['5m', '5m']);
+    });
+
+    it('keeps 1h marks before 5m request-level caching, which Anthropic places at the end', async () => {
+      const processor = new AnthropicCacheProcessor();
+      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral' } } });
+
+      const out = await run(processor, plainPrompt(), { state });
+
+      expect(promptTtls(out)).toEqual(['1h', '1h']);
+    });
+
+    it('leaves out 5m marks that would come before 1h request-level caching', async () => {
+      const processor = new AnthropicCacheProcessor({ ttl: '5m' });
+      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
+
+      const out = await run(processor, plainPrompt(), { state });
+
+      expect(markedIndexes(out)).toEqual([]);
+    });
+
+    it("leaves out 5m marks that would come before a caller's 1h mark", async () => {
+      const prompt = plainPrompt();
+      const latest = prompt[4]!.content as any[];
+      latest[0] = { ...latest[0], providerOptions: oneHour };
+
+      const out = await run(new AnthropicCacheProcessor({ ttl: '5m' }), prompt);
+
+      // The system marks would precede the 1h part; the last part of the latest message comes after it.
+      expect(markedIndexes(out)).toEqual([4]);
+      expect(promptTtls(out)).toEqual(['1h', '5m']);
+    });
+  });
+
   it('rejects a TTL Anthropic does not accept', () => {
     expect(() => new AnthropicCacheProcessor({ ttl: '10m' as never })).toThrow(/ttl/);
   });

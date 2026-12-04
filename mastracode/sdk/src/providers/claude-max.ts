@@ -79,8 +79,13 @@ export const claudeCodeMiddleware: LanguageModelMiddleware = {
   },
 };
 
-const hasCacheMark = (providerOptions: any) =>
-  Boolean(providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control);
+const cacheControlOf = (providerOptions: any) =>
+  providerOptions?.anthropic?.cacheControl ?? providerOptions?.anthropic?.cache_control;
+
+const hasCacheMark = (providerOptions: any) => Boolean(cacheControlOf(providerOptions));
+
+// Anthropic reads a mark without a TTL as 5m.
+const ttlOf = (providerOptions: any): '5m' | '1h' => (cacheControlOf(providerOptions)?.ttl === '1h' ? '1h' : '5m');
 
 const isCacheMarked = (message: any) =>
   hasCacheMark(message.providerOptions) ||
@@ -88,19 +93,23 @@ const isCacheMarked = (message: any) =>
 
 const MAX_ANTHROPIC_CACHE_MARKS = 4;
 
-// Counts marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
-const countPromptMarks = (prompt: any[]) => {
-  let count = 0;
-  for (const message of prompt) {
+// A mark's place on the wire (tools at -1, then prompt messages, request-level caching last) and its TTL.
+type CacheMark = { message: number; ttl: '5m' | '1h' };
+
+// Finds marks the way the Anthropic adapter does: a part's own mark, else the message's mark on its last part.
+const promptMarks = (prompt: any[]) =>
+  prompt.flatMap((message, index): CacheMark[] => {
     if (!Array.isArray(message.content)) {
-      if (hasCacheMark(message.providerOptions)) count++;
-      continue;
+      return hasCacheMark(message.providerOptions) ? [{ message: index, ttl: ttlOf(message.providerOptions) }] : [];
     }
-    count += message.content.filter((part: any) => hasCacheMark(part.providerOptions)).length;
-    if (!hasCacheMark(message.content.at(-1)?.providerOptions) && hasCacheMark(message.providerOptions)) count++;
-  }
-  return count;
-};
+    const marks = message.content
+      .filter((part: any) => hasCacheMark(part.providerOptions))
+      .map((part: any): CacheMark => ({ message: index, ttl: ttlOf(part.providerOptions) }));
+    if (!hasCacheMark(message.content.at(-1)?.providerOptions) && hasCacheMark(message.providerOptions)) {
+      marks.push({ message: index, ttl: ttlOf(message.providerOptions) });
+    }
+    return marks;
+  });
 
 /**
  * Prompt caching middleware for Anthropic, for model calls that run without the main agent's
@@ -110,20 +119,17 @@ const countPromptMarks = (prompt: any[]) => {
  * the processor already marked keeps its mark, so the main agent's marks and TTL are unchanged.
  * Anthropic allows four marks per request, counting marks on the prompt, on tools and request-level
  * caching (`providerOptions.anthropic.cacheControl`); a mark that would make a fifth is left out.
+ * Anthropic rejects a 1h mark after a 5m one, so a mark after an existing 5m mark is written as 5m, and a 5m mark
+ * before an existing 1h mark is left out.
  */
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
   specificationVersion: 'v4',
   transformParams: async ({ params }) => {
     const prompt = [...params.prompt];
 
-    const cacheControl = {
-      type: 'ephemeral' as const,
-      ttl: scope === 'conversation' ? ANTHROPIC_PROMPT_CACHE_TTL : ('5m' as const),
-    };
-
     // Marks a string message itself, or the last part of an array message.
-    const addCacheToMessage = (msg: any) => {
-      if (isCacheMarked(msg)) return msg;
+    const addCacheToMessage = (msg: any, ttl: '5m' | '1h') => {
+      const cacheControl = { type: 'ephemeral' as const, ttl };
 
       if (typeof msg.content === 'string') {
         return {
@@ -151,13 +157,23 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
       return msg;
     };
 
-    const toolMarks = (params.tools ?? []).filter((tool: any) => hasCacheMark(tool.providerOptions)).length;
-    const requestMarks = hasCacheMark(params.providerOptions) ? 1 : 0;
-    let budget = MAX_ANTHROPIC_CACHE_MARKS - toolMarks - requestMarks - countPromptMarks(prompt);
+    const marks: CacheMark[] = [
+      ...(params.tools ?? [])
+        .filter((tool: any) => hasCacheMark(tool.providerOptions))
+        .map((tool: any): CacheMark => ({ message: -1, ttl: ttlOf(tool.providerOptions) })),
+      ...promptMarks(prompt),
+      ...(hasCacheMark(params.providerOptions)
+        ? [{ message: Number.MAX_SAFE_INTEGER, ttl: ttlOf(params.providerOptions) }]
+        : []),
+    ];
     const markAt = (index: number) => {
-      if (budget <= 0 || isCacheMarked(prompt[index])) return;
-      prompt[index] = addCacheToMessage(prompt[index]);
-      budget--;
+      if (marks.length >= MAX_ANTHROPIC_CACHE_MARKS || isCacheMarked(prompt[index])) return;
+      // Anthropic rejects a 1h mark after a 5m one: after a 5m mark write 5m, and leave out a 5m mark before a 1h one.
+      let ttl: '5m' | '1h' = scope === 'conversation' ? ANTHROPIC_PROMPT_CACHE_TTL : '5m';
+      if (marks.some(mark => mark.ttl === '5m' && mark.message <= index)) ttl = '5m';
+      if (ttl === '5m' && marks.some(mark => mark.ttl === '1h' && mark.message > index)) return;
+      prompt[index] = addCacheToMessage(prompt[index], ttl);
+      marks.push({ message: index, ttl });
     };
 
     const lastSystemIdx = prompt.findLastIndex((message: any) => message.role === 'system');
