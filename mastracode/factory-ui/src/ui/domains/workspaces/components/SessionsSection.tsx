@@ -34,6 +34,7 @@ import { SessionGroupMenu } from './SessionGroupMenu';
 import { SessionListItem } from './SessionListItem';
 import { SidebarEmptyNote, SidebarLoadError } from '../../../ui/LoadErrorState';
 import { PropertiesMenu } from '../../../ui/PropertiesMenu';
+import { isStoredBoolean, navMemoryKeys } from '../../../layouts/navMemory';
 import {
   SESSION_SORT_MENU_OPTIONS,
   SESSION_STATUS_MENU_OPTIONS,
@@ -45,8 +46,6 @@ import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedi
 import { IconArrowsUpDown } from '@mastra/playground-ui/icons/central/IconArrowsUpDown';
 
 const NO_EXTRA_ROWS: Readonly<Record<string, number>> = {};
-
-const isBoolean = (stored: unknown): stored is boolean => typeof stored === 'boolean';
 
 export function SessionsSection() {
   const { factoryId, sessionId: routeSessionId } = useParams<{ factoryId: string; sessionId: string }>();
@@ -129,14 +128,14 @@ export function SessionsSection() {
   const loadFailed = rowsRead.isError;
   const hasRepositories = (factory.data?.repositories.length ?? 0) > 0;
   // A Factory without repositories lists sessions only once it has some. Until the rows say so, the section shows
-  // as it did last time, so the nav doesn't move when they arrive; a first visit holds one row's place.
+  // as it did last time, so the nav doesn't move when they arrive. A first visit shows nothing until then: the
+  // section is last in the nav, so it appearing moves nothing, where a placeholder could vanish.
   const shown = useLastKnown(
-    `factory:${factoryId}:nav:sessionsShown`,
+    navMemoryKeys.sessionsShown(factoryId ?? ''),
     hasRepositories || loadFailed ? true : loaded && response ? response.total > 0 : undefined,
-    isBoolean,
+    isStoredBoolean,
   );
-  if (!factoryId || shown === false) return null;
-  if (shown === undefined) return <Sidebar.NavSkeleton label="Loading sessions" rows={1} />;
+  if (!factoryId || !shown) return null;
 
   const emptyMessage = rowsRead.data
     ? emptyListMessage({ total: rowsRead.data.total, matching: rowsRead.data.matching, groupCount: groups.length })

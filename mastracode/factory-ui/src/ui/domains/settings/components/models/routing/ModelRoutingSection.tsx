@@ -16,6 +16,7 @@ import {
 } from '../../../../../../hooks/useFactoryDefaultModel';
 import { FactoryModelPacks } from '../packs/FactoryModelPacks';
 import { PersonalModelPacks } from '../packs/PersonalModelPacks';
+import { useLastKnownPackCount } from '../packs/useLastKnownPackCount';
 import { ProviderList as FactoryProviderList } from '../providers/ProviderList';
 import type { FactoryModelScope } from '../../../../workspaces/services/github';
 import { savedModelScope } from './model-routes';
@@ -34,6 +35,9 @@ function FactoryModelRouting({ factoryId }: { factoryId: string }) {
   // This view's own save keeps the switch enabled (the view marks it busy), so focus stays on it.
   const pendingScope = usePendingFactoryModelScope(factoryId);
   const [savingHere, setSavingHere] = useState(false);
+  // Each pack list's shape last time, read here so the section's skeleton holds both lists at their own height.
+  const personalPacks = useLastKnownPackCount({ scope: 'user' }, undefined);
+  const factoryPacks = useLastKnownPackCount({ scope: 'org', factoryId }, undefined);
   const changeScope = (next: FactoryModelScope) => {
     setSavingHere(true);
     return setModelScope(next).finally(() => setSavingHere(false));
@@ -41,7 +45,14 @@ function FactoryModelRouting({ factoryId }: { factoryId: string }) {
   const hash = useLocation().hash.slice(1);
   const openedDefaults = (['personal', 'factory'] as const).find(d => MODEL_DEFAULTS_ANCHORS[d] === hash);
 
-  if (projectQuery.isPending) return <ModelRoutingViewSkeleton providers={<ProviderListSkeleton rows={1} />} />;
+  if (projectQuery.isPending) {
+    return (
+      <ModelRoutingViewSkeleton
+        providers={<ProviderListSkeleton rows={1} />}
+        packs={{ personal: personalPacks, factory: factoryPacks }}
+      />
+    );
+  }
   if (!projectQuery.data) {
     return <ModelRoutingViewError error={projectQuery.error} onRetry={() => void projectQuery.refetch()} />;
   }

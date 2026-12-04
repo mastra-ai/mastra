@@ -9,6 +9,7 @@ import { useActiveFactory } from '../domains/workspaces/components/FactoryLayout
 import type { BoardKind } from '@mastra/playground-ui/domains/factory';
 import type { FactoryProject } from '../domains/workspaces/services/github';
 import {
+  BoardEmptyStateSkeleton,
   BoardLoadingSkeleton,
   BoardNavigationProvider,
   boardLayoutFromParams,
@@ -16,6 +17,7 @@ import {
 import { HostedBoard } from './board/HostedBoard';
 import { useRouterBoardNavigation } from './board/useRouterBoardNavigation';
 import { LoadErrorState } from '../ui/LoadErrorState';
+import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 
 /**
  * Factory › Board: an org-wide grouped list of the repository's work items. The
@@ -49,8 +51,9 @@ function Board({ factory, kind }: { factory: FactoryProject; kind: BoardKind }) 
   const catalog = useBoardCatalog(factory.id);
   const [params] = useSearchParams();
   if (catalog.isPending) {
-    // Without a repository an installed board asks for one: show that now, not a board that won't come.
-    if (factory.repositories.length === 0) return <ConnectRepositoryEmptyState factoryId={factory.id} />;
+    // Without a repository an installed board asks for one: hold that state's place, not a board's that won't come.
+    // It shows with the catalog, together with the sidebar's boards.
+    if (factory.repositories.length === 0) return <BoardEmptyStateSkeleton icon={<IconBranch />} />;
     return <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />;
   }
   if (catalog.isError) {

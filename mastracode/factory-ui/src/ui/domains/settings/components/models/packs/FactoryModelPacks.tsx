@@ -11,6 +11,7 @@ import {
 import { ModelPackListSkeleton } from '@mastra/playground-ui/domains/factory';
 import { SharedCredentialNotice } from '../../SharedCredentialNotice';
 import { ModelPackList } from './ModelPackList';
+import { useLastKnownPackCount } from './useLastKnownPackCount';
 
 /** A refused write, worded for the pack list: a 403 means the viewer is not an organization admin. */
 function packWriteFailure(error: unknown): unknown {
@@ -20,11 +21,20 @@ function packWriteFailure(error: unknown): unknown {
   return error;
 }
 
+/** A read that hasn't answered and hasn't failed yet. */
+function stillLoading(query: { isPending: boolean; failureCount: number }) {
+  return query.isPending && query.failureCount === 0;
+}
+
 export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
   const projectQuery = useFactoryProjectQuery(factoryId);
   const isAdminQuery = useOrgKeyAdminQuery();
   const catalogQuery = useScopeModelCatalogQuery('org');
   const { mutateAsync: savePacks } = useSetFactoryModelPacksMutation(factoryId);
+  const packs = useLastKnownPackCount(
+    { scope: 'org', factoryId },
+    projectQuery.data && (projectQuery.data.modelPacks?.length ?? 0),
+  );
 
   // A failed refresh keeps the cached packs and any edit open in them; the routing section reports it once.
   if (!projectQuery.data && projectQuery.error) {
@@ -35,9 +45,11 @@ export function FactoryModelPacks({ factoryId }: { factoryId: string }) {
     );
   }
   // The catalog names the start model and each pack's models, and admin access decides the actions: the list waits
-  // for both, so it settles once.
-  if (!projectQuery.data || catalogQuery.isPending || isAdminQuery.isPending) {
-    return <ModelPackListSkeleton label="Loading Factory model packs" />;
+  // for both, so it settles once. A read that failed once stops holding it: the list shows without it while it retries.
+  if (!projectQuery.data || stillLoading(catalogQuery) || stillLoading(isAdminQuery)) {
+    return (
+      <ModelPackListSkeleton label="Loading Factory model packs" packs={packs} readOnly={isAdminQuery.data === false} />
+    );
   }
 
   const packSet: ModelPackSet = {

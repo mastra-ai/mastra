@@ -434,6 +434,28 @@ describe('Routing page: the intake order', () => {
     expect(screen.getByText('Intake still files cards by the old route list.')).toBeVisible();
   });
 
+  it('given a visit before, when the page reloads, then it loads in that shape: the notice, each board card and its rows', async () => {
+    serveRules({ rules: [] });
+    serveOrder(order({ origin: 'derived', comparison: { compared: 50, differing: 0, notRouted: 0 } }));
+    const first = renderRouting();
+    await findCard('Work');
+    first.unmount();
+
+    // The order never answers this time: the page stays on its skeleton.
+    server.use(http.get(`${PROJECT_URL}/intake-order`, () => new Promise<Response>(() => {})));
+    const { container } = renderRouting();
+    const loading = await screen.findByRole('status', { name: 'Loading intake order' });
+
+    // Two cards, as the order had: Work with a row per trigger and Add rule, Release Preview a row per trigger.
+    const cards = [...loading.querySelectorAll(':scope > [aria-hidden] > div.rounded-2xl')];
+    expect(cards.map(candidate => candidate.querySelectorAll('li').length)).toEqual([3, 2]);
+    // The notice's place: two lines, as the derived order's notice said.
+    const notice = container.querySelector('section[aria-label="Intake order"] > div.rounded-lg');
+    expect(notice?.querySelectorAll('span.invisible > span')).toHaveLength(2);
+    // What no board took waits for the order above it, though its own list has answered.
+    expect(screen.getByRole('status', { name: 'Loading items not routed' })).toBeInTheDocument();
+  });
+
   it('when + Rule is clicked, then a new rule for the open board opens through the URL', async () => {
     serveRules({ rules: [] });
     const user = userEvent.setup();

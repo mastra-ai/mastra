@@ -2,7 +2,6 @@ import { useBoardCatalog, useIntakeRoutesQuery } from '@mastra/react/hooks/facto
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Sidebar } from '@mastra/playground-ui/components/Sidebar';
 import { FactoryBoardsNav, orderedBoards } from '@mastra/playground-ui/domains/factory';
-import { useLastKnown } from '@mastra/playground-ui/hooks/use-last-known';
 import type { ComponentType, ReactNode } from 'react';
 import { NavLink, useLocation, useParams, useResolvedPath } from 'react-router';
 
@@ -12,10 +11,14 @@ import { boardPath } from '../boardCatalog';
 import { rememberedBoardPath } from '../services/boardViews';
 import { useOverlays } from '../../../lib/overlays';
 import { HrefLink } from '../../../ui/HrefLink';
+import {
+  boardLoadingRows,
+  useLastKnownBoardCount,
+  useLastKnownCanCreateBoard,
+  useRememberFactory,
+} from '../../../layouts/navMemory';
 import { IconBrain } from '@mastra/playground-ui/icons/central/IconBrain';
 import { IconSettingsSliderHor } from '@mastra/playground-ui/icons/central/IconSettingsSliderHor';
-
-const isBoolean = (stored: unknown): stored is boolean => typeof stored === 'boolean';
 
 export function FactorySection() {
   const { factoryId } = useParams<{ factoryId: string }>();
@@ -26,7 +29,10 @@ export function FactorySection() {
   // Only organization admins may add a board; the server refuses everyone else. On a reload New board shows as it
   // did last time, so the nav doesn't move when the answer arrives; a first visit holds its place with a skeleton.
   const intakeRoutes = useIntakeRoutesQuery(factoryId);
-  const canAddBoard = useLastKnown(`factory:${factoryId}:nav:canCreateBoard`, intakeRoutes.data?.canEdit, isBoolean);
+  const canAddBoard = useLastKnownCanCreateBoard(factoryId, intakeRoutes.data?.canEdit);
+  // The boards load at the count the nav listed last time, so the rows don't grow or shrink when they arrive.
+  const boardCount = useLastKnownBoardCount(factoryId, catalog.data && orderedBoards(catalog.data).length);
+  useRememberFactory(factoryId);
 
   if (!factoryId) return null;
   const isActive = (href: string) => {
@@ -44,6 +50,7 @@ export function FactorySection() {
   return (
     <nav className="flex flex-col gap-2" aria-label="Factory">
       <FactoryBoardsNav
+        loadingRows={boardLoadingRows(boardCount)}
         boards={
           catalog.data
             ? boards.map(board => ({
@@ -62,7 +69,7 @@ export function FactorySection() {
         onNavigate={() => overlays.close('sidebar')}
         LinkComponent={HrefLink}
         headerAction={
-          configured && (
+          configured ? (
             <Button
               variant="ghost"
               size="icon-sm"
@@ -74,6 +81,8 @@ export function FactorySection() {
             >
               <IconSettingsSliderHor aria-hidden />
             </Button>
+          ) : (
+            catalog.isPending && boardCount !== 0 && <BoardSettingsButtonPending />
           )
         }
         boardAction={board => (
@@ -93,6 +102,15 @@ export function FactorySection() {
         </Sidebar.NavList>
       ) : null}
     </nav>
+  );
+}
+
+/** Board settings in the Boards header while the boards load: in place, disabled until there is a board to open. */
+export function BoardSettingsButtonPending() {
+  return (
+    <Button variant="ghost" size="icon-sm" aria-label="Board settings" tooltip="Board settings" disabled>
+      <IconSettingsSliderHor aria-hidden />
+    </Button>
   );
 }
 

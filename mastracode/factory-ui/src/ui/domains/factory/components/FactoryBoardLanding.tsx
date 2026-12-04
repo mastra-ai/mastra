@@ -6,9 +6,14 @@ import { Navigate, useSearchParams } from 'react-router';
 
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { LoadErrorState } from '../../../ui/LoadErrorState';
-import { ConnectRepositoryEmptyState } from './ConnectRepositoryEmptyState';
 import { useSidebarHeaderSlots } from '../../chat/components/useSidebarHeaderSlots';
-import { BoardLoadingSkeleton, boardLayoutFromParams, orderedBoards } from '@mastra/playground-ui/domains/factory';
+import {
+  BoardEmptyStateSkeleton,
+  BoardLoadingSkeleton,
+  boardLayoutFromParams,
+  orderedBoards,
+} from '@mastra/playground-ui/domains/factory';
+import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
 import { rememberedBoardPath } from '../services/boardViews';
 
 export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefined }) {
@@ -21,9 +26,10 @@ export function FactoryBoardLanding({ factoryId }: { factoryId: string | undefin
   return (
     <BoardLandingLayout>
       {catalog.isPending ? (
-        // The board this lands on asks for a repository first when the factory has none: show that now, not a board.
-        factory && factoryId && factory.repositories.length === 0 ? (
-          <ConnectRepositoryEmptyState factoryId={factoryId} />
+        // The board this lands on asks for a repository first when the factory has none: hold that state's place, not
+        // a board's. It shows with the catalog, together with the sidebar's boards.
+        factory && factory.repositories.length === 0 ? (
+          <BoardEmptyStateSkeleton icon={<IconBranch />} />
         ) : (
           <BoardLoadingSkeleton layout={boardLayoutFromParams(params)} />
         )

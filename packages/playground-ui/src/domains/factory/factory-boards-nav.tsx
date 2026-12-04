@@ -15,6 +15,8 @@ export type FactoryBoardsNavBoard = {
 export type FactoryBoardsNavProps = {
   /** Undefined while loading. */
   boards: FactoryBoardsNavBoard[] | undefined;
+  /** Skeleton rows while `boards` loads: how many boards the nav listed last time (`useLastKnown`). Defaults to 2. */
+  loadingRows?: number;
   error?: boolean;
   onRetry?: () => void;
   retrying?: boolean;
@@ -39,6 +41,7 @@ export type FactoryBoardsNavProps = {
  */
 export function FactoryBoardsNav({
   boards,
+  loadingRows = 2,
   error,
   onRetry,
   retrying,
@@ -66,7 +69,7 @@ export function FactoryBoardsNav({
           </li>
         ) : !boards ? (
           <li>
-            <Sidebar.NavSkeleton label="Loading boards" rows={2} />
+            <Sidebar.NavSkeleton label="Loading boards" rows={loadingRows} />
           </li>
         ) : boards.length === 0 ? (
           <li>

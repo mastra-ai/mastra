@@ -3,7 +3,7 @@ import { focusManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { createMemoryRouter, Link, RouterProvider } from 'react-router';
+import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { listedRepository } from '../../../../e2e/ui/factory-projects';
@@ -432,8 +432,46 @@ describe('AppLayout', () => {
 
   it('boots with the sidebar the app will open with, so a collapsed sidebar stays collapsed', () => {
     window.localStorage.setItem('mastracode-web:sidebar:state', 'collapsed');
-    renderWithProviders(<FactoryBootShell />);
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
+        <FactoryBootShell />
+      </MemoryRouter>,
+    );
 
     expect(sidebarIsCollapsed()).toBe(true);
+  });
+
+  it('boots a settings route into the settings nav, not the main nav it would swap out', () => {
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/models`]}>
+        <FactoryBootShell />
+      </MemoryRouter>,
+    );
+
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    expect(within(sidebar).getByRole('button', { name: 'Back to app' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: 'Models' })).toHaveAttribute('aria-current', 'page');
+    expect(within(sidebar).queryByText('Boards')).not.toBeInTheDocument();
+  });
+
+  it('boots the main nav as the Factory last showed it: its boards count, New session and New board', () => {
+    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:boards`, '4');
+    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:canCreateBoard`, 'false');
+    window.localStorage.setItem(`factory:${FACTORY_ID}:nav:hasRepositories`, 'true');
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/work`]}>
+        <FactoryBootShell />
+      </MemoryRouter>,
+    );
+
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    expect(within(sidebar).getByRole('button', { name: 'New session' })).toBeDisabled();
+    expect(within(sidebar).getByRole('button', { name: 'Board settings' })).toBeDisabled();
+    const boards = within(sidebar).getByRole('status', { name: 'Loading boards' });
+    expect(boards.querySelectorAll(':scope > ul')).toHaveLength(4);
+    expect(within(sidebar).queryByRole('status', { name: 'Loading board actions' })).not.toBeInTheDocument();
+    // The board page's own loading state fills the content area.
+    const card = document.querySelector<HTMLElement>('[data-slot="main-card"]');
+    expect(card && within(card).getByRole('status', { name: 'Loading boards' })).toBeInTheDocument();
   });
 });

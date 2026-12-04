@@ -2,6 +2,7 @@ export * from './add-rule-row';
 export * from './board-stats-row';
 export * from './intake-order-list';
 export * from './intake-order-status';
+export * from './intake-order-status-lines';
 export * from './intake-reorder-buttons';
 export * from './new-rule-row';
 export * from './not-routed-card';

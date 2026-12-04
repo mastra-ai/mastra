@@ -465,8 +465,14 @@ describe('The board canvas', () => {
     const user = userEvent.setup();
     const { router } = renderAt(CONFIG);
 
+    // The bar is there while the board loads, and takes input once it has.
     const toolbar = within(await screen.findByRole('toolbar', { name: 'Canvas' }));
-    await user.type(toolbar.getByRole('textbox', { name: 'Test an issue or pull request' }), `${url}{Enter}`);
+    expect(toolbar.getByRole('textbox', { name: 'Test an issue or pull request' })).toBeDisabled();
+    await screen.findByRole('textbox', { name: 'Board name' });
+    const input = within(screen.getByRole('toolbar', { name: 'Canvas' })).getByRole('textbox', {
+      name: 'Test an issue or pull request',
+    });
+    await user.type(input, `${url}{Enter}`);
 
     await waitFor(() => expect(new URLSearchParams(router.state.location.search).get('test')).toBe(url));
     expect(await screen.findByRole('complementary', { name: 'Where would this go?' })).toBeInTheDocument();

@@ -37,24 +37,27 @@ function renderSection() {
 }
 
 describe('Sessions section before its rows load', () => {
-  it('holds one row on a first visit, then leaves no section when the Factory has no sessions', async () => {
+  it('shows nothing on a first visit until the rows answer, then leaves no section when the Factory has none', async () => {
     let answer = () => {};
     const answered = new Promise<void>(resolve => {
       answer = resolve;
     });
+    let asked = false;
     stubFactoryWithoutRepositories(async () => {
+      asked = true;
       await answered;
       return noSessions();
     });
     renderSection();
 
-    expect(await screen.findByRole('status', { name: 'Loading sessions' })).toBeInTheDocument();
+    // No placeholder that could vanish: the section is last in the nav, so appearing later moves nothing.
+    await waitFor(() => expect(asked).toBe(true));
+    expect(screen.queryByRole('status', { name: 'Loading sessions' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Sessions' })).not.toBeInTheDocument();
 
     answer();
-    await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading sessions' })).not.toBeInTheDocument());
+    await waitFor(() => expect(localStorage.getItem(SHOWN_KEY)).toBe('false'));
     expect(screen.queryByRole('region', { name: 'Sessions' })).not.toBeInTheDocument();
-    expect(localStorage.getItem(SHOWN_KEY)).toBe('false');
   });
 
   it('shows nothing on a reload that last saw no section, while the rows load', async () => {

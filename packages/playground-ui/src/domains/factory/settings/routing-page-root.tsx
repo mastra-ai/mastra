@@ -7,6 +7,7 @@ import type {
   IntakeRouteListResponse,
   IntakeSkippedResponse,
 } from '@mastra/client-js';
+import { Fragment } from 'react';
 import type { ReactNode } from 'react';
 import {
   AddRuleRow,
@@ -32,9 +33,9 @@ import {
 import type { BoardStats, CanvasFocus, RuleEvent } from '..';
 
 import { ARRIVAL_EVENTS } from './arrival-events';
-import { LaneIcon } from './lane-icon';
 import { orderLines } from './order-lines';
 import { RoutingOrderRuleList } from './routing-order-rule-list';
+import type { RoutingPageShape } from './routing-page-shape';
 import { RoutingRerouteNotice } from './routing-reroute-notice';
 import { RoutingSourcesColumn } from './routing-sources-column';
 import { useOrderDraft } from './use-order-draft';
@@ -198,6 +199,7 @@ function RoutingLayout({
   filedPending,
   routeList,
   unsaved,
+  testDisabled = false,
   children,
 }: {
   boardId: string;
@@ -209,6 +211,8 @@ function RoutingLayout({
   routeList: boolean;
   /** The unsaved order's bar. */
   unsaved?: ReactNode;
+  /** The test bar holds its place without taking input, while the order loads, so nothing typed is lost to the swap. */
+  testDisabled?: boolean;
   children: ReactNode;
 }) {
   const host = useBoardSettingsHost();
@@ -225,7 +229,12 @@ function RoutingLayout({
         <>
           {unsaved}
           <CanvasToolbar>
-            <TestInput key={testSubject} defaultValue={testSubject} onTest={subject => go({ test: subject })} />
+            <TestInput
+              key={testSubject}
+              defaultValue={testSubject}
+              disabled={testDisabled}
+              onTest={subject => go({ test: subject })}
+            />
           </CanvasToolbar>
         </>
       }
@@ -250,49 +259,82 @@ function RoutingLayout({
 }
 
 /**
- * The routing page while the intake order and the rules load: one order card in place, linked to what no board took
- * under it, and the sources holding their counts' places.
+ * The routing page while the intake order and the rules load, in the shape it had last time (`routingPageShape`): its
+ * notices, then each order card with its rows, linked to what no board took under them, and the sources holding their
+ * counts' places. Without a shape, one card with a row per arrival trigger and Add rule.
  */
 export function RoutingPageSkeleton({
   boardId,
   notRouted,
   focusPanel,
+  shape = DEFAULT_SHAPE,
 }: {
   boardId: string;
   notRouted: ReactNode;
   focusPanel?: ReactNode;
+  shape?: RoutingPageShape;
 }) {
   return (
-    <RoutingLayout boardId={boardId} focusPanel={focusPanel} filedPending routeList={false}>
+    <RoutingLayout boardId={boardId} focusPanel={focusPanel} filedPending routeList={false} testDisabled>
+      {shape.notices.map((lines, index) => (
+        <NoticeSkeleton key={index} lines={lines} />
+      ))}
       <div data-link-order className="flex flex-col">
-        <OrderBoardCardSkeleton />
-        <StackLink />
+        <div role="status" aria-label="Loading intake order" className="contents">
+          <div aria-hidden className="contents">
+            {shape.cards.map((rows, index) => (
+              <Fragment key={index}>
+                {index > 0 && <StackLink />}
+                <OrderBoardCardSkeleton rows={rows} current={index === shape.current} />
+              </Fragment>
+            ))}
+            {shape.cards.length > 0 && <StackLink />}
+          </div>
+        </div>
         {notRouted}
       </div>
     </RoutingLayout>
   );
 }
 
-/** An order card while the order loads: its frame, header and one row per arrival trigger. */
-function OrderBoardCardSkeleton() {
+const DEFAULT_SHAPE: RoutingPageShape = { notices: [], cards: [ARRIVAL_EVENTS.length + 1], current: 0 };
+
+/** A notice's place while what it says loads: its box, as tall as its lines. */
+function NoticeSkeleton({ lines }: { lines: number }) {
+  return (
+    <div aria-hidden className="relative rounded-lg p-3 text-body-sm">
+      <Skeleton className="absolute inset-0 rounded-lg" />
+      <span className="invisible flex flex-col gap-1">
+        {Array.from({ length: lines }, (_, index) => (
+          <span key={index}>&nbsp;</span>
+        ))}
+      </span>
+    </div>
+  );
+}
+
+/** An order card while the order loads: its frame, header and its rows. */
+function OrderBoardCardSkeleton({ rows, current }: { rows: number; current: boolean }) {
   return (
     <div
-      role="status"
-      aria-label="Loading intake order"
-      className={cn(raisedSurfaceStyle, 'flex flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3')}
+      className={cn(
+        raisedSurfaceStyle,
+        'flex flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3',
+        current && 'outline -outline-offset-1 outline-foreground',
+      )}
     >
-      <div aria-hidden className="flex min-h-5.5 items-center gap-2">
+      <div className="flex min-h-5.5 items-center gap-2">
         <Skeleton className="size-4 shrink-0 rounded-lg" />
         <SkeletonText line="text-card-title-strong" className="w-24" />
         <span className="flex-1" />
         <SkeletonText line="text-caption" className="h-3 w-14" />
       </div>
-      <hr aria-hidden className="border-border" />
-      <ul aria-hidden className="flex flex-col gap-0.5">
-        {ARRIVAL_EVENTS.map(event => (
-          <li key={event} className="flex h-5.5 items-center gap-1.5">
-            <LaneIcon event={event} />
-            <SkeletonText line="text-caption" className="h-3 w-44" />
+      <hr className="border-border" />
+      <ul className="flex flex-col gap-0.5">
+        {Array.from({ length: rows }, (_, index) => (
+          <li key={index} className="flex h-5.5 items-center gap-1.5">
+            <Skeleton className="size-icon-xs shrink-0 rounded-full" />
+            <SkeletonText line="text-caption" className={cn('h-3', index % 2 ? 'w-36' : 'w-44')} />
           </li>
         ))}
       </ul>

@@ -71,7 +71,11 @@ function renderWorkBoard() {
   return router;
 }
 
-const boardsNav = async () => within(await screen.findByRole('region', { name: 'Boards' }));
+// The app's sidebar, not the boot shell's, which draws the same Boards section while the app starts.
+const boardsNav = async () =>
+  within(
+    within(await screen.findByRole('complementary', { name: 'Main sidebar' })).getByRole('region', { name: 'Boards' }),
+  );
 
 describe('Board entry points', () => {
   it('takes an admin from the sidebar to the new-board form', async () => {
