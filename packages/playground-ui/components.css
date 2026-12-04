@@ -10,6 +10,12 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* A `PageLayout` body whose last item fills the rest of the page: a fill `EmptyState` or `Spinner`, a wrapper
+ * around one, or an item that is full height already (`.h-full`, a `DataList` capped at the page height).
+ * `PageFrame` stretches that item and ends it on the gutter, without the end space of a page that scrolls as
+ * a whole. `:has()` cannot nest, so a wrapper is matched one level down. */
+@custom-variant page-fill (&:has(> :last-child:is([data-slot='empty-state-fill'], [data-slot='spinner-fill'], .h-full, .max-h-full), > :last-child > :is([data-slot='empty-state-fill'], [data-slot='spinner-fill'])));
+
 @utility container {
   margin-inline: auto;
   padding-inline: 2rem;
@@ -35,7 +41,6 @@
   --surface-tint: transparent;
 
   box-shadow:
-    var(--elevation-lip),
     inset 0 0 0 1px var(--surface-rim),
     inset 0 0 0 9999px var(--surface-tint),
     var(--elevation-raised);
@@ -46,16 +51,12 @@
   --surface-rim: var(--field-rim);
 
   box-shadow:
-    var(--elevation-lip),
     inset 0 0 0 1px var(--surface-rim),
-    inset 0 0 0 9999px var(--surface-tint),
-    var(--elevation-raised);
+    inset 0 0 0 9999px var(--surface-tint);
 }
 
 @utility shadow-inset {
-  box-shadow:
-    inset 0 1px 0 var(--inset-highlight),
-    inset 0 0 0 1px var(--inset-rim);
+  box-shadow: inset 0 0 0 1px var(--inset-rim);
 }
 
 @utility shadow-rim {
@@ -66,8 +67,7 @@
   --surface-tint: transparent;
 
   box-shadow:
-    var(--elevation-lip),
-    inset 0 0 0 1px var(--surface-rim),
+    inset 0 0 0 1px var(--overlay-rim),
     inset 0 0 0 9999px var(--surface-tint),
     var(--elevation-overlay);
 }
@@ -124,6 +124,39 @@
 
 @utility rounded-tr-studio-panel {
   border-top-right-radius: max(0px, calc(var(--studio-frame-radius, 1.5rem) - var(--studio-frame-inset, 0.5rem)));
+}
+
+/* For an SVG line drawing on opaque `fill-background` plates. Its dim lines come as an opacity of the ink; painted
+   that way, two of them add up to a brighter spot where they cross or meet. The utility swaps each step for its opaque
+   twin over the plates, so a line keeps its color and crossings stay even. A crease (0.35) that runs along an outline
+   gives way to it. The steps are the only ones a drawing may use (see `illustration-paint.test.tsx`). */
+@utility line-art {
+  isolation: isolate;
+  & [stroke-opacity='0.35'] {
+    --line-art-ink: color-mix(in srgb, currentColor 35%, var(--background));
+    mix-blend-mode: lighten;
+  }
+  .light & [stroke-opacity='0.35'] {
+    mix-blend-mode: darken;
+  }
+  & :is([stroke-opacity='0.5'], [opacity='0.5']) {
+    --line-art-ink: color-mix(in srgb, currentColor 50%, var(--background));
+  }
+  & [stroke-opacity='0.7'] {
+    --line-art-ink: color-mix(in srgb, currentColor 70%, var(--background));
+  }
+  & :is([stroke-opacity='0.75'], [opacity='0.75']) {
+    --line-art-ink: color-mix(in srgb, currentColor 75%, var(--background));
+  }
+  & [stroke]:is([stroke-opacity], [opacity]) {
+    stroke: var(--line-art-ink);
+    stroke-opacity: 1;
+    opacity: 1;
+  }
+  & [fill='currentColor'][opacity] {
+    fill: var(--line-art-ink);
+    opacity: 1;
+  }
 }
 
 @layer utilities {
@@ -184,6 +217,15 @@
 @layer base {
   * {
     border-color: var(--border);
+  }
+
+  /* A box painted with the card color directly gives its fields the same colors as `Card` does, or they would be
+   * the box's own color. The `fieldsOn*` utilities win over this. */
+  :where(.bg-card) {
+    --field: var(--field-on-surface);
+    --field-disabled: var(--field-on-surface);
+    --field-hover: var(--field-hover-on-surface);
+    --field-open: var(--field-open-on-surface);
   }
 
   :where(code, samp, pre, .font-mono) {
@@ -302,6 +344,19 @@
 
   to {
     transform: translateX(140px);
+  }
+}
+
+/* A save bar's status icon arrives when its tone changes: a small scale-up from 80%, never from 0. */
+@keyframes save-bar-icon-in {
+  from {
+    opacity: 0;
+    scale: 0.8;
+  }
+
+  to {
+    opacity: 1;
+    scale: 1;
   }
 }
 

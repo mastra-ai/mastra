@@ -26,6 +26,25 @@ import type {
  * Inlined from `@mastra/core/workspace` to avoid requiring a newer core peer dep.
  */
 type InstructionsOption = string | ((opts: { defaultInstructions: string; requestContext?: RequestContext }) => string);
+
+/**
+ * One mount() call's claim on a path. Identity is what matters: the newest call
+ * for a path is the one whose claim the mount manager holds (see
+ * `_mountClaims`), and every older claim is stale — including after the newest
+ * call finishes and releases its own.
+ */
+type MountClaim = { filesystem: WorkspaceFilesystem };
+
+/**
+ * Where a mount() call stands in the sandbox lifecycle, captured before its
+ * first await: the claim on its path, the {@link E2BSandbox.stop} generation it
+ * started in, and whether a stop was already running when it started.
+ */
+type MountOperation = { claim: MountClaim; generation: number; stoppingAtEntry: boolean };
+
+/** Registration states this sandbox writes to the mount manager. */
+type MountRegistrationState = 'pending' | 'mounting' | 'mounted' | 'error' | 'unsupported';
+
 import { MastraSandbox, SandboxError, SandboxNotReadyError, assertModesUnsupported } from '@mastra/core/workspace';
 import { Sandbox, Template } from 'e2b';
 import type {
@@ -251,6 +270,49 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
   protected _sandbox: Sandbox | null = null;
   private _createdAt: Date | null = null;
   private _isRetrying = false;
+
+  /**
+   * Bumped at the start and at the end of every {@link stop}. A mount() call
+   * that sees a different value when it finishes overlapped a stop: stop()
+   * detaches every mount before pausing, so that call must not report the path
+   * as mounted.
+   */
+  private _lifecycleGeneration = 0;
+
+  /**
+   * True from the moment {@link stop} starts detaching until it has requeued the
+   * registrations. A mount() call that started while this is true is detached by
+   * that stop no matter how long it takes, so it must not report the path as
+   * mounted either.
+   */
+  private _stopping = false;
+
+  /**
+   * Paths an explicit {@link unmount} removed while a mount() of the same path
+   * may still have been in flight.
+   *
+   * mount() drops its own path on entry — an earlier removal does not affect a
+   * new mount — and a mount that finishes while its path is still listed must
+   * not re-register it: the caller asked for that mount to be gone.
+   */
+  private _removedMounts = new Set<string>();
+
+  /**
+   * The newest mount() call for each path, taken before that call's first await.
+   *
+   * Two mount() calls for the same path can overlap while they run their remote
+   * commands. The claim makes the newest one the only call allowed to write the
+   * registration or issue its mount command, so a slower earlier call cannot win
+   * over a later one, and a stale completion cannot delete or overwrite the
+   * newer claim.
+   *
+   * An operation releases its own claim when it records its outcome (guarded by
+   * identity, so it never drops a newer claim), and destroy() clears the map. A
+   * call that started earlier keeps being rejected after the release: an absent
+   * claim never equals that call's own.
+   */
+  private _mountClaims = new Map<string, MountClaim>();
+
   private _filesystem?: E2BSandboxFilesystem;
   private readonly timeout: number;
   protected readonly templateSpec?: TemplateSpec;
@@ -540,31 +602,75 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
    * Status management is handled by the base class.
    */
   async stop(): Promise<void> {
-    // Unmount all filesystems before pausing
-    // Collect keys first since unmount() mutates the map
+    // Detach the remote mounts without discarding their registrations. unmount()
+    // deletes the entry, which would leave the manager empty and let a later
+    // start() begin with no mounts at all. The registrations are requeued as
+    // pending below so the base class's processPending() remounts them on the
+    // next start().
+    //
+    // Opening lifecycle bump: mounts already in flight are detached by this
+    // stop(), so they must not report themselves as mounted when they finish.
+    this._lifecycleGeneration += 1;
+    this._stopping = true;
+
+    try {
+      // Detach all filesystems before pausing.
+      // Collect keys first: a concurrent registration may mutate the map.
+      for (const mountPath of [...this.mounts.entries.keys()]) {
+        try {
+          await this.detachMount(mountPath);
+        } catch {
+          // Best-effort unmount; sandbox may already be dead
+        }
+      }
+
+      // Pause failures propagate — a sandbox that failed to pause is still
+      // running (and billing), so callers must not assume it stopped.
+      if (this._sandbox) {
+        await this._sandbox.pause();
+        this.logger.debug(`${LOG_PREFIX} Paused sandbox ${this._sandbox.sandboxId} for: ${this.id}`);
+      } else {
+        // Not attached in this process — pause by identity without resuming.
+        const info = await this.lookupExistingSandboxInfo();
+        if (info?.state === 'running') {
+          await Sandbox.pause(info.sandboxId, this.connectionOpts);
+          this.logger.debug(`${LOG_PREFIX} Paused detached sandbox ${info.sandboxId} for: ${this.id}`);
+        }
+      }
+
+      this._sandbox = null;
+    } finally {
+      // Requeue the detached registrations as pending so the next start()
+      // remounts them. This runs even when the pause failed: the mounts were
+      // already detached, so the manager must still describe them if the
+      // sandbox is started again.
+      this.requeueMountRegistrations();
+      // Closing lifecycle bump: a mount that began while this stop() was in
+      // flight is just as stale as one that began before it, so it must not be
+      // able to report itself as mounted after this point either.
+      this._lifecycleGeneration += 1;
+      this._stopping = false;
+    }
+  }
+
+  /**
+   * Mark the mounts {@link stop} detached as pending for the next start().
+   *
+   * stop() detaches every mount before pausing (FUSE mounts do not survive a
+   * pause), so nothing is attached when it returns and every registration has to
+   * come back up on the next start(). That includes a path registered while
+   * stop() was in flight: skipping it would leave the entry in whatever state
+   * the concurrent mount() left behind — `mounted` for a mount stop() already
+   * detached — and processPending() only remounts pending entries.
+   *
+   * The newer registration still wins: MountManager.set() only refreshes state
+   * and error on an existing entry, so the filesystem the next start() mounts is
+   * the one the newer registration described.
+   */
+  private requeueMountRegistrations(): void {
     for (const mountPath of [...this.mounts.entries.keys()]) {
-      try {
-        await this.unmount(mountPath);
-      } catch {
-        // Best-effort unmount; sandbox may already be dead
-      }
+      this.mounts.set(mountPath, { state: 'pending', error: undefined });
     }
-
-    // Pause failures propagate — a sandbox that failed to pause is still
-    // running (and billing), so callers must not assume it stopped.
-    if (this._sandbox) {
-      await this._sandbox.pause();
-      this.logger.debug(`${LOG_PREFIX} Paused sandbox ${this._sandbox.sandboxId} for: ${this.id}`);
-    } else {
-      // Not attached in this process — pause by identity without resuming.
-      const info = await this.lookupExistingSandboxInfo();
-      if (info?.state === 'running') {
-        await Sandbox.pause(info.sandboxId, this.connectionOpts);
-        this.logger.debug(`${LOG_PREFIX} Paused detached sandbox ${info.sandboxId} for: ${this.id}`);
-      }
-    }
-
-    this._sandbox = null;
   }
 
   /**
@@ -607,6 +713,8 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     }
 
     this.mounts.clear();
+    this._mountClaims.clear();
+    this._removedMounts.clear();
   }
 
   async getInfo(): Promise<SandboxInfo> {
@@ -692,43 +800,119 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
 
     this.logger.debug(`${LOG_PREFIX} Mounting "${mountPath}"...`);
 
+    // Claim the path before the first await. If another mount() for this path
+    // starts while this one is running its remote commands, that newer call owns
+    // the path and this one must not write the registration or issue its mount
+    // command when it comes back.
+    const claim: MountClaim = { filesystem };
+    this._mountClaims.set(mountPath, claim);
+
+    // stop() and an explicit unmount() can land while this call waits on the
+    // sandbox, so the lifecycle position is captured here too.
+    const operation: MountOperation = {
+      claim,
+      generation: this._lifecycleGeneration,
+      stoppingAtEntry: this._stopping,
+    };
+
+    // This call is the newest word on the path, so a removal that happened
+    // before it started no longer blocks it.
+    this._removedMounts.delete(mountPath);
+
+    // A registration left behind by an older actor describes a filesystem this
+    // call is not mounting, so it goes: whatever this call ends up doing, the
+    // manager has to describe the filesystem asked for here. An older mount()
+    // still running cannot write its own filesystem back — its claim is not the
+    // one in _mountClaims — and a registration that lands after this point is
+    // caught by the ownership checks below.
+    if (this.mounts.get(mountPath)?.filesystem !== filesystem) {
+      this.mounts.delete(mountPath);
+    }
+
+    try {
+      return await this.mountClaimed(filesystem, mountPath, operation);
+    } finally {
+      // The operation is over, whichever way it ended: a mount that returned
+      // early, a mount that failed, and a filesystem whose own callbacks threw
+      // before any remote command ran. Releasing is identity-guarded, so a claim
+      // a newer mount() put in this path's place stays where it is.
+      this.releaseMountClaim(mountPath, claim);
+    }
+  }
+
+  /**
+   * The half of mount() that runs once the path has been claimed.
+   *
+   * It is split out so the claim is released by a single `finally` in mount(),
+   * however this ends, instead of a release on each path out: the preflight and
+   * the detach are remote commands that can reject, and the filesystem's own
+   * callbacks (`getMountConfig()`) can throw before any command runs at all.
+   */
+  private async mountClaimed(
+    filesystem: WorkspaceFilesystem,
+    mountPath: string,
+    operation: MountOperation,
+  ): Promise<MountResult> {
+    // mount() checked this before the claim was taken, but destroy() can still
+    // land in between, and the finally in mount() releases the claim either way.
+    const sandbox = this._sandbox;
+    if (!sandbox) {
+      throw new SandboxNotReadyError(this.id);
+    }
+
     // Get mount config - MountManager validates this exists before calling mount()
     const config = filesystem.getMountConfig?.() as E2BMountConfig | undefined;
     if (!config) {
       const error = `Filesystem "${filesystem.id}" does not provide a mount config`;
       this.logger.error(`${LOG_PREFIX} ${error}`);
-      this.mounts.set(mountPath, { filesystem, state: 'error', error });
-      return { success: false, mountPath, error };
+      return this.recordMountOutcome(mountPath, filesystem, undefined, { state: 'error', error }, operation);
     }
 
     // Check if already mounted with matching config (e.g., when reconnecting to existing sandbox)
+    // The claim this call holds is released by the `finally` in mount(), so an
+    // operation that throws before it records an outcome does not keep the path.
     const existingMount = await this.checkExistingMount(mountPath, config);
+
+    // checkExistingMount() runs a remote command, so a stop() and an explicit
+    // unmount() can land while it is in flight. Nothing below may recreate the
+    // registration or run a mount command for a path that is no longer ours.
+    const lostWhileChecking = this.abortedMount(mountPath, filesystem, operation.claim);
+    if (lostWhileChecking) {
+      return lostWhileChecking;
+    }
+
     if (existingMount === 'matching') {
       this.logger.debug(
         `${LOG_PREFIX} Detected existing mount for ${filesystem.provider} ("${filesystem.id}") at "${mountPath}" with correct config, skipping`,
       );
-      this.mounts.set(mountPath, { state: 'mounted', config });
-      return { success: true, mountPath };
+      // Already mounted with the wanted config, so skip the mount.
+      return this.recordMountOutcome(mountPath, filesystem, config, { state: 'mounted' }, operation);
     } else if (existingMount === 'mismatched') {
-      // Different config - unmount and re-mount
+      // Different config: detach the existing mount and mount over it. The
+      // registration is deliberately kept - this call is bringing the path up,
+      // so losing it here (an explicit unmount() deletes it) would drop the
+      // desired mount when the artifact cleanup fails.
       this.logger.debug(`${LOG_PREFIX} Config mismatch, unmounting to re-mount with new config...`);
-      await this.unmount(mountPath);
+      await this.unmountRemote(mountPath);
+      try {
+        await this.cleanupMountArtifacts(mountPath);
+      } catch (error) {
+        // Best-effort: the mount below recreates the directory and rewrites the
+        // marker.
+        this.logger.debug(`${LOG_PREFIX} Cleanup after the mismatched unmount failed for "${mountPath}":`, error);
+      }
     }
     this.logger.debug(`${LOG_PREFIX} Config type: ${config.type}`);
 
-    // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending)
-    this.mounts.set(mountPath, { filesystem, state: 'mounting', config });
-
     // Check if directory exists and is non-empty (would shadow existing files)
     try {
-      const checkResult = await this._sandbox.commands.run(
+      const checkResult = await sandbox.commands.run(
         `[ -d "${mountPath}" ] && [ "$(ls -A "${mountPath}" 2>/dev/null)" ] && echo "non-empty" || echo "ok"`,
       );
       if (checkResult.stdout.trim() === 'non-empty') {
         const error = `Cannot mount at ${mountPath}: directory exists and is not empty. Mounting would hide existing files. Use a different path or empty the directory first.`;
         this.logger.error(`${LOG_PREFIX} ${error}`);
-        this.mounts.set(mountPath, { filesystem, state: 'error', config, error });
-        return { success: false, mountPath, error };
+        return this.recordMountOutcome(mountPath, filesystem, config, { state: 'error', error }, operation);
       }
     } catch {
       // Check failed, proceed anyway
@@ -741,19 +925,47 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       const mkdirCommand = `sudo mkdir -p "${mountPath}" && sudo chown $(id -u):$(id -g) "${mountPath}"`;
 
       this.logger.debug(`${LOG_PREFIX} Running command: ${mkdirCommand}`);
-      const mkdirResult = await this._sandbox.commands.run(mkdirCommand);
+      const mkdirResult = await sandbox.commands.run(mkdirCommand);
 
       this.logger.debug(`${LOG_PREFIX} Created mount directory for mount path "${mountPath}":`, mkdirResult);
     } catch (mkdirError) {
       this.logger.debug(`${LOG_PREFIX} mkdir error for "${mountPath}":`, mkdirError);
-      this.mounts.set(mountPath, { filesystem, state: 'error', config, error: String(mkdirError) });
-      return { success: false, mountPath, error: String(mkdirError) };
+      return this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        config,
+        { state: 'error', error: String(mkdirError) },
+        operation,
+      );
     }
 
-    // Create mount context for mount operations
+    // The directory checks and the mkdir above are remote calls too, so the path
+    // can have been taken from us while they ran. This is the last point before
+    // the mount itself: a path that is no longer ours must not be registered
+    // again, and no mount command may be issued for it.
+    const lostWhilePreparing = this.abortedMount(mountPath, filesystem, operation.claim);
+    if (lostWhilePreparing) {
+      return lostWhilePreparing;
+    }
+
+    // Mark as mounting (handles direct mount() calls; MountManager also sets this for processPending).
+    this.setMountRegistration(mountPath, filesystem, 'mounting', config);
+
+    // Create mount context for mount operations. `assertMountStillOwned` is the
+    // provider's last chance to detect that this call lost the path: it runs
+    // immediately before the FUSE mount command, so a call replaced while it was
+    // preparing cannot issue a stale mount after a newer one has already
+    // succeeded. A stop() crossing this call is caught when it records its
+    // outcome instead, which leaves the path pending for the next start().
     const mountCtx: MountContext = {
-      sandbox: this._sandbox,
+      sandbox,
       logger: this.logger,
+      assertMountStillOwned: () => {
+        const lost = this.abortedMount(mountPath, filesystem, operation.claim);
+        if (lost) {
+          throw new Error(lost.error);
+        }
+      },
     };
 
     try {
@@ -773,51 +985,249 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
           await mountAzure(mountPath, config as E2BAzureBlobMountConfig, mountCtx);
           this.logger.debug(`${LOG_PREFIX} Mounted Azure Blob container at ${mountPath}`);
           break;
-        default:
-          this.mounts.set(mountPath, {
-            filesystem,
-            state: 'unsupported',
-            config,
-            error: `Unsupported mount type: ${(config as FilesystemMountConfig).type}`,
-          });
-          return {
-            success: false,
-            mountPath,
-            error: `Unsupported mount type: ${(config as FilesystemMountConfig).type}`,
-          };
+        default: {
+          const error = `Unsupported mount type: ${(config as FilesystemMountConfig).type}`;
+          return this.recordMountOutcome(mountPath, filesystem, config, { state: 'unsupported', error }, operation);
+        }
       }
     } catch (error) {
       this.logger.error(
         `${LOG_PREFIX} Error mounting "${filesystem.provider}" (${filesystem.id}) at "${mountPath}":`,
         error,
       );
-      this.mounts.set(mountPath, { filesystem, state: 'error', config, error: String(error) });
+      // Whether the cleanup below may run has to be read before
+      // recordMountOutcome() finishes with the claim: only the call that still
+      // owns the path may remove the directory its failure left behind. A
+      // superseded call must not remove the directory the newer mount is using.
+      const stillOwned = this.ownsMountPath(mountPath, filesystem, operation.claim);
+      const failure = this.recordMountOutcome(
+        mountPath,
+        filesystem,
+        config,
+        { state: 'error', error: String(error) },
+        operation,
+      );
 
-      // Clean up the directory we created since mount failed
-      try {
-        await this._sandbox!.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
-        this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
-      } catch {
-        // Ignore cleanup errors
+      if (stillOwned) {
+        // Clean up the directory we created since mount failed
+        try {
+          await sandbox.commands.run(`sudo rmdir "${mountPath}" 2>/dev/null || true`);
+          this.logger.debug(`${LOG_PREFIX} Cleaned up directory after failed mount: ${mountPath}`);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
 
-      return { success: false, mountPath, error: String(error) };
+      return failure;
     }
 
-    // Mark as mounted
-    this.mounts.set(mountPath, { state: 'mounted', config });
+    const mounted = this.recordMountOutcome(mountPath, filesystem, config, { state: 'mounted' }, operation);
+    if (!mounted.success) {
+      return mounted;
+    }
 
     // Write marker file so we can detect config changes on reconnect
     await this.writeMarkerFile(mountPath);
 
     this.logger.debug(`${LOG_PREFIX} Mounted ${mountPath}`);
-    return { success: true, mountPath };
+    return mounted;
   }
 
   /**
-   * Unmount a filesystem from a path in the sandbox.
+   * Unmount a filesystem from a path in the sandbox and forget the registration.
+   *
+   * The registration is dropped as soon as the remote mount is gone, before the
+   * marker file and directory cleanup: a cleanup failure must not leave a mount
+   * the caller explicitly removed registered, or the next start() remounts it.
+   * While the sandbox is stopped there is nothing attached to detach, so the
+   * registration is dropped straight away (see {@link stop}).
    */
   async unmount(mountPath: string): Promise<void> {
+    validateMountPath(mountPath);
+
+    if (!this._sandbox) {
+      // Nothing is attached while the sandbox is stopped and no command can run
+      // against it, so there is nothing to detach and no artifacts to clean up.
+      // Forget the registration anyway: the caller asked for this path to be
+      // unmounted, and keeping it would remount the filesystem on the next
+      // start().
+      this._removedMounts.add(mountPath);
+      this.mounts.delete(mountPath);
+      this.logger.debug(`${LOG_PREFIX} Forgot the mount registration for "${mountPath}" (sandbox is not running)`);
+      return;
+    }
+
+    await this.unmountRemote(mountPath);
+    this._removedMounts.add(mountPath);
+    this.mounts.delete(mountPath);
+    await this.cleanupMountArtifacts(mountPath);
+  }
+
+  /**
+   * Record the outcome of a mount() call, unless a {@link stop} crossed it.
+   *
+   * stop() detaches every mount before pausing, so a mount that overlapped it is
+   * not attached when it finishes. Recording `mounted` would make the next
+   * start() skip the path (processPending() only remounts pending entries), and
+   * recording `error` or `unsupported` would take it out of play for good. In
+   * both cases the path is re-registered as a fresh pending entry instead, so the
+   * next start() retries the mount, and the caller is told the mount did not
+   * survive the stop.
+   *
+   * `stoppingAtEntry` covers a mount that began while a stop was already running
+   * (it captured the generation that stop had just bumped), and the generation
+   * covers one that began before the stop and finished after it.
+   *
+   * Only a registration this call still owns is written. A path the caller
+   * removed while the mount was in flight stays removed, and one that a newer
+   * mount() or registration took over keeps that newer decision: neither is this
+   * mount's to rewrite.
+   */
+  private recordMountOutcome(
+    mountPath: string,
+    filesystem: WorkspaceFilesystem,
+    config: E2BMountConfig | undefined,
+    outcome: { state: 'mounted' | 'error' | 'unsupported'; error?: string },
+    operation: MountOperation,
+  ): MountResult {
+    // The mount ran remote commands to get here, and the caller may have removed
+    // the path — or started a newer mount() for it — while they were in flight:
+    // recreating the registration would remount a filesystem the caller removed,
+    // or undo the newer claim.
+    const lostPath = this.abortedMount(mountPath, filesystem, operation.claim);
+    if (lostPath) {
+      return lostPath;
+    }
+
+    if (operation.stoppingAtEntry || this._lifecycleGeneration !== operation.generation) {
+      this.logger.debug(`${LOG_PREFIX} Sandbox stopped while mounting "${mountPath}"; remounting on the next start()`);
+      // A fresh entry rather than an in-place update: MountManager's
+      // processPending() writes its result onto the entry object it captured, so
+      // replacing the object keeps this pending state from being overwritten by
+      // the remount that called mount().
+      this.setMountRegistration(mountPath, filesystem, 'pending');
+      return {
+        success: false,
+        mountPath,
+        error: 'Sandbox stopped while mounting; the filesystem will be remounted on the next start()',
+      };
+    }
+
+    this.setMountRegistration(mountPath, filesystem, outcome.state, config, outcome.error);
+    return outcome.state === 'mounted'
+      ? { success: true, mountPath }
+      : { success: false, mountPath, error: outcome.error };
+  }
+
+  /**
+   * Write a registration as a fresh entry object.
+   *
+   * MountManager hands its entry objects to whatever it is doing at the time:
+   * `processPending()` writes the result of a remount onto the object it captured
+   * after awaiting it, and an explicit `unmount()` or a newer `mount()` can land
+   * in the middle. Merging into an existing object would let a slower, older
+   * actor write its outcome onto the live registration after a newer one
+   * succeeded, so the live entry is always a new object that no other actor
+   * holds.
+   */
+  private setMountRegistration(
+    mountPath: string,
+    filesystem: WorkspaceFilesystem,
+    state: MountRegistrationState,
+    config?: E2BMountConfig,
+    error?: string,
+  ): void {
+    this.mounts.delete(mountPath);
+    this.mounts.set(mountPath, { filesystem, state, config, error });
+  }
+
+  /**
+   * Drop a claim while this call still holds it, leaving a newer claim alone.
+   *
+   * mount() takes its claim before its first await and gives it up whenever it
+   * stops being the newest call for the path. A release can be skipped without
+   * harm: an absent claim never matches one still in flight, so the calls it
+   * superseded stay superseded.
+   */
+  private releaseMountClaim(mountPath: string, claim: MountClaim): void {
+    if (this._mountClaims.get(mountPath) === claim) {
+      this._mountClaims.delete(mountPath);
+    }
+  }
+
+  /**
+   * Whether this path is still this mount() call's to touch.
+   *
+   * mount() awaits remote commands before it mounts anything, and an explicit
+   * unmount(), a newer mount() of the same path, or a newer registration can
+   * land in between: the path then belongs to that newer decision, and this call
+   * must neither recreate the registration nor issue a mount command for it.
+   */
+  private ownsMountPath(mountPath: string, filesystem: WorkspaceFilesystem, claim: MountClaim): boolean {
+    if (this._mountClaims.get(mountPath) !== claim) {
+      return false;
+    }
+
+    if (this._removedMounts.has(mountPath)) {
+      return false;
+    }
+
+    const current = this.mounts.get(mountPath);
+    return !current || current.filesystem === filesystem;
+  }
+
+  /**
+   * The failure to return once {@link ownsMountPath} says the path is gone, or
+   * undefined while the call still owns it.
+   *
+   * A call that lost the path to a newer mount() leaves that newer claim alone;
+   * one that lost it to a removal drops its own claim, because no other call is
+   * waiting on the path.
+   */
+  private abortedMount(mountPath: string, filesystem: WorkspaceFilesystem, claim: MountClaim): MountResult | undefined {
+    if (this.ownsMountPath(mountPath, filesystem, claim)) {
+      return undefined;
+    }
+
+    const currentClaim = this._mountClaims.get(mountPath);
+    const supersededBy = currentClaim === claim ? undefined : currentClaim;
+    const current = this.mounts.get(mountPath);
+    this.logger.debug(
+      `${LOG_PREFIX} Not mounting "${mountPath}": ${
+        supersededBy
+          ? `a newer mount() for "${supersededBy.filesystem.id}" owns the path`
+          : `the path was ${current ? `re-registered for "${current.filesystem.id}"` : 'removed'} while the mount was starting`
+      }`,
+    );
+
+    if (!supersededBy) {
+      this.releaseMountClaim(mountPath, claim);
+    }
+
+    return {
+      success: false,
+      mountPath,
+      error: supersededBy
+        ? 'A newer mount for this path replaced this one while it was starting'
+        : 'The mount was removed or replaced while it was starting',
+    };
+  }
+
+  /**
+   * Detach the remote mount at a path without touching the mount manager, so
+   * callers that need the registration to survive (see {@link stop}) can
+   * detach a mount while the manager keeps describing it.
+   */
+  private async detachMount(mountPath: string): Promise<void> {
+    await this.unmountRemote(mountPath);
+    await this.cleanupMountArtifacts(mountPath);
+  }
+
+  /**
+   * Unmount the filesystem at a path in the sandbox, leaving the mount manager
+   * and the on-disk marker/directory artifacts alone.
+   */
+  private async unmountRemote(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
 
     if (!this._sandbox) {
@@ -839,8 +1249,16 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
       // Try lazy unmount as last resort
       await this._sandbox.commands.run(`sudo umount -l "${mountPath}" 2>/dev/null || true`);
     }
+  }
 
-    this.mounts.delete(mountPath);
+  /**
+   * Drop the marker file and the now-empty mount directory for a path that has
+   * been unmounted. Failures propagate; the registration is already gone.
+   */
+  private async cleanupMountArtifacts(mountPath: string): Promise<void> {
+    if (!this._sandbox) {
+      throw new SandboxNotReadyError(this.id);
+    }
 
     // Clean up marker file
     const filename = this.mounts.markerFilename(mountPath);

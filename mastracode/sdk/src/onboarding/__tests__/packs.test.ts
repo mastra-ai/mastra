@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe('getAvailableModePacks', () => {
-  it('uses GPT-5.6 for OpenAI plan and build modes while keeping fast on GPT-5.4 mini', () => {
+  it('uses GPT-6.1 Sol for OpenAI plan and build and GPT-6 Luna for fast', () => {
     const packs = getAvailableModePacks({
       anthropic: false,
       openai: 'oauth',
@@ -38,9 +38,9 @@ describe('getAvailableModePacks', () => {
     });
 
     expect(packs.find(pack => pack.id === 'openai')?.models).toEqual({
-      plan: 'openai/gpt-5.6-sol',
-      build: 'openai/gpt-5.6-sol',
-      fast: 'openai/gpt-5.4-mini',
+      plan: 'openai/gpt-6.1-sol',
+      build: 'openai/gpt-6.1-sol',
+      fast: 'openai/gpt-6-luna',
     });
   });
 
@@ -107,10 +107,10 @@ describe('getAvailableModePacks', () => {
 
 describe('OM packs', () => {
   it.each([
-    ['anthropic', 'anthropic', 'anthropic/claude-haiku-4-5'],
+    ['anthropic', 'anthropic', 'anthropic/claude-haiku-5-5'],
     ['openai-codex', 'openai', 'openai/gpt-6-luna'],
     ['openai', 'openai', 'openai/gpt-6-luna'],
-    ['google', 'gemini', 'google/gemini-3.5-flash'],
+    ['google', 'gemini', 'google/gemini-3.8-flash'],
   ])('maps %s to the %s OM pack', (providerId, packId, modelId) => {
     expect(resolveProviderOMDefault(providerId)).toMatchObject({ id: packId, modelId });
   });
@@ -123,9 +123,10 @@ describe('OM packs', () => {
   });
 
   it.each([
-    ['anthropic/claude-opus-4-8', 'anthropic/claude-haiku-4-5'],
+    ['anthropic/claude-opus-4-8', 'anthropic/claude-haiku-5-5'],
     ['openai-codex/gpt-5.6-sol', 'openai/gpt-6-luna'],
-    ['mastracode/google/gemini-3.1-pro-preview', 'google/gemini-3.5-flash'],
+    ['mastracode/google/gemini-3.1-pro-preview', 'google/gemini-3.8-flash'],
+    ['deepseek/deepseek-v4-pro', 'deepseek/deepseek-flash'],
     ['mastra/openai/gpt-5.5', 'mastra/openai/gpt-6-luna'],
     ['custom-provider/custom-model', 'custom-provider/custom-model'],
     ['mastracode/custom-provider/custom-model', 'mastracode/custom-provider/custom-model'],
@@ -136,21 +137,21 @@ describe('OM packs', () => {
 
   it('prefers Mastra Code Gemini Flash for auto when a Google API key is set', () => {
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
-    expect(resolveAutoOMModelId('anthropic/claude-opus-4-8')).toBe('google/gemini-3.5-flash');
+    expect(resolveAutoOMModelId('anthropic/claude-opus-4-8')).toBe('google/gemini-3.8-flash');
   });
 
   it('lists only reachable packs, labelled by how each provider is reached', () => {
     const packs = getAvailableOmPacks(providerAccess({ google: 'apikey', anthropic: 'oauth', deepseek: 'apikey' }));
 
     expect(packs).toEqual([
-      { id: 'gemini', name: 'Gemini Flash', description: 'Via Google API key', modelId: 'google/gemini-3.5-flash' },
+      { id: 'gemini', name: 'Gemini Flash', description: 'Via Google API key', modelId: 'google/gemini-3.8-flash' },
       {
         id: 'anthropic',
         name: 'Claude Haiku',
         description: 'Via Max subscription',
-        modelId: 'anthropic/claude-haiku-4-5',
+        modelId: 'anthropic/claude-haiku-5-5',
       },
-      { id: 'deepseek', name: 'DeepSeek', description: 'Via DeepSeek API key', modelId: 'deepseek/deepseek-v4-flash' },
+      { id: 'deepseek', name: 'DeepSeek', description: 'Via DeepSeek API key', modelId: 'deepseek/deepseek-flash' },
       { id: 'custom', name: 'Custom', description: 'Choose any available model', modelId: '' },
     ]);
   });
@@ -172,18 +173,18 @@ describe('selectPreferredOMPack', () => {
   it('ignores a selected provider that is not reachable', () => {
     const pack = selectPreferredOMPack(providerAccess({ anthropic: 'oauth' }), 'openai-codex');
 
-    expect(pack).toMatchObject({ id: 'anthropic', modelId: 'anthropic/claude-haiku-4-5' });
+    expect(pack).toMatchObject({ id: 'anthropic', modelId: 'anthropic/claude-haiku-5-5' });
   });
 
   it('prefers OAuth access when no provider is selected', () => {
     const pack = selectPreferredOMPack(providerAccess({ google: 'apikey', anthropic: 'oauth' }));
 
-    expect(pack).toMatchObject({ id: 'anthropic', modelId: 'anthropic/claude-haiku-4-5' });
+    expect(pack).toMatchObject({ id: 'anthropic', modelId: 'anthropic/claude-haiku-5-5' });
   });
 
   it('falls back to the first reachable API-key pack', () => {
     const pack = selectPreferredOMPack(providerAccess({ google: 'apikey', deepseek: 'apikey' }));
 
-    expect(pack).toMatchObject({ id: 'gemini', modelId: 'google/gemini-3.5-flash' });
+    expect(pack).toMatchObject({ id: 'gemini', modelId: 'google/gemini-3.8-flash' });
   });
 });

@@ -221,6 +221,10 @@ throw new Error('@opentelemetry/api is not installed');
           enabled: true,
         },
       },
+      // The Worker's source text is held in the V8 heap, so minifying lowers memory use as well as upload size.
+      // Wrangler keeps function and class names (`keep_names` defaults to true) and uploads source maps by default,
+      // so Cloudflare can map minified stack traces in Workers Logs back to readable files and lines.
+      minify: true,
       ...userConfig,
       main: './index.mjs',
       vars: envsAsObject,
@@ -350,7 +354,21 @@ try {
     outputDirectory: string,
     { toolsPaths, projectRoot }: { toolsPaths: (string | string[])[]; projectRoot: string },
   ): Promise<void> {
-    return this._bundle(this.getEntry(), entryFile, { outputDirectory, projectRoot, enableEsmShim: false }, toolsPaths);
+    return this._bundle(
+      this.getEntry(),
+      entryFile,
+      {
+        outputDirectory,
+        projectRoot,
+        enableEsmShim: false,
+        // Workers forbid the code generation Ajv compiles schemas with. `@mastra/schema-compat` ships an
+        // interpreter-based runtime under the `workerd` export condition, which Wrangler resolves on its own.
+        // This build cannot enable that condition for every package (some `workerd` builds import `.wasm`
+        // files it does not load), so point at the runtime explicitly.
+        alias: { '@mastra/schema-compat/validation-runtime': '@mastra/schema-compat/validation-runtime/workerd' },
+      },
+      toolsPaths,
+    );
   }
 
   async deploy(): Promise<void> {

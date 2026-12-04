@@ -1,3 +1,9 @@
+import { FACTORY_GITLAB_EVENTS } from '@internal/factory-contract';
+import type {
+  FactoryGitLabEventName,
+  FactoryGitLabRuleContext,
+  FactoryRuleItemContext,
+} from '@internal/factory-contract';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, vi } from 'vitest';
@@ -6,10 +12,11 @@ import { reviewBoard } from '../../boards/review.js';
 import { autoStartingBoards } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import { FACTORY_GITLAB_EVENTS } from '../../rules/types.js';
-import type { FactoryGitLabEventName, FactoryGitLabRuleContext, FactoryRuleItemContext } from '../../rules/types.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
+import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
+import { relatedCardsIn } from '../../work-items/list-related-cards.js';
+import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
 import { resolveGitLabRules } from './default-rules.js';
 import type { GitLabRuleOverrides } from './default-rules.js';
 import { encodeIssueReference, encodeSourceId } from './integration.js';
@@ -774,85 +781,87 @@ describe('GitLabRules', () => {
     ])(
       'starts the re-review of a pushed commit on that commit, not the one the last verdict covered, with updated_at %s (#27590)',
       async (_form, updatedAt, commitTimestamp) => {
-      // The card is stored on the retired Review board, which its project is still served.
-      const boards = createBoardRegistry({ boards: [reviewBoard] });
-      const { seeded, project, service } = await setup({ boards });
-      const card = (
-        await seeded.workItems.upsert({
-          orgId: 'org-1',
-          userId: 'user-1',
-          factoryProjectId: project.id,
-          input: {
-            externalSource: { integrationId: 'gitlab', type: 'pull-request', externalId: reviewKey },
-            title: 'MR 17',
-            board: 'review',
-            stages: ['review'],
-            sessions: {},
-            metadata: {
-              authorTrusted: true,
-              reviewVerdict: 'request changes',
-              reviewedHeadSha,
-              pullRequestHeadSha: reviewedHeadSha,
-              pullRequestHeadAt: Date.parse('2030-01-01T00:00:00.000Z'),
+        // Only routes move a card on a push, and the built-in ones are Work's: the card sits in PR review.
+        const boards = createBoardRegistry();
+        const { seeded, project, service } = await setup({ boards });
+        const card = (
+          await seeded.workItems.upsert({
+            orgId: 'org-1',
+            userId: 'user-1',
+            factoryProjectId: project.id,
+            input: {
+              externalSource: { integrationId: 'gitlab', type: 'pull-request', externalId: reviewKey },
+              title: 'MR 17',
+              board: 'work',
+              stages: ['pr-review'],
+              sessions: {},
+              metadata: {
+                authorTrusted: true,
+                reviewVerdict: 'request changes',
+                reviewedHeadSha,
+                pullRequestHeadSha: reviewedHeadSha,
+                pullRequestHeadAt: Date.parse('2030-01-01T00:00:00.000Z'),
+              },
             },
-          },
-        })
-      ).item;
-      const dispatcher = new FactoryDecisionDispatcher({
-        controller: { getSession: vi.fn(async () => undefined) } as never,
-        transitionService: new FactoryTransitionService({
+          })
+        ).item;
+        const dispatcher = new FactoryDecisionDispatcher({
+          controller: { getSession: vi.fn(async () => undefined) } as never,
+          transitionService: new FactoryTransitionService({
+            storage: seeded.workItems,
+            configVersion: 'gitlab-test-v1',
+            boards,
+          }),
           storage: seeded.workItems,
-          configVersion: 'gitlab-test-v1',
-          boards,
-        }),
-        storage: seeded.workItems,
-        boards: autoStartingBoards(boards),
-        // No intake rules to read: the route list, as before intake order.
-        intakeEvaluator: 'route-list',
-        ownerId: 'worker-1',
-      });
-      // Run the dispatcher's poll tick right after the push's re-review
-      // transition commits, before the webhook handler has finished.
-      const commitRuleEvaluation = seeded.workItems.commitRuleEvaluation.bind(seeded.workItems);
-      const pushStatuses: string[] = [];
-      const headsAtDispatch: unknown[] = [];
-      seeded.workItems.commitRuleEvaluation = async input => {
-        const committed = await commitRuleEvaluation(input);
-        if (input.ingress.identity.includes('d-push-b')) pushStatuses.push(committed.status);
-        if (committed.status === 'committed' && input.ingress.identity.includes('d-push-b')) {
-          headsAtDispatch.push((await seeded.workItems.get({ orgId: 'org-1', id: card.id }))?.metadata.pullRequestHeadSha);
-          await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+          boards: autoStartingBoards(boards),
+          // No intake rules to read: the route list, as before intake order.
+          intakeEvaluator: 'route-list',
+          ownerId: 'worker-1',
+        });
+        // Run the dispatcher's poll tick right after the push's re-review
+        // transition commits, before the webhook handler has finished.
+        const commitRuleEvaluation = seeded.workItems.commitRuleEvaluation.bind(seeded.workItems);
+        const pushStatuses: string[] = [];
+        const headsAtDispatch: unknown[] = [];
+        seeded.workItems.commitRuleEvaluation = async input => {
+          const committed = await commitRuleEvaluation(input);
+          if (input.ingress.identity.includes('d-push-b')) pushStatuses.push(committed.status);
+          if (committed.status === 'committed' && input.ingress.identity.includes('d-push-b')) {
+            headsAtDispatch.push(
+              (await seeded.workItems.get({ orgId: 'org-1', id: card.id }))?.metadata.pullRequestHeadSha,
+            );
+            await dispatcher.runOnce(new Date('2030-01-01T01:00:00Z'));
+          }
+          return committed;
+        };
+
+        const push = mergeRequestUpdated('d-push-b', pushedHeadSha, reviewedHeadSha, updatedAt);
+        if (commitTimestamp) {
+          push.payload.object_attributes.last_commit = { id: pushedHeadSha, timestamp: commitTimestamp } as never;
         }
-        return committed;
-      };
+        await expect(service.ingest(push)).resolves.toMatchObject({
+          status: 'committed',
+        });
+        await dispatcher.runOnce(new Date('2030-01-01T01:00:01Z'));
 
-      const push = mergeRequestUpdated('d-push-b', pushedHeadSha, reviewedHeadSha, updatedAt);
-      if (commitTimestamp) {
-        push.payload.object_attributes.last_commit = { id: pushedHeadSha, timestamp: commitTimestamp } as never;
-      }
-      await expect(service.ingest(push)).resolves.toMatchObject({
-        status: 'committed',
-      });
-      await dispatcher.runOnce(new Date('2030-01-01T01:00:01Z'));
+        // The push is evaluated against the card as it is after the head was
+        // recorded, so it commits first time rather than retrying a stale read.
+        expect(pushStatuses).toEqual(['committed']);
 
-      // The push is evaluated against the card as it is after the head was
-      // recorded, so it commits first time rather than retrying a stale read.
-      expect(pushStatuses).toEqual(['committed']);
-
-      const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
-      const invocations = decisions.filter(entry => entry.decision.type === 'invokeSkill');
-      expect(invocations).toHaveLength(1);
-      const kickoff = invocations[0]!.decision;
-      // The runner starts factory-review; the work-item signal picks the GitLab re-review
-      // procedure and renders the head line from the card's recorded head, which must already be
-      // the pushed one when the run starts (rendering is covered in work-item-state-processor.test.ts).
-      expect(kickoff).toMatchObject({ type: 'invokeSkill', skillName: 'factory-review', role: 'review' });
-      expect(headsAtDispatch).toEqual([pushedHeadSha]);
-      expect((await seeded.workItems.get({ orgId: 'org-1', id: card.id }))?.metadata).toMatchObject({
-        pullRequestHeadSha: pushedHeadSha,
-        reviewedHeadSha,
-      });
-    },
+        const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
+        const invocations = decisions.filter(entry => entry.decision.type === 'invokeSkill');
+        expect(invocations).toHaveLength(1);
+        const kickoff = invocations[0]!.decision;
+        // The runner starts factory-review; the work-item signal picks the GitLab re-review
+        // procedure and renders the head line from the card's recorded head, which must already be
+        // the pushed one when the run starts (rendering is covered in work-item-state-processor.test.ts).
+        expect(kickoff).toMatchObject({ type: 'invokeSkill', skillName: 'factory-review', role: 'review' });
+        expect(headsAtDispatch).toEqual([pushedHeadSha]);
+        expect((await seeded.workItems.get({ orgId: 'org-1', id: card.id }))?.metadata).toMatchObject({
+          pullRequestHeadSha: pushedHeadSha,
+          reviewedHeadSha,
+        });
+      },
     );
 
     it('stamps the new head on the Review card and its authoring Work item without clearing the verdict', async () => {
@@ -1170,7 +1179,10 @@ describe('GitLabRules and the shared board list', () => {
 
     const issueHook = (action: string, deliveryId: string) => {
       const base = issueOpened(deliveryId);
-      return { ...base, payload: { ...base.payload, object_attributes: { ...base.payload.object_attributes, action } } };
+      return {
+        ...base,
+        payload: { ...base.payload, object_attributes: { ...base.payload.object_attributes, action } },
+      };
     };
     const mergeRequestHook = (action: string, deliveryId: string, extra: Record<string, unknown> = {}) => {
       const base = mergeRequestOpened(deliveryId);
@@ -1342,7 +1354,9 @@ describe('merge request cards on the Work board', () => {
       const { seeded, project, service, dispatch, decisions, get } = await harness();
       const card = await mergeRequestCard(seeded, project.id, board, 'intake');
 
-      await expect(service.ingest(mergeRequestEvent('d-reopen', 'reopen'))).resolves.toMatchObject({ status: 'committed' });
+      await expect(service.ingest(mergeRequestEvent('d-reopen', 'reopen'))).resolves.toMatchObject({
+        status: 'committed',
+      });
       await dispatch();
 
       expect(await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).toHaveLength(1);
@@ -1356,7 +1370,20 @@ describe('merge request cards on the Work board', () => {
   /** Where a merge request's own card was stored for review: Work's PR review, or the retired Review board's Reviewing. */
   const reviewPhase = (board: 'work' | 'review') => (board === 'work' ? 'pr-review' : 'review');
 
-  it.each(['work', 'review'] as const)('re-reviews a push to a reviewed merge request card on %s', async board => {
+  // Only routes move a card on a push, and the built-in ones are Work's: a card left on the retired
+  // Review board isn't re-reviewed on a push. A maintainer can still request a review.
+  it('does not re-review a push to a reviewed merge request card left on the retired Review board', async () => {
+    const { seeded, project, service, dispatch, decisions, get } = await harness();
+    const card = await mergeRequestCard(seeded, project.id, 'review', 'review', { reviewVerdict: 'approve' });
+
+    await service.ingest(mergeRequestEvent('d-push', 'update'));
+    await dispatch();
+
+    expect(await get(card.id)).toMatchObject({ board: 'review', stages: ['review'] });
+    expect((await decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
+  });
+
+  it.each(['work'] as const)('re-reviews a push to a reviewed merge request card on %s', async board => {
     const { seeded, project, service, dispatch, decisions, get } = await harness();
     const card = await mergeRequestCard(seeded, project.id, board, reviewPhase(board), { reviewVerdict: 'approve' });
 
@@ -1689,7 +1716,11 @@ async function gitlabCard(
   ).item;
 }
 
-const routeEvents = async (seeded: Awaited<ReturnType<typeof setup>>['seeded'], projectId: string, workItemId: string) =>
+const routeEvents = async (
+  seeded: Awaited<ReturnType<typeof setup>>['seeded'],
+  projectId: string,
+  workItemId: string,
+) =>
   (await seeded.workItems.listDeferredDecisions('org-1', projectId, { workItemId }))
     .map(record => record.decision)
     .flatMap(decision => (decision.type === 'routeEvent' ? [decision] : []));
@@ -1697,29 +1728,56 @@ const routeEvents = async (seeded: Awaited<ReturnType<typeof setup>>['seeded'], 
 describe('GitLab label and assignee changes on a card', () => {
   // Factory's own changes wait for the card's run, matched against each active connection's user.
   it.each([
-    { case: "Factory's user, in any case", options: { factoryUsername: 'Factory-Bot' }, user: 'factory-bot', fromCardSession: true },
+    {
+      case: "Factory's user, in any case",
+      options: { factoryUsername: 'Factory-Bot' },
+      user: 'factory-bot',
+      fromCardSession: true,
+    },
     { case: 'a person', options: { factoryUsername: 'Factory-Bot' }, user: 'maintainer', fromCardSession: false },
-    { case: "Factory's user on the second connection", options: { duplicateInstallation: true }, otherFirst: true, user: 'factory-bot', fromCardSession: true },
-  ])('holds a change by $case for the run: $fromCardSession', async ({ options, otherFirst, user, fromCardSession }) => {
-    const { seeded, project, service, gitlab } = await setup(options);
-    if (otherFirst) vi.mocked(gitlab.getCurrentUsername!).mockResolvedValueOnce('other-bot');
-    const card = await gitlabCard(seeded, project.id);
-    await service.ingest(updateHook('issue', 'by-user', { labels: { previous: [], current: titles(['bug']) } }, {}, user));
-    expect((await routeEvents(seeded, project.id, card.id)).map(decision => decision.fromCardSession === true)).toEqual([
-      fromCardSession,
-    ]);
-  });
+    {
+      case: "Factory's user on the second connection",
+      options: { duplicateInstallation: true },
+      otherFirst: true,
+      user: 'factory-bot',
+      fromCardSession: true,
+    },
+  ])(
+    'holds a change by $case for the run: $fromCardSession',
+    async ({ options, otherFirst, user, fromCardSession }) => {
+      const { seeded, project, service, gitlab } = await setup(options);
+      if (otherFirst) vi.mocked(gitlab.getCurrentUsername!).mockResolvedValueOnce('other-bot');
+      const card = await gitlabCard(seeded, project.id);
+      await service.ingest(
+        updateHook('issue', 'by-user', { labels: { previous: [], current: titles(['bug']) } }, {}, user),
+      );
+      expect(
+        (await routeEvents(seeded, project.id, card.id)).map(decision => decision.fromCardSession === true),
+      ).toEqual([fromCardSession]);
+    },
+  );
 
   // Each hook is [deliveryId, updated_at, labels before, labels after]; the card starts with ['bug'].
   it.each([
     {
       case: 'an earlier hook delivered again',
-      hooks: [['add-ship', '01', ['bug'], ['bug', 'ship']], ['remove-ship', '02', ['bug', 'ship'], ['bug']], ['add-ship', '01', ['bug'], ['bug', 'ship']]],
+      hooks: [
+        ['add-ship', '01', ['bug'], ['bug', 'ship']],
+        ['remove-ship', '02', ['bug', 'ship'], ['bug']],
+        ['add-ship', '01', ['bug'], ['bug', 'ship']],
+      ],
       labels: ['bug'],
     },
-    { case: 'the earlier hook arriving after the newer one', hooks: [['remove-ship', '02', ['bug', 'ship'], ['bug']], ['add-ship', '01', ['bug'], ['bug', 'ship']]], labels: ['bug'] },
+    {
+      case: 'the earlier hook arriving after the newer one',
+      hooks: [
+        ['remove-ship', '02', ['bug', 'ship'], ['bug']],
+        ['add-ship', '01', ['bug'], ['bug', 'ship']],
+      ],
+      labels: ['bug'],
+    },
     { case: 'one hook', hooks: [['add-ship', '01', ['bug'], ['bug', 'ship']]], labels: ['bug', 'ship'] },
-  ] as const)("keeps the newest labels on the card after $case", async ({ hooks, labels }) => {
+  ] as const)('keeps the newest labels on the card after $case', async ({ hooks, labels }) => {
     const { seeded, project, service } = await setup();
     const card = await gitlabCard(seeded, project.id, { metadata: { labels: ['bug'], assignees: ['grace'] } });
     for (const [deliveryId, second, previous, current] of hooks) {
@@ -1727,26 +1785,52 @@ describe('GitLab label and assignee changes on a card', () => {
         updateHook(
           'issue',
           deliveryId,
-          { labels: { previous: titles([...previous]), current: titles([...current]) }, assignees: { previous: [{ username: 'grace' }], current: [] } },
+          {
+            labels: { previous: titles([...previous]), current: titles([...current]) },
+            assignees: { previous: [{ username: 'grace' }], current: [] },
+          },
           { updated_at: `2030-01-01T00:00:${second}Z` },
         ),
       );
     }
     const stored = (await seeded.workItems.get({ orgId: 'org-1', id: card.id }))!;
-    expect({ labels: stored.workItem.labels, assignees: stored.workItem.metadata?.assignees }).toEqual({ labels, assignees: [] });
+    expect({ labels: stored.workItem.labels, assignees: stored.workItem.metadata?.assignees }).toEqual({
+      labels,
+      assignees: [],
+    });
   });
 
   it.each([
-    { case: "the merge request's own card", mergeRequest: true, events: [{ type: 'pull_request.updated', labels: { added: ['ship'], removed: [] }, pullRequestTrusted: true, actorTrusted: true }] },
+    {
+      case: "the merge request's own card",
+      mergeRequest: true,
+      events: [
+        {
+          type: 'pull_request.updated',
+          labels: { added: ['ship'], removed: [] },
+          pullRequestTrusted: true,
+          actorTrusted: true,
+          pullRequestWorking: true,
+        },
+      ],
+    },
     // Neither filed nor attached: another merge request that happens to use the card's branch name.
     { case: 'a card whose session only builds on its branch', mergeRequest: false, events: [] },
   ])("hands a merge request's change to $case", async ({ mergeRequest, events }) => {
     const { seeded, project, service } = await setup();
     const card = mergeRequest
       ? await gitlabCard(seeded, project.id, { mergeRequest: true })
-      : await gitlabCard(seeded, project.id, { sessions: { work: { sessionId: 'work-session', threadId: 'work-thread', branch: 'feature-17' } } });
-    await service.ingest(updateHook('merge request', 'relabel', { labels: { previous: [], current: titles(['ship']) } }));
-    expect((await routeEvents(seeded, project.id, card.id)).map(decision => decision.event).filter(event => event.type.endsWith('.updated'))).toEqual(events);
+      : await gitlabCard(seeded, project.id, {
+          sessions: { work: { sessionId: 'work-session', threadId: 'work-thread', branch: 'feature-17' } },
+        });
+    await service.ingest(
+      updateHook('merge request', 'relabel', { labels: { previous: [], current: titles(['ship']) } }),
+    );
+    expect(
+      (await routeEvents(seeded, project.id, card.id))
+        .map(decision => decision.event)
+        .filter(event => event.type.endsWith('.updated')),
+    ).toEqual(events);
   });
 });
 
@@ -1769,11 +1853,29 @@ describe('GitLab updates to an item intake turned away', () => {
   const ADD_SHIP = { labels: { previous: titles(['bug']), current: titles(['bug', 'ship']) } };
   // Filed under the key intake recorded it Not routed with, so the dispatcher resolves that record.
   it.each([
-    { kind: 'issue', turnedAway: true, state: 'opened', changes: ADD_SHIP, filed: { source: 'gitlab-issue', sourceKey: ISSUE_42_KEY } },
+    {
+      kind: 'issue',
+      turnedAway: true,
+      state: 'opened',
+      changes: ADD_SHIP,
+      filed: { source: 'gitlab-issue', sourceKey: ISSUE_42_KEY },
+    },
     { kind: 'issue', turnedAway: true, state: 'closed', changes: ADD_SHIP, filed: undefined },
     { kind: 'issue', turnedAway: false, state: 'opened', changes: ADD_SHIP, filed: undefined },
-    { kind: 'issue', turnedAway: true, state: 'opened', changes: { title: { previous: 'Old', current: 'New' } }, filed: undefined },
-    { kind: 'merge request', turnedAway: true, state: 'opened', changes: ADD_SHIP, filed: { source: 'gitlab-pr', sourceKey: MERGE_REQUEST_17_KEY } },
+    {
+      kind: 'issue',
+      turnedAway: true,
+      state: 'opened',
+      changes: { title: { previous: 'Old', current: 'New' } },
+      filed: undefined,
+    },
+    {
+      kind: 'merge request',
+      turnedAway: true,
+      state: 'opened',
+      changes: ADD_SHIP,
+      filed: { source: 'gitlab-pr', sourceKey: MERGE_REQUEST_17_KEY },
+    },
     { kind: 'merge request', turnedAway: true, state: 'closed', changes: ADD_SHIP, filed: undefined },
     { kind: 'merge request', turnedAway: false, state: 'opened', changes: ADD_SHIP, filed: undefined },
   ] as const)(
@@ -1837,7 +1939,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       };
       const cards = () => base.seeded.workItems.list({ orgId: 'org-1', factoryProjectId: base.project.id });
       const decisions = () => base.seeded.workItems.listDeferredDecisions('org-1', base.project.id);
-      const issueCard = async (stage: string) =>
+      const issueCard = async (stage: string, issueIid = 42) =>
         (
           await base.seeded.workItems.upsert({
             orgId: 'org-1',
@@ -1848,10 +1950,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
               externalSource: {
                 integrationId: 'gitlab',
                 type: 'issue',
-                externalId: encodeIssueReference({ host: 'gitlab.example.com', projectId: PROJECT_ID, issueIid: 42 }),
-                url: 'https://gitlab.example.com/acme/app/-/issues/42',
+                externalId: encodeIssueReference({ host: 'gitlab.example.com', projectId: PROJECT_ID, issueIid }),
+                url: `https://gitlab.example.com/acme/app/-/issues/${issueIid}`,
               },
-              title: 'Issue 42',
+              title: `Issue ${issueIid}`,
               stages: [stage],
               sessions: {},
               metadata: { authorTrusted: true, state: 'opened' },
@@ -1892,7 +1994,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     const sourceTypes = (card: { workItem: { sources: Array<{ sourceType: string }> } }) =>
       card.workItem.sources.map(source => source.sourceType);
 
-    it("files a maintainer's \"Closes #42\" merge request on issue 42's card, which goes to PR review", async () => {
+    it('files a maintainer\'s "Closes #42" merge request on issue 42\'s card, which goes to PR review', async () => {
       const h = await harness();
       const issue = await h.issueCard('intake');
 
@@ -1905,6 +2007,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect((await h.decisions()).map(entry => entry.decision)).toContainEqual(
         expect.objectContaining({ type: 'invokeSkill', role: 'review' }),
       );
+    });
+
+    it("files a merge request closing two issues on the first one's card and links the other card to it", async () => {
+      const h = await harness();
+      const first = await h.issueCard('intake', 42);
+      const second = await h.issueCard('intake', 43);
+
+      await h.ingest(mergeRequest(17, 'Closes #42\nCloses #43'));
+
+      const cards = await h.cards();
+      const holder = cards.find(card => card.id === first.id)!;
+      const linked = cards.find(card => card.id === second.id)!;
+      expect(sourceTypes(holder)).toEqual(['issue', 'pull-request']);
+      expect(holder.workItem.sources[1]!.metadata).toMatchObject({ closesWorkItemIds: [second.id] });
+      expect(sourceTypes(linked)).toEqual(['issue']);
+      const closing = closingLinksIn(cards);
+      expect(closing.hasPullRequest(linked)).toBe(true);
+      expect(matchesSearch(closing.search(linked), searchTerms('17'))).toBe(true);
+      expect(relatedCardsIn(cards)(linked).map(card => card.id)).toEqual([first.id]);
+      expect(relatedCardsIn(cards)(holder).map(card => card.id)).toEqual([second.id]);
     });
 
     it("binds a reviewer to the merge request's iid, on its own card and on the issue card it joined", async () => {
@@ -1925,7 +2047,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(boundChangeRequestNumber(createBoardRegistry(), own)).toBe('23');
     });
 
-    it("links an outsider's \"Closes #42\" merge request to issue 42's card, untrusted, and moves or runs nothing", async () => {
+    it('links an outsider\'s "Closes #42" merge request to issue 42\'s card, untrusted, and moves or runs nothing', async () => {
       const h = await harness(10);
       const issue = await h.issueCard('intake');
 
@@ -1944,7 +2066,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       const issue = await h.issueCard('pr-review');
       await h.ingest(mergeRequest(17, 'Closes #42', { author: 'external-author' }));
 
-      await h.ingest(mergeRequest(17, 'Closes #42', { author: 'external-author', action: 'close', deliveryId: 'd-close-17' }));
+      await h.ingest(
+        mergeRequest(17, 'Closes #42', { author: 'external-author', action: 'close', deliveryId: 'd-close-17' }),
+      );
 
       expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
@@ -1965,7 +2089,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       // A fork's branch can carry any name, including the one the card's session pushes.
       await h.ingest({
         ...delivery,
-        payload: { ...delivery.payload, object_attributes: { ...delivery.payload.object_attributes, source_project_id: 999 } },
+        payload: {
+          ...delivery.payload,
+          object_attributes: { ...delivery.payload.object_attributes, source_project_id: 999 },
+        },
       } as never);
 
       const cards = await h.cards();
@@ -1984,10 +2111,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       await h.ingest(mergeRequest(17, 'Closes #42', { author: 'external-author' }));
       const before = (await h.decisions()).length;
 
-      const pushed = mergeRequest(17, 'Closes #42', { author: 'external-author', action: 'update', deliveryId: 'd-push-17' });
+      const pushed = mergeRequest(17, 'Closes #42', {
+        author: 'external-author',
+        action: 'update',
+        deliveryId: 'd-push-17',
+      });
       await h.ingest({
         ...pushed,
-        payload: { ...pushed.payload, object_attributes: { ...pushed.payload.object_attributes, oldrev: 'a'.repeat(40) } },
+        payload: {
+          ...pushed.payload,
+          object_attributes: { ...pushed.payload.object_attributes, oldrev: 'a'.repeat(40) },
+        },
       });
 
       expect((await h.decisions()).slice(before).filter(entry => entry.workItemId === issue.id)).toEqual([]);
@@ -2022,6 +2156,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             pullRequestTrusted: trusted,
             // The author made the change themselves, so the actor's trust is theirs too.
             actorTrusted: trusted,
+            // A maintainer's linked merge request is the one the card works on; an outsider's is not until picked.
+            pullRequestWorking: trusted,
           },
         ]);
       },
@@ -2097,7 +2233,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           board: 'work',
           userId: 'user-1',
         });
-        const delivery = mergeRequest(17, 'Other work', { deliveryId: `d-other-${action}`, action, sourceBranch: branch });
+        const delivery = mergeRequest(17, 'Other work', {
+          deliveryId: `d-other-${action}`,
+          action,
+          sourceBranch: branch,
+        });
         const other = {
           ...delivery,
           payload: {
@@ -2180,7 +2320,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         id: issue.id,
         patch: {
           sessions: {
-            work: { sessionId: 'sess-work', threadId: 'thread-work', branch: 'factory/gitlab-issue-42', startedBy: 'user-1' },
+            work: {
+              sessionId: 'sess-work',
+              threadId: 'thread-work',
+              branch: 'factory/gitlab-issue-42',
+              startedBy: 'user-1',
+            },
           },
         },
       });
@@ -2206,7 +2351,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             title: 'Tidy the release notes',
             stages: ['pr-review'],
             sessions: {
-              work: { sessionId: 'sess-work', threadId: 'thread-work', branch: 'factory/item-manual-1', startedBy: 'user-1' },
+              work: {
+                sessionId: 'sess-work',
+                threadId: 'thread-work',
+                branch: 'factory/item-manual-1',
+                startedBy: 'user-1',
+              },
             },
             metadata: {},
           },
@@ -2260,7 +2410,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             title: 'GitHub issue 42',
             stages: ['execute'],
             sessions: {
-              work: { sessionId: 'sess-work', threadId: 'thread-work', branch: 'factory/github-issue-42', startedBy: 'user-1' },
+              work: {
+                sessionId: 'sess-work',
+                threadId: 'thread-work',
+                branch: 'factory/github-issue-42',
+                startedBy: 'user-1',
+              },
             },
             metadata: { authorTrusted: true, state: 'open' },
           },
@@ -2399,7 +2554,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       work: { sessionId: 'sess-work', threadId: 'thread-work', branch: 'factory/gitlab-issue-42', startedBy: 'user-1' },
     };
 
-    it("links someone else's \"Closes #42\" merge request to the card once its builder has started, but tracks only the builder's own", async () => {
+    it('links someone else\'s "Closes #42" merge request to the card once its builder has started, but tracks only the builder\'s own', async () => {
       const h = await harness();
       const issue = await h.issueCard('execute');
       await h.seeded.workItems.update({

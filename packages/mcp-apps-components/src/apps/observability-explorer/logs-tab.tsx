@@ -2,6 +2,7 @@ import type { EntityType } from '@mastra/core/observability';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
 import { PropertyFilterCreator } from '@mastra/playground-ui/components/PropertyFilter';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
 import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
@@ -127,7 +128,6 @@ export function LogsTab({ app, initialParams, banner }: { app: App; initialParam
     isLoading: isLoadingLogs,
     error: logsError,
     isFetchingNextPage,
-    hasNextPage,
     setEndOfListElement,
   } = useLogs({ filters: logsFilters, orderBy });
 
@@ -161,7 +161,12 @@ export function LogsTab({ app, initialParams, banner }: { app: App; initialParam
   if (logsError) {
     body = (
       <div className="flex h-full items-center justify-center">
-        <LogsErrorContent error={logsError} resource="logs" errorTitle="Failed to load logs" />
+        <LogsErrorContent
+          sessionExpired={<SessionExpired />}
+          error={logsError}
+          resource="logs"
+          errorTitle="Failed to load logs"
+        />
       </div>
     );
   } else if (logs.length === 0 && !isLoadingLogs && !contentFiltersApplied) {
@@ -169,18 +174,25 @@ export function LogsTab({ app, initialParams, banner }: { app: App; initialParam
   } else {
     body = (
       <div className="flex min-h-0 flex-1">
-        <LogsListView
-          logs={logs}
-          isLoading={isLoadingLogs}
-          isFetchingNextPage={isFetchingNextPage}
-          hasNextPage={hasNextPage}
-          setEndOfListElement={setEndOfListElement}
-          logIdMap={logIdMap}
-          featuredLogId={url.featuredLogId}
-          onLogClick={handleLogClick}
-          timestampSort={sort?.direction}
-          onSortChange={onSortChange}
-        />
+        {isLoadingLogs ? (
+          <LogsListView.Skeleton />
+        ) : (
+          <LogsListView
+            logs={logs}
+            footer={
+              isFetchingNextPage ? (
+                <LogsListView.LoadingMore setEndOfListElement={setEndOfListElement} />
+              ) : (
+                <LogsListView.NextPage setEndOfListElement={setEndOfListElement} />
+              )
+            }
+            logIdMap={logIdMap}
+            featuredLogId={url.featuredLogId}
+            onLogClick={handleLogClick}
+            timestampSort={sort?.direction}
+            onSortChange={onSortChange}
+          />
+        )}
         <LogDataPanel
           log={featuredLog ?? undefined}
           onClose={() => url.handleFeaturedChange({ logId: null })}
@@ -230,7 +242,7 @@ export function LogsTab({ app, initialParams, banner }: { app: App; initialParam
             </ActionRow.Start>
           </ActionRow>
           <LogsToolbar
-            isLoading={isLoadingLogs}
+            disabled={isLoadingLogs}
             filterFields={filterFields}
             filterTokens={url.filterTokens}
             onFilterTokensChange={url.handleFilterTokensChange}

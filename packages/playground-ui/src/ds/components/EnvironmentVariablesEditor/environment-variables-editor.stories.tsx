@@ -24,7 +24,7 @@ import { collectEnvironmentVariables, rowsFromEnvironmentVariables } from '@/lib
 import type { EnvironmentVariableEntry } from '@/lib/env-file';
 
 const meta: Meta<typeof EnvironmentVariablesEditor> = {
-  title: 'Composite/EnvironmentVariablesEditor',
+  title: 'Design System/Composite/EnvironmentVariablesEditor',
   component: EnvironmentVariablesEditor,
   tags: ['autodocs'],
   parameters: {
@@ -103,13 +103,13 @@ function DemoEditor({ initialRows }: { initialRows: EnvironmentVariableEntry[] }
         actions={
           <>
             <Button
+              icon={<IconArrowRotateClockwise />}
               type="button"
               variant="primary"
               size="sm"
               disabled={!editor.isDirty || editor.hasDuplicateKeys}
               onClick={save}
             >
-              <IconArrowRotateClockwise />
               Save & restart
             </Button>
             <Button

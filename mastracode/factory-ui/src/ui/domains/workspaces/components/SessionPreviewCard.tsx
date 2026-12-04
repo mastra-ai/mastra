@@ -1,4 +1,5 @@
-import type { SessionRowStatus } from '@mastra/factory/session/session-row-status';
+import { HrefLink } from '../../../ui/HrefLink';
+import type { SessionRowStatus } from '@internal/factory-contract';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { HoverCardContent } from '@mastra/playground-ui/components/HoverCard';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -6,16 +7,17 @@ import { cn } from '@mastra/playground-ui/utils/cn';
 import { useClock } from '@mastra/playground-ui/hooks/use-clock';
 import type { RefObject } from 'react';
 
-import { useBoardCatalog } from '../../../../hooks/useBoardCatalog';
-import { useSessionWorkItemsQuery } from '../../../../hooks/useWorkItems';
-import { PullRequestStatusIcon } from '../../factory/components/PullRequestStatusIcon';
-import { RelatedWorkItemLink } from '../../factory/components/RelatedWorkItemLink';
-import { toMinute } from '../../factory/stageStays';
+import { useBoardCatalog, useSessionWorkItemsQuery } from '@mastra/react/hooks/factory';
+import {
+  PullRequestStatusIcon,
+  RelatedWorkItemLink,
+  toMinute,
+  layoutSessionTrack,
+} from '@mastra/playground-ui/domains/factory';
 import type { TrailPerson } from '../hooks/useSessionTrail';
 import type { PullRequestSubscription } from '../../factory/services/githubSubscriptions';
-import { isPullRequestSource } from '../../factory/services/workItems';
+import { isPullRequestSource } from '@internal/factory-contract';
 import { useSessionTrail } from '../hooks/useSessionTrail';
-import { layoutSessionTrack } from '../services/sessionTrack';
 import type { SessionOwnerDetails } from '../services/sessionPresentation';
 import type { SessionRowSession } from '../services/sessionRows';
 import { SessionTrack } from './SessionTrack';
@@ -110,6 +112,7 @@ function SessionPreview({
           />
           {card?.url != null && (
             <RelatedWorkItemLink
+              LinkComponent={HrefLink}
               item={card}
               href={card.url}
               kind="external"
@@ -142,7 +145,7 @@ function SessionOwner({ owner, previousOwner }: { owner: SessionOwnerDetails; pr
             <span className="flex opacity-50">
               <Avatar src={previousOwner.avatarUrl} name={previousOwner.name} size="inline" />
             </span>
-            <IconArrowRight className="text-placeholder size-icon-xs" />
+            <IconArrowRight className="text-subtle-foreground size-icon-xs" />
           </span>
         </>
       )}

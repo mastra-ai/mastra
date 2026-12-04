@@ -326,6 +326,47 @@ describe('runExperiment', () => {
   });
 
   describe('scoring', () => {
+    // Technical: executeAgent dropped the agent run's spanId, and the scorer
+    // call only forwarded a span id for workflow targets. Scores were stored
+    // with spanId null, so the item's trace showed "Scores (0)".
+    it('scores an agent target against the agent run span so the trace lists them', async () => {
+      const tracedAgent = createMockAgent('Response');
+      tracedAgent.generate.mockResolvedValue({ text: 'Response', traceId: 'trace-1', spanId: 'span-1' });
+      vi.mocked(mastra.getAgent).mockReturnValue(tracedAgent as any);
+      vi.mocked(mastra.getAgentById).mockReturnValue(tracedAgent as any);
+
+      const received: Array<{ targetTraceId?: string; targetSpanId?: string }> = [];
+      const scorer: MastraScorer<any, any, any, any> = {
+        id: 'span-check',
+        name: 'Span Check',
+        description: 'Records the trace and span it was asked to score',
+        run: vi.fn().mockImplementation(async input => {
+          received.push({ targetTraceId: input.targetTraceId, targetSpanId: input.targetSpanId });
+          return { score: 1, reason: 'ok' };
+        }),
+      };
+
+      const result = await runExperiment(mastra, {
+        datasetId,
+        targetType: 'agent',
+        targetId: 'test-agent',
+        scorers: [scorer],
+      });
+
+      expect(result.results).toHaveLength(2);
+      expect(received).toEqual([
+        { targetTraceId: 'trace-1', targetSpanId: 'span-1' },
+        { targetTraceId: 'trace-1', targetSpanId: 'span-1' },
+      ]);
+      // Studio's trace Scores tab lists scores by trace and span.
+      const bySpan = await scoresStorage.listScoresBySpan({
+        traceId: 'trace-1',
+        spanId: 'span-1',
+        pagination: { page: 0, perPage: 10 },
+      });
+      expect(bySpan.scores.map(s => s.scorerId)).toEqual(['span-check', 'span-check']);
+    });
+
     it('applies scorers and includes results', async () => {
       const mockScorer = createMockScorer('accuracy', 'Accuracy');
 
@@ -708,11 +749,11 @@ describe('runExperiment', () => {
           task,
           scorers: ['missing-run'],
         }),
-      ).rejects.toThrow('Scorer not found');
+      ).rejects.toMatchObject({ id: 'EXPERIMENT_SCORER_NOT_FOUND', message: expect.stringContaining('missing-run') });
       expect(task).not.toHaveBeenCalled();
     });
 
-    it('rejects experiment setup when a selected dataset scorer ID is missing', async () => {
+    it('fails the items that fall back to a missing dataset scorer, and keeps running the rest', async () => {
       const task = vi.fn().mockResolvedValue('output');
       const localMastra = {
         ...mastra,
@@ -725,9 +766,18 @@ describe('runExperiment', () => {
         scorerIds: ['missing-dataset'],
       });
       await datasetsStorage.addItem({ datasetId: dataset.id, input: { prompt: 'dataset' } });
+      await datasetsStorage.addItem({ datasetId: dataset.id, input: { prompt: 'unscored' }, scorerIds: [] });
 
-      await expect(runExperiment(localMastra, { datasetId: dataset.id, task })).rejects.toThrow('Scorer not found');
-      expect(task).not.toHaveBeenCalled();
+      const result = await runExperiment(localMastra, { datasetId: dataset.id, task });
+
+      expect(result.status).toBe('completed');
+      expect(result.succeededCount).toBe(1);
+      expect(result.failedCount).toBe(1);
+      expect(result.results.find(item => item.error)?.error).toEqual({
+        code: EXPERIMENT_ITEM_SCORER_NOT_FOUND,
+        message: 'Dataset scorer configuration references unregistered scorer IDs: missing-dataset',
+      });
+      expect(task).toHaveBeenCalledTimes(1);
     });
   });
 

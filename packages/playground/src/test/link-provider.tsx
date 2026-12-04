@@ -80,9 +80,19 @@ const paths: Record<string, (...args: any[]) => string> = {
 export const stubLinkPaths = paths as LinkComponentProviderProps['paths'];
 
 /** Wraps children in a `LinkComponentProvider` backed by {@link StubLink}. */
-export function TestLinkProvider({ children }: { children: ReactNode }) {
+export function TestLinkProvider({
+  children,
+  paths: overrides,
+  navigate = () => {},
+}: {
+  children: ReactNode;
+  /** Overrides individual paths, e.g. `() => ''` to simulate an app without that route. */
+  paths?: Partial<LinkComponentProviderProps['paths']>;
+  /** Where the app navigates to; spy on it to assert a route a button opens. */
+  navigate?: LinkComponentProviderProps['navigate'];
+}) {
   return (
-    <LinkComponentProvider Link={StubLink} navigate={() => {}} paths={stubLinkPaths}>
+    <LinkComponentProvider Link={StubLink} navigate={navigate} paths={{ ...stubLinkPaths, ...overrides }}>
       {children}
     </LinkComponentProvider>
   );

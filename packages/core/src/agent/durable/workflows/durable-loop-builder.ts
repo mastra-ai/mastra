@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { ErrorCategory, ErrorDomain, getErrorFromUnknown, MastraError } from '../../../error';
 import type { PubSub } from '../../../events/pubsub';
-import type { LoopContinuationPredicate } from '../../../loop/loop-builder';
-import { AgenticLoopBuilder } from '../../../loop/loop-builder';
+import { BaseAgenticLoopBuilder } from '../../../loop/base-loop-builder';
+import type { LoopContinuationPredicate } from '../../../loop/base-loop-builder';
 import type { LoopIterationState, LoopRuntime } from '../../../loop/loop-runtime';
 import { decideContinuation } from '../../../loop/shared/continuation-core';
 import { agentLoopTermination } from '../../../loop/shared/execution-outcome';
@@ -19,7 +19,7 @@ import type {
   Span,
   SpanType,
 } from '../../../observability';
-import { calculateObservedUsage, isUsageIncomplete } from '../../../observability/usage';
+import { calculateObservedUsage, isUsageIncomplete, subtractReportedUsage } from '../../../observability/usage';
 import { currentRunGeneration } from '../../../storage/run-fencing';
 import { ChunkFrom } from '../../../stream/types';
 import { PUBSUB_SYMBOL } from '../../../workflows/constants';
@@ -28,10 +28,18 @@ import { markNonRedeliverable } from '../../../workflows/evented/helpers';
 import { markFrameworkCondition } from '../../../workflows/framework-condition';
 import type { ShouldPersistSnapshotFn } from '../../../workflows/types';
 import { createStep } from '../../../workflows/workflow';
+import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
+import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
 import type { ResponseMessagesCursor } from '../../streams/response-messages';
-import { AGENT_STREAM_TOPIC, DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds, DurableAgentDefaults } from '../constants';
+import {
+  AGENT_STREAM_TOPIC,
+  DURABLE_STOP_WHEN_ERROR_ID,
+  DurableStepIds,
+  DurableAgentDefaults,
+  MAP_FINAL_OUTPUT_STEP_ID,
+} from '../constants';
 import {
   getExecutionClaim,
   isExecutionFenceError,
@@ -42,6 +50,13 @@ import {
 import { withExecutionStreamProducer } from '../execution-stream-publisher';
 import { getRunRegistryEntry, globalRunRegistry, takeRunScorerInstances } from '../run-registry';
 import { liveSegmentSpan, segmentSpanData } from '../segment-spans';
+import {
+  CONSUMED_SIGNAL_IDS_KEY,
+  closeStoredSignalRun,
+  inputSignalIds,
+  storedSignalDrain,
+} from '../stored-signal-drain';
+import type { StoredSignalDrain } from '../stored-signal-drain';
 import { emitChunkEvent, emitFinishEvent, emitIterationCompleteEvent } from '../stream-adapter';
 import type {
   DurableToolCallInput,
@@ -51,6 +66,7 @@ import type {
   DurableToolCallOutput,
   RunRegistryEntry,
 } from '../types';
+import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -61,6 +77,7 @@ import {
   durableOptionsSchema,
   createBaseIterationStateUpdate,
   resolveDurableToolCallConcurrency,
+  toolCallsRunSideBySide,
   executeDurableAgentScorers,
   dehydrateSnapshotTranscripts,
   hydrateMessageListState,
@@ -77,6 +94,7 @@ import {
   expandDurableSteps,
   carriedSpanClocks,
 } from './shared';
+import { awaitCompletionPublishes, markRunEnded } from './shared/background-results';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -106,7 +124,7 @@ function withParams<T extends object, O extends object>(params: T, overrides: O)
   return Object.defineProperties({}, descriptors) as Omit<T, keyof O> & O;
 }
 
-export const MAP_FINAL_OUTPUT_STEP_ID = 'map-final-output';
+export { MAP_FINAL_OUTPUT_STEP_ID };
 
 /**
  * Options for creating a durable agentic workflow
@@ -173,6 +191,7 @@ const durableAgenticInputSchema = z.object({
   runId: z.string(),
   agentId: z.string(),
   agentName: z.string().optional(),
+  signalsStored: z.boolean().optional(),
   // Exact stored version id the run resolved to at start time; resume()/recover()
   // read it from the persisted workflow input to pin the run to that version
   // (#22128). Absent for purely code-defined agents.
@@ -203,6 +222,7 @@ const durableAgenticInputSchema = z.object({
  * Extends base schema with model list for fallback support.
  */
 const iterationStateSchema = baseIterationStateSchema.extend({
+  agentVersionId: z.string().optional(),
   // Model list for fallback support
   modelList: z.array(z.any()).optional(),
 });
@@ -240,7 +260,7 @@ function runTopicReplays(rt: DurableLoopRuntime): boolean {
   // Not `getAgentById`, which reports a missing agent as an error; this runs on every step.
   const agent = Object.values(rt.mastra?.listAgents() ?? {}).find(registered => registered.id === rt.agentId);
   // An agent not registered here leaves the engine's bus to go by.
-  const agentBus = (agent as { pubsub?: Partial<PubSub> } | undefined)?.pubsub;
+  const agentBus = (agent as { pubsub?: Partial<PubSub> } | undefined)?.pubsub ?? agent?.__getStreamBus?.()?.pubsub;
   return agentBus?.__replaysTopic?.(topic) ?? true;
 }
 
@@ -256,7 +276,7 @@ function liveOrRebuiltAgentSpan(
 }
 
 /**
- * Builds the durable agent loop on the shared `AgenticLoopBuilder` topology.
+ * Builds the durable agent loop on the shared `BaseAgenticLoopBuilder` shape.
  *
  * The durable loop implements the same agentic loop pattern as the main loop
  * (LLM execution → tool-call foreach → mapping → background check → signal
@@ -264,21 +284,18 @@ function liveOrRebuiltAgentSpan(
  * through workflow input/output so it is durable across process restarts and
  * execution engine replays.
  *
- * Migration status: every method is still a whole-method
- * override delegating to the durable step files. As the shared cores land,
- * these overrides shrink until only the runtime hooks remain (state
- * resolution via registry + serialized `messageListState`, pubsub chunk
- * transport, the evented `workflowFactory`, and snapshot policies).
+ * Every method delegates to the durable step files; behavior shared with the
+ * main loop lives in the shared step cores (`loop/shared`), not in a common
+ * superclass.
  */
-export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
+export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
   readonly #options?: DurableAgenticWorkflowOptions;
   readonly #maxSteps: number;
   readonly #shouldPersistSnapshot: ShouldPersistSnapshotFn;
 
   constructor(options?: DurableAgenticWorkflowOptions) {
-    // No main-loop params: the durable loop resolves its runtime from the run
-    // registry and serialized iteration state. Any base method that reads
-    // `this.params` on this path throws (see AgenticLoopBuilder).
+    // The durable loop resolves its runtime from the run registry and
+    // serialized iteration state rather than per-run params.
     super();
     this.#options = options;
     this.#maxSteps = options?.maxSteps ?? DurableAgentDefaults.MAX_STEPS;
@@ -354,7 +371,45 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
           agentId,
           mastra,
           claim: getExecutionClaim(predicateParams.requestContext, runId),
+          // The iteration that wrote a tripwire part keeps its deferred step-finish off the thread.
+          threadState: { closed: state.threadTripwire === true },
         }),
+    };
+  }
+
+  /**
+   * The store-backed drain for a step or the loop predicate, when the run's
+   * signals are read from the store here. `state()` is the consumed set to
+   * save with the transcript once the drain claimed.
+   */
+  #storedSignalDrain(
+    params: { getInitData(): unknown; getState(keys?: readonly string[]): Promise<unknown>; requestContext?: any },
+    rt: DurableLoopRuntime,
+  ) {
+    const claim = storedSignalDrain({
+      mastra: rt.mastra,
+      runId: rt.runId,
+      input: params.getInitData() as Parameters<typeof storedSignalDrain>[0]['input'],
+      requestContext: params.requestContext,
+      getState: keys => params.getState(keys),
+    });
+    if (!claim) return undefined;
+    let drained: StoredSignalDrain | undefined;
+    return {
+      drain: async (): Promise<CreatedAgentSignal[]> => {
+        if (rt.abortSignal?.aborted) return [];
+        drained = await claim();
+        return drained?.signals ?? [];
+      },
+      state: () => drained?.state,
+      /**
+       * Call with the transcript holding what the drain took, before its state is saved, so a total deadline this
+       * process runs from then on saves those signals with the transcript.
+       */
+      captureForDeadline: (messageListState: SerializedMessageListState) => {
+        const entry = getRunRegistryEntry(rt.runId, rt.mastra);
+        if (entry?.timeoutTotalMs) entry.completedStepsState = JSON.parse(JSON.stringify(messageListState));
+      },
     };
   }
 
@@ -368,6 +423,26 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
   protected override emitChunk(runtime: DurableLoopRuntime, chunk: unknown): void | Promise<void> {
     if (!runtime.pubsub) return;
     return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any);
+  }
+
+  /**
+   * Publish a signal part the loop drained into the transcript. Plain enqueues signal parts past the
+   * output processors, so they are final as produced and go out marked processed.
+   */
+  #emitSignalPart(
+    runtime: DurableLoopRuntime,
+    params: { getInitData(): unknown; requestContext?: any },
+    chunk: unknown,
+  ): void | Promise<void> {
+    if (!runtime.pubsub) return;
+    // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+    const leaves = leavesOutputProcessorsToCaller(
+      (params.getInitData() as DurableAgenticWorkflowInput).options,
+      getRunRegistryEntry(runtime.runId, runtime.mastra),
+      params.requestContext,
+      runtime.runId,
+    );
+    return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, leaves ? undefined : true);
   }
 
   // ── Step factories ─────────────────────────────────────────────────────
@@ -411,16 +486,18 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
         const execOutput = stepParams.inputData as Record<string, any>;
         if (execOutput.stepResult?.signalPreempted && !execOutput.stepResult.isContinued) return execOutput;
         const rt = this.resolveRuntime(stepParams);
-        if (!rt.drainPendingSignals) return execOutput;
+        const stored = this.#storedSignalDrain(stepParams, rt);
+        const drainPendingSignals = stored?.drain ?? rt.drainPendingSignals;
+        if (!drainPendingSignals) return execOutput;
         try {
           const messageListState = await readMessageListState(stepParams, execOutput);
           let drainList: ReturnType<typeof createRunMessageList> | undefined;
           const list = () => (drainList ??= createRunMessageList({ mastra: rt.mastra }).deserialize(messageListState));
           const outcome = await drainSignalsToTranscript({
-            drainPendingSignals: rt.drainPendingSignals,
+            drainPendingSignals,
             rotateResponseMessageId: sealMessageId => list().rotateResponseMessageId(sealMessageId),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, stepParams, chunk),
             sealMessageId: execOutput.messageId,
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
@@ -428,9 +505,11 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             logger: rt.logger,
           });
           if (!outcome.drained || !drainList) return execOutput;
+          const drainedState = drainList.serialize();
+          stored?.captureForDeadline(drainedState);
           return {
             ...execOutput,
-            ...(await storeMessageListState(stepParams, drainList.serialize())),
+            ...(await storeMessageListState(stepParams, drainedState, stored?.state())),
             messageId: outcome.nextMessageId,
             stepResult: {
               ...execOutput.stepResult,
@@ -530,6 +609,8 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
         return params.bail<IterationState>({
           ...update,
           ...(await storeAccumulatedSteps(params, accumulatedSteps)),
+          agentVersionId: initData.agentVersionId,
+          ...(initData.signalsStored ? { signalsStored: true } : {}),
           modelList: initData.modelList,
         });
       }
@@ -599,7 +680,9 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             return {
               runId: state.runId,
               agentId: state.agentId,
+              agentVersionId: state.agentVersionId,
               agentName: state.agentName,
+              ...(state.signalsStored ? { signalsStored: true } : {}),
               messageListState: state.messageListState,
               initialUntaggedSystemMessages: state.initialUntaggedSystemMessages,
               toolsMetadata: state.toolsMetadata,
@@ -628,8 +711,14 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
         .then(llmExecutionStep)
         // Step 2: Extract tool calls as array for foreach (forward model_step span for nesting)
         .map(
-          async ({ inputData }) => {
+          async ({ inputData, getInitData }) => {
             const llmOutput = inputData as DurableLLMStepOutput;
+            const state = getInitData() as IterationState | undefined;
+            const sideBySide = toolCallsRunSideBySide({
+              options: state?.options,
+              toolsMetadata: state?.toolsMetadata,
+              toolCalls: llmOutput.toolCalls,
+            });
             return (llmOutput.toolCalls ?? []).map(toolCall => ({
               ...toolCall,
               stepSpanData: llmOutput.stepSpanData,
@@ -637,6 +726,8 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
               timeToFirstTokenMs: llmOutput.timeToFirstTokenMs,
               // A suspended step never emits step-finish, so its usage rides on the suspension chunk.
               stepUsage: llmOutput.stepResult?.totalUsage,
+              response: llmOutput.response,
+              ...(sideBySide ? { sideBySide } : {}),
             })) as DurableToolCallInput[];
           },
           { id: 'extract-tool-calls' },
@@ -701,6 +792,8 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             const newIterationState: IterationState = {
               ...baseUpdate,
               ...(await storeAccumulatedSteps(params, accumulatedSteps)),
+              agentVersionId: initData.agentVersionId,
+              ...(initData.signalsStored ? { signalsStored: true } : {}),
               modelList: initData.modelList,
             };
 
@@ -772,6 +865,12 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
         }
 
         try {
+          // The one chunk of a run that is not final at the source: it goes out unmarked, and the
+          // starting process's reader runs the output processors over it. ChannelReplyStreamProcessor
+          // pairs step-finish with the step's earlier parts, so it needs the state of the process that
+          // ran the model step, after the step's tools ran. This process may hold neither, and the model
+          // step runs before the tools. Processor state shared across servers is Linear COR-1401. The
+          // step-finish of a failed step goes out the same way (llm-execution's emitFatalErrorBail).
           await this.emitChunk(rt, deferredChunk);
           if (nextCursor) state.responseMessagesCursor = nextCursor;
         } catch (error) {
@@ -832,23 +931,28 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
       // core resolve to `drained: false` and the next iteration runs with the
       // un-drained state.
       let drainForcedContinue = false;
-      if (rt.pubsub && rt.drainPendingSignals) {
+      const stored = this.#storedSignalDrain(params, rt);
+      const drainPendingSignals = stored?.drain ?? rt.drainPendingSignals;
+      if (rt.pubsub && drainPendingSignals) {
         try {
           let drainList: ReturnType<typeof createRunMessageList> | undefined;
           const list = () => (drainList ??= createRunMessageList({ mastra: rt.mastra }).deserialize(transcript.read()));
           const drainOutcome = await drainSignalsToTranscript({
-            drainPendingSignals: rt.drainPendingSignals,
+            drainPendingSignals,
             rotateResponseMessageId: () => list().rotateResponseMessageId(),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, params, chunk),
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
             errorPolicy: 'best-effort',
             logger: rt.logger,
           });
+          const consumed = stored?.state();
           if (drainOutcome.drained && drainList) {
             state.messageId = drainOutcome.nextMessageId;
-            transcript.write(drainList.serialize());
+            const drainedState = drainList.serialize();
+            stored?.captureForDeadline(drainedState);
+            transcript.write(drainedState, consumed);
 
             // Force continuation — the LLM must see the injected signals
             if (state.lastStepResult) {
@@ -977,6 +1081,7 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                 parts: [{ type: 'text', text: feedback }],
                 metadata: {
                   mode: 'stream',
+                  iterationFeedback: true,
                   completionResult: { suppressFeedback: true },
                 },
                 format: 2,
@@ -1102,6 +1207,10 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             await params.setState({
               accumulatedSteps: [],
               messageListState: await dehydrateMessageListState(params, messageListState),
+              // A follow-up turn starts with its first signal as input. When memory didn't save that
+              // signal's row before the start, the run's first request claims it with the rest, so
+              // listing it here keeps it from being added twice and lets the run's close settle it.
+              ...(input.signalsStored ? { [CONSUMED_SIGNAL_IDS_KEY]: inputSignalIds(initialMessageList) } : {}),
             });
             const iterationState: IterationState = {
               ...input,
@@ -1113,6 +1222,7 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                 totalTokens: 0,
               },
               usageAggregationVersion: 1,
+              generationReportedUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
               lastStepResult: undefined,
             };
             return iterationState;
@@ -1136,6 +1246,9 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                 agentId: state.agentId,
                 mastra,
                 claim: getExecutionClaim(requestContext, state.runId),
+                // After a tripwire part, the finish chunks and FINISH stay off the thread, including after this
+                // step's own tripwire, which closes the state as it is written.
+                threadState: { closed: state.threadTripwire === true },
               });
             const logger = mastra?.getLogger?.();
 
@@ -1157,13 +1270,25 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
               nonUser: finalMessageList.get.response.aiV5.model(),
             };
 
+            const reg = getRunRegistryEntry(initData.runId, mastra as Mastra | undefined);
+            let observability: ObservabilityInstance | undefined;
+            let segment: ReturnType<typeof segmentSpanData> | undefined;
+            let agentSpan: Span<SpanType.AGENT_RUN> | undefined;
+            try {
+              observability = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({ requestContext });
+              segment = segmentSpanData(requestContext, initData.runId, initData, reg);
+              agentSpan = liveOrRebuiltAgentSpan(segment.agentSpanData, reg, observability);
+            } catch (error) {
+              logger?.warn?.(`[DurableAgent] Error resolving the run span: ${error}`);
+            }
+
             const finishResult = await runDurableFinishSideEffects({
               runId: state.runId,
               initData,
               messageListState,
               mastra: mastra as Mastra | undefined,
               requestContext,
-              tracingContext,
+              tracingContext: agentSpan ? { currentSpan: agentSpan } : tracingContext,
               logger,
               messageId: state.messageId,
               outputResult: {
@@ -1173,17 +1298,36 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                 steps,
               },
             });
-            const textRewritten = !!lastStep && finishResult.outputTextChanged;
-            if (lastStep && finishResult.outputTextChanged) {
+            const rewrittenStepTexts = finishResult.rewrittenStepTexts;
+            const textRewritten = !!lastStep && (finishResult.outputTextChanged || !!rewrittenStepTexts);
+            if (rewrittenStepTexts) {
+              for (const [index, text] of rewrittenStepTexts.entries()) {
+                storedSteps[index] = { ...storedSteps[index]!, text };
+                steps[index] = { ...steps[index]!, text };
+              }
+              finalText = finishResult.outputText;
+            } else if (lastStep && finishResult.outputTextChanged) {
               lastStep.text = finishResult.outputText;
               steps[steps.length - 1] = { ...steps[steps.length - 1]!, text: finishResult.outputText };
               finalText = finishResult.outputText;
             }
 
             const tripwire = finishResult.tripwire;
+            // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+            const finalMark = leavesOutputProcessorsToCaller(
+              initData.options,
+              getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
+              requestContext,
+              state.runId,
+            )
+              ? undefined
+              : true;
             if (pubsub && !tripwire) {
+              // The structuring model's chunks are final: plain's StructuredOutputProcessor enqueues them
+              // past the output processors, so readers must not run processors over them again. They
+              // stay after step-finish, where the structuring pass runs (D2).
               for (const chunk of finishResult.structuredOutputChunks ?? []) {
-                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any);
+                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any, true);
               }
             }
 
@@ -1194,12 +1338,13 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             }
 
             if (tripwire && pubsub) {
-              await emitChunkEvent(pubsub, state.runId, {
-                type: 'tripwire',
-                runId: state.runId,
-                from: ChunkFrom.AGENT,
-                payload: tripwire,
-              });
+              // Marked processed: plain enqueues a processor's tripwire past the output processors.
+              await emitChunkEvent(
+                pubsub,
+                state.runId,
+                { type: 'tripwire', runId: state.runId, from: ChunkFrom.AGENT, payload: tripwire },
+                finalMark,
+              );
             }
 
             // generateTitle.emitEvent: hold FINISH until the title is saved, then stream it as a
@@ -1207,11 +1352,13 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
             if (pubsub && !tripwire && finishResult.titleForStream) {
               const title = await finishResult.titleForStream;
               if (title && initData.state?.threadId) {
-                await emitChunkEvent(pubsub, state.runId, {
-                  type: 'data-thread-title',
-                  data: { threadId: initData.state.threadId, title },
-                  transient: true,
-                });
+                // Marked processed: plain writes the title through the finish writer, past the output processors.
+                await emitChunkEvent(
+                  pubsub,
+                  state.runId,
+                  { type: 'data-thread-title', data: { threadId: initData.state.threadId, title }, transient: true },
+                  finalMark,
+                );
               }
             }
 
@@ -1236,14 +1383,41 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
 
             // The state carries the facts across workers; the registry is the fallback for
             // runs whose snapshots predate those fields.
-            const reg = getRunRegistryEntry(initData.runId, mastra as Mastra | undefined);
             const stopCause = state.tracingStopCause ?? reg?.tracingStopCause;
+
+            // Before FINISH: the process that started the run reacts to it by looking for the thread's
+            // next turn, and a send after the close gets `run-closed` instead of waiting on this run.
+            const closing = closeStoredSignalRun({
+              mastra: mastra as Mastra | undefined,
+              runId: state.runId,
+              input: initData,
+              requestContext,
+              state: () => params.getState([CONSUMED_SIGNAL_IDS_KEY]),
+            });
+            if (closing) await closing;
+
+            // Background results this process is still processing go out before FINISH, after which no
+            // reader takes them. At the limit each call still pending gets a fixed tool-error instead, so
+            // the stream ends with an outcome for every call; its result, already saved, is then not
+            // published. Publishes in another process are not seen here (COR-1710).
+            if (
+              !(await awaitCompletionPublishes(getRunRegistryEntry(state.runId, mastra as Mastra | undefined), {
+                abandonAtLimit: true,
+              }))
+            ) {
+              logger?.warn?.('[DurableAgent] Background task results are still being processed at the end of the run', {
+                runId: state.runId,
+              });
+            }
+
+            // A background result that finishes from here on goes out unprocessed: no reader takes it.
+            markRunEnded(state.runId, mastra as Mastra | undefined);
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {
                 output: finalOutput.output,
                 stepResult: finalOutput.stepResult,
-                messages: finishMessages,
+                messages: finishResult.finishMessages ?? finishMessages,
                 ...(textRewritten && { textRewritten }),
                 ...(stopCause && { stopCause }),
               });
@@ -1260,6 +1434,7 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                 `[DurableAgent] Run ${state.runId} has no recorded stop cause; its span outcome is unknown`,
               );
             }
+            const runTripwire = tripwire ?? state.lastStepResult?.tripwire ?? initData.inputTripwire;
             const termination =
               ['tripwire', 'error'].includes(finishReason ?? '') && recordedTermination
                 ? recordedTermination
@@ -1267,30 +1442,24 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                     stopCause,
                     delegationFailure: state.tracingDelegationFailure ?? reg?.tracingDelegationFailure,
                     finishReason,
-                    tripwire: tripwire ?? state.lastStepResult?.tripwire,
+                    tripwire: runTripwire,
                     maxSteps: initData.options?.maxSteps,
                   });
 
             // End MODEL_GENERATION then AGENT_RUN once at completion. After a resume the
             // originals were ended as `suspended`, so end the pair the resume carried.
             try {
-              const observability = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({
-                requestContext,
-              });
-              const { agentSpanData, modelSpanData, carried } = segmentSpanData(
-                requestContext,
-                initData.runId,
-                initData,
-                reg,
-              );
               // Rebuilt spans end from snapshots taken at run start, so the clocks the
               // steps carried are applied here.
-              const clocks = carriedSpanClocks(reg, state, carried);
+              const clocks = carriedSpanClocks(reg, state, segment?.carried);
               if (observability) {
+                const modelSpanData = segment?.modelSpanData;
                 if (modelSpanData) {
                   const modelSpan =
                     liveSegmentSpan(modelSpanData, reg?.resumeModelSpan, reg?.modelSpan) ??
                     (observability.rebuildSpan(modelSpanData) as AIModelGenerationSpan | undefined);
+                  // A hidden generation reports its usage on its parent; a rebuilt one has no live parent.
+                  if (modelSpan?.isInternal) modelSpan.parent ??= agentSpan;
                   // Surface every tool call made during the run so exporters (e.g. PostHog)
                   // see the same { toolCallId, toolName, args } shape as the in-process loop.
                   const toolCalls = steps.flatMap(step =>
@@ -1301,23 +1470,56 @@ export class DurableAgenticLoopBuilder extends AgenticLoopBuilder {
                     })),
                   );
                   const usageIncomplete = isUsageIncomplete(state.accumulatedUsage);
+                  // The span was opened for the run's first model. Name the model that answered,
+                  // so the generation and its cost are not booked on a model that failed.
+                  const servedBy = state.lastResponse?.servedBy;
+                  const servedName = servedBy && `llm: '${servedBy.modelId}'`;
+                  if (servedName && modelSpan && modelSpan.name !== servedName) modelSpan.update({ name: servedName });
                   modelSpan?.createTracker()?.endGeneration({
                     ...termination,
-                    output: { text: finalText, toolCalls: toolCalls.length ? toolCalls : undefined },
+                    output: {
+                      text: finalText,
+                      object: finishResult.object,
+                      toolCalls: toolCalls.length ? toolCalls : undefined,
+                    },
                     attributes: {
                       finishReason: finalOutput.stepResult?.reason,
                       ...(usageIncomplete ? { usageIncomplete: true } : {}),
                       ...clocks,
                       responseId: state.lastResponse?.id,
                       responseModel: state.lastResponse?.modelId,
+                      ...(servedBy ? { model: servedBy.modelId, provider: servedBy.provider } : {}),
                     },
-                    usage: usageIncomplete ? calculateObservedUsage(steps) : state.accumulatedUsage,
+                    usage: subtractReportedUsage(
+                      usageIncomplete ? calculateObservedUsage(steps) : state.accumulatedUsage,
+                      state.generationReportedUsage,
+                    ),
+                    // Cost the provider reported itself is used in place of an estimate.
+                    stepProviderMetadata: state.reportedCosts
+                      ?.slice(state.generationReportedSteps ?? 0)
+                      .map(cost => cost ?? undefined),
                   });
                 }
-                liveOrRebuiltAgentSpan(agentSpanData, reg, observability)?.end({
+                agentSpan?.end({
                   ...termination,
-                  output: { text: finalText },
-                  ...(clocks ? { attributes: clocks } : {}),
+                  output: {
+                    text: finalText,
+                    object: finishResult.object,
+                    ...(runTripwire ? { tripwire: runTripwire } : {}),
+                  },
+                  attributes: {
+                    ...clocks,
+                    ...(runTripwire
+                      ? {
+                          tripwireAbort: {
+                            reason: runTripwire.reason,
+                            processorId: runTripwire.processorId,
+                            retry: runTripwire.retry,
+                            metadata: runTripwire.metadata,
+                          },
+                        }
+                      : {}),
+                  },
                 });
               }
             } catch (error) {

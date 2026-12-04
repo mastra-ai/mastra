@@ -3,6 +3,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
@@ -11,6 +12,7 @@ import type {
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
+import { KnowledgeSetup } from './knowledge-setup';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
   useKnowledgeActivity,
@@ -135,11 +137,7 @@ export default function KnowledgePage() {
   if (instances.error && !instances.data && is404NotFoundError(instances.error)) {
     return (
       <Shell>
-        <EmptyState
-          variant="fill"
-          titleSlot="Knowledge browsing is not enabled"
-          descriptionSlot="This server does not register the Knowledge routes. Add KNOWLEDGE_ROUTES from @mastra/server/server-adapter to server.apiRoutes, then reload."
-        />
+        <KnowledgeSetup />
       </Shell>
     );
   }
@@ -156,12 +154,12 @@ export default function KnowledgePage() {
     );
   }
   if (instances.data && instances.data.length === 0) {
+    // With auth the list holds only the instances this caller can read, so empty may mean no access.
     return (
       <Shell>
-        <EmptyState
-          variant="fill"
-          titleSlot="No Knowledge instances"
-          descriptionSlot="Register one on your Mastra instance with the knowledge option to browse it here."
+        <KnowledgeSetup
+          title="No Knowledge instances"
+          description="None are registered on this server, or you don't have access to any."
         />
       </Shell>
     );
@@ -185,7 +183,7 @@ export default function KnowledgePage() {
           </select>
         ) : null}
         {!knowledgeKey || graph.isPending ? (
-          <p className="text-ui-md p-4 text-muted-foreground">Loading knowledge…</p>
+          <KnowledgeGraphLoader />
         ) : !graph.data ? (
           <EmptyState
             tone="error"

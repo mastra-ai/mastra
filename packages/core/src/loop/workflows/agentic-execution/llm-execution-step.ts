@@ -37,7 +37,7 @@ import type {
   OutputProcessorOrWorkflow,
   ProcessorStreamWriter,
 } from '../../../processors/index';
-import { isProcessorWorkflow } from '../../../processors/index';
+import { isProcessorWorkflow } from '../../../processors/is-processor-workflow';
 import { PrepareStepProcessor } from '../../../processors/processors/prepare-step';
 import { resolveMaxProcessorRetries } from '../../../processors/retry-budget';
 import type { ProcessorState } from '../../../processors/runner';
@@ -61,7 +61,7 @@ import type {
   StreamTransport,
   StreamTransportRef,
 } from '../../../stream/types';
-import { ChunkFrom, readModelStreamTransport } from '../../../stream/types';
+import { ChunkFrom, isDataChunk, readModelStreamTransport } from '../../../stream/types';
 import {
   transformToolPayloadForTargets,
   withToolPayloadTransformMetadata,
@@ -72,6 +72,7 @@ import type { ToolToConvert } from '../../../tools/tool-builder/builder';
 import { withToolTitle } from '../../../tools/tool-title';
 import { getNeedsApprovalFn, getProviderToolName, isMastraTool, isProviderTool } from '../../../tools/toolchecks';
 import { createMastraProxy, makeProcessorCoreTool } from '../../../utils';
+import { deepEqual } from '../../../utils/deep-equal';
 import { createStep } from '../../../workflows/workflow';
 import type { Workspace } from '../../../workspace/workspace';
 import type { RunScopeContext } from '../../run-scope-access';
@@ -1232,30 +1233,61 @@ async function processOutputStream<OUTPUT = undefined>({
   return { collectedChunks, toolResultTripwire };
 }
 
+/**
+ * What the next step needs to stay on the model serving this generation. A resumed run
+ * resolves its models again, and the list can come back in another order: the id finds the
+ * model again when the caller named it, the first one included.
+ */
+function carriedFallbackModel(models: ModelManagerModelConfig[], index: number, triesEarlierEntries: boolean) {
+  if (models.length < 2) return {};
+  return {
+    ...(index > 0 ? { fallbackModelIndex: index } : {}),
+    fallbackModelId: models[index]?.id,
+    ...(triesEarlierEntries ? { fallbackModelTriesEarlierEntries: true } : {}),
+  };
+}
+
+function carriedFallbackModelIndex(
+  models: ModelManagerModelConfig[],
+  carried: { fallbackModelIndex?: number; fallbackModelId?: string },
+): number {
+  const saved = carried.fallbackModelIndex ?? 0;
+  // Two models can share an id: the saved position tells them apart.
+  if (models[saved]?.id === carried.fallbackModelId) return saved;
+  const byId = models.findIndex(candidate => candidate.id === carried.fallbackModelId);
+  // An unnamed model gets a new random id each time the models resolve: its position is all there is.
+  return byId >= 0 ? byId : carried.fallbackModelIndex || 0;
+}
+
+/**
+ * True when a resumed run found its model by id at another position than the one it saved: the
+ * list came back in another order, so the entries now ahead of that model were not tried yet.
+ */
+function resumedInAnotherOrder(
+  models: ModelManagerModelConfig[],
+  carried: { fallbackModelIndex?: number; fallbackModelId?: string },
+): boolean {
+  const saved = carried.fallbackModelIndex ?? 0;
+  if (carried.fallbackModelId === undefined || models[saved]?.id === carried.fallbackModelId) return false;
+  return models.some(candidate => candidate.id === carried.fallbackModelId);
+}
+
 function executeStreamWithFallbackModels<T>(
   models: ModelManagerModelConfig[],
   logger?: IMastraLogger,
   startIndex = 0,
   throwIfInterrupted?: () => void,
+  tryEntriesBeforeStart = false,
 ): ExecuteStreamModelManager<T> {
   return async callback => {
-    let index = startIndex;
+    const order = [...models.slice(startIndex), ...(tryEntriesBeforeStart ? models.slice(0, startIndex) : [])];
     let finalResult: T | undefined;
-
-    let done = false;
     let lastError: unknown;
-    for (const modelConfig of models.slice(startIndex)) {
-      index++;
-
-      if (done) {
-        break;
-      }
-
+    for (const [attempt, modelConfig] of order.entries()) {
       try {
-        const isLastModel = index === models.length;
-        const result = await callback(modelConfig, isLastModel);
-        finalResult = result;
-        done = true;
+        const isLastModel = attempt === order.length - 1;
+        finalResult = await callback(modelConfig, isLastModel);
+        break;
       } catch (err) {
         throwIfInterrupted?.();
         // TripWire errors should be re-thrown immediately - they are intentional aborts
@@ -1273,14 +1305,14 @@ function executeStreamWithFallbackModels<T>(
 
         lastError = err;
 
-        const nextModel = models[index];
+        const nextModel = order[attempt + 1];
         if (nextModel) {
           logger?.warn(`Model ${modelConfig.model.modelId} failed; falling back to ${nextModel.model.modelId}`, {
             error: err,
             modelId: modelConfig.model.modelId,
             nextModelId: nextModel.model.modelId,
-            attempt: index,
-            totalModels: models.length,
+            attempt: attempt + 1,
+            totalModels: order.length,
           });
         } else {
           logger?.error(`Error executing model ${modelConfig.model.modelId}`, err);
@@ -1355,6 +1387,19 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
   // signal can rotate the response message mid-run, so counting step-start markers
   // would read the wrong parts.
   const transcriptSteps: (TranscriptStep | undefined)[] = [];
+  const apiErrorRows: Array<{ messageId: string; part: { type: `data-${string}`; data: unknown } }> = [];
+  const restoreApiErrorRows = (messageId: string) => {
+    const parts = messageList.get.all.db().find(message => message.id === messageId)?.content.parts ?? [];
+    const missing = apiErrorRows
+      .filter(row => row.messageId === messageId)
+      .filter(row => !parts.some(part => part.type === row.part.type && deepEqual(part.data, row.part.data)))
+      .map(row => row.part);
+    if (missing.length === 0) return;
+    messageList.add(
+      { id: messageId, role: 'assistant', content: { format: 2, parts: missing }, createdAt: new Date() },
+      'response',
+    );
+  };
   const pendingProviderToolCallsByToolCallId = new Map<string, PendingProviderToolCall>();
 
   const cleanupProviderToolSpans = (terminal: boolean) => {
@@ -1646,6 +1691,19 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         start: messageList.get.response.aiV5.ui().find(message => message.id === currentMessageId)?.parts.length ?? 0,
         end: 0,
       };
+      const apiErrorWriter: ProcessorStreamWriter | undefined = outputWriter
+        ? {
+            custom: async (
+              data: { type: string; data?: unknown; transient?: boolean },
+              options?: { messageId?: string },
+            ) => {
+              if (isDataChunk(data) && !data.transient) {
+                apiErrorRows.push({ messageId: currentMessageId, part: { type: data.type, data: data.data } });
+              }
+              return outputWriter(data as ChunkType, { ...options, messageId: currentMessageId });
+            },
+          }
+        : undefined;
 
       // Start the MODEL_STEP span at the beginning of LLM execution
       modelSpanTracker?.startStep();
@@ -1654,7 +1712,10 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       let warnings: any;
       let request: any;
       let rawResponse: any;
-      let activeFallbackModelIndex = inputData.fallbackModelIndex || 0;
+      let activeFallbackModelIndex = carriedFallbackModelIndex(models, inputData);
+      // Once a resume finds its model in another order, the run keeps the entries ahead of it eligible.
+      const triesEarlierEntries =
+        inputData.fallbackModelTriesEarlierEntries === true || resumedInAnotherOrder(models, inputData);
       let executedStepModel: string | undefined;
       // Set when the last model's input step processors throw. The turn ends in that
       // error instead of failing the run, so it is saved like any other failed turn.
@@ -1685,8 +1746,10 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         logger,
         activeFallbackModelIndex,
         throwIfInterrupted,
+        triesEarlierEntries,
       )(async (modelConfig, isLastModel) => {
-        activeFallbackModelIndex = models.findIndex(candidate => candidate.id === modelConfig.id);
+        // The entry itself, not its id: two entries can share an id.
+        activeFallbackModelIndex = models.indexOf(modelConfig);
         materializeFailedAttempt = undefined;
         settleRequest();
         settleRequest = startRunStep(options?.stepOwner ?? options?.abortSignal);
@@ -1831,6 +1894,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                 getRequestInputProcessors({ inputProcessors, llmRequestInputProcessors }),
               ),
               messageList,
+              runId,
               stepNumber: inputData.output?.steps?.length || 0,
               ...createObservabilityContext(stepTracingContext),
               requestContext,
@@ -2797,12 +2861,6 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             const currentRetryCount = inputData.processorRetryCount || 0;
             const canRetryError =
               maxErrorProcessorRetries !== undefined && currentRetryCount < maxErrorProcessorRetries;
-            const apiErrorWriter: ProcessorStreamWriter | undefined = outputWriter
-              ? {
-                  custom: async (data: { type: string }, options?: { messageId?: string }) =>
-                    outputWriter(data as ChunkType, { ...options, messageId: currentMessageId }),
-                }
-              : undefined;
 
             const errorResult = await processorRunner.runProcessAPIError({
               error,
@@ -2965,7 +3023,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           output: { text: '', toolCalls: [], usage: {}, steps },
           messages: { all: messageList.get.all.aiV5.model(), user: messageList.get.input.aiV5.model(), nonUser: [] },
           processorRetryCount: inputData.processorRetryCount,
-          ...(activeFallbackModelIndex > 0 ? { fallbackModelIndex: activeFallbackModelIndex } : {}),
+          ...carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries),
           ...(inputData.skipUnavailableAttachments ? { skipUnavailableAttachments: true } : {}),
         };
         if (!aborted) return result;
@@ -3082,13 +3140,6 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           processorStates,
         });
 
-        const apiErrorWriter2: ProcessorStreamWriter | undefined = outputWriter
-          ? {
-              custom: async (data: { type: string }, options?: { messageId?: string }) =>
-                outputWriter(data as ChunkType, { ...options, messageId: currentMessageId }),
-            }
-          : undefined;
-
         const errorResult = await processorRunner.runProcessAPIError({
           error: runState.state.apiError,
           messages: messageList.get.all.db(),
@@ -3098,7 +3149,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           retryCount: currentRetryCount,
           requestContext,
           tracingContext: modelSpanTracker?.getTracingContext() ?? tracingContext,
-          writer: apiErrorWriter2,
+          writer: apiErrorWriter,
           abortSignal: options?.abortSignal,
           messageId: currentMessageId,
           rotateResponseMessageId: () => {
@@ -3184,6 +3235,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // written again by the discard below.
         eagerCoordinator?.recarryCommittedWork(transcriptStep.messageId);
         messageList.rollbackToStepBoundary(transcriptStep.messageId, iterationBoundary);
+        restoreApiErrorRows(transcriptStep.messageId);
         // Same discard as the thrown-error path: this attempt's tool calls are dropped
         // (the step returns `toolCalls: []`), so its eager work must not survive either.
         await discardAttemptEagerWork();
@@ -3234,7 +3286,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           },
           messages,
           processorRetryCount: nextProcessorRetryCount,
-          ...(activeFallbackModelIndex > 0 ? { fallbackModelIndex: activeFallbackModelIndex } : {}),
+          ...carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries),
           ...(skipUnavailableAttachments ? { skipUnavailableAttachments } : {}),
         };
       }
@@ -3568,8 +3620,6 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       // contains both the tool execution and the text output, so no additional loop iteration is needed.
       // The shouldContinue/hasPendingToolCalls decision is computed above so reconciliation can run
       // before the returned snapshots are built.
-      const nextFallbackModelIndex = shouldContinue ? activeFallbackModelIndex : 0;
-
       // On terminal exit, materialize spans for provider tool calls whose result never arrived.
       // On retry (shouldRetry), pending calls from the rejected attempt must also be flushed —
       // the LLM will produce a fresh response with new tool calls.
@@ -3604,7 +3654,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         },
         output: {
           text,
-          toolCalls: shouldRetry ? [] : toolCalls, // Clear tool calls on retry
+          toolCalls: processOutputStepTripwire ? [] : toolCalls, // Rejected tool calls must never execute
           usage: usage ?? inputData.output?.usage,
           steps,
           ...(object ? { object } : {}),
@@ -3613,7 +3663,8 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // Track processor retry count for next iteration
         processorRetryCount: nextProcessorRetryCount,
         processorRetryFeedback: retryFeedbackText,
-        ...(nextFallbackModelIndex > 0 ? { fallbackModelIndex: nextFallbackModelIndex } : {}),
+        // A run that ends here never resumes, so it carries no model.
+        ...(shouldContinue ? carriedFallbackModel(models, activeFallbackModelIndex, triesEarlierEntries) : {}),
       };
     },
   });

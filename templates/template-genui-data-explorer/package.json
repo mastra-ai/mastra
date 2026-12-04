@@ -72,6 +72,8 @@
     "@copilotkit/runtime": {
       "zod": "$zod"
     },
+    "@ai-sdk/provider-utils@2": "4.0.66",
+    "@ai-sdk/provider-utils@3": "4.0.66",
     "@graphql-tools/utils@<12.0.1": "12.0.3",
     "@hono/node-server": "2.1.6",
     "@segment/analytics-node": {
@@ -85,8 +87,12 @@
     "readdir-glob": {
       "minimatch": "11.0.9"
     },
+    "serve-handler": {
+      "minimatch": "11.0.9"
+    },
     "tinypool@<2.1.2": "2.1.2",
-    "undici@<7.30.2": "7.30.2"
+    "undici@6": "7.30.2",
+    "zod@3": "4.6.7"
   },
   "engines": {
     "node": ">=24.15.0"

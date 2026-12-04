@@ -462,6 +462,35 @@ export interface WorkflowRunState {
    * runs; the workflow's `shouldPersistSnapshot` declined it.
    */
   guardedOnlySnapshot?: boolean;
+  /**
+   * @internal Random id the execution that stored a guarded-only snapshot picked for it. A declined
+   * suspend deletes the record only while it still carries this id, so a newer record stored under
+   * the same run id is kept.
+   */
+  guardedOnlySnapshotId?: string;
+  /**
+   * @internal Every resume or time travel event the evented start handler applied to this run, in
+   * order, so a repeated delivery of any of them does not rewrite the run again.
+   */
+  appliedTriggerEventIds?: string[];
+  /**
+   * @internal The occurrence the latest applied event expected on the step it targets. A resume event
+   * on storage v2 carries no step results, so a repeated delivery compares the stored step against this.
+   */
+  appliedTriggerTargetStartedBy?: string;
+  /**
+   * @internal The `workflow.start` event that took this run from `pending` to `running`. A start is
+   * written `pending` and dispatched; the evented start handler moves it with a compare-and-set, so a
+   * caller whose dispatch publish was rejected can still settle the run as failed only while no
+   * worker took it. A repeated delivery of this event finds it here.
+   */
+  startEventId?: string;
+  /**
+   * @internal Set by the evented `start()` and `startAsync()` on the `pending` run they write before the dispatch, so
+   * recovery can tell a started run no worker took yet from a run that was only created. The input can't tell: a
+   * start without input stores none.
+   */
+  startRequested?: true;
   /** Tripwire data when status is 'tripwire' */
   tripwire?: StepTripwireInfo;
   stepExecutionPath?: string[];
@@ -604,8 +633,24 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
    * whose side effects must not be re-driven by a blanket restart — durable
    * agent workflows set this to false because their recovery is owned by the
    * dedicated opt-in path (`recovery.durableAgents: 'auto'`).
+   *
+   * It also decides whether a default-engine run holds a storage run lease while
+   * it executes. On storage with run fencing, a leased run's saves carry that
+   * lease, so once another process takes the run over, storage refuses this
+   * process's saves and its call rejects with `STORAGE_RUN_FENCE_CONFLICT`.
    */
   autoRestartActiveRuns?: boolean;
+  /**
+   * How long, in milliseconds, the storage run lease of this workflow's runs lasts
+   * without a renewal. Only runs that take a lease use it (see
+   * `autoRestartActiveRuns`). The lease is renewed every third of it, so a step
+   * that blocks the event loop for longer than this lets another process take
+   * the run over. A restart over a lease that lapsed doubles it, up to 8 times
+   * this value. Defaults to `MASTRA_AGENT_THREAD_LEASE_TTL_MS` (15000).
+   * Values under 1000 are raised to 1000.
+   * `createRun({ leaseTtlMs })` overrides it for one run.
+   */
+  leaseTtlMs?: number;
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
   /**
    * Evaluates `shouldPersistSnapshot` before entering the durable operation so a

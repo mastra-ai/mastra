@@ -34,6 +34,7 @@ import {
   getExecutionOwnershipGuard,
   getRunFence,
   isExecutionFenceError,
+  MASTRA_DURABLE_EXECUTIONS_KEY,
   setExecutionClaim,
   withExecutionFence,
 } from './execution-fence';
@@ -43,7 +44,7 @@ import {
   getExecutionStreamProducer,
   withExecutionStreamProducer,
 } from './execution-stream-publisher';
-import { deleteRunRegistryEntry, setRunRegistryEntry } from './run-registry';
+import { deleteRunRegistryEntry, getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from './run-registry';
 import { getRunStreamPublisher } from './run-stream-publisher';
 import type { RunRegistryEntry } from './types';
 
@@ -137,6 +138,10 @@ describe('execution publisher transport boundaries (COR-1560)', () => {
     const mastra = new Mastra({ agents: { agent }, pubsub, logger: false });
     const options = { runId, agentId, mastra, claim: fence.claim };
     const publisher = getExecutionStreamProducer(options)!;
+    // The first resolution registered the run's placeholder entry and returned
+    // a wrapper that can retract it; resolving again returns the shared
+    // producer itself, which every nested publisher delegates to.
+    const producer = getExecutionStreamProducer(options)!;
     let reportLoss!: (error: DurableExecutionFenceError) => void;
     const guard = new ExecutionOwnershipGuard({
       observe: async () => {},
@@ -156,7 +161,7 @@ describe('execution publisher transport boundaries (COR-1560)', () => {
     const step = fencePubSub(withExecutionStreamProducer(pubsub, options), guard);
     const nested = withExecutionStreamProducer(step, options);
     const checks = vi.spyOn(guard, 'isLost');
-    const publications = vi.spyOn(publisher, 'publishEvent');
+    const publications = vi.spyOn(producer, 'publishEvent');
     try {
       if (lost) {
         reportLoss(
@@ -217,6 +222,71 @@ describe('execution publisher transport boundaries (COR-1560)', () => {
     });
     warn.mockRestore();
     await pubsub.close();
+  });
+
+  describe('placeholder retraction when a claim is superseded', () => {
+    async function setupPlaceholder() {
+      const pubsub = new EventEmitterPubSub();
+      const runId = crypto.randomUUID();
+      const fence = await claim(pubsub, runId);
+      const agent = new Agent({
+        id: agentId,
+        name: agentId,
+        instructions: 'Answer.',
+        model: 'openai/gpt-4o-mini',
+        durable: true,
+      });
+      const mastra = new Mastra({ agents: { agent }, pubsub, logger: false });
+      const options = { runId, agentId, mastra, claim: fence.claim };
+      // No entry existed, so this resolution registers the run's placeholder
+      // and returns the wrapper that can retract it.
+      const producer = getExecutionStreamProducer(options)!;
+      const entry = globalRunRegistry.get(runId)!;
+      expect(entry.isPlaceholder).toBe(true);
+      onTestFinished(async () => {
+        deleteRunRegistryEntry(runId, mastra);
+        await pubsub.close();
+      });
+      /** Supersede the claim, then publish through the stale producer. */
+      const refusedPublish = async () => {
+        await claim(pubsub, runId, 'takeover');
+        const error = await producer.publishEvent({ type: 'iteration-start', runId, data: {} }).then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+        expect(isExecutionFenceError(error)).toBe(true);
+      };
+      return { runId, mastra, entry, refusedPublish };
+    }
+
+    it('retracts a placeholder no other execution adopted', async () => {
+      const { runId, mastra, entry, refusedPublish } = await setupPlaceholder();
+      await refusedPublish();
+      expect(getRunRegistryEntry(runId, mastra)).toBeUndefined();
+      expect(entry.isPlaceholder).toBe(true);
+    });
+
+    it('keeps a placeholder a sibling execution adopted in place', async () => {
+      const { runId, mastra, entry, refusedPublish } = await setupPlaceholder();
+      // resolve-runtime adopts a placeholder by filling it in *in place*
+      // (`Object.assign(globalEntry, rebuilt)`), so the registry still holds
+      // this very object while it now carries another execution's live state.
+      Object.assign(entry, { isPlaceholder: false, tools: {} });
+
+      await refusedPublish();
+
+      expect(getRunRegistryEntry(runId, mastra)).toBe(entry);
+    });
+
+    it('keeps an entry that replaced the placeholder', async () => {
+      const { runId, mastra, refusedPublish } = await setupPlaceholder();
+      const replacement = { isPlaceholder: true } as RunRegistryEntry;
+      setRunRegistryEntry(runId, replacement, mastra);
+
+      await refusedPublish();
+
+      expect(getRunRegistryEntry(runId, mastra)).toBe(replacement);
+    });
   });
 
   it('drops queued direct-step events after their step guard is lost', async () => {
@@ -355,6 +425,51 @@ describe('execution publisher transport boundaries (COR-1560)', () => {
       await publisher.detach();
       deleteRunRegistryEntry(runId, mastra);
     }
+  });
+});
+
+// A claim reaches a worker inside a request context that crossed the broker as JSON, so its thread stream may arrive
+// in any shape. Only a stream id that is a string is kept, with the produced mode and its thread when well formed.
+describe('getExecutionClaim thread stream', () => {
+  /** The claim a worker reads for `run-1` after the request context carrying `claim` crossed the broker. */
+  const crossed = (claim: Record<string, unknown>) => {
+    const requestContext = new RequestContext();
+    requestContext.setRaw(MASTRA_DURABLE_EXECUTIONS_KEY, JSON.parse(JSON.stringify({ 'run-1': claim })));
+    return getExecutionClaim(requestContext, 'run-1');
+  };
+
+  it.each([
+    ['a string', 'stream-1'],
+    ['an empty object', {}],
+    ['a stream id that is not a string', { streamId: 1 }],
+    ['null', null],
+  ])('drops a thread stream that is %s', (_, threadStream) => {
+    expect(crossed({ executionId: 'execution-1', generation: 2, threadStream })).toEqual({
+      executionId: 'execution-1',
+      generation: 2,
+    });
+  });
+
+  it('keeps only the stream id of a thread stream', () => {
+    expect(
+      crossed({ executionId: 'execution-1', threadStream: { streamId: 'stream-1', extra: 1 } })?.threadStream,
+    ).toEqual({ streamId: 'stream-1' });
+  });
+
+  // A worker that reads no mode writes nothing to the thread, and the relay of the starting process is silent for a
+  // produced stream, so a mode lost on the way would leave followers without the run.
+  it('keeps the produced mode and the thread it writes to', () => {
+    const threadStream = { streamId: 'stream-1', mode: 'produced', threadId: 'thread-1', resourceId: 'user-1' };
+    expect(crossed({ executionId: 'execution-1', threadStream })?.threadStream).toEqual(threadStream);
+  });
+
+  it('drops a mode it does not know and thread fields of the wrong shape', () => {
+    expect(
+      crossed({
+        executionId: 'execution-1',
+        threadStream: { streamId: 'stream-1', mode: 'relayed', threadId: 7, resourceId: null },
+      })?.threadStream,
+    ).toEqual({ streamId: 'stream-1' });
   });
 });
 
@@ -1154,6 +1269,170 @@ describe('storage-backed ExecutionFence', () => {
     await expect(fence.verify()).rejects.toMatchObject({ id: EXECUTION_SUPERSEDED_ERROR_ID });
     expect(await fence.settle(async () => {})).toBe('superseded');
     await successor.settle(async () => {});
+  });
+
+  describe('after an event-loop stall longer than the lease (#30669)', () => {
+    // A blocked event loop moves the clock without letting the heartbeat run.
+    const stall = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+    it('renews instead of giving up when nobody else claimed the run', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      const renew = vi.spyOn(workflowsStore, 'renewRunOwnership');
+
+      stall(EXECUTION_LEASE_TTL_MS * 2);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(fence.isLost()).toBe(false);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS * 2);
+      expect(fence.isLost()).toBe(false);
+      expect(await workflowsStore.getRunOwnership({ runId: 'run-1' })).toMatchObject({
+        ownerId: fence.executionId,
+        generation: fence.generation,
+        live: true,
+      });
+      expect(await fence.settle(async () => {})).toBe('owned');
+    });
+
+    it('keeps the run when a renewal sent before the stall succeeds after it', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      const renew = workflowsStore.renewRunOwnership.bind(workflowsStore);
+      let unblock!: () => void;
+      const blocked = new Promise<void>(resolve => (unblock = resolve));
+      vi.spyOn(workflowsStore, 'renewRunOwnership').mockImplementationOnce(async args => {
+        await blocked;
+        return renew(args);
+      });
+
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+      // Longer than the lease plus the in-flight grace: the late tick must not decide before the response lands.
+      stall(EXECUTION_LEASE_TTL_MS * 3);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+      expect(fence.isLost()).toBe(false);
+
+      unblock();
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS * 2);
+      expect(fence.isLost()).toBe(false);
+      expect((await workflowsStore.getRunOwnership({ runId: 'run-1' }))?.live).toBe(true);
+      expect(await fence.settle(async () => {})).toBe('owned');
+    });
+
+    it('loses the run on the next tick when a renewal from before the stall is answered after a takeover', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      const renew = workflowsStore.renewRunOwnership.bind(workflowsStore);
+      let deliver!: () => void;
+      const delivered = new Promise<void>(resolve => (deliver = resolve));
+      vi.spyOn(workflowsStore, 'renewRunOwnership').mockImplementationOnce(async args => {
+        const result = await renew(args);
+        await delivered;
+        return result;
+      });
+
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+      stall(EXECUTION_LEASE_TTL_MS * 3);
+      const successor = await ExecutionFence.claim({
+        leaseProvider: NoopLeaseProvider,
+        workflowsStore,
+        agentId,
+        runId: 'run-1',
+        mode: 'recover',
+      });
+      deliver();
+      // The stale answer is only trusted until the next renewal, which the store refuses.
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+
+      expect(fence.isLost()).toBe(true);
+      await expect(fence.verify()).rejects.toMatchObject({ id: EXECUTION_SUPERSEDED_ERROR_ID });
+      expect(await fence.settle(async () => {})).toBe('superseded');
+      await successor.settle(async () => {});
+    });
+
+    it('gives up a hung renewal after the same number of ticks however long the stalls between them', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      vi.spyOn(workflowsStore, 'renewRunOwnership').mockImplementationOnce(() => new Promise(() => {}));
+      // A renewal in flight is waited on for two TTLs' worth of ticks, as without stalls.
+      const ticks = (2 * EXECUTION_LEASE_TTL_MS) / EXECUTION_LEASE_RENEW_INTERVAL_MS;
+
+      for (let tick = 1; tick < ticks; tick++) {
+        stall(EXECUTION_LEASE_TTL_MS * 3);
+        await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+        expect(fence.isLost()).toBe(false);
+      }
+      stall(EXECUTION_LEASE_TTL_MS * 3);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+
+      expect(fence.isLost()).toBe(true);
+      await expect(fence.verify()).rejects.toMatchObject({ id: EXECUTION_UNVERIFIED_ERROR_ID });
+    });
+
+    it('still loses the run to an execution that claimed it during the stall', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      const lost = vi.fn();
+      fence.onLost(lost);
+
+      stall(EXECUTION_LEASE_TTL_MS * 2);
+      const successor = await ExecutionFence.claim({
+        leaseProvider: NoopLeaseProvider,
+        workflowsStore,
+        agentId,
+        runId: 'run-1',
+        mode: 'recover',
+      });
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+
+      expect(lost).toHaveBeenCalledWith(expect.objectContaining({ id: EXECUTION_SUPERSEDED_ERROR_ID }));
+      expect(await fence.settle(async () => {})).toBe('superseded');
+      expect((await workflowsStore.getRunOwnership({ runId: 'run-1' }))?.ownerId).toBe(successor.executionId);
+      await successor.settle(async () => {});
+    });
+
+    it('marks the fence lost when renewals keep failing after the stall', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      vi.spyOn(workflowsStore, 'renewRunOwnership').mockRejectedValue(new Error('store unavailable'));
+
+      stall(EXECUTION_LEASE_TTL_MS * 2);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+      expect(fence.isLost()).toBe(false);
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS - EXECUTION_LEASE_RENEW_INTERVAL_MS);
+
+      expect(fence.isLost()).toBe(true);
+      await expect(fence.verify()).rejects.toMatchObject({ id: EXECUTION_UNVERIFIED_ERROR_ID });
+    });
+
+    it('does not renew a detached claim when a renewal answer arrives after a stall', async () => {
+      vi.useFakeTimers();
+      const { workflowsStore } = await stores();
+      const fence = await storageClaim(workflowsStore, 'run-1');
+      const renew = workflowsStore.renewRunOwnership.bind(workflowsStore);
+      let deliver!: () => void;
+      const delivered = new Promise<void>(resolve => (deliver = resolve));
+      const spy = vi.spyOn(workflowsStore, 'renewRunOwnership').mockImplementationOnce(async args => {
+        const result = await renew(args);
+        await delivered;
+        return result;
+      });
+
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_RENEW_INTERVAL_MS);
+      stall(EXECUTION_LEASE_TTL_MS * 3);
+      fence.detach();
+      deliver();
+      await vi.advanceTimersByTimeAsync(EXECUTION_LEASE_TTL_MS * 2);
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect((await workflowsStore.getRunOwnership({ runId: 'run-1' }))?.live).toBe(false);
+    });
   });
 
   // The renewal was sent before settle() released the claim and reached the store after it, so it renews nothing.

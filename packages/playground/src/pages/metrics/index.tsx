@@ -5,21 +5,11 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import type { PropertyFilterToken } from '@mastra/playground-ui/components/PropertyFilter';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
 import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import {
-  AgentRunsCard,
-  DistinctIdsCard,
-  LatencyCard,
-  MetricsGrid,
-  ScoresCard,
-  TokenUsageCard,
-  TraceVolumeCard,
-  BreakdownCard,
-  UsageCard,
-} from '@mastra/playground-ui/domains/metrics/components';
+import { MetricsGrid } from '@mastra/playground-ui/domains/metrics/components/metrics-grid/metrics-grid';
 import { MetricsProvider, isValidPreset } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import type { DatePreset, DateRange } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics';
 import { useMetricsFilters } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-filters';
-import { useMetricsLayout } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-layout';
+import { metricsLayout } from '@mastra/playground-ui/domains/metrics/lib/aggregate-gates';
 import {
   applyMetricsPropertyFilterTokens,
   createMetricsFilterBarFields,
@@ -29,12 +19,21 @@ import {
   saveMetricsFiltersToStorage,
 } from '@mastra/playground-ui/domains/metrics/metrics-filters';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { useAgentRunsKpiMetrics } from '@mastra/react/hooks/metrics';
 import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mastra/react/hooks/traces';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { useObservabilityStorageCapabilities } from '@/domains/configuration/hooks/use-observability-storage-capabilities';
+import { AgentRuns } from '@/domains/metrics/components/cards/agent-runs';
+import { Breakdown } from '@/domains/metrics/components/cards/breakdown';
+import { DistinctIds } from '@/domains/metrics/components/cards/distinct-ids';
+import { Latency } from '@/domains/metrics/components/cards/latency';
+import { Scores } from '@/domains/metrics/components/cards/scores';
+import { TokenUsage } from '@/domains/metrics/components/cards/token-usage';
+import { TraceVolume } from '@/domains/metrics/components/cards/trace-volume';
+import { Usage } from '@/domains/metrics/components/cards/usage';
 import { MetricsPageLayout } from '@/domains/metrics/components/metrics-page-layout';
 import { MetricsStorageGate } from '@/domains/metrics/components/metrics-storage-gate';
 import { useMetricsDrilldownNavigation } from '@/domains/metrics/hooks/use-metrics-drilldown-navigation';
@@ -241,24 +240,25 @@ function MetricsContent() {
 function MetricsCards() {
   const { openTraces, openLogs } = useMetricsDrilldownNavigation();
   const agent = EntityType.AGENT;
-  const layout = useMetricsLayout();
+  // While the capabilities load, or when they fail, the page keeps the cards from before trace and span aggregates.
+  const { data: capabilities } = useObservabilityCapabilities();
 
   const agentRuns = (
-    <AgentRunsCard
+    <AgentRuns
       onTimeRangeClick={range => openTraces({ rootEntityType: agent, window: range })}
       onViewErrors={() => openLogs({ rootEntityType: agent, status: 'error' })}
       onFailureTimeRangeClick={range => openTraces({ rootEntityType: agent, status: 'error', window: range })}
     />
   );
   const latency = (
-    <LatencyCard
+    <Latency
       onViewTraces={rootEntityType => openTraces({ rootEntityType })}
       onTimeRangeClick={range => openTraces({ window: range })}
     />
   );
   // Older servers (no trace and span aggregates): the cards before the unified layout.
   const usage = (
-    <UsageCard
+    <Usage
       onViewTraces={() => openTraces()}
       onAgentClick={entityName => openTraces({ rootEntityType: agent, entityName })}
       onModelClick={model => openTraces({ model })}
@@ -267,22 +267,22 @@ function MetricsCards() {
   );
 
   const tokenUsage = (
-    <TokenUsageCard onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
+    <TokenUsage onViewTraces={() => openTraces()} onTimeRangeClick={range => openTraces({ window: range })} />
   );
 
-  // Four charts in two rows, then the breakdown: usage and health first, who caused them below.
-  if (layout === 'unified') {
+  // The breakdown first, then four charts in two rows: who did what on top, usage and health below.
+  if (capabilities && metricsLayout(capabilities) === 'unified') {
     return (
       <div className="grid content-start gap-4 pb-6">
+        <Breakdown capabilities={capabilities} onRowClick={openTraces} />
         <MetricsGrid columns={2}>
           <MetricsGrid.Item>{tokenUsage}</MetricsGrid.Item>
           <MetricsGrid.Item>{agentRuns}</MetricsGrid.Item>
           <MetricsGrid.Item>{latency}</MetricsGrid.Item>
           <MetricsGrid.Item>
-            <DistinctIdsCard onTimeRangeClick={openTraces} />
+            <DistinctIds capabilities={capabilities} onTimeRangeClick={openTraces} />
           </MetricsGrid.Item>
         </MetricsGrid>
-        <BreakdownCard onRowClick={openTraces} />
       </div>
     );
   }
@@ -296,7 +296,7 @@ function MetricsCards() {
       </MetricsGrid>
       <MetricsGrid columns={2}>
         <MetricsGrid.Item>
-          <TraceVolumeCard
+          <TraceVolume
             onViewTraces={rootEntityType => openTraces({ rootEntityType })}
             onViewErrors={rootEntityType => openLogs({ rootEntityType, status: 'error' })}
             onEntityClick={(rootEntityType, entityName) => openTraces({ rootEntityType, entityName })}
@@ -304,7 +304,7 @@ function MetricsCards() {
         </MetricsGrid.Item>
         <MetricsGrid.Item>{usage}</MetricsGrid.Item>
       </MetricsGrid>
-      <ScoresCard />
+      <Scores />
     </div>
   );
 }

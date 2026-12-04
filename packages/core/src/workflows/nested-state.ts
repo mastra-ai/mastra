@@ -40,9 +40,12 @@ export function copyState<T>(value: T, copies = new Map<unknown, unknown>()): T 
   if (!Array.isArray(value) && !isPlainObject(value)) return value;
   if (copies.has(value)) return copies.get(value) as T;
   if (Array.isArray(value)) {
-    const copy: unknown[] = [];
+    // Same length, holes left as holes, so the copy indexes like the original.
+    const copy: unknown[] = new Array(value.length);
     copies.set(value, copy);
-    for (const item of value) copy.push(copyState(item, copies));
+    for (let i = 0; i < value.length; i++) {
+      if (i in value) copy[i] = copyState(value[i], copies);
+    }
     return copy as T;
   }
   const copy: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {};

@@ -46,6 +46,8 @@ export async function createAcpSession(
     planApprovalStartsGoal: false,
     unixSocketPubSub: false,
     disableMcp: false,
+    // runAcpServer owns SIGINT/SIGTERM and disconnects MCP during dispose.
+    mcpProcessHooks: false,
     disableHooks: false,
     // Project environment files must not mutate other ACP sessions.
     disableEnvFile: true,
