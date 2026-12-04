@@ -314,7 +314,9 @@ const isChevronName = name => CHEVRON_NAME.test(name) && !/^DisclosureChevron$/.
 // The state a disclosure follows: `open`, `expanded`, `collapsed`, `showDetails`, data-[state=open], aria-expanded.
 const DISCLOSURE_STATE = /open|close|expand|collaps|show|visible/i;
 // A sort direction turns a chevron too, but that chevron isn't a disclosure: `sorted === 'desc'`, aria-[sort=…].
-const SORT_STATE = /sort|\basc|\bdesc|ascending|descending/i;
+// Only a sort direction: `isSortMenuOpen` or `descriptionOpen` is still a disclosure.
+const SORT_STATE =
+  /\b(asc|desc|ascending|descending)\b|sort(ed)?(Dir|Direction|Order)|\bis(Asc|Desc)(ending)?\b|\[sort[=\]]|sort-(asc|desc)/i;
 const isDisclosureState = text => DISCLOSURE_STATE.test(text) && !SORT_STATE.test(text);
 const ROTATION = /(^|:)-?rotate-|rotate\(|^rotate$/;
 const DISCLOSURE_CHEVRON_MESSAGE =
