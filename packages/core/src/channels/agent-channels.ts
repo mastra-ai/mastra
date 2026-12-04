@@ -425,7 +425,7 @@ export class AgentChannels {
    * platform's native stop button. Returns whether a run was aborted.
    */
   protected async dispatchStop(args: { thread: StorageThreadType }): Promise<boolean> {
-    return this.agent.abortThreadStream({
+    return this.getDispatchAgent().abortThreadStream({
       threadId: args.thread.id,
       resourceId: args.thread.resourceId,
       clearPendingSignals: true,

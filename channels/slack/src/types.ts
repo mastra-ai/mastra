@@ -196,6 +196,11 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
    * of custom typing statuses, so this is off by default. Apps this provider
    * manages subscribe to the `agent_session_stopped` bot event when it is on:
    * new apps on creation, existing apps on the next startup.
+   *
+   * Anyone who can see Stop in a shared thread can stop the run. On agent
+   * controller channels, Stop only reaches the process that accepted the
+   * thread's last message; after a restart or on another replica the click
+   * does nothing.
    */
   agentSessions?: boolean;
 

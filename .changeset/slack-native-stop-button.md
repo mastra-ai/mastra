@@ -1,6 +1,6 @@
 ---
 '@mastra/core': patch
-'@mastra/slack': patch
+'@mastra/slack': minor
 ---
 
 Added opt-in support for Slack's native Stop button. Set `agentSessions: true` on `SlackProvider` to run each agent turn as a Slack Agent Session: Slack shows Stop while the agent works, and clicking it aborts the agent's in-flight run for that thread. A run that fails before it streams anything ends the session too, so Stop doesn't linger.
