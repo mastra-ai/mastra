@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { Agent } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import type { Processor } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Memory } from '@mastra/memory';
@@ -9,7 +10,7 @@ import { OBSERVATION_CONTEXT_PROMPT_THREAD, ObservationalMemory } from '@mastra/
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { CredentialStore } from '../../auth/types.js';
-import { MastraCodeAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from '../anthropic-prompt-cache.js';
 
 // A whole agent turn with observational memory, through the main agent's cache processor. Memory hints the start of
 // its context with `providerOptions.mastra: { cacheBoundary: true, boundaryName: 'before-observations' }` on the
@@ -134,7 +135,7 @@ async function turn(
     instructions,
     memory,
     model,
-    inputProcessors: [recorder, new MastraCodeAnthropicCacheProcessor()],
+    inputProcessors: [recorder, new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL })],
   });
 
   const threadId = `thread-${provider}${fresh ? '-fresh' : ''}`;

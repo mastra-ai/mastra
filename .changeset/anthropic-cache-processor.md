@@ -11,7 +11,7 @@ import { AnthropicCacheProcessor } from '@mastra/core/processors';
 const agent = new Agent({
   id: 'support',
   instructions: 'You help customers.',
-  model: 'anthropic/claude-sonnet-4-5',
+  model: 'anthropic/claude-sonnet-5-5',
   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
 });
 ```

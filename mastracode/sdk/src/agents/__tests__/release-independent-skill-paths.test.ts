@@ -11,11 +11,12 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Agent } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { MastraLanguageModelV2Mock } from '@mastra/core/test-utils/llm-mock';
 import { OBSERVATION_CONTEXT_PROMPT } from '@mastra/memory/processors';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { MastraCodeAnthropicCacheProcessor } from '../../providers/anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from '../../providers/anthropic-prompt-cache.js';
 // A namespace import, so the file still loads where the skills processor helper does not exist yet:
 // the Agent then adds its default skills processor, and the assertions below show what that costs.
 import * as workspaceModule from '../workspace.js';
@@ -159,7 +160,7 @@ describe('plugin skill paths in the system prompt', () => {
       { role: 'system', content: `${OBSERVATION_CONTEXT_PROMPT}\n<observations>synthetic</observations>` },
       ...prompt.slice(lastSystem + 1),
     ];
-    const result = new MastraCodeAnthropicCacheProcessor().processLLMRequest({
+    const result = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL }).processLLMRequest({
       prompt: withMemory,
       apiProviderId: 'anthropic.messages',
       state: {},

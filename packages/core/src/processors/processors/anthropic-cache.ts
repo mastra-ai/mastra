@@ -50,8 +50,29 @@ const cacheBoundaryHint = (message: PromptMessage) => {
   return mastra.boundaryName === 'before-observations' ? 'before-observations' : 'after-observations';
 };
 
+const isSystem = (message: PromptMessage): message is PromptMessage & { role: 'system' } => message.role === 'system';
+
 const isObservationChunk = (content: string) =>
   content.startsWith('<observations>\n') && content.endsWith('\n</observations>');
+
+/**
+ * Indexes of the messages to mark, most valuable first (-1 when there is none): the last system message, the latest
+ * message, the message before memory's context and memory's last observation chunk. Chat Completions routes merge the
+ * leading system messages into one, so they get only the first two.
+ */
+const cacheMarkCandidates = (prompt: LanguageModelV2Prompt, chatRoute: boolean, memory: ReadonlySet<unknown>) => {
+  const candidates = [prompt.findLastIndex(isSystem), prompt.length - 1];
+  if (chatRoute) return candidates;
+  const hintedBefore = prompt.findIndex(m => isSystem(m) && cacheBoundaryHint(m) === 'before-observations');
+  const hintedAfter = prompt.findLastIndex(m => isSystem(m) && cacheBoundaryHint(m) === 'after-observations');
+  // Memory without hints: its context starts at the first message it tagged, and its last chunk is found by text.
+  const before = hintedBefore >= 0 ? hintedBefore : prompt.findIndex(m => isSystem(m) && memory.has(m.content)) - 1;
+  const after =
+    hintedAfter >= 0
+      ? hintedAfter
+      : prompt.findLastIndex(m => isSystem(m) && memory.has(m.content) && isObservationChunk(m.content));
+  return [...candidates, prompt[before]?.role === 'system' ? before : -1, after];
+};
 
 const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRequestArgs['model']) => {
   const provider = typeof model?.provider === 'string' ? model.provider : undefined;
@@ -90,7 +111,7 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * @example
  * ```ts
  * const agent = new Agent({
- *   model: 'anthropic/claude-sonnet-4-5',
+ *   model: 'anthropic/claude-sonnet-5-5',
  *   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
  * });
  * ```
@@ -124,55 +145,19 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     if (!isAnthropicRoute(apiProviderId, model)) return undefined;
 
     const out = [...prompt];
-    // Marks left for this processor once the tools', request-level and already-present marks are counted.
+    const chatRoute = Boolean((apiProviderId ?? model?.provider)?.endsWith('.chat'));
+    const memory = new Set(messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG).map(message => message.content));
+    // The four marks less the tools', request-level and already-present ones. Keeping a mark already there is free.
     const otherMarks = typeof state?.[STATE_OTHER_MARKS_KEY] === 'number' ? state[STATE_OTHER_MARKS_KEY] : 0;
     let budget = MAX_ANTHROPIC_CACHE_MARKS - otherMarks - countPromptMarks(out);
-    // Marks in order of value; a mark that would pass the limit is left out, and keeping one already there is free.
-    const markAt = (index: number) => {
+    for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
+      if (index < 0) continue;
       const marked = this.#mark(out[index]!);
       const added = countPromptMarks([marked]) - countPromptMarks([out[index]!]);
-      if (added > budget) return;
+      if (added > budget) continue;
       out[index] = marked;
       budget -= added;
-    };
-
-    const lastIndex = out.length - 1;
-    const lastSystemIndex = out.findLastIndex(message => message.role === 'system');
-    if (lastSystemIndex >= 0) markAt(lastSystemIndex);
-    if (lastIndex >= 0 && lastIndex !== lastSystemIndex) markAt(lastIndex);
-
-    const chatRoute = (apiProviderId ?? model?.provider)?.endsWith('.chat');
-    if (chatRoute) return { prompt: out };
-
-    const memory = new Set(
-      (messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG) ?? [])
-        .map(message => message.content)
-        .filter((content): content is string => typeof content === 'string'),
-    );
-    const hintedBeforeMemory = out.findIndex(
-      message => message.role === 'system' && cacheBoundaryHint(message) === 'before-observations',
-    );
-    // Without memory's tags, everything after its 'before-observations' hint up to the last system message is its context.
-    const isMemory = (message: PromptMessage, index: number) =>
-      message.role === 'system' &&
-      (memory.size > 0 ? memory.has(message.content) : hintedBeforeMemory >= 0 && index > hintedBeforeMemory);
-    const memoryStart = hintedBeforeMemory >= 0 ? hintedBeforeMemory + 1 : out.findIndex(isMemory);
-    if (memoryStart < 0 || memoryStart > lastSystemIndex) return { prompt: out };
-
-    const beforeMemory = memoryStart - 1;
-    if (beforeMemory >= 0 && beforeMemory !== lastSystemIndex && out[beforeMemory]!.role === 'system') {
-      markAt(beforeMemory);
     }
-
-    const chunks = out
-      .map((message, index) => ({ message, index }))
-      .filter(({ message, index }) => index > memoryStart && index <= lastSystemIndex && isMemory(message, index));
-    const hinted = chunks.findLast(({ message }) => cacheBoundaryHint(message) === 'after-observations');
-    const boundary =
-      hinted ??
-      chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
-    if (boundary) markAt(boundary.index);
-
     return { prompt: out };
   }
 

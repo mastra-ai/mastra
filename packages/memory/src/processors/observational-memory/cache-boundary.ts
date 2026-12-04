@@ -34,28 +34,31 @@ export function markObservationCacheBoundary(
 ): Prompt | undefined {
   if (!apiProviderId || apiProviderId.endsWith('.chat')) return undefined;
   const memory = new Set(rendered?.filter((content): content is string => typeof content === 'string'));
-  const isMemory = (message: Prompt[number]) => message.role === 'system' && memory.has(message.content);
-  const boundary = prompt.findLastIndex(message => isMemory(message) && isObservationChunk(message.content as string));
+  const boundary = prompt.findLastIndex(m => isMemory(m, memory) && isObservationChunk(m.content as string));
   if (boundary < 0) return undefined;
-  const memoryStart = prompt.findIndex(isMemory);
+  const memoryStart = prompt.findIndex(m => isMemory(m, memory));
   const beforeMemory = memoryStart > 0 && prompt[memoryStart - 1]!.role === 'system' ? memoryStart - 1 : -1;
 
-  const hint = (message: Prompt[number], boundaryName: 'before-observations' | 'after-observations') =>
-    ({
-      ...message,
-      providerOptions: {
-        ...message.providerOptions,
-        mastra: { ...message.providerOptions?.mastra, cacheBoundary: true, boundaryName },
-      },
-    }) as Prompt[number];
   return prompt.map((message, index) =>
     index === boundary
-      ? hint(message, 'after-observations')
+      ? withCacheBoundary(message, 'after-observations')
       : index === beforeMemory
-        ? hint(message, 'before-observations')
+        ? withCacheBoundary(message, 'before-observations')
         : message,
   ) as Prompt;
 }
+
+const isMemory = (message: Prompt[number], memory: ReadonlySet<string>) =>
+  message.role === 'system' && memory.has(message.content);
+
+const withCacheBoundary = (message: Prompt[number], boundaryName: 'before-observations' | 'after-observations') =>
+  ({
+    ...message,
+    providerOptions: {
+      ...message.providerOptions,
+      mastra: { ...message.providerOptions?.mastra, cacheBoundary: true, boundaryName },
+    },
+  }) as Prompt[number];
 
 const isObservationChunk = (content: string) =>
   content.startsWith('<observations>\n') && content.endsWith('\n</observations>');

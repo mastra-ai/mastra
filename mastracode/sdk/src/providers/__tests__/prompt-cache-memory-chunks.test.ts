@@ -1,12 +1,13 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MessageList } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { CredentialStore } from '../../auth/types.js';
-import { MastraCodeAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from '../anthropic-prompt-cache.js';
 
 // Observational memory renders each observation chunk as its own closed `<observations>` block and adds new
 // chunks after the older ones, then date hints, the current task and the suggested response. The main agent's
@@ -114,7 +115,7 @@ describe('cache_control the main agent sends for observational memory chunks', (
       prompt[last] = { ...prompt[last], providerOptions: { mastra: { cacheBoundary: true } } };
     }
     // The main agent's input step, then its model request, as the agent runs them.
-    const processor = new MastraCodeAnthropicCacheProcessor();
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
     const state: Record<string, unknown> = {};
     processor.processInputStep({
       tools: Object.fromEntries((caller.tools ?? []).map(tool => [tool.name, tool])),

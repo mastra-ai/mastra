@@ -27,6 +27,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { defaultNotificationDeliveryDecision, readNotificationRoutingRequirement } from '@mastra/core/notifications';
 import {
   AgentsMDInjector,
+  AnthropicCacheProcessor,
   createBackgroundWorkSignalProcessor,
   CyberRefusalHandler,
   isBadRequestError,
@@ -70,7 +71,10 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
+  prepareProviderWebSearchRoute,
+  requestModelRoute,
   resolveModel,
+  resolveProviderWebSearchRoute,
   setHostModelRoute,
   startHostModelRouteOnRecentFallback,
 } from './agents/model.js';
@@ -129,7 +133,7 @@ import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
-import { MastraCodeAnthropicCacheProcessor } from './providers/anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -1597,6 +1601,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       tools: getGoalJudgeTools,
     },
     inputProcessors: async ({ requestContext }) => {
+      // The Mastra gateway's Chat Completions route keeps its own cache layout: with a project key the gateway owns
+      // the cache, and with an organization key the model's prompt-cache middleware marks it. Processors are built
+      // once per request and reused across fallback hops, so any gateway model on the route leaves the marks out.
+      const onGatewayChatRoute = async () => {
+        const controller = requestContext.get('controller') as Parameters<typeof requestModelRoute>[1];
+        const route = requestModelRoute(requestContext, controller);
+        for (const modelId of new Set([route.modelId, ...route.entries.map(entry => entry.modelId)])) {
+          await prepareProviderWebSearchRoute(modelId, { requestContext });
+          if (resolveProviderWebSearchRoute(modelId, { requestContext }) === 'mastra-gateway') return true;
+        }
+        return false;
+      };
+      // A route that can't be read here fails the model's own resolution too; keep the marks native routes need.
+      const cacheProcessors = (await onGatewayChatRoute().catch(() => false))
+        ? []
+        : [new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL })];
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
@@ -1612,7 +1632,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           ...readPluginProcessors().input.map(entry => entry.value),
           ...(pluginSignalLane?.getInputProcessors() ?? []),
           // Last, so its cache marks see the prompt every other processor built.
-          new MastraCodeAnthropicCacheProcessor(),
+          ...cacheProcessors,
         ];
         const providesSkills = (p: (typeof rest)[number]) =>
           p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');

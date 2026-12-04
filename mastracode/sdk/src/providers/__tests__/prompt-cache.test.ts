@@ -1,10 +1,11 @@
 import { MessageList } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { AuthCredential, CredentialStore } from '../../auth/types.js';
-import { MastraCodeAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL } from '../anthropic-prompt-cache.js';
 import { createPromptCacheMiddleware, opencodeClaudeMaxProvider } from '../claude-max.js';
 
 function fakeStore(data: Record<string, AuthCredential>): CredentialStore {
@@ -77,26 +78,19 @@ const cachedIndexes = (prompt: any[]) =>
     return parts.some((part: any) => part.providerOptions?.anthropic?.cacheControl) ? [index] : [];
   });
 
-// The main agent's AnthropicCacheProcessor marks the prompt before the model's middleware sees it.
-describe('MastraCodeAnthropicCacheProcessor', () => {
-  const run = (apiProviderId: string | undefined) =>
-    new MastraCodeAnthropicCacheProcessor().processLLMRequest({
-      prompt: conversationPrompt(),
-      model: { provider: apiProviderId ?? 'mastracode', modelId: 'anthropic/claude-sonnet-4-5' },
-      apiProviderId,
-      state: {},
-    } as any);
-
+// The main agent's AnthropicCacheProcessor marks the prompt before the model's middleware sees it. Which routes
+// get it is decided where the agent's input processors are built (see __tests__/index.test.ts).
+describe('main agent AnthropicCacheProcessor', () => {
   it('marks native Anthropic Messages routes with 1h marks', () => {
-    const out = run('anthropic.messages')?.prompt as any[];
+    const out = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL }).processLLMRequest({
+      prompt: conversationPrompt(),
+      model: { provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' },
+      apiProviderId: 'anthropic.messages',
+      state: {},
+    } as any)?.prompt as any[];
 
     expect(cachedIndexes(out)).toEqual([1, 4]);
     expect(out[1].providerOptions).toEqual(oneHourCache);
-  });
-
-  // Project keys: the gateway owns the cache. Organization keys: the model's middleware marks it.
-  it.each([['openrouter.chat'], [undefined]])('leaves the Mastra gateway route (%s) alone', apiProviderId => {
-    expect(run(apiProviderId)).toBeUndefined();
   });
 });
 
@@ -253,7 +247,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       apiKey: 'test',
     });
     // The main agent's processor marks each prompt, then the model's middleware sees it.
-    const processor = new MastraCodeAnthropicCacheProcessor();
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
     for (const { prompt, messageList } of prompts) {
       const marked = processor.processLLMRequest({
         prompt,
@@ -348,7 +342,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     prompt[0] = { ...prompt[0], providerOptions: callerMark };
     prompt[1] = { ...prompt[1], providerOptions: callerMark };
 
-    const processor = new MastraCodeAnthropicCacheProcessor();
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
     const state: Record<string, unknown> = {};
     processor.processInputStep({ tools: {}, providerOptions: callerMark, state } as any);
     const marked = processor.processLLMRequest({

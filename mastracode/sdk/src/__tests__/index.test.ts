@@ -23,6 +23,11 @@ const createMastraCodeGatewayMock = vi.fn(() => mastraCodeGatewayMock);
 const mastraCodeCatalogProviderMock = vi.fn();
 const createMastraCodeModelCatalogProviderMock = vi.fn(() => mastraCodeCatalogProviderMock);
 const resolveModelMock = vi.fn();
+const requestModelRouteMock = vi.fn((): { entries: { modelId: string }[]; modelId: string | undefined } => ({
+  entries: [],
+  modelId: undefined,
+}));
+const resolveProviderWebSearchRouteMock = vi.fn((_modelId: string | undefined): string | undefined => undefined);
 const knowledgeScopeTreeMock = vi.fn(async () => ({
   identityKey: 'identity-key',
   defaultLevel: 'resource' as const,
@@ -350,8 +355,10 @@ vi.mock('../agents/model.js', () => ({
   createMastraCodeModelCatalogProvider: createMastraCodeModelCatalogProviderMock,
   getDynamicModel: vi.fn(),
   getGoalJudgeModel: vi.fn(),
-  requestModelRoute: vi.fn(() => ({ entries: [], host: false, modelId: undefined, thinkingLevel: undefined })),
+  prepareProviderWebSearchRoute: vi.fn(() => undefined),
+  requestModelRoute: requestModelRouteMock,
   resolveModel: resolveModelMock,
+  resolveProviderWebSearchRoute: resolveProviderWebSearchRouteMock,
   setHostModelRoute: vi.fn(),
   startHostModelRouteOnRecentFallback: vi.fn(),
 }));
@@ -2439,6 +2446,44 @@ describe('createMastraCode', () => {
       'mastracode-account-start-notice',
       'anthropic-cache',
     ]);
+  });
+
+  describe('Anthropic cache processor on Mastra gateway routes', () => {
+    const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
+    const resolveIds = async (route: { entries: { modelId: string }[]; modelId: string | undefined }) => {
+      requestModelRouteMock.mockReturnValue(route);
+      resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
+        modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
+      );
+      try {
+        const { createMastraCode } = await import('../index.js');
+        await createMastraCode({ disablePlugins: true });
+        return (await resolveInputProcessors()).map(processor => processor.id);
+      } finally {
+        requestModelRouteMock.mockReset();
+        requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
+        resolveProviderWebSearchRouteMock.mockReset();
+      }
+    };
+
+    // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
+    // key's model middleware marks it.
+    it('leaves the cache processor out when the model goes to the gateway chat route', async () => {
+      expect(await resolveIds({ entries: [], modelId: gatewayModel })).not.toContain('anthropic-cache');
+    });
+
+    it('leaves it out when any model in the fallback route goes to the gateway chat route', async () => {
+      const ids = await resolveIds({
+        entries: [{ modelId: 'anthropic/claude-opus-4-6' }, { modelId: gatewayModel }],
+        modelId: 'anthropic/claude-opus-4-6',
+      });
+      expect(ids).not.toContain('anthropic-cache');
+    });
+
+    it('keeps it, last, for native Anthropic routes', async () => {
+      const ids = await resolveIds({ entries: [], modelId: 'anthropic/claude-opus-4-6' });
+      expect(ids.at(-1)).toBe('anthropic-cache');
+    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {

@@ -5,7 +5,7 @@ import type { MastraLanguageModel } from '../../llm/model/shared.types';
 import type { ProcessLLMRequestArgs } from '../index';
 import { AnthropicCacheProcessor } from './anthropic-cache';
 
-const anthropicModel = { provider: 'anthropic.messages', modelId: 'claude-sonnet-4-5' } as MastraLanguageModel;
+const anthropicModel = { provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' } as MastraLanguageModel;
 const openaiModel = { provider: 'openai.responses', modelId: 'gpt-5' } as MastraLanguageModel;
 
 const oneHour = { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } };
@@ -254,7 +254,7 @@ describe('AnthropicCacheProcessor', () => {
     const out = await run(new AnthropicCacheProcessor(), prompt, {
       messageList,
       apiProviderId: 'openrouter.chat',
-      model: { provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' } as MastraLanguageModel,
+      model: { provider: 'openrouter', modelId: 'anthropic/claude-sonnet-5.5' } as MastraLanguageModel,
     });
 
     expect(markedIndexes(out)).toEqual([5, 8]);
@@ -263,7 +263,7 @@ describe('AnthropicCacheProcessor', () => {
   it('marks Anthropic models routed through a gateway by model id', async () => {
     const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
       apiProviderId: undefined,
-      model: { provider: 'mastra', modelId: 'anthropic/claude-sonnet-4-5' } as MastraLanguageModel,
+      model: { provider: 'mastra', modelId: 'anthropic/claude-sonnet-5-5' } as MastraLanguageModel,
     });
 
     expect(markedIndexes(out)).toEqual([1, 4]);
