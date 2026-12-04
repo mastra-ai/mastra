@@ -90,6 +90,8 @@
   --warning-bright: var(--amber-500);
   --success-bright: var(--green-400);
   --info-bright: var(--blue-400);
+  /* Databases keep the colors they had before the ramp retune: pinned on the soft ramp, which did not move. */
+  --database-indicator: var(--amber-soft-300);
   --session-initializing: var(--orange-400);
 }
 
@@ -182,6 +184,7 @@ html.light {
   --warning-bright: var(--amber-700);
   --success-bright: var(--green-600);
   --info-bright: var(--blue-600);
+  --database-indicator: var(--amber-soft-600);
   --session-initializing: var(--orange-500);
 }
 
@@ -224,6 +227,7 @@ html.light {
   --color-badge-amber-subtle: var(--badge-amber-subtle);
   --color-badge-amber-edge: var(--badge-amber-edge);
   --color-badge-amber-indicator: var(--badge-amber-indicator);
+  --color-database-indicator: var(--database-indicator);
   --color-badge-amber-foreground: var(--badge-amber-foreground);
   --color-badge-blue-strong: var(--badge-blue-strong);
   --color-badge-blue-subtle: var(--badge-blue-subtle);
