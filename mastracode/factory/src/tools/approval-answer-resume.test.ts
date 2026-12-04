@@ -717,7 +717,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
               ).toHaveLength(1),
             { timeout: 30_000 },
           );
-          expect(mock.getRequests().length - requestsBefore).toBe(1);
+          // The thread title can be generated in this window; only the turn itself counts.
+          const turns = mock
+            .getRequests()
+            .slice(requestsBefore)
+            .filter(request => !JSON.stringify(request.body).includes('generate a short title'));
+          expect(turns).toHaveLength(1);
           expect(fixture.reopened!.mode.get()).toBe('build');
           expect(await fixture.reopened!.thread.getSettingOn({ threadId, key: 'currentModeId' })).toBe('build');
         });

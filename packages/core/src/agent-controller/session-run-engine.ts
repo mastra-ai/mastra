@@ -1119,7 +1119,13 @@ export class SessionRunEngine {
                 deferredAbort ||
                 binding.abortSignal?.aborted ||
                 this.#session.run.bindingGeneration() !== armedBindingGeneration ||
-                (dispatchAttempted && !(await this.#isAwaitingApproval(agent, binding, toolCallId)))
+                (dispatchAttempted &&
+                  !(await this.#confirmAwaitingApproval(
+                    agent,
+                    binding,
+                    toolCallId,
+                    () => this.#session.run.bindingGeneration() === armedBindingGeneration,
+                  )))
               ) {
                 throw error;
               }
@@ -1652,16 +1658,26 @@ export class SessionRunEngine {
   }
 
   /**
-   * Whether storage still lists `toolCallId` as awaiting approval on the run
-   * that parked it. A resume that failed after dispatch may or may not have
-   * consumed the snapshot; only a confirmed pending call is safe to re-arm.
+   * After a failed resume, whether storage confirms `toolCallId` still awaits
+   * approval, so it is safe to offer again: a resume that failed after dispatch
+   * may or may not have consumed the snapshot. A read that fails says nothing, so
+   * it is retried for a while; a confirmed answer either way ends the wait, and
+   * so does an aborted stream or the session being bound elsewhere.
    */
-  async #isAwaitingApproval(
+  async #confirmAwaitingApproval(
     agent: Agent,
-    binding: { threadId?: string; runId?: string; resourceId?: string },
+    binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
     toolCallId: string,
+    stillBound: () => boolean,
   ): Promise<boolean> {
-    return (await this.#isStoredCall([agent], binding, toolCallId, { approval: true })) === true;
+    const deadline = Date.now() + STORED_CALL_WAIT_MS;
+    while (!binding.abortSignal?.aborted && stillBound()) {
+      const stored = await this.#isStoredCall([agent], binding, toolCallId, { approval: true });
+      if (stored !== undefined) return stored && stillBound() && !binding.abortSignal?.aborted;
+      if (Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
+    }
+    return false;
   }
 
   /**
