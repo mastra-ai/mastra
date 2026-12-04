@@ -5521,6 +5521,21 @@ export class WorkflowEventProcessor extends EventProcessor {
    * - `ok: false, retry: false` — terminal/poison failure, the transport
    *   should drop the event (or return 4xx for HTTP push).
    */
+  /**
+   * Whether the stored status of the event's run is `canceled`, which makes the dispatch drop every event of the run
+   * but its end and its cancel. A failed read counts as not canceled.
+   */
+  async #isRunCanceled(event: Event): Promise<boolean> {
+    const workflowName = (event.data as { workflowId?: string } | undefined)?.workflowId;
+    if (!workflowName) return false;
+    try {
+      const store = await this.mastra.getStorage()?.getStore('workflows');
+      return (await store?.loadWorkflowRunStatus({ workflowName, runId: event.runId })) === 'canceled';
+    } catch {
+      return false;
+    }
+  }
+
   async handle(event: Event): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     if (!reachesOtherProcesses(this.mastra.pubsub)) return this.#handle(event);
     const context = new RequestContext<unknown>(Object.entries(event.data?.requestContext ?? {}));
@@ -5531,8 +5546,11 @@ export class WorkflowEventProcessor extends EventProcessor {
         endFailedIteration(this.mastra, event);
         // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
         // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
-        // with the starting process, which releases it, or lets it expire.
-        await publishProducedRunEnd(this.mastra, event, { writeFailure: true });
+        // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
+        // run was already canceled ends nothing: the cancellation is the stream's end.
+        if (!(event.type === 'workflow.fail' && (await this.#isRunCanceled(event)))) {
+          await publishProducedRunEnd(this.mastra, event, { writeFailure: true });
+        }
       }
       return result;
     }
