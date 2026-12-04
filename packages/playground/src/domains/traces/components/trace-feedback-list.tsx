@@ -49,6 +49,8 @@ export function TraceFeedbackList({ traceId, feedbackOptions }: TraceFeedbackLis
       {(shownPage > 0 || shown.pagination?.hasMore) && (
         <TablePagination
           aria-label="Feedback pages"
+          numbers={false}
+          align="start"
           page={shownPage}
           hasMore={shown.pagination?.hasMore ?? false}
           onPageChange={page => setPaging({ page, shownBefore: shownPage })}

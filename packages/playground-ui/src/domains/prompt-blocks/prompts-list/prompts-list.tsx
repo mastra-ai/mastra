@@ -52,54 +52,57 @@ export function PromptsList({
     return <DataListSkeleton columns={COLUMNS} />;
   }
 
+  const showPager = onPageChange && (pageCount > 1 || page > 0);
+
   return (
-    <>
-      <DataList columns={COLUMNS} scrollRef={containerRef}>
-        <DataList.Top>
-          <DataList.TopCell>Name</DataList.TopCell>
-          <DataList.TopCell>Description</DataList.TopCell>
-          <DataList.TopCell className="text-center">Has Draft</DataList.TopCell>
-          <DataList.TopCell className="text-center">Is Published</DataList.TopCell>
-          {onSortChange ? (
-            <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
-              Updated
-            </DataList.SortableTopCell>
-          ) : (
-            <DataList.TopCell>Updated</DataList.TopCell>
-          )}
-        </DataList.Top>
+    <DataList
+      columns={COLUMNS}
+      scrollRef={containerRef}
+      footer={
+        showPager && (
+          <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
+        )
+      }
+    >
+      <DataList.Top>
+        <DataList.TopCell>Name</DataList.TopCell>
+        <DataList.TopCell>Description</DataList.TopCell>
+        <DataList.TopCell className="text-center">Has Draft</DataList.TopCell>
+        <DataList.TopCell className="text-center">Is Published</DataList.TopCell>
+        {onSortChange ? (
+          <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
+            Updated
+          </DataList.SortableTopCell>
+        ) : (
+          <DataList.TopCell>Updated</DataList.TopCell>
+        )}
+      </DataList.Top>
 
-        {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
+      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Prompts match your search" /> : null}
 
-        {filteredData.map((block, index) => {
-          const name = truncateString(block.name, 50);
-          const description = truncateString(block.description ?? '', 200);
+      {filteredData.map((block, index) => {
+        const name = truncateString(block.name, 50);
+        const description = truncateString(block.description ?? '', 200);
 
-          return (
-            <DataList.RowLink
-              key={block.id}
-              to={paths.cmsPromptBlockEditLink(block.id)}
-              LinkComponent={Link}
-              {...getRowProps(index)}
-            >
-              <DataList.NameCell>{name}</DataList.NameCell>
-              <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-              <DataList.TextCell className="text-center">
-                {(block.hasDraft || !block.activeVersionId) && (
-                  <IconCheckmark2Medium className="mx-auto size-icon-md" />
-                )}
-              </DataList.TextCell>
-              <DataList.TextCell className="text-center">
-                {block.activeVersionId && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-              </DataList.TextCell>
-              <DataList.DateCell timestamp={block.updatedAt} />
-            </DataList.RowLink>
-          );
-        })}
-      </DataList>
-      {onPageChange && (pageCount > 1 || page > 0) && (
-        <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
-      )}
-    </>
+        return (
+          <DataList.RowLink
+            key={block.id}
+            to={paths.cmsPromptBlockEditLink(block.id)}
+            LinkComponent={Link}
+            {...getRowProps(index)}
+          >
+            <DataList.NameCell>{name}</DataList.NameCell>
+            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+            <DataList.TextCell className="text-center">
+              {(block.hasDraft || !block.activeVersionId) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
+            </DataList.TextCell>
+            <DataList.TextCell className="text-center">
+              {block.activeVersionId && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
+            </DataList.TextCell>
+            <DataList.DateCell timestamp={block.updatedAt} />
+          </DataList.RowLink>
+        );
+      })}
+    </DataList>
   );
 }

@@ -18,6 +18,8 @@ export function ExamplesPager({
   return (
     <TablePagination
       aria-label="Example pages"
+      numbers={false}
+      align="start"
       className="mt-3"
       page={Math.floor(offset / EXAMPLES_PAGE_SIZE)}
       pageCount={pageCount}

@@ -103,6 +103,7 @@ function TraceScoresPagination({
   return (
     <TablePagination
       aria-label="Score pages"
+      numbers={false}
       page={pagination.page}
       pageCount={pageCount}
       onPageChange={onPageChange}

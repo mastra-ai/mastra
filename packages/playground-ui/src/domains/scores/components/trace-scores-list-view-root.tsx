@@ -32,6 +32,7 @@ export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }:
       {(pageCount > 1 || (pagination.page ?? 0) > 0) && (
         <TablePagination
           aria-label="Score pages"
+          numbers={false}
           page={pagination.page ?? 0}
           pageCount={pageCount}
           onPageChange={onPageChange}
