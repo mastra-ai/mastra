@@ -266,45 +266,35 @@ describe('command suggestions on screen', () => {
       applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
     });
 
-  it('leave the screen and the scrollback as they were when they shrink and close', async () => {
-    app = createApp();
-    suggest();
-    await app.render();
-    const before = { screen: app.screen(), scrollback: app.scrollback() };
-    await type('/');
-    expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(0);
-    expect(app.screen().at(-1)).toContain('status line');
-
-    await type('c');
-    expect(rowWith(app.screen(), 'c4')).toBe(-1);
-    expect(app.screen().at(-1)).toContain('status line');
-
-    app.editor.setText('');
-    await app.render();
-    expect(app.screen()).toEqual(before.screen);
-    expect(app.scrollback()).toEqual(before.scrollback);
-  });
-
-  it('keep the prompt on the same row while they narrow and widen as you type', async () => {
+  it('keep the prompt on its row while they narrow, widen and close, with empty rows under it', async () => {
     app = createApp();
     suggest();
     await app.render();
     await type('/');
     const prompt = rowWith(app.screen(), '/');
     expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
+    const above = app.screen().slice(0, prompt);
 
     await type('c');
     expect(rowWith(app.screen(), 'c4')).toBe(-1);
     expect(app.screen()[prompt]).toMatch(/\/\s*c/);
-    expect(rowWith(app.screen(), 'c1')).toBeGreaterThan(prompt);
-    expect(app.screen().at(-1)).toContain('status line');
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(rowWith(app.screen(), 'c1'));
 
     await type('\x7f');
     expect(rowWith(app.screen(), '/')).toBe(prompt);
     expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
+
+    app.editor.setText('');
+    await app.render();
+    // The input stays where it was; the rows the list took are empty under the status line (pi's editor).
+    expect(rowWith(app.screen(), '→')).toBe(prompt);
+    expect(app.screen().slice(0, prompt)).toEqual(above);
+    expect(app.screen().at(-1)).toBe('');
+    const chat = [...app.scrollback(), ...app.screen()].filter(row => row.startsWith('chat '));
+    expect(chat).toEqual(Array.from({ length: 60 }, (_, i) => `chat ${i + 1}`));
   });
 
-  it('keep the prompt on screen when the terminal gets shorter while they are narrowed', async () => {
+  it('keep the prompt on screen when the terminal gets shorter while they are open', async () => {
     app = createApp();
     suggest();
     await app.render();
@@ -313,20 +303,6 @@ describe('command suggestions on screen', () => {
     app.resize(80, 7);
     await app.render();
     expect(app.screen().some(row => /\/\s*c/.test(row))).toBe(true);
-    expect(app.screen().at(-1)).toContain('status line');
-  });
-
-  it('leave no blank rows under the status line once the menu they opened closes', async () => {
-    app = createApp();
-    suggest();
-    await app.render();
-    const before = app.screen();
-    await type('/c');
-    app.editor.setText('');
-    openList(app.ui, 12);
-    await app.render();
-    app.send('\x1b');
-    await app.render();
-    expect(app.screen()).toEqual(before);
+    expect(rowWith(app.screen(), 'status line')).toBeGreaterThan(0);
   });
 });

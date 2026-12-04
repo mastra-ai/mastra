@@ -16,10 +16,8 @@ function promptRow(terminal: Terminal): number {
 
 export const slashSuggestionsPromptRowScenario: McE2eScenario = {
   name: 'slash-suggestions-prompt-row',
-  description:
-    'The input stays on its row while slash suggestions narrow and widen, and returns to the bottom when they close.',
-  testName:
-    'keeps the input on the same row while slash suggestions narrow and returns it to the bottom when they close',
+  description: 'The input stays on its row while slash suggestions open, narrow, widen and close.',
+  testName: 'keeps the input on the same row while slash suggestions narrow, widen and close',
   async run({ terminal, runtime }) {
     runtime.startLiveOutput(terminal);
     await runtime.waitForScreenText(/Project:/i, terminal);
@@ -69,15 +67,13 @@ export const slashSuggestionsPromptRowScenario: McE2eScenario = {
 
     terminal.write(BACKSPACE);
     await runtime.sleep(300);
+    // Closing the list leaves the input on its row too, with the rows the list took empty under it (pi's editor).
     const closed = promptRow(terminal);
-    if (closed !== bottom) {
-      throw new Error(`Expected the input back at row ${bottom} once the suggestions closed, got ${closed}`);
+    if (closed !== open) {
+      throw new Error(`Expected the input to stay on row ${open} once the suggestions closed, got ${closed}`);
     }
-    const rows = terminal.serialize().view.split('\n');
-    if (!/build|plan/i.test(rows[rows.length - 1] ?? '')) {
-      throw new Error(
-        `Expected the status line on the last row, no blank rows under it\n\n${terminal.serialize().view}`,
-      );
+    if (!/build|plan/i.test(terminal.serialize().view.split('\n')[closed + 3] ?? '')) {
+      throw new Error(`Expected the status line right under the input\n\n${terminal.serialize().view}`);
     }
 
     terminal.keyCtrlC();
