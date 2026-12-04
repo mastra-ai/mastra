@@ -2068,12 +2068,13 @@ export class EventedRun<
   }): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Any rejection before the dispatch (validation, the start callback, span setup, a dispatch publish whose run no
     // worker took) reached no worker, so it is marked for callers that leave the run's end to the workers. A rejected
-    // publish whose start a worker took doesn't reject: the run is dispatched. A value that cannot be marked (a broker
-    // that rejects with a string) is wrapped in an Error that keeps it as its cause.
-    const dispatch = { done: false };
+    // publish whose start a worker took doesn't reject: the run is dispatched. A rejected publish whose outcome storage
+    // couldn't settle rejects unmarked: a worker may hold the run. A value that cannot be marked (a broker that rejects
+    // with a string) is wrapped in an Error that keeps it as its cause.
+    const dispatch = { done: false, ownershipUnknown: false };
     return this.runExecution(executionEpoch =>
       this.#executeStart(executionEpoch, params, dispatch).catch((error: unknown) => {
-        if (dispatch.done) throw error;
+        if (dispatch.done || dispatch.ownershipUnknown) throw error;
         const markable =
           typeof error === 'object' && error !== null ? error : new Error(String(error), { cause: error });
         markUndispatched(markable);
@@ -2084,7 +2085,8 @@ export class EventedRun<
 
   /**
    * Start the run: validate, save its running snapshot and dispatch `workflow.start`, then wait for its result.
-   * @param dispatch - Set to done once `workflow.start` was published
+   * @param dispatch - Set to done once `workflow.start` was published, and to ownership unknown when its publish
+   * rejected and storage couldn't tell whether a worker took it
    */
   async #executeStart(
     executionEpoch: number,
@@ -2097,7 +2099,7 @@ export class EventedRun<
       tracingContext,
       actor,
     }: Parameters<EventedRun<TEngineType, TSteps, TState, TInput, TOutput, TStorageVersion>['start']>[0],
-    dispatch: { done: boolean },
+    dispatch: { done: boolean; ownershipUnknown: boolean },
   ): Promise<WorkflowResult<TState, TInput, TOutput, TSteps, TStorageVersion>> {
     // Add validation checks
     if (this.serializedStepGraph.length === 0) {
@@ -2215,9 +2217,11 @@ export class EventedRun<
           dispatched = true;
           dispatch.done = true;
         },
-        settleRejectedStart: error => {
+        settleRejectedStart: async error => {
           settled = true;
-          return this.#failUndispatchedRun(error);
+          const outcome = await this.#failUndispatchedRun(error);
+          if (outcome === 'unknown') dispatch.ownershipUnknown = true;
+          return outcome !== 'taken';
         },
       });
     } catch (error) {
@@ -2367,9 +2371,10 @@ export class EventedRun<
         perStep,
         storageVersion: this.storageVersion,
         onDispatched: markDispatched,
-        settleRejectedStart: error => {
+        // startAsync() marks no rejection undispatched, so an outcome storage couldn't settle only rejects.
+        settleRejectedStart: async error => {
           settled = true;
-          return this.#failUndispatchedRun(error);
+          return (await this.#failUndispatchedRun(error)) !== 'taken';
         },
       })
       .catch(async error => {
@@ -2607,9 +2612,10 @@ export class EventedRun<
    * The run was written as `pending` and its start failed before the dispatch, or its dispatch publish
    * rejected. Record the failure, unless a worker took the start meanwhile: a broker can store an
    * event and still reject its publish.
-   * @returns Whether the run is settled as never dispatched; false when a worker took the start
+   * @returns `settled` when the run is settled as never dispatched, `taken` when a worker took the start, and
+   * `unknown` when storage failed, so whether a worker took the start can't be told
    */
-  async #failUndispatchedRun(error: unknown): Promise<boolean> {
+  async #failUndispatchedRun(error: unknown): Promise<'settled' | 'taken' | 'unknown'> {
     try {
       // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
       // compare-and-set (see the evented start handler), so exactly one of the two applies.
@@ -2618,19 +2624,20 @@ export class EventedRun<
         expectedStatus: 'pending',
         error: getErrorFromUnknown(error).toJSON(),
       });
-      if (failed) return true;
+      if (failed) return 'settled';
       // Not written: either nothing is stored to race on, or the run left `pending` without this caller. A worker that
       // took the start, or one that ran it to its end already, publishes the run's finish. So does a cancel: `cancel()`
       // writes `canceled` only once its `workflow.cancel` went out, and the worker that handles it ends the run
       // canceled. Either way the caller gets that finish, as for a dispatched run, and settling here too would end
       // the run twice.
-      return (await this.runStorage.loadHeader()) === null;
+      return (await this.runStorage.loadHeader()) === null ? 'settled' : 'taken';
     } catch (persistError) {
-      // Whether a worker took the start is unknown; the caller reports its error as it did before the guard.
+      // Whether a worker took the start is unknown. The caller still gets its error, but the run is not settled as
+      // never dispatched: a worker that took it ends it, and a start no worker took is left to recovery.
       this.mastra
         ?.getLogger()
         ?.error(`[Workflow ${this.workflowId}] Failed to mark undispatched run ${this.runId} as failed:`, persistError);
-      return true;
+      return 'unknown';
     }
   }
 

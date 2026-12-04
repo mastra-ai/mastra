@@ -215,6 +215,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       rewriteToolErrors = false,
       holdSuspension,
       holdRunning,
+      refuseUndispatchedSettle = false,
       ownPubSub = false,
     }: {
       workers: boolean;
@@ -235,6 +236,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdSuspension?: Promise<void>;
       /** This process's writes that save a run as running wait for `until`; `onHeld` is called as each is held. */
       holdRunning?: { until: Promise<void>; onHeld?: () => void };
+      /** This process's store fails the write that settles a start as never dispatched, as during an outage. */
+      refuseUndispatchedSettle?: boolean;
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
     },
@@ -305,7 +308,9 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
         ? holdingStatusWrites(process.storage, holdSuspension, 'suspended')
         : holdRunning
           ? holdingStatusWrites(process.storage, holdRunning.until, 'running', holdRunning.onHeld)
-          : process.storage,
+          : refuseUndispatchedSettle
+            ? refusingUndispatchedSettle(process.storage)
+            : process.storage,
       pubsub: process.pubsub,
       cache: process.cache,
       ...(workers ? {} : { workers: false }),
@@ -381,6 +386,38 @@ function holdingStatusWrites<T extends object>(
                 if (!JSON.stringify(args).includes(`"status":"${status}"`)) return value.apply(object, args);
                 onHeld?.();
                 return gate.then(() => value.apply(object, args));
+              };
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * The store with its workflows write that settles a start as never dispatched (`pending` to `failed`) failing, as a
+ * store that is down when a dispatch publish rejected: whether a worker took the start can't be told.
+ */
+function refusingUndispatchedSettle<T extends object>(storage: T): T {
+  return new Proxy(storage, {
+    get(target, prop) {
+      if (prop === 'getStore') {
+        return async (name: string) => {
+          const domain = await (target as any).getStore(name);
+          if (name !== 'workflows' || !domain) return domain;
+          return new Proxy(domain as object, {
+            get(object, key) {
+              const value = Reflect.get(object, key, object);
+              if (typeof value !== 'function') return value;
+              return (...args: unknown[]) => {
+                const opts = (args[0] as { opts?: { status?: string; expectedStatus?: unknown } } | undefined)?.opts;
+                if (opts?.status === 'failed' && opts.expectedStatus === 'pending') {
+                  return Promise.reject(new Error('the store is unavailable'));
+                }
+                return value.apply(object, args);
               };
             },
           });
@@ -1954,6 +1991,38 @@ describe('a stop while the start publish still retries', () => {
     expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
     const workflows = await api.mastra.getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
+  }, 60_000);
+});
+
+describe('a dispatch whose publish rejected while its store was down', () => {
+  // The starting process can't tell whether a worker took the start, so it neither settles the run nor ends its
+  // stream: the worker that took it ends the run, once.
+  it('the worker running it ends the run once, and followers get that end', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false, refuseUndispatchedSettle: true });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    let rejected = false;
+    api.connection.rejectAfterPublish = (topic, event) =>
+      topic === 'workflows' && event.type === 'workflow.start'
+        ? vi.waitFor(() => expect(c.executions).toHaveLength(1), { timeout: 20_000 }).then(() => (rejected = true))
+        : undefined;
+
+    const { reader } = await startRun(api.agent, c.threadId);
+    // The publish rejects while the worker's tool runs.
+    await waitFor(() => expect(rejected).toBe(true));
+    c.openTools();
+
+    // The caller reads the run the worker executes to its end, as for any dispatched run.
+    await reader.done;
+    expect(reader.parts.filter(part => part.type === 'error' || part.type === 'thrown')).toEqual([]);
+    expect(reader.parts.filter(part => part.type === 'finish')).toHaveLength(1);
+    await expectEnds(c, [['worker', 'success']]);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    expect(follower.texts()).toEqual([ANSWER]);
+    expect(follower.parts.filter(part => part.type === 'error')).toEqual([]);
+    expect(c.executions).toHaveLength(1);
   }, 60_000);
 });
 
