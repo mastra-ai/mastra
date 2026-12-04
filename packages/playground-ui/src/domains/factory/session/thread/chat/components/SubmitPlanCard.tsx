@@ -1,8 +1,7 @@
 import type { PlanResume } from '@mastra/client-js';
-import { normalizePlanPath, usePlanFile, useWorkspaceRenderedListing } from '@mastra/react/hooks/factory';
-import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
 
 import { parsePlanMarkdown, resolveInlinePlan } from './submit-plan-source';
+import type { TranscriptSubmitPlanProps } from '@/domains/chat/transcript/components/slots';
 import {
   Plan,
   PlanActionGroup,
@@ -25,58 +24,29 @@ import { Txt } from '@/ds/components/Txt';
 /**
  * The `submit_plan` approval and history card.
  *
- * Content resolution lives in `submit-plan-source.ts`; this card fetches the
- * plan file from the session workspace when the call carries no inline plan,
- * and on approve/reject back-fills `path`/`title`/`plan` into the resume data
- * so the persisted tool result replays the plan durably even after the plan
- * file changes or disappears.
+ * Content resolution lives in `submit-plan-source.ts`. When the call carries no
+ * inline plan, the host reads the plan file and passes its markdown as `file`;
+ * while it reads, it shows `SubmitPlanCardSkeleton` instead. On approve/reject
+ * the card back-fills `path`/`title`/`plan` into the resume data so the persisted
+ * tool result replays the plan durably even after the plan file changes or disappears.
  */
 
-export interface SubmitPlanCardProps {
-  toolCallId: string;
-  input?: unknown;
-  output?: unknown;
-  isSubmitting?: boolean;
-  onRespond?: (response: PlanResume) => void;
+export interface SubmitPlanCardProps extends TranscriptSubmitPlanProps {
+  /** The plan file's markdown, for a call that carries no inline plan. */
+  file?: string;
 }
 
-export function SubmitPlanCard({ toolCallId, input, output, isSubmitting = false, onRespond }: SubmitPlanCardProps) {
+export function SubmitPlanCard({ input, output, isSubmitting = false, onRespond, file }: SubmitPlanCardProps) {
   const inline = resolveInlinePlan(input, output);
   const path = inline.path;
-
-  const workspace = useThreadWorkspacePath();
-  // Normalize absolute paths against the server's authoritative workspace or
-  // checkout `.artifacts` root before fetching a workspace-relative file.
-  const needsRoot = inline.plan === undefined && Boolean(path?.startsWith('/'));
-  const rendered = useWorkspaceRenderedListing(workspace.workspacePath, '.artifacts', { enabled: needsRoot });
-  const rootReadablePath = normalizePlanPath(path, rendered.data?.rootPath);
-  const checkout = needsRoot && !rootReadablePath ? path?.match(/\/([^/]+)\/\.artifacts\/[^/]+/)?.[1] : undefined;
-  const checkoutRoot = checkout ? `${checkout}/.artifacts` : undefined;
-  const checkoutRendered = useWorkspaceRenderedListing(workspace.workspacePath, checkoutRoot, {
-    enabled: needsRoot && Boolean(checkoutRoot),
-  });
-  const readablePath = rootReadablePath ?? normalizePlanPath(path, checkoutRendered.data?.rootPath, checkoutRoot);
-  const fetchable = inline.plan === undefined && readablePath !== undefined;
-  const file = usePlanFile(workspace.workspacePath, readablePath, toolCallId, { enabled: fetchable });
-  const fetched = fetchable && file.data?.content !== undefined ? parsePlanMarkdown(file.data.content) : undefined;
+  const fetched = inline.plan === undefined && file !== undefined ? parsePlanMarkdown(file) : undefined;
 
   const title = inline.title ?? fetched?.title ?? 'Plan';
   const plan = inline.plan ?? fetched?.plan ?? '';
-  const loading =
-    inline.plan === undefined &&
-    !fetched &&
-    !file.isError &&
-    (workspace.isPending ||
-      (needsRoot && Boolean(workspace.workspacePath) && rendered.isPending) ||
-      (needsRoot && Boolean(workspace.workspacePath) && Boolean(checkoutRoot) && checkoutRendered.isPending) ||
-      (fetchable && Boolean(workspace.workspacePath) && file.isPending));
-  const unavailable = inline.plan === undefined && !fetched && !loading;
-  // Responding while the plan is still loading would back-fill an empty plan
-  // into the durable result — hold responses until the fetch settles.
-  const respondDisabled = isSubmitting || loading;
-  // Never approve a plan with no visible body (missing, blank, loading, or
-  // submitting). Reject stays available after a load failure.
-  const approveDisabled = respondDisabled || plan.trim().length === 0;
+  const unavailable = inline.plan === undefined && !fetched;
+  // Never approve a plan with no visible body (missing, blank, or submitting).
+  // Reject stays available when the plan file can't be read.
+  const approveDisabled = isSubmitting || plan.trim().length === 0;
 
   const respond = (response: PlanResume) =>
     onRespond?.({
@@ -100,11 +70,7 @@ export function SubmitPlanCard({ toolCallId, input, output, isSubmitting = false
           {path ? <PlanPath>{path}</PlanPath> : null}
         </PlanIntro>
         <PlanMain>
-          {loading ? (
-            <Txt variant="caption" tone="muted" aria-label="Loading plan" className="my-2">
-              Loading plan…
-            </Txt>
-          ) : unavailable ? (
+          {unavailable ? (
             <Txt variant="caption" tone="muted" role="note" className="my-2">
               The plan could not be loaded from {path ?? 'its file'}. You can still respond below.
             </Txt>
@@ -146,7 +112,7 @@ export function SubmitPlanCard({ toolCallId, input, output, isSubmitting = false
                     size="sm"
                     className="whitespace-nowrap"
                     aria-label="Reject the plan"
-                    disabled={respondDisabled}
+                    disabled={isSubmitting}
                     onClick={() => respond({ action: 'rejected' })}
                   >
                     Reject
@@ -158,6 +124,29 @@ export function SubmitPlanCard({ toolCallId, input, output, isSubmitting = false
             // Resolved cards keep the expand control; it hides itself when the collapsed body is not clipped.
             <PlanControls />
           )}
+        </PlanMain>
+      </PlanBody>
+    </Plan>
+  );
+}
+
+/** The plan card while the host reads the plan file: no body yet, and nothing to respond to. */
+export function SubmitPlanCardSkeleton({ input, output }: Pick<TranscriptSubmitPlanProps, 'input' | 'output'>) {
+  const { title, path } = resolveInlinePlan(input, output);
+  return (
+    <Plan role="group" aria-label="Plan approval">
+      <PlanHeader>
+        <PlanLabel />
+      </PlanHeader>
+      <PlanBody>
+        <PlanIntro>
+          <PlanTitle>{title ?? 'Plan'}</PlanTitle>
+          {path ? <PlanPath>{path}</PlanPath> : null}
+        </PlanIntro>
+        <PlanMain>
+          <Txt variant="caption" tone="muted" aria-label="Loading plan" className="my-2">
+            Loading plan…
+          </Txt>
         </PlanMain>
       </PlanBody>
     </Plan>

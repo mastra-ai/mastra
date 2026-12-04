@@ -60,6 +60,15 @@ const neverFetchSelectors = [
   },
 ];
 
+// A hook passed through props or context still fetches inside the part. Hosts hand over values and callbacks.
+const NO_HOOK_MEMBERS_MESSAGE =
+  'Domain components never take hooks through props or context. The host calls its data hook and ' +
+  'passes the value, or a callback returning a promise for an action.';
+const noHookMemberSelector = {
+  selector: 'TSPropertySignature[key.name=/^use[A-Z]/], TSMethodSignature[key.name=/^use[A-Z]/]',
+  message: NO_HOOK_MEMBERS_MESSAGE,
+};
+
 export default defineConfig({
   extends: [rootConfig],
   jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook', '@mastra/playground-ui/oxlint'],
@@ -109,8 +118,25 @@ export default defineConfig({
     {
       files: [
         'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{ts,tsx}',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/*.{ts,tsx}',
+        'src/domains/factory/models/**/*.{ts,tsx}',
       ],
       rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors] },
+    },
+    {
+      files: [
+        'src/domains/factory/card-panel/**/*.{ts,tsx}',
+        'src/domains/factory/card-session/**/*.{ts,tsx}',
+        'src/domains/factory/session/{thread,frame}/**/*.{ts,tsx}',
+        'src/domains/factory/session/{card-description,card-overview,card-stage-bar,description-markdown,empty-thread-state,moves-graph,moves-graph-model,panel-frame,session-layout,session-panel}.{ts,tsx}',
+      ],
+      rules: { 'mastra/restricted-syntax': ['error', ...neverFetchSelectors, noHookMemberSelector] },
+    },
+    {
+      // The `Chat*Context` seam is the chat engine's own state, loading and errors included.
+      files: ['src/domains/factory/session/thread/chat/context/Chat*Context.ts'],
+      rules: { 'mastra/restricted-syntax': ['error', neverFetchSelectors[0], noHookMemberSelector] },
     },
     {
       // A domain's own hooks hold UI state (picks, columns, saved views) and may return loading flags,
@@ -138,6 +164,16 @@ export default defineConfig({
         // A pure field builder: `loading` turns on a filter field's suggestion spinner, a design-system state.
         'src/domains/{logs/log-filters,metrics/metrics-filters}.ts',
         'src/domains/{traces,spans,threads,observability,datasets,experiments,logs,scores,capabilities,review,metrics,dashboards}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/card-session/**/__tests__/**',
+        'src/domains/factory/{board,board-page,card,new-board}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/{settings,settings-pages}/**/__tests__/**',
+        'src/domains/factory/{settings,settings-pages}/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/models/**/__tests__/**',
+        'src/domains/factory/models/**/*.{test,stories}.{ts,tsx}',
+        'src/domains/factory/session/**/__tests__/**',
+        'src/domains/factory/session/**/*.test.{ts,tsx}',
+        // The Platform's chat engine sits behind the `Chat*Context` seam and reads its own data.
+        'src/domains/factory/session/thread/managed-agent/ManagedAgentSessionProvider.tsx',
       ],
       rules: { 'mastra/restricted-syntax': 'off' },
     },
