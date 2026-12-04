@@ -22,6 +22,12 @@ describe('thinkingProviderOptions', () => {
     expect(thinkingProviderOptions('google/gemini-2.5-pro', 'high')?.google).toHaveProperty('thinkingConfig');
   });
 
+  it('sends Snowflake Cortex reasoning effort under its own options key', () => {
+    expect(thinkingProviderOptions('snowflake-cortex/openai-gpt-5', 'high')).toEqual({
+      'snowflake-cortex': { reasoningEffort: 'high' },
+    });
+  });
+
   it('uses the OpenRouter format for other Gateway-routed models', () => {
     expect(thinkingProviderOptions('mastra/deepseek/deepseek-r1', 'medium')).toEqual({
       openrouter: { reasoning: { effort: 'medium' } },

@@ -46,6 +46,7 @@ const REQUEST_FORMATS_BY_PROVIDER: Partial<Record<string, ThinkingRequestFormat>
   },
   cerebras: { optionsKey: 'cerebras', sendEffort: sendReasoningEffort },
   perplexity: { optionsKey: 'perplexity', sendEffort: effort => ({ reasoning_effort: effort }) },
+  'snowflake-cortex': { optionsKey: 'snowflake-cortex', sendEffort: sendReasoningEffort, acceptedEfforts: LOW_TO_HIGH },
 };
 
 const THINKING_ADAPTER_PROVIDERS: ReadonlySet<string> = new Set(['anthropic', 'openai', 'google']);

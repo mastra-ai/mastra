@@ -130,6 +130,18 @@ describe('thinking model capabilities', () => {
       ['off', 'low', 'medium', 'high', 'xhigh'],
     ],
     [
+      'Snowflake Cortex offers the efforts its request can send',
+      'snowflake-cortex/openai-gpt-5',
+      effort('none', 'minimal', 'low', 'medium', 'high'),
+      ['off', 'low', 'medium', 'high'],
+    ],
+    [
+      'Claude on Snowflake Cortex with only a token budget offers only off',
+      'snowflake-cortex/claude-opus-4-6',
+      [{ type: 'budget_tokens' }],
+      ['off'],
+    ],
+    [
       'other providers without data keep every level',
       'xai/grok-3-mini',
       undefined,
