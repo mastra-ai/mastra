@@ -266,7 +266,7 @@ export function TreeRoot<Row extends TreeRow>({
         <span
           aria-hidden
           data-tree-toggle={row.expanded === undefined ? undefined : ''}
-          className="text-muted-foreground hover:text-foreground flex size-3 shrink-0 items-center justify-center"
+          className="flex size-3 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
           onClick={event => {
             if (row.expanded === undefined) return;
             event.stopPropagation();
