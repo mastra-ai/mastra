@@ -154,7 +154,7 @@ const BODY_COMPONENTS: Components = { span: BodyRef };
 
 function Body({ markdown, refIds = new Map() }: { markdown: string; refIds?: RefIds }) {
   return (
-    <div className="border-border1 max-h-64 overflow-auto rounded-md border p-2" data-testid="knowledge-tool-body">
+    <div className="max-h-64 overflow-auto rounded-md border border-border p-2" data-testid="knowledge-tool-body">
       <BodyRefs.Provider value={refIds}>
         <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
           {markdown}

@@ -231,6 +231,15 @@ export class EventedExecutionEngine extends ExecutionEngine {
      * run when the worker reports the finish.
      */
     onDispatched?: () => void;
+    /**
+     * Called when the publish of a fresh start (not a resume, restart or time travel) rejects. A
+     * broker can store an event and still reject its publish (a lost reply, a retry budget that ran
+     * out while the write was in flight), so a worker may already run the start. Resolves true when
+     * the caller settled the run as never dispatched: the rejection stands. Resolves false when a
+     * worker had taken the start first: the run is dispatched after all, and the caller waits for its
+     * finish as for a publish that succeeded.
+     */
+    settleRejectedStart?: (error: unknown) => Promise<boolean>;
   }): Promise<TOutput> {
     const { workflowSpan, ...executeParams } = params;
     if (workflowSpan) {
@@ -443,11 +452,16 @@ export class EventedExecutionEngine extends ExecutionEngine {
         });
       }
     } catch (err) {
-      // Stop waiting and reject the promise on error
-      finish.remove();
-      rejectResult(err);
-      releaseTracking();
-      throw err;
+      // A worker may have taken a start whose publish rejected: then the run is dispatched after all.
+      const freshStart = !params.resume && !params.timeTravel && !params.restart;
+      const takenByWorker = freshStart && params.settleRejectedStart ? !(await params.settleRejectedStart(err)) : false;
+      if (!takenByWorker) {
+        // Stop waiting and reject the promise on error
+        finish.remove();
+        rejectResult(err);
+        releaseTracking();
+        throw err;
+      }
     }
     params.onDispatched?.();
 

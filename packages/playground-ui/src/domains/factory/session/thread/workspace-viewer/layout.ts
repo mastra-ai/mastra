@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import './panel-reveal.css';
 
 const COLUMN_REM = 44;
 const GUTTER_REM = 1.5;

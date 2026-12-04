@@ -74,7 +74,7 @@ const SNAPSHOT_WORKFLOW_NAMES = [
   'durable-agentic-execution',
 ];
 
-async function createHarness(id: string, durable: boolean) {
+async function createHarness(id: string, durable: boolean, { slowSaves = false }: { slowSaves?: boolean } = {}) {
   const findUser = createTool({
     id: 'find-user',
     description: 'Look up a user by name.',
@@ -88,6 +88,15 @@ async function createHarness(id: string, durable: boolean) {
   });
 
   const storage = new InMemoryStore();
+  if (slowSaves) {
+    // A network-backed store takes longer than a few microtasks to write.
+    const memoryStore = (await storage.getStore('memory'))!;
+    const saveMessages = memoryStore.saveMessages.bind(memoryStore);
+    memoryStore.saveMessages = async args => {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      return saveMessages(args);
+    };
+  }
   let callCount = 0;
   const baseAgent = new Agent({
     id: `${id}-agent`,
@@ -193,14 +202,16 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
   });
 
   it('Given an approved tool parked in suspend(), When abort() is called, Then the parked suspension is retracted from the display state', async () => {
-    const { session, agent, events } = await createHarness('abort-suspension', durable);
+    // Technical: abort() stores the parked call's denial after it returns; a slow store must still be read
+    // consistently after `await session.abort()`.
+    const { session, agent, events } = await createHarness('abort-suspension', durable, { slowSaves: true });
 
     const ended = waitForAgentEnd(session, events);
     session.subscribe((event: AgentControllerEvent) => {
       if (event.type === 'tool_approval_required') {
         void session.respondToToolApproval({ decision: 'approve', toolCallId: event.toolCallId });
       }
-      if (!durable && event.type === 'agent_end' && event.reason === 'suspended') session.abort();
+      if (!durable && event.type === 'agent_end' && event.reason === 'suspended') void session.abort();
     });
 
     const sending = session.sendMessage({ content: 'find dero' });
@@ -216,8 +227,8 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
         },
         { timeout: 5000 },
       );
-      session.abort();
-      await vi.waitFor(() => expect(session.displayState.get().pendingSuspensions.size).toBe(0));
+      await session.abort();
+      expect(session.displayState.get().pendingSuspensions.size).toBe(0);
     } else {
       await ended;
     }
@@ -228,18 +239,15 @@ describe.each([false, true])('session.abort() during approval / suspension (#205
     expect(ds.isRunning).toBe(false);
     expect(events.some(e => e.type === 'tool_suspension_cancelled')).toBe(true);
 
-    // abort() settles the parked call in storage asynchronously, and nothing above waits for that write.
-    await vi.waitFor(async () => {
-      const messages = await session.thread.listMessages({ threadId: session.thread.requireId() });
-      const persistedToolParts = messages
-        .filter(message => message.role === 'assistant')
-        .flatMap(message => message.content.parts)
-        .filter(part => part.type === 'tool-invocation');
-      expect(persistedToolParts).toHaveLength(1);
-      expect(persistedToolParts[0]?.toolInvocation).toMatchObject({
-        state: 'output-denied',
-        approval: { approved: false, reason: 'Aborted by the user' },
-      });
+    const messages = await session.thread.listMessages({ threadId: session.thread.requireId() });
+    const persistedToolParts = messages
+      .filter(message => message.role === 'assistant')
+      .flatMap(message => message.content.parts)
+      .filter(part => part.type === 'tool-invocation');
+    expect(persistedToolParts).toHaveLength(1);
+    expect(persistedToolParts[0]?.toolInvocation).toMatchObject({
+      state: 'output-denied',
+      approval: { approved: false, reason: 'Aborted by the user' },
     });
   });
 

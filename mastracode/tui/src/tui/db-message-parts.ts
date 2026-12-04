@@ -7,6 +7,8 @@ import { mastraDBMessageToSignal } from '@mastra/core/signals';
 import type { CreatedAgentSignal } from '@mastra/core/signals';
 
 import { getBackgroundToolMetadata } from './background-tool-result.js';
+import { isNestedApproval, parseCodeModeSuspension } from './components/code-mode-result.js';
+import type { CodeModePause } from './components/code-mode-result.js';
 import type { CommandExitRecord } from './components/tool-execution-interface.js';
 
 /**
@@ -252,6 +254,32 @@ export function getAssistantRenderParts(message: MastraDBMessage): AssistantRend
   }
 
   return out;
+}
+
+/**
+ * What a stored, unfinished Code Mode call waits on, from the suspension or approval record core
+ * keeps on its assistant message. A nested approval names the nested tool; core also records the
+ * outer call under `parentToolName`, which isNestedApproval prefers over comparing with the call.
+ */
+export function getCodeModePause(
+  message: MastraDBMessage,
+  call: { toolCallId: string; toolName: string; args: unknown },
+): CodeModePause | undefined {
+  const content = message.content;
+  if (typeof content === 'string') return undefined;
+  const metadata = asRecord(content?.metadata);
+  const suspended = asRecord(asRecord(metadata?.suspendedTools)?.[call.toolCallId]);
+  const suspension = parseCodeModeSuspension(suspended?.suspendPayload);
+  if (suspension) return suspension;
+  const approval = asRecord(asRecord(metadata?.pendingToolApprovals)?.[call.toolCallId]);
+  const toolName = asString(approval?.toolName);
+  if (!toolName) return undefined;
+  const nested = isNestedApproval(call, {
+    toolName,
+    args: approval?.args,
+    parentToolName: asString(approval?.parentToolName),
+  });
+  return nested ? { kind: 'approval', toolName, args: approval?.args } : undefined;
 }
 
 function isErrorResult(result: unknown): boolean {
