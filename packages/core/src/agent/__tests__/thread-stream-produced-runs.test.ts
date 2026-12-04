@@ -838,10 +838,19 @@ describe('a produced run recovered in another process', () => {
     drain(recovered as { fullStream: AsyncIterable<any> });
 
     await expectEnds(c, [['recoverer', 'success']]);
-    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('success'));
     // The rest of the run after the recovered stream's start: the tool call's result, then the answer.
     const rest = wholeRun(1).slice(3);
-    expect(follower.types()).toEqual(['start', 'step-start', 'tool-call', 'start', ...rest]);
+    const types = follower.types();
+    const recoveredStart = types.lastIndexOf('start');
+    expect(types.slice(recoveredStart)).toEqual(['start', ...rest]);
+    // Before it, the crashed process's stream. Between its lease lapsing and the recovery registering, no process
+    // holds the run, and the follower may end that stream itself as failed; nothing else comes of it.
+    expect([
+      ['start', 'step-start', 'tool-call'],
+      ['start', 'step-start', 'tool-call', 'error', 'thread-run-status'],
+    ]).toContainEqual(types.slice(0, recoveredStart));
+    expect([['success'], ['failed', 'success']]).toContainEqual(follower.statuses());
     // A follower in the recovering process reads the recovered stream locally, with its start.
     await waitFor(() => expect(local.statuses()).toEqual(['success']));
     expect(local.types()).toEqual(['start', ...rest]);
@@ -1439,7 +1448,9 @@ describe('a produced stream whose start part is refused', () => {
     const recovered = await vi.waitFor(() => recoverer.agent.recover(runId), { timeout: 20_000, interval: 50 });
     drain(recovered as { fullStream: AsyncIterable<any> });
     await expectEnds(c, [['recoverer', 'success']]);
-    await waitFor(() => expect(follower.statuses()).toEqual(['success']));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('success'));
+    // The crashed stream may have been ended by the follower when its lease lapsed, before the recovery registered.
+    expect([['success'], ['failed', 'success']]).toContainEqual(follower.statuses());
     expect(refused).toBe(1);
     expect(follower.texts()).toEqual([ANSWER]);
   }, 60_000);
@@ -1844,16 +1855,22 @@ describe('a recovery that fails', () => {
         recovered => drain(recovered as { fullStream: AsyncIterable<any> }).done,
         () => undefined,
       );
-    await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+    // The recovery's end on its own stream. Waiting on a `failed` status alone is not enough: before the recovery
+    // registered, the follower may already have ended the crashed process's stream as failed when its lease lapsed.
+    await expectEnds(c, [['recoverer', 'failed']]);
     const registration = c
       .threadEvents()
       .find(event => event.type === 'run-registered' && event.process === 'recoverer')!;
     expect(registration.data.mode).toBe('produced');
     const ends = c.threadEvents().filter(event => event.type === 'run-completed');
-    expect(ends.map(event => [event.process, event.data.streamId, event.data.status])).toEqual([
-      ['recoverer', registration.data.streamId, 'failed'],
-    ]);
-    expect(follower.types().filter(type => type === 'error')).toHaveLength(1);
+    expect(ends.map(event => event.data.streamId)).toEqual([registration.data.streamId]);
+    // The follower gets the recovery's error once, and ends with its failed status. An error for the crashed stream's
+    // lapsed lease, which the follower raises itself, is not the recovery's.
+    const recoveryErrors = () =>
+      follower.parts.filter(part => part.type === 'error' && part.payload?.error?.name !== 'AgentThreadLeaseLostError');
+    await waitFor(() => expect(recoveryErrors()).toHaveLength(1));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('failed'));
+    expect(recoveryErrors()).toHaveLength(1);
   }, 60_000);
 });
 
