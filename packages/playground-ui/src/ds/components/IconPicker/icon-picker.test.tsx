@@ -3,7 +3,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   IconPicker,
   IconPickerColors,
@@ -17,6 +17,13 @@ import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
 import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
+
+// jsdom has no Web Animations API. A spy stands in for it, so tests can read the color wave's order.
+const animate = vi.fn();
+beforeEach(() => {
+  animate.mockClear();
+  Element.prototype.animate = animate;
+});
 
 function Harness({ initial, defaultColor }: { initial?: IconAppearance; defaultColor?: IconColor }) {
   const [value, setValue] = useState(initial);
@@ -96,28 +103,28 @@ describe('IconPicker', () => {
     expect(screen.getByRole('button', { name: 'Color: Blue' })).toBeTruthy();
   });
 
-  it('applies a clicked color at once when an icon is set, and folds the color strip back', async () => {
+  it('applies a clicked color at once when an icon is set, and gives the row back to the search', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
     const toggle = screen.getByRole('button', { name: 'Color: Blue' });
 
     await user.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('searchbox', { name: 'Search icons' }).closest('[inert]')).not.toBeNull();
     await user.click(screen.getByRole('radio', { name: 'Green' }));
 
     expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
-    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull());
+    expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('searchbox', { name: 'Search icons' }).closest('[inert]')).toBeNull();
     expect(document.activeElement).toBe(toggle);
     expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
   });
 
-  it('moves through colors with arrow keys without folding the strip, and Escape folds it before the picker', async () => {
+  it('focuses the current color on opening, moves with arrow keys, and Escape folds the colors before the picker', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
-    const toggle = screen.getByRole('button', { name: 'Color: Blue' });
 
-    await user.click(toggle);
-    await user.tab();
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Blue' }));
     await user.keyboard('{ArrowRight}');
 
@@ -125,9 +132,24 @@ describe('IconPicker', () => {
     expect(screen.getByRole('radiogroup', { name: 'Color' })).toBeTruthy();
 
     await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull());
+    expect(screen.queryByRole('radiogroup', { name: 'Color' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Color: Purple' }));
     expect(screen.getByRole('dialog', { name: 'Choose an icon' })).toBeTruthy();
+  });
+
+  it('ripples a new color out from the top-left icon, leaving the default still', async () => {
+    const user = await open({ name: 'bot', color: 'blue' });
+    expect(animate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    const delays = new Map(animate.mock.contexts.map((cell, call) => [cell, animate.mock.calls[call]?.[1]?.delay]));
+    const cells = gridCells();
+    expect(delays.has(cells[0])).toBe(false);
+    // 8 columns: the first icon sits right of the default, then one step right and one step down are equally far.
+    expect([cells[1], cells[2], cells[9], cells[10]].map(cell => delays.get(cell))).toEqual([18, 36, 36, 54]);
+    expect(delays.size).toBe(cells.length - 1);
   });
 
   it('keeps a color for the next pick when no icon is set', async () => {

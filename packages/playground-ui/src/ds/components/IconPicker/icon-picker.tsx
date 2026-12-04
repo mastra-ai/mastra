@@ -1,12 +1,12 @@
-import { Collapsible as CollapsiblePrimitive } from '@base-ui/react/collapsible';
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
-import { createContext, useContext, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { IconTile } from './icon-tile';
-import { cellForKey, isGridKey } from './lib/grid-navigation';
+import { cellForKey, diagonalFromTopLeft, isGridKey } from './lib/grid-navigation';
 import { ICON_COLORS, ICON_NAMES } from './lib/icon-appearance';
 import type { IconAppearance, IconColor, IconName } from './lib/icon-appearance';
 import { searchIcons } from './lib/icon-search';
@@ -24,6 +24,20 @@ import { cn } from '@/lib/utils';
 
 const GRID_COLUMNS = 8;
 
+// The search and the color swatch blur away as the colors take their row, as in ThreadRail's layer swap.
+const SWAP_TRANSITION = 'transition-[opacity,filter,scale] duration-200 ease-out-custom motion-reduce:transition-none';
+const SWAPPED_OUT = 'pointer-events-none scale-95 opacity-0 blur-xs';
+const SWATCH_STAGGER_MS = 20;
+
+const COLOR_WAVE_STEP_MS = 18;
+const COLOR_WAVE_MS = 320;
+const COLOR_WAVE_KEYFRAMES: Keyframe[] = [
+  { filter: 'blur(0)', transform: 'scale(1)' },
+  { filter: 'blur(2px)', transform: 'scale(0.85)', offset: 0.35 },
+  { filter: 'blur(0)', transform: 'scale(1)' },
+];
+const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+
 interface IconPickerContextValue {
   value: IconAppearance | undefined;
   fallback: ReactNode;
@@ -31,6 +45,9 @@ interface IconPickerContextValue {
   color: IconColor;
   search: string;
   setSearch: (search: string) => void;
+  /** The colors take the search row while open. */
+  colorsOpen: boolean;
+  setColorsOpen: (open: boolean) => void;
   pickIcon: (name: IconName) => void;
   pickColor: (color: IconColor) => void;
   clear: () => void;
@@ -63,6 +80,7 @@ export interface IconPickerProps {
 export function IconPicker({ value, onValueChange, fallback, defaultColor = 'neutral', children }: IconPickerProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [colorsOpen, setColorsOpen] = useState(false);
   const [chosenColor, setChosenColor] = useState(defaultColor);
   const color = value?.color ?? chosenColor;
 
@@ -72,6 +90,8 @@ export function IconPicker({ value, onValueChange, fallback, defaultColor = 'neu
     color,
     search,
     setSearch,
+    colorsOpen,
+    setColorsOpen,
     pickIcon: name => {
       onValueChange({ name, color });
       setOpen(false);
@@ -93,9 +113,11 @@ export function IconPicker({ value, onValueChange, fallback, defaultColor = 'neu
       <Popover
         open={open}
         onOpenChange={setOpen}
-        // Cleared once hidden, so the grid does not jump back to every icon while it fades out.
+        // Reset once hidden, so the grid and the search row do not change while the picker fades out.
         onOpenChangeComplete={isOpen => {
-          if (!isOpen) setSearch('');
+          if (isOpen) return;
+          setSearch('');
+          setColorsOpen(false);
         }}
       >
         {children}
@@ -163,9 +185,9 @@ export interface IconPickerHeaderProps {
   className?: string;
 }
 
-/** Puts the search and the color button on one row. The colors open on a full-width row below them. */
+/** Puts the search and the color button on one row. The colors open across the whole row. */
 export function IconPickerHeader({ children, className }: IconPickerHeaderProps) {
-  return <div className={cn('grid grid-cols-[1fr_auto] items-center gap-x-2', className)}>{children}</div>;
+  return <div className={cn('relative grid grid-cols-[1fr_auto] items-center gap-x-2', className)}>{children}</div>;
 }
 
 export interface IconPickerSearchProps {
@@ -175,28 +197,28 @@ export interface IconPickerSearchProps {
 
 /** Filters the grid by icon name and keywords. Enter picks the first match of a typed search. */
 export function IconPickerSearch({ label = 'Search icons', className }: IconPickerSearchProps) {
-  const { search, setSearch, pickIcon } = useIconPicker();
+  const { search, setSearch, pickIcon, colorsOpen } = useIconPicker();
 
   return (
-    <SearchInput
-      label={label}
-      placeholder={label}
-      size="sm"
-      autoComplete="off"
-      spellCheck={false}
-      // InputGroup's `flex-1` has a zero basis, which squashes the capsule below `h-control-sm` in a column.
-      // An auto basis keeps its height there, and still shrinks it beside the color button in a row.
-      className={cn('basis-auto', className)}
-      value={search}
-      onValueChange={setSearch}
-      onKeyDown={event => {
-        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search.trim()) return;
-        const [first] = searchIcons(ICON_NAMES, ICON_CATALOG, search);
-        if (!first) return;
-        event.preventDefault();
-        pickIcon(first);
-      }}
-    />
+    // Blurs away while the colors take the row, and leaves the tab order until they fold back.
+    <div inert={colorsOpen} className={cn('min-w-0', SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}>
+      <SearchInput
+        label={label}
+        placeholder={label}
+        size="sm"
+        autoComplete="off"
+        spellCheck={false}
+        value={search}
+        onValueChange={setSearch}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || !search.trim()) return;
+          const [first] = searchIcons(ICON_NAMES, ICON_CATALOG, search);
+          if (!first) return;
+          event.preventDefault();
+          pickIcon(first);
+        }}
+      />
+    </div>
   );
 }
 
@@ -206,77 +228,96 @@ export interface IconPickerColorsProps {
 }
 
 /**
- * A swatch of the current color that opens the 9 colors on a strip under the search, pushing the icons down.
- * With an icon set, a color applies at once; without one, the next pick uses it.
- * Clicking a color closes the strip; arrow keys move through it; Escape closes it before the picker.
+ * A swatch of the current color. It opens the 9 colors across the search row, growing out of the swatch
+ * while the search blurs away. With an icon set, a color applies at once; without one, the next pick uses it.
+ * Clicking a color folds the row back; arrow keys move through it; Escape folds it before closing the picker.
  */
 export function IconPickerColors({ label = 'Color', className }: IconPickerColorsProps) {
-  const { color, pickColor } = useIconPicker();
-  const [open, setOpen] = useState(false);
-  const toggle = useRef<HTMLButtonElement>(null);
+  const { color, pickColor, colorsOpen, setColorsOpen } = useIconPicker();
+  const toggle = useRef<HTMLElement>(null);
+  const checked = useRef<HTMLButtonElement>(null);
+  const rowId = useId();
 
-  // The strip unmounts once closed, so focus goes back to the button instead of the page.
+  // Flushed first: focus can only land on an element once `inert` is off it.
+  const open = () => {
+    flushSync(() => setColorsOpen(true));
+    checked.current?.focus();
+  };
   const close = () => {
-    setOpen(false);
+    flushSync(() => setColorsOpen(false));
     toggle.current?.focus();
   };
 
   return (
-    // `contents` makes the button and the strip cells of `IconPickerHeader`'s grid: the strip spans the row under both.
-    <CollapsiblePrimitive.Root open={open} onOpenChange={setOpen} className="contents">
-      <CollapsiblePrimitive.Trigger
+    <>
+      <Button
         ref={toggle}
+        variant="default"
+        size="icon-sm"
         aria-label={`${label}: ${ICON_COLOR_STYLES[color].label}`}
-        render={
-          <Button variant="default" size="icon-sm" className={className}>
-            <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
-          </Button>
-        }
-      />
-      {/* Padding sits on the inner strip: on the panel it would keep the height from animating to 0. */}
-      <CollapsiblePrimitive.Panel
+        aria-expanded={colorsOpen}
+        aria-controls={rowId}
+        inert={colorsOpen}
+        onClick={open}
+        className={cn(SWAP_TRANSITION, colorsOpen && SWAPPED_OUT, className)}
+      >
+        <span aria-hidden className={cn('block size-3.5 rounded-full', ICON_COLOR_STYLES[color].swatch)} />
+      </Button>
+      {/* Always mounted so it can grow out of the swatch and back. `aria-hidden` mirrors `inert` for tests that cannot see it. */}
+      <RadioGroup
+        id={rowId}
+        aria-label={label}
+        aria-hidden={!colorsOpen}
+        inert={!colorsOpen}
+        value={color}
+        onValueChange={(next: unknown) => {
+          const picked = ICON_COLORS.find(known => known === next);
+          if (picked) pickColor(picked);
+        }}
         onKeyDown={event => {
           if (event.key !== 'Escape') return;
           event.stopPropagation();
           close();
         }}
-        className="col-span-full h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-normal ease-out-custom data-[ending-style]:h-0 data-[ending-style]:opacity-0 data-[starting-style]:h-0 data-[starting-style]:opacity-0 motion-reduce:transition-none"
+        className={cn(
+          'absolute inset-0 flex justify-between gap-0 rounded-full bg-fill-subtle transition-[clip-path,opacity] duration-200 ease-out-custom motion-reduce:transition-none',
+          // Closed, the row is clipped to the swatch at its right end, so opening grows it out of the swatch.
+          colorsOpen
+            ? '[clip-path:inset(0_round_9999px)]'
+            : 'pointer-events-none opacity-0 [clip-path:inset(0_0_0_calc(100%-var(--spacing-control-sm))_round_9999px)]',
+        )}
       >
-        {/* A capsule like the search above it; the round swatches inside keep its corners concentric. */}
-        <RadioGroup
-          aria-label={label}
-          value={color}
-          onValueChange={(next: unknown) => {
-            const picked = ICON_COLORS.find(known => known === next);
-            if (picked) pickColor(picked);
-          }}
-          className="mt-2 flex justify-between gap-0 rounded-full bg-fill-subtle p-1"
-        >
-          {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
-          {ICON_COLORS.map(swatch => (
-            <RadioPrimitive.Root
-              key={swatch}
-              value={swatch}
-              aria-label={ICON_COLOR_STYLES[swatch].label}
-              // A click (or Space) is a choice; arrow keys only move, so the strip stays open for them.
-              onClick={close}
+        {/* Base UI radios, not RadioGroupItem: that item draws a check control, these draw the color. */}
+        {ICON_COLORS.map((swatch, index) => (
+          <RadioPrimitive.Root
+            key={swatch}
+            ref={swatch === color ? checked : undefined}
+            value={swatch}
+            aria-label={ICON_COLOR_STYLES[swatch].label}
+            // A click (or Space) is a choice; arrow keys only move, so the row stays open for them.
+            onClick={close}
+            // Swatches arrive one by one from the swatch outward, and leave together.
+            style={{
+              transitionDelay: colorsOpen ? `${(ICON_COLORS.length - 1 - index) * SWATCH_STAGGER_MS}ms` : '0ms',
+            }}
+            className={cn(
+              'group flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-fill-hover',
+              SWAP_TRANSITION,
+              !colorsOpen && SWAPPED_OUT,
+              focusRing,
+            )}
+          >
+            <span
+              aria-hidden
               className={cn(
-                'group flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-fill-hover',
-                focusRing,
+                'size-4 rounded-full outline-offset-2 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground',
+                ICON_COLOR_STYLES[swatch].swatch,
               )}
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  'size-4 rounded-full outline-offset-2 transition-transform duration-normal ease-out-custom group-hover:scale-110 group-data-[checked]:outline-2 group-data-[checked]:outline-foreground motion-reduce:transition-none',
-                  ICON_COLOR_STYLES[swatch].swatch,
-                )}
-              />
-            </RadioPrimitive.Root>
-          ))}
-        </RadioGroup>
-      </CollapsiblePrimitive.Panel>
-    </CollapsiblePrimitive.Root>
+            />
+          </RadioPrimitive.Root>
+        ))}
+      </RadioGroup>
+    </>
   );
 }
 
@@ -303,7 +344,25 @@ export function IconPickerGrid({
   const names = searchIcons(ICON_NAMES, ICON_CATALOG, search);
   // The default is not an icon to search for, so it only leads the full grid.
   const withDefault = !search.trim();
+  const count = names.length + (withDefault ? 1 : 0);
   const cells = useRef<Array<HTMLButtonElement | null>>([]);
+  const shownColor = useRef(color);
+
+  // A new color ripples out from the top-left icon: each icon dips into a blur as its color changes.
+  // The colors themselves change through each cell's delayed `color` transition.
+  useEffect(() => {
+    if (shownColor.current === color) return;
+    shownColor.current = color;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    // The default cell keeps its neutral color, so it stays still.
+    for (let index = withDefault ? 1 : 0; index < count; index += 1) {
+      cells.current[index]?.animate(COLOR_WAVE_KEYFRAMES, {
+        duration: COLOR_WAVE_MS,
+        delay: diagonalFromTopLeft(index, GRID_COLUMNS) * COLOR_WAVE_STEP_MS,
+        easing: EASE_OUT,
+      });
+    }
+  }, [color, count, withDefault]);
 
   if (names.length === 0) {
     return (
@@ -313,7 +372,6 @@ export function IconPickerGrid({
     );
   }
 
-  const count = names.length + (withDefault ? 1 : 0);
   const cellRef = (index: number) => (cell: HTMLButtonElement | null) => {
     cells.current[index] = cell;
   };
@@ -356,10 +414,12 @@ export function IconPickerGrid({
           {names.map((name, index) => {
             const { label: iconLabel, Glyph } = ICON_CATALOG[name];
             const pressed = value?.name === name;
+            const cell = index + (withDefault ? 1 : 0);
             return (
               <GridCell
                 key={name}
-                ref={cellRef(index + (withDefault ? 1 : 0))}
+                ref={cellRef(cell)}
+                colorDelay={diagonalFromTopLeft(cell, GRID_COLUMNS) * COLOR_WAVE_STEP_MS}
                 label={iconLabel}
                 pressed={pressed}
                 onPick={() => pickIcon(name)}
@@ -377,6 +437,8 @@ export function IconPickerGrid({
 
 interface GridCellProps {
   ref: (cell: HTMLButtonElement | null) => void;
+  /** How long this cell waits before taking a new color, so a color change ripples across the grid. */
+  colorDelay?: number;
   label: string;
   pressed: boolean;
   onPick: () => void;
@@ -384,7 +446,7 @@ interface GridCellProps {
   children: ReactNode;
 }
 
-function GridCell({ ref, label, pressed, onPick, className, children }: GridCellProps) {
+function GridCell({ ref, colorDelay = 0, label, pressed, onPick, className, children }: GridCellProps) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -394,8 +456,10 @@ function GridCell({ ref, label, pressed, onPick, className, children }: GridCell
             aria-label={label}
             aria-pressed={pressed}
             onClick={onPick}
+            style={{ transitionDelay: `${colorDelay}ms` }}
             className={cn(
-              'flex aspect-square cursor-pointer items-center justify-center rounded-xl aria-[pressed=false]:hover:bg-fill-hover',
+              // Only `color` transitions, so the hover background stays instant despite the delay.
+              'flex aspect-square cursor-pointer items-center justify-center rounded-xl transition-[color] duration-200 ease-out-custom aria-[pressed=false]:hover:bg-fill-hover motion-reduce:transition-none',
               iconSizeClasses.md,
               className,
               focusRingInset,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellForKey, isGridKey } from './grid-navigation';
+import { cellForKey, diagonalFromTopLeft, isGridKey } from './grid-navigation';
 
 // A 10-cell grid, 4 wide:
 //  0 1 2 3
@@ -52,5 +52,12 @@ describe('isGridKey', () => {
       'Home',
       'End',
     ]);
+  });
+});
+
+describe('diagonalFromTopLeft', () => {
+  it('starts at the top-left cell and grows one step right or down', () => {
+    // 4 columns: rows [0 1 2 3] [4 5 6 7]
+    expect([0, 1, 4, 5, 3, 7].map(index => diagonalFromTopLeft(index, 4))).toEqual([0, 1, 1, 2, 3, 4]);
   });
 });
