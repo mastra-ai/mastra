@@ -32,6 +32,7 @@ Use the RAG APIs when you need direct control over chunking, embedding, vector s
 To implement RAG, you process your documents into chunks, create embeddings, store them in a vector database, and then retrieve relevant context at query time.
 
 ```ts
+import { openai } from '@ai-sdk/openai'
 import { embedMany } from 'ai'
 import { PgVector } from '@mastra/pg'
 import { MDocument } from '@mastra/rag'
@@ -48,11 +49,9 @@ const chunks = await doc.chunk({
 })
 
 // 3. Generate embeddings; we need to pass the text of each chunk
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
-
 const { embeddings } = await embedMany({
   values: chunks.map(chunk => chunk.text),
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
 })
 
 // 4. Store in vector database

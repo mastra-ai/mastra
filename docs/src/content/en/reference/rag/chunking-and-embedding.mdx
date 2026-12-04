@@ -84,16 +84,16 @@ The [`chunk()` reference documentation](/reference/rag/chunk) covers chunking st
 
 Transform chunks into embeddings using your preferred provider. Mastra supports embedding models through the model router.
 
-### Using the model router
+### Using an AI SDK provider
 
-The simplest way is to use Mastra's model router with `provider/model` strings:
+Pass an AI SDK provider's embedding model to `embedMany`:
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
 import { embedMany } from 'ai'
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   values: chunks.map(chunk => chunk.text),
 })
 ```
@@ -117,10 +117,11 @@ Here are some supported models:
 OpenAI (text-embedding-3 models):
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
+import { embedMany } from 'ai'
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   options: {
     dimensions: 256, // Only supported in text-embedding-3 and later
   },
@@ -148,7 +149,7 @@ When storing embeddings, configure the vector database index to match the output
 Here's an example showing document processing, embedding generation, and vector storage:
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
 import { PgVector } from '@mastra/pg'
 import { MDocument } from '@mastra/rag'
 import { embedMany } from 'ai'
@@ -165,7 +166,7 @@ const chunks = await doc.chunk({
 })
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   values: chunks.map(chunk => chunk.text),
 })
 

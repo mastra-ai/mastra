@@ -98,8 +98,8 @@ Before using graph-based retrieval, process documents into chunks and store thei
 
 ```ts
 import { MDocument } from '@mastra/rag'
+import { openai } from '@ai-sdk/openai'
 import { embedMany } from 'ai'
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
 // Create and chunk document
 const doc = MDocument.fromText('Your document content here...')
@@ -113,7 +113,7 @@ const chunks = await doc.chunk({
 
 // Generate embeddings
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   values: chunks.map(chunk => chunk.text),
 })
 

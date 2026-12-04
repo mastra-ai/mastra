@@ -32,14 +32,14 @@ For an agent that answers from your docs or policies, with each customer or team
 The simplest approach is direct semantic search. This method uses vector similarity to find chunks that are semantically similar to the query:
 
 ```ts
+import { openai } from '@ai-sdk/openai'
 import { embed } from 'ai'
 import { PgVector } from '@mastra/pg'
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
 
 // Convert query to embedding
 const { embedding } = await embed({
   value: 'What are the main points in the article?',
-  model: new ModelRouterEmbeddingModel('openai/text-embedding-3-small'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
 })
 
 // Query vector store
