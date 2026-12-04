@@ -304,6 +304,18 @@ describe('command suggestions on screen', () => {
     expect(rowWith(app.screen(), 'c4')).toBeGreaterThan(prompt);
   });
 
+  it('keep the prompt on screen when the terminal gets shorter while they are narrowed', async () => {
+    app = createApp();
+    suggest();
+    await app.render();
+    await type('/');
+    await type('c');
+    app.resize(80, 7);
+    await app.render();
+    expect(app.screen().some(row => /\/\s*c/.test(row))).toBe(true);
+    expect(app.screen().at(-1)).toContain('status line');
+  });
+
   it('leave no blank rows under the status line once the menu they opened closes', async () => {
     app = createApp();
     suggest();

@@ -216,10 +216,10 @@ export class CustomEditor extends Editor {
   /** Rows of the last render taken by the suggestions and the blank row above them. */
   suggestionRows = 0;
   /**
-   * The most rows the suggestions have taken since they opened, at the width they were drawn for. Narrowing
-   * them as you type leaves blank rows under the list, so the input above it stays where it is.
+   * The most rows the suggestions have taken since they opened, at the terminal size they were drawn for.
+   * Narrowing them as you type leaves blank rows under the list, so the input above it stays where it is.
    */
-  private tallestSuggestions = { rows: 0, width: 0 };
+  private tallestSuggestions = { rows: 0, size: '' };
   /** Autocomplete list row under the mouse pointer, so hover follows the pointer when the list scrolls. */
   private hoveredAutocompleteRow: number | undefined;
   private inputLayout: InputLayout | undefined;
@@ -429,7 +429,9 @@ export class CustomEditor extends Editor {
     if (hasSuggestions) rows.splice(suggestionsStart, 0, '');
     // Rows the list itself takes, before any blank rows that hold the tallest height.
     const listEnd = rows.length;
-    if (!hasSuggestions || this.tallestSuggestions.width !== width) this.tallestSuggestions = { rows: 0, width };
+    // A resize starts over, so a shorter terminal never keeps rows it no longer has room for.
+    const size = `${width}x${this.tui.terminal?.rows ?? 0}`;
+    if (!hasSuggestions || this.tallestSuggestions.size !== size) this.tallestSuggestions = { rows: 0, size };
     if (hasSuggestions) {
       const tallest = Math.max(this.tallestSuggestions.rows, rows.length - suggestionsStart);
       this.tallestSuggestions.rows = tallest;
