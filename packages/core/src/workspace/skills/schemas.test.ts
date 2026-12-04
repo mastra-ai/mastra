@@ -123,6 +123,18 @@ describe('schemas', () => {
         expect(result.valid).toBe(true);
       });
 
+      it.each(['warn', 'truncate'] as const)(
+        'should report an over-long description as a warning with descriptionOverflow %s',
+        descriptionOverflow => {
+          const result = validateSkillMetadata({
+            metadata: { name: validName, description: 'a'.repeat(1025) },
+            descriptionOverflow,
+          });
+          expect(result.valid).toBe(true);
+          expect(result.warnings).toEqual([expect.stringContaining('1025 characters (limit: 1024)')]);
+        },
+      );
+
       it('should accept description with various characters', () => {
         const desc = 'This skill: does things! (v2.0) - includes "special" chars & more.';
         const result = validateSkillMetadata({ metadata: { name: validName, description: desc } });
