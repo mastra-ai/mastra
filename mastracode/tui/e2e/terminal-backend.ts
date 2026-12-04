@@ -115,6 +115,11 @@ class EmulatedTerminal implements Terminal {
     }
   }
 
+  /** Scrolls the terminal's own view, like the wheel in a terminal that doesn't pass it to the app. */
+  scrollViewport(lines: number): void {
+    this.xterm.scrollLines(lines);
+  }
+
   mouseTracking(): string {
     return this.xterm.modes.mouseTrackingMode;
   }
@@ -270,6 +275,9 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
     },
     scrollbackClears() {
       return terminal.scrollbackClears;
+    },
+    scrollViewport(lines: number) {
+      terminal.scrollViewport(lines);
     },
     clipboardWrites() {
       return [...terminal.clipboardWrites];

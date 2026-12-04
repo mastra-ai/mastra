@@ -45,6 +45,9 @@ export const shellBoxStreamingScrollbackScenario: McE2eScenario = {
     if (!aboveBefore.some(row => row.includes('╭'))) {
       throw new Error(`Expected the box's first rows in the scrollback\n\n${aboveBefore.join('\n')}`);
     }
+    // Scroll a screen up into the history, as you would to read back while the command runs.
+    terminal.scrollViewport?.(-12);
+    const scrolledView = terminal.serialize().view;
 
     await waitForHistoryText(terminal, /streaming line 30\b/i, 20_000);
     const clears = (terminal.scrollbackClears?.() ?? 0) - clearsBefore;
@@ -55,6 +58,13 @@ export const shellBoxStreamingScrollbackScenario: McE2eScenario = {
     if (aboveAfter.join('\n') !== aboveBefore.join('\n')) {
       throw new Error('Expected the rows above the running call to stay the same while output streamed');
     }
+    const viewAfter = terminal.serialize().view;
+    if (viewAfter !== scrolledView) {
+      throw new Error(
+        `Expected the scrolled view to stay put while output streamed\n\nbefore:\n${scrolledView}\n\nafter:\n${viewAfter}`,
+      );
+    }
+    terminal.scrollViewport?.(1000);
 
     await waitForHistoryText(terminal, /Streaming complete\./i, 20_000);
     runtime.printScreen('tall shell box after streaming', terminal);

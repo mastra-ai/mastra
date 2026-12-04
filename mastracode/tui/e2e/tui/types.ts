@@ -269,6 +269,8 @@ export type McE2eTerminal = {
   clipboardWrites?: () => string[];
   /** How many times the app cleared the terminal's scrollback (a full redraw of the chat). */
   scrollbackClears?: () => number;
+  /** Scroll the terminal's own view by `lines` (negative is up), the way a wheel scrolls the scrollback. */
+  scrollViewport?: (lines: number) => void;
   /** Move the mouse (no button held) over the first on-screen occurrence of `text`. */
   hoverText?: (text: string) => void;
   /** Send SGR wheel events at the screen centre. */
