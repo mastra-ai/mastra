@@ -2378,7 +2378,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
   return createTool({
     id: 'knowledge_sequence',
     description:
-      'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items you wrote; an owner of the scope may remove any item. ' +
+      'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items your agent id wrote, in any run that can still write the scope; an owner of the scope may remove any item. ' +
       'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
       '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +

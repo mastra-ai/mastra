@@ -328,6 +328,12 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(stored).toMatchObject({ occurredAt: correctedTime, body: 'edited' });
   });
 
+  it('tells the model that item ownership follows the agent id across runs', () => {
+    expect(toolsOf(knowledge).knowledge_sequence!.description).toMatch(
+      /items your agent id wrote, in any run that can still write the scope/,
+    );
+  });
+
   it('offers no reply link: items carry no parent', () => {
     expect(propertiesOf('knowledge_sequence')).not.toHaveProperty('parent');
   });
