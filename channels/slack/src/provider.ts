@@ -1295,10 +1295,15 @@ export class SlackProvider implements ChannelProvider {
 
   /**
    * Set the icon of the agent's Slack app, e.g. after the agent's avatar changes.
-   * `iconUrl` is fetched and uploaded as with `connect({ iconUrl })`; Slack wants a
-   * square PNG/JPG between 512x512px and 2000x2000px.
+   * `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL;
+   * Slack wants a square image between 512x512px and 2000x2000px.
+   * Throws when the agent has no Slack app or Slack rejects the image.
    */
   async setIcon(agentId: string, iconUrl: string): Promise<void> {
+    // Inline only, so a caller passing user-supplied avatars can't make the server fetch arbitrary URLs.
+    if (!/^data:image\/(?:png|jpeg);base64,/.test(iconUrl)) {
+      throw new Error('setIcon expects a data:image/png or data:image/jpeg base64 URL');
+    }
     const client = this.#requireManifestClient();
     const storage = await this.#getStorage();
     const record = await storage.getInstallationByAgent(PLATFORM, agentId);

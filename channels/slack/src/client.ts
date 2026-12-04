@@ -334,8 +334,7 @@ export class SlackManifestClient {
     };
 
     if (!data.ok) {
-      // Non-fatal — icon is cosmetic
-      console.warn(`[Slack] Failed to set app icon: ${data.error}`);
+      throw new Error(`App icon update failed: ${data.error ?? 'unknown_error'}`);
     }
   }
 }

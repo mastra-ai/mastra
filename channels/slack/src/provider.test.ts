@@ -229,11 +229,39 @@ describe('disconnect', () => {
 });
 
 describe('setIcon', () => {
+  const PNG_ICON = 'data:image/png;base64,iVBORw0KGgo=';
+  const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const realFetch = globalThis.fetch;
+
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  async function connectedProvider() {
+  /** Stubs Slack's Web API at the fetch boundary and records each apps.icon.set upload. */
+  function stubSlackApi(iconSetResponse: { ok: boolean; error?: string } = { ok: true }) {
+    const iconUploads: Array<{ appId: string; image: number[] }> = [];
+    const slackFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('data:')) return realFetch(url);
+      const method = new URL(url).pathname.split('/').pop();
+      if (method === 'oauth.v2.access') {
+        return Response.json({ ok: true, access_token: 'xoxb-1', bot_user_id: 'U1', team: { id: 'T1', name: 'Team' } });
+      }
+      if (method === 'apps.icon.set') {
+        const form = await new Request(url, init).formData();
+        const image = form.get('image');
+        if (!(image instanceof Blob)) throw new Error('apps.icon.set sent no image');
+        iconUploads.push({ appId: String(form.get('app_id')), image: [...new Uint8Array(await image.arrayBuffer())] });
+        return Response.json(iconSetResponse);
+      }
+      throw new Error(`Unexpected Slack call: ${url}`);
+    });
+    vi.stubGlobal('fetch', slackFetch);
+    return { iconUploads, slackFetch };
+  }
+
+  async function providerWithAgent() {
     vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
       appId: 'A-ICON',
       clientId: 'client-id',
@@ -247,26 +275,70 @@ describe('setIcon', () => {
       encryptionKey: 'k'.repeat(32),
     });
     const agent = new Agent({ id: 'agent-1', name: 'Helper', instructions: 'Helps', model: 'openai/gpt-4o' });
-    provider.__attach(new Mastra({ storage: new InMemoryStore(), agents: { agent } }));
-    return provider;
+    const mastra = new Mastra({ storage: new InMemoryStore(), agents: { agent } });
+    provider.__attach(mastra);
+    return { provider, mastra };
   }
 
-  it("uploads the image as the agent's Slack app icon", async () => {
-    const setAppIcon = vi.spyOn(SlackManifestClient.prototype, 'setAppIcon').mockResolvedValue(undefined);
-    const provider = await connectedProvider();
+  async function completeOAuth(provider: SlackProvider, mastra: Mastra, installationId: string) {
+    const route = provider.getRoutes().find(r => r.path === '/slack/oauth/callback')!;
+    const handler = await route.createHandler!({ mastra });
+    const c = {
+      req: { url: `https://example.com/slack/oauth/callback?code=code-1&state=${installationId}` },
+      json: (body: Record<string, string>, status?: number) => Response.json(body, { status }),
+      redirect: (location: string) => new Response(null, { status: 302, headers: { location } }),
+    };
+    // SAFETY: the OAuth callback only reads req.url, json and redirect, which this stub provides.
+    const response = await handler(c as never);
+    expect(response.status).toBe(302);
+  }
+
+  it("uploads the image to a pending installation's Slack app", async () => {
+    const { iconUploads } = stubSlackApi();
+    const { provider } = await providerWithAgent();
     await provider.connect({ id: 'agent-1', name: 'Helper' });
 
-    await provider.setIcon('agent-1', 'data:image/png;base64,iVBORw0KGgo=');
+    await provider.setIcon('agent-1', PNG_ICON);
 
-    expect(setAppIcon).toHaveBeenCalledWith('A-ICON', expect.any(ArrayBuffer));
-    expect(new Uint8Array(setAppIcon.mock.calls[0]![1])).toEqual(
-      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    );
+    expect(iconUploads).toEqual([{ appId: 'A-ICON', image: PNG_SIGNATURE }]);
+  });
+
+  it("uploads the image to an installed agent's Slack app", async () => {
+    const { iconUploads } = stubSlackApi();
+    const { provider, mastra } = await providerWithAgent();
+    const connected = await provider.connect({ id: 'agent-1', name: 'Helper' });
+    if (connected.type !== 'oauth') throw new Error(`expected an OAuth connect, got ${connected.type}`);
+    await completeOAuth(provider, mastra, connected.installationId);
+    expect((await provider.getInstallation('agent-1'))?.appId).toBe('A-ICON');
+
+    await provider.setIcon('agent-1', PNG_ICON);
+
+    expect(iconUploads).toEqual([{ appId: 'A-ICON', image: PNG_SIGNATURE }]);
+  });
+
+  it('rejects when Slack refuses the image', async () => {
+    stubSlackApi({ ok: false, error: 'invalid_image' });
+    const { provider } = await providerWithAgent();
+    await provider.connect({ id: 'agent-1', name: 'Helper' });
+
+    await expect(provider.setIcon('agent-1', PNG_ICON)).rejects.toThrow('invalid_image');
+  });
+
+  it('refuses an icon URL the server would have to fetch', async () => {
+    const { slackFetch } = stubSlackApi();
+    const { provider } = await providerWithAgent();
+    await provider.connect({ id: 'agent-1', name: 'Helper' });
+
+    for (const iconUrl of ['http://169.254.169.254/latest/meta-data', 'data:image/svg+xml;base64,PHN2Zz4=']) {
+      await expect(provider.setIcon('agent-1', iconUrl)).rejects.toThrow(/data:image\/png or data:image\/jpeg/);
+    }
+    expect(slackFetch).not.toHaveBeenCalled();
   });
 
   it('throws when the agent has no Slack app', async () => {
-    const provider = await connectedProvider();
-    await expect(provider.setIcon('agent-1', 'data:image/png;base64,iVBORw0KGgo=')).rejects.toThrow(
+    stubSlackApi();
+    const { provider } = await providerWithAgent();
+    await expect(provider.setIcon('agent-1', PNG_ICON)).rejects.toThrow(
       /No Slack installation found for agent "agent-1"/,
     );
   });

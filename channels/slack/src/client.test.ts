@@ -384,14 +384,12 @@ describe('SlackManifestClient', () => {
       expect(mockFetch.mock.calls[1]?.[0]).toContain('apps.icon.set');
     });
 
-    it('does not throw on failure (non-fatal)', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    it('throws with the Slack error when Slack rejects the icon', async () => {
       mockFetch
         .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
         .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'too_large' }));
 
-      await expect(client.setAppIcon('A123', new ArrayBuffer(8))).resolves.toBeUndefined();
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('too_large'));
+      await expect(client.setAppIcon('A123', new ArrayBuffer(8))).rejects.toThrow('too_large');
     });
   });
 
