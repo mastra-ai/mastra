@@ -2,7 +2,7 @@
 '@mastra/psychoscript': minor
 ---
 
-Added `@mastra/psychoscript`, Code Mode on the psychoscript interpreter. The agent gets an `execute` tool that runs a model-written JavaScript program calling its tools, in-process and without a sandbox. Requires Node.js 24 or later.
+Added `@mastra/psychoscript`, Code Mode on the psychoscript interpreter. The agent gets an `execute` tool that runs a model-written JavaScript program calling its tools, in-process and without a sandbox. Requires Node.js 22.13 or later.
 
 ```typescript
 import { Agent } from '@mastra/core/agent';

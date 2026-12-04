@@ -29,9 +29,6 @@
     "lint:fix": "oxlint --type-aware --fix ."
   },
   "license": "Apache-2.0",
-  "dependencies": {
-    "psychoscript": "0.9.0"
-  },
   "devDependencies": {
     "@internal/ai-sdk-v5": "workspace:*",
     "@internal/lint": "workspace:*",
@@ -39,6 +36,7 @@
     "@mastra/core": "workspace:*",
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
+    "psychoscript": "0.9.0",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
@@ -62,6 +60,6 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "engines": {
-    "node": ">=24"
+    "node": ">=22.13.0"
   }
 }

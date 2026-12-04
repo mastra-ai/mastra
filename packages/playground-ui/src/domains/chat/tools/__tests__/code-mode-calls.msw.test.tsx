@@ -170,8 +170,7 @@ function renderChat() {
 const rows = () => within(screen.getByTestId('code-mode-calls')).getAllByTestId('code-mode-call');
 const statuses = () => rows().map(row => row.getAttribute('data-call-status'));
 
-// @mastra/psychoscript refuses to build its tool on Node older than 24.
-describe.skipIf(Number(process.versions.node.split('.')[0]) < 24)('a @mastra/psychoscript call in Studio chat', () => {
+describe('a @mastra/psychoscript call in Studio chat', () => {
   it('shows each nested call as a row while the program runs and after it finishes', { timeout: 30_000 }, async () => {
     const { comments, issue } = serveCodeModeAgent();
     renderChat();

@@ -74,6 +74,7 @@ import { customSlashCommandScenario } from './custom-slash-command.js';
 import { debugLoggingScenario } from './debug-logging.js';
 import { experimentalAgentDurableScenario, experimentalAgentEventedScenario } from './experimental-agent-runtime.js';
 import { experimentalAgentSettingsScenario } from './experimental-agent-settings.js';
+import { experimentalCodeModeRuntimeScenario, experimentalCodeModeSettingsScenario } from './experimental-code-mode.js';
 import { factoryClientModeScenario } from './factory-client-mode.js';
 import { fileAttachmentBlockedRetryScenario } from './file-attachment-blocked-retry.js';
 import { fileAttachmentHistoryReloadScenario } from './file-attachment-history-reload.js';
@@ -309,6 +310,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'experimental-agent-durable': experimentalAgentDurableScenario,
   'experimental-agent-evented': experimentalAgentEventedScenario,
   'experimental-agent-settings': experimentalAgentSettingsScenario,
+  'experimental-code-mode-runtime': experimentalCodeModeRuntimeScenario,
+  'experimental-code-mode-settings': experimentalCodeModeSettingsScenario,
   'browser-active-pending-status': browserActivePendingStatusScenario,
   'browser-profile-provider-mismatch': browserProfileProviderMismatchScenario,
   'browser-model-picker': browserModelPickerScenario,
