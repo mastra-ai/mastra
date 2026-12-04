@@ -6,7 +6,6 @@ import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
 import { IconPackage } from '@mastra/playground-ui/icons/central/IconPackage';
-import { cn } from '@mastra/playground-ui/utils/cn';
 import { Fragment } from 'react';
 import { AgentMetadataModelSwitcher } from '../agents/components/agent-metadata/agent-metadata-model-switcher';
 import { Container } from './shared';

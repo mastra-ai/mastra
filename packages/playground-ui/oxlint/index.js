@@ -728,6 +728,15 @@ export const spacingScale = ['0', 'px', '0.5', '1', '1.5', '2', '3', '4', '6', '
 const SPACING_CLASS = /^(-?)(p[xytrblse]?|m[xytrblse]?|gap-[xy]|gap|space-[xy])-(.+)$/;
 const CLASS_CALLEES = new Set(['cn', 'clsx', 'cva', 'cx', 'twMerge', 'twJoin', 'classNames']);
 const CLASS_VARIABLE = /(class|classes|classname|style|styles)$/i;
+// Calls that take a clsx object (`cn({ 'gap-4': enabled })`): its keys are classes and its values conditions.
+// A `cva` config object is not one: its values are the class lists.
+const CLASS_OBJECT_CALLEES = new Set(['cn', 'clsx', 'cx', 'classNames']);
+const calleeName = call => (call.callee.type === 'Identifier' ? call.callee.name : call.callee.property?.name);
+function isClassObject(object) {
+  let parent = object.parent;
+  while (parent?.type === 'ArrayExpression') parent = parent.parent;
+  return parent?.type === 'CallExpression' && CLASS_OBJECT_CALLEES.has(calleeName(parent));
+}
 const rungPx = rung => (rung === 'px' ? 1 : Number(rung) * 4);
 
 // A string is a class list when it sits in a className, a class-merging call, or a class-list variable.
@@ -735,7 +744,10 @@ function isClassContext(node) {
   for (let child = node, current = node.parent; current; child = current, current = current.parent) {
     switch (current.type) {
       // A string the code tests never becomes a class: a comparison's operands (`preset === 'gap-5'`), a
-      // ternary's test, the condition on the left of `&&`, a `case` label.
+      // ternary's test, the condition on the left of `&&`, a `case` label, the value of a clsx object's key.
+      case 'Property':
+        if (child === current.value && isClassObject(current.parent)) return false;
+        break;
       case 'BinaryExpression':
         if (current.operator !== '+') return false;
         break;
@@ -751,12 +763,9 @@ function isClassContext(node) {
       case 'JSXElement':
       case 'JSXFragment':
         return false;
-      case 'CallExpression': {
-        const { callee } = current;
-        const name = callee.type === 'Identifier' ? callee.name : callee.property?.name;
-        if (CLASS_CALLEES.has(name)) return true;
+      case 'CallExpression':
+        if (CLASS_CALLEES.has(calleeName(current))) return true;
         break;
-      }
       case 'VariableDeclarator':
         return current.id.type === 'Identifier' && CLASS_VARIABLE.test(current.id.name);
     }
@@ -926,20 +935,36 @@ const isImportant = raw => /(^|:)!|!$/.test(raw);
 // Class strings in an attribute value: literals and template parts, through cn()/clsx() calls, ternaries,
 // `&&`, arrays and clsx object keys. A comparison's operands are values, not classes. A constant declared in the
 // same file (`const ROW_CLASS = '…'`, `ROW_CLASSES.header`) is read through to its value.
-function attributeClassStrings(node, out = [], constants = new Map(), seen = new Set()) {
+// The value of the `const` an identifier refers to, found through the identifier's own scopes, so a constant of the
+// same name in another function of the file is never read. Undefined for anything else (a parameter, a `let`).
+function constantInit(sourceCode, identifier) {
+  for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+    const variable = scope.set.get(identifier.name);
+    if (!variable) continue;
+    const [definition] = variable.defs;
+    const isConst =
+      definition?.type === 'Variable' &&
+      definition.parent?.kind === 'const' &&
+      definition.node.id?.type === 'Identifier';
+    return isConst ? (definition.node.init ?? undefined) : undefined;
+  }
+  return undefined;
+}
+
+function attributeClassStrings(node, out = [], resolve = () => undefined, seen = new Set()) {
   if (!node) return out;
-  const recurse = child => attributeClassStrings(child, out, constants, seen);
+  const recurse = child => attributeClassStrings(child, out, resolve, seen);
   switch (node.type) {
     case 'Identifier': {
-      const init = constants.get(node.name);
-      if (init && !seen.has(node.name)) {
-        seen.add(node.name);
+      const init = resolve(node);
+      if (init && !seen.has(init)) {
+        seen.add(init);
         recurse(init);
       }
       break;
     }
     case 'MemberExpression': {
-      const init = node.object.type === 'Identifier' ? constants.get(node.object.name) : undefined;
+      const init = node.object.type === 'Identifier' ? resolve(node.object) : undefined;
       const key = node.computed ? undefined : node.property.name;
       if (init?.type === 'ObjectExpression' && key) {
         const property = init.properties.find(
@@ -1005,22 +1030,9 @@ function noDsClassOverride(context) {
   // A design system story imports the component it shows from its own folder, so a relative import counts.
   if (/(^|\/)ds\/.*\.stories\.[jt]sx?$/.test(context.filename)) modules.push(/^\./);
   const dsNames = new Set();
-  // Constants whose value can be a class list, wherever they are declared in the file.
-  const constants = new Map();
-  const remember = declaration => {
-    if (declaration.kind !== 'const') return;
-    declaration.declarations.forEach(declarator => {
-      if (declarator.id.type === 'Identifier' && declarator.init) constants.set(declarator.id.name, declarator.init);
-    });
-  };
+  // A constant holding a class list (`const ROW_CLASS = '…'`) is read where the class string refers to it.
+  const resolve = identifier => constantInit(context.sourceCode, identifier);
   return {
-    Program(program) {
-      program.body.forEach(statement => {
-        const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-        if (declaration?.type === 'VariableDeclaration') remember(declaration);
-      });
-    },
-    VariableDeclaration: remember,
     ImportDeclaration(node) {
       if (node.importKind === 'type' || !modules.some(pattern => pattern.test(node.source.value))) return;
       node.specifiers.forEach(specifier => {
@@ -1036,7 +1048,7 @@ function noDsClassOverride(context) {
         if (!/^(className|\w+ClassName)$/.test(attribute.name.name)) continue;
         const classes = [
           ...new Set(
-            attributeClassStrings(attribute.value, [], constants).flatMap(text => text.split(/\s+/).filter(Boolean)),
+            attributeClassStrings(attribute.value, [], resolve).flatMap(text => text.split(/\s+/).filter(Boolean)),
           ),
         ];
         if (ds) {

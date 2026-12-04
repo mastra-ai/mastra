@@ -196,7 +196,8 @@ export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) =>
 /** Shared by the label and the detail: one line at full width, cut without an ellipsis by a box that fades it. */
 const CLIPPED = 'shrink-0 overflow-hidden whitespace-nowrap text-clip';
 
-export interface ActivityLabelProps extends ComponentProps<typeof Txt> {
+export interface ActivityLabelProps extends Omit<ComponentProps<typeof Txt>, 'wrap'> {
+  /** Breaks a long label over several lines instead of cutting it. */
   wrap?: boolean;
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
    * the label is cut with an ellipsis. */
@@ -227,7 +228,8 @@ export function ActivityWorkingDirectory({ path, children }: { path: string | un
   return <WorkingDirectoryContext value={path}>{children}</WorkingDirectoryContext>;
 }
 
-export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'font'> {
+export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'font' | 'wrap'> {
+  /** Breaks a long detail over several lines instead of cutting it. */
   wrap?: boolean;
   /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
    * the detail shrinks first and is cut with an ellipsis. */

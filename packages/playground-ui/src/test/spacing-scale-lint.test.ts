@@ -53,6 +53,10 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
       code: "<div className={cn(preset === 'gap-5' && 'gap-4', ratio > 'p-5' ? 'p-2' : 'p-3', size !== 'p-13' || 'm-2')} />;",
     },
     {
+      name: 'leaves the values of a clsx object, which are conditions',
+      code: "<div className={cn({ 'gap-4': enabled && 'gap-5', 'p-2': size === 'p-5' })} />;",
+    },
+    {
       name: 'leaves the dynamic part of a template literal to the caller',
       code: '<div className={`gap-${gap} p-4`} />;',
     },
@@ -71,6 +75,14 @@ tester.run('spacing-scale', plugin.rules['spacing-scale'], {
     {
       name: 'reports the class a condition picks, not the value it compares',
       code: "<div className={cn(preset === 'gap-5' && 'gap-5', variant === 'p-2' ? 'p-5' : 'p-2')} />;",
+      errors: [
+        { message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` },
+        { message: `p-5 is off the spacing scale ${scale}. Use p-4 (16px) or p-6 (24px).` },
+      ],
+    },
+    {
+      name: 'reports the key of a clsx object and the values of a cva config, which are classes',
+      code: "<div className={cn({ 'gap-5': enabled })} />;\nconst row = cva('p-2', { variants: { size: { sm: 'p-5' } } });",
       errors: [
         { message: `gap-5 is off the spacing scale ${scale}. Use gap-4 (16px) or gap-6 (24px).` },
         { message: `p-5 is off the spacing scale ${scale}. Use p-4 (16px) or p-6 (24px).` },

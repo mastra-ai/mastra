@@ -57,6 +57,10 @@ tester.run('no-ds-class-override', plugin.rules['no-ds-class-override'], {
       code: `${card}let dynamic = 'p-4';\nfunction Row({ tone }) { const fromProps = tone; return <Card className={fromProps} />; }`,
     },
     {
+      name: 'reads a constant from the scope the class string sits in, not a namesake elsewhere in the file',
+      code: `${card}function Header() { const tone = 'rounded-md border bg-card'; return <div className={tone} />; }\nfunction Body({ tone }) { return <Card className={tone} />; }\nfunction Footer() { const tone = 'w-full'; return <Card className={tone} />; }`,
+    },
+    {
       name: 'lets an element of the call site lay its children out',
       code: `${txt}<div className="*:col-start-1 *:row-start-1 [&>svg]:size-4 [&_img]:object-cover *:min-w-0" />;`,
     },
@@ -106,6 +110,11 @@ tester.run('no-ds-class-override', plugin.rules['no-ds-class-override'], {
         { message: message('Card', 'grid grid-cols-3 rounded-lg') },
         { message: message('CardContent', 'px-4') },
       ],
+    },
+    {
+      name: 'reads the constant declared in the same scope when another function has one of the same name',
+      code: `${card}function Plain() { const CLASSES = 'w-full'; return <Card className={CLASSES} />; }\nfunction Restyled() { const CLASSES = 'bg-card p-4'; return <Card className={CLASSES} />; }`,
+      errors: [{ message: message('Card', 'bg-card p-4') }],
     },
     {
       name: 'reads through a local cva() to its classes',
