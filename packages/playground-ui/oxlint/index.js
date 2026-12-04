@@ -506,21 +506,58 @@ function buttonLoading(context) {
     return out;
   }
 
-  const PROGRESS_LABEL = /^\s*[A-Z]?[a-z]+ing\b/;
-  const sharesState = (disabledBy, test) => [...statePaths(test)].some(path => disabledBy.has(path));
+  // A progress label starts with an -ing word and either trails off ("Saving…") or shows on a state that names
+  // work in flight (`isPending`, `submitting`). "Billing settings" on `plan.isCurrent` is a destination.
+  const IN_FLIGHT = /pending|loading|fetching|submitting|busy|ing$/i;
+  const isProgress = (text, test) =>
+    /^\s*[A-Z]?[a-z]+ing\b/.test(text) &&
+    (/(…|\.\.\.)\s*$/.test(text) || [...statePaths(test)].some(path => IN_FLIGHT.test(path.split(' ').pop())));
 
-  // A label that turns into a progress word on a state the button is disabled by.
-  function switchesToProgress(disabledBy, node) {
-    const switches =
-      node.type === 'ConditionalExpression'
-        ? [labelText(node.consequent).trim(), labelText(node.alternate).trim()].some(
-            (text, index, both) => PROGRESS_LABEL.test(text) && text !== both[1 - index],
-          ) && sharesState(disabledBy, node.test)
-        : node.type === 'LogicalExpression' &&
-          node.operator === '&&' &&
-          PROGRESS_LABEL.test(labelText(node.right).trim()) &&
-          sharesState(disabledBy, node.left);
-    return switches || parts(node).some(part => switchesToProgress(disabledBy, part));
+  // What the button is disabled by: each side of `disabled`'s `||`, and the values those make non-null, so that
+  // `disabled={pending !== null}` covers `pending === 'approve'`.
+  function disablingStates(disabled) {
+    const sides = operands(unwrap(disabled), '||');
+    const held = new Set(
+      sides.flatMap(side => (isNot(side) ? [textOf(side), opposite(unwrap(side.argument))] : [textOf(side)])),
+    );
+    const nonNull = new Set();
+    for (const side of sides) {
+      if (side.type === 'Identifier' || side.type === 'MemberExpression') nonNull.add(textOf(side));
+      if (isEquality(side) && side.operator.startsWith('!')) {
+        const [value, other] = isNothing(side.right) ? [side.left, side.right] : [side.right, side.left];
+        if (isNothing(other)) nonNull.add(textOf(value));
+      }
+    }
+    return { held, nonNull };
+  }
+
+  // Is the button disabled whenever `test` (or, with `positive` false, its opposite) holds?
+  function disabledWhen({ held, nonNull }, test, positive) {
+    const value = unwrap(test);
+    if (!positive) return held.has(opposite(value));
+    if (held.has(textOf(value))) return true;
+    // `refresh.isPending && refresh.variables.id === id` only holds while `refresh.isPending` does.
+    if (value.type === 'LogicalExpression' && value.operator === '&&')
+      return operands(value, '&&').some(side => disabledWhen({ held, nonNull }, side, true));
+    if (!isEquality(value) || value.operator.startsWith('!')) return false;
+    return [
+      [value.left, value.right],
+      [value.right, value.left],
+    ].some(([state, literal]) => literal.type === 'Literal' && !isNothing(literal) && nonNull.has(textOf(state)));
+  }
+
+  // A label that turns into a progress word while the button is disabled.
+  function switchesToProgress(disabling, node) {
+    let switches = false;
+    if (node.type === 'ConditionalExpression') {
+      const [shown, hidden] = [labelText(node.consequent).trim(), labelText(node.alternate).trim()];
+      switches =
+        (shown !== hidden && isProgress(shown, node.test) && disabledWhen(disabling, node.test, true)) ||
+        (shown !== hidden && isProgress(hidden, node.test) && disabledWhen(disabling, node.test, false));
+    } else if (node.type === 'LogicalExpression' && node.operator === '&&') {
+      switches = isProgress(labelText(node.right).trim(), node.left) && disabledWhen(disabling, node.left, true);
+    }
+    return switches || parts(node).some(part => switchesToProgress(disabling, part));
   }
 
   // Its content, and the props that name it. An icon button without an `aria-label` is named by its tooltip.
@@ -552,9 +589,9 @@ function buttonLoading(context) {
       const states = loadingStates(node, attributes);
       const disabled = attributes.get('disabled')?.value;
       if (!states && !attributes.has('loading') && disabled && disabled.type !== 'Literal') {
-        const disabledBy = statePaths(disabled);
+        const disabling = disablingStates(disabled);
         for (const label of labelsOf(node, attributes))
-          if (switchesToProgress(disabledBy, label.type === 'JSXAttribute' ? label.value : label))
+          if (switchesToProgress(disabling, label.type === 'JSXAttribute' ? label.value : label))
             context.report({
               node: label,
               message: `Show progress with <${name}>'s \`loading\` prop and keep its label, not a label that switches to say it's working.`,
@@ -643,7 +680,8 @@ function disclosureChevron(context) {
   // Every static class (or style value) in an attribute, with the conditions that switch it on.
   function staticParts(node, conditions = [], out = []) {
     if (!node) return out;
-    const next = (child, extra) => staticParts(child, extra === undefined ? conditions : [...conditions, extra], out);
+    const next = (child, test, positive = true) =>
+      staticParts(child, test === undefined ? conditions : [...conditions, { test, positive }], out);
     switch (node.type) {
       case 'Literal':
         if (typeof node.value === 'string') out.push({ text: node.value, conditions });
@@ -674,7 +712,7 @@ function disclosureChevron(context) {
         break;
       case 'ConditionalExpression':
         next(node.consequent, textOf(node.test));
-        next(node.alternate, textOf(node.test));
+        next(node.alternate, textOf(node.test), false);
         break;
       case 'LogicalExpression':
         if (node.operator === '&&') next(node.right, textOf(node.left));
@@ -685,15 +723,24 @@ function disclosureChevron(context) {
   }
 
   // A rotation switched on by an open state: by a condition on it, or by a variant such as `group-aria-expanded:`.
+  // A rotation that shows on both sides of a condition (`open ? 'rotate-90 a' : 'rotate-90 b'`) doesn't follow it.
   function rotatesWithState(value) {
-    return staticParts(value).some(({ text, conditions }) =>
-      text
-        .split(/\s+/)
-        .filter(token => ROTATION.test(token))
-        .some(token => {
-          const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
-          return DISCLOSURE_STATE.test(variants) || conditions.some(condition => DISCLOSURE_STATE.test(condition));
-        }),
+    const parts = staticParts(value).map(({ text, conditions }) => ({
+      tokens: text.split(/\s+/).filter(token => ROTATION.test(token)),
+      conditions,
+    }));
+    const showsWithout = (token, { test, positive }) =>
+      parts.some(
+        part =>
+          part.tokens.includes(token) &&
+          !part.conditions.some(condition => condition.test === test && condition.positive === positive),
+      );
+    return parts.some(({ tokens, conditions }) =>
+      tokens.some(token => {
+        const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
+        if (DISCLOSURE_STATE.test(variants)) return true;
+        return conditions.some(condition => DISCLOSURE_STATE.test(condition.test) && !showsWithout(token, condition));
+      }),
     );
   }
 

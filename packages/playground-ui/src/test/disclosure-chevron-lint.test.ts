@@ -50,6 +50,10 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
       code: jsx('<>{open ? <IconChevronDownMedium /> : null}</>'),
     },
     {
+      name: 'allows a rotation that stays the same on both sides of a condition',
+      code: jsx("<ChevronRight className={open ? 'rotate-90 text-red-500' : 'rotate-90 text-blue-500'} />"),
+    },
+    {
       name: 'allows a rotated element that is not a chevron',
       code: jsx("<IconArrowDown className={cn(open && 'rotate-180')} />"),
     },
@@ -68,6 +72,11 @@ tester.run('disclosure-chevron', plugin.rules['disclosure-chevron'], {
     {
       name: 'flags a chevron rotated by a ternary on expanded',
       code: jsx("<ChevronRight className={expanded ? 'rotate-90' : ''} />"),
+      errors: [error],
+    },
+    {
+      name: 'flags a rotation that differs between the sides of a condition',
+      code: jsx("<ChevronDown className={open ? 'rotate-180 text-red-500' : 'rotate-0 text-blue-500'} />"),
       errors: [error],
     },
     {

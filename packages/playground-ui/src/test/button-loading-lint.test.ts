@@ -47,6 +47,18 @@ tester.run('button-loading', plugin.rules['button-loading'], {
       code: jsx("<Button disabled={save.isPending}>{save.isError ? 'Retrying' : 'Save'}</Button>"),
     },
     {
+      name: 'allows an -ing word that names a destination',
+      code: jsx("<Button disabled={plan.isCurrent}>{plan.isCurrent ? 'Billing settings' : 'Choose plan'}</Button>"),
+    },
+    {
+      name: 'allows a progress label on a value of the state the button is not disabled by',
+      code: jsx("<Button disabled={status === 'done'}>{status === 'saving' ? 'Saving…' : 'Save'}</Button>"),
+    },
+    {
+      name: 'allows a progress label shown while the button is enabled',
+      code: jsx("<Button disabled={saving}>{saving ? 'Save' : 'Saving…'}</Button>"),
+    },
+    {
       name: 'allows a progress label on a button disabled by a literal',
       code: jsx("<Button disabled>{saving ? 'Saving…' : 'Save'}</Button>"),
     },
@@ -179,6 +191,20 @@ tester.run('button-loading', plugin.rules['button-loading'], {
     {
       name: 'flags a progress label shown with &&',
       code: jsx("<Button disabled={saving}>{saving && 'Saving'}{!saving && 'Save'}</Button>"),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label on one side of an && the button is disabled by',
+      code: jsx(
+        "<Button disabled={refresh.isPending}>{refresh.isPending && refresh.variables?.id === id ? 'Reading…' : 'Refresh'}</Button>",
+      ),
+      errors: [progress()],
+    },
+    {
+      name: 'flags a progress label on a fetching state',
+      code: jsx(
+        "<Button disabled={list.isFetchingNextPage}>{list.isFetchingNextPage ? 'Loading' : 'Load more'}</Button>",
+      ),
       errors: [progress()],
     },
     {
