@@ -65,6 +65,13 @@ export default {
         },
       });
       const created: App = new Hono();
+      // Flushes and lists the traces the storage exporter has persisted, so the test can tell that its setup finished.
+      created.get('/test/traces', async c => {
+        await mastra.observability.flush();
+        const store = await storage.getStore('observability');
+        const { spans } = await store!.listTraces({});
+        return c.json(spans.map(span => ({ name: span.name, entityId: span.entityId })));
+      });
       await new MastraServer({ app: created, mastra }).init();
       app = created;
       // Answer the first request only once its setup attempt is held, so that attempt is pending when the request ends.

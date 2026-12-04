@@ -12,7 +12,6 @@ import type { Unstable_DevWorker } from 'wrangler';
 import { CloudflareDeployer } from './index.js';
 
 const fixture = join(import.meta.dirname, '__tests__', 'fixtures', 'cross-request-init-worker', 'index.ts');
-const SINCE_ENDED = 'promise was created by a request that has since ended';
 
 /**
  * The Worker's held setup attempt reports here: the probe sends its headers at once and holds the body. workerd
@@ -63,32 +62,14 @@ describe.each(dates)(
   ({ compatibilityDate, compatibilityFlags, staleAwait }) => {
     const llm = new LLMock({ port: 0 });
     const probe = createProbe();
-    const log: string[] = [];
     const cwd = process.cwd();
     let projectDir: string;
     let dev: Unstable_DevWorker;
-    let restoreWrites: () => void;
 
     beforeAll(async () => {
       await llm.start();
       llm.on({ endpoint: 'chat' }, { content: 'hi from aimock' });
       await probe.start();
-
-      // Capture the Worker's log, which Wrangler forwards to this process.
-      const stdout = process.stdout.write.bind(process.stdout);
-      const stderr = process.stderr.write.bind(process.stderr);
-      const capture =
-        (write: typeof stdout): typeof stdout =>
-        (chunk: string | Uint8Array, ...rest: any[]) => {
-          log.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString());
-          return write(chunk, ...rest);
-        };
-      process.stdout.write = capture(stdout);
-      process.stderr.write = capture(stderr);
-      restoreWrites = () => {
-        process.stdout.write = stdout;
-        process.stderr.write = stderr;
-      };
 
       // The Wrangler configuration the deployer generates, with its module aliases, around a hand-written entry.
       projectDir = await mkdtemp(join(import.meta.dirname, '..', '.workerd-test-'));
@@ -112,7 +93,6 @@ describe.each(dates)(
     }, 120_000);
 
     afterAll(async () => {
-      restoreWrites?.();
       await dev?.stop();
       process.chdir(cwd);
       await llm.stop();
@@ -149,7 +129,15 @@ describe.each(dates)(
       const second = await generate();
       expect(second.status, await second.clone().text()).toBe(200);
 
-      expect(log.join('')).not.toContain(SINCE_ENDED);
+      // The exporter persists traces only once its own storage setup has finished in a later request.
+      let traces: Array<{ name: string; entityId: string | null }> = [];
+      for (let attempt = 0; attempt < 50 && !traces.some(trace => trace.entityId === 'support'); attempt++) {
+        if (attempt > 0) await sleep(200);
+        const res = await dev.fetch('/test/traces');
+        expect(res.status, await res.clone().text()).toBe(200);
+        traces = (await res.json()) as typeof traces;
+      }
+      expect(traces).toContainEqual(expect.objectContaining({ entityId: 'support' }));
     }, 60_000);
   },
 );
