@@ -1,6 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import type { ReactNode } from 'react';
 import { AgentIndicator } from '../components/AgentIndicator';
 import { Avatar } from '../components/Avatar';
 import { Badge } from '../components/Badge';
@@ -73,6 +72,7 @@ import {
   InputNumberIncrement,
   InputNumberInput,
 } from '../components/InputNumber';
+import { Item, ItemGroup, ItemIcon } from '../components/Item';
 import { Kbd } from '../components/Kbd';
 import { KeyValueList } from '../components/KeyValueList';
 import { Label } from '../components/Label';
@@ -121,7 +121,7 @@ import { ScrollArea } from '../components/ScrollArea';
 import { SearchInput } from '../components/SearchInput';
 import { SegmentedControl, SegmentedControlItem } from '../components/SegmentedControl';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/Select';
-import { Skeleton } from '../components/Skeleton';
+import { Skeleton, SkeletonText } from '../components/Skeleton';
 import { Slider } from '../components/Slider';
 import { Sparkline } from '../components/Sparkline';
 import { Spinner } from '../components/Spinner';
@@ -151,6 +151,7 @@ import { IconPlusMedium } from '../icons/central/IconPlusMedium';
 import { IconRobot } from '../icons/central/IconRobot';
 import { IconServer } from '../icons/central/IconServer';
 import { IconShieldCheck } from '../icons/central/IconShieldCheck';
+import { PageHeader } from '../new/layout/page-header';
 
 /**
  * One wide page of realistic cards built only from design system parts, to see how
@@ -182,33 +183,31 @@ function AgentRunsCard() {
         <CardDescription>Last 6 months, all environments</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <div className="flex h-36 items-end gap-3">
-            {runsByMonth.map(({ month, runs }) => (
-              <div key={month} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
-                <div className="w-full rounded-sm bg-(--chart-blue)" style={{ height: `${(runs / peak) * 100}%` }} />
-                <Txt variant="meta" tone="muted">
-                  {month}
-                </Txt>
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <CardInset>
-              <Stat>
-                <Stat.Label>Next deploy</Stat.Label>
-                <Stat.Value>Dec 5</Stat.Value>
-                <Stat.Caption>Scheduled, production</Stat.Caption>
-              </Stat>
-            </CardInset>
-            <CardInset>
-              <Stat>
-                <Stat.Label>Success rate</Stat.Label>
-                <Stat.Value>98.2%</Stat.Value>
-                <Stat.Caption>Up 1.4% this month</Stat.Caption>
-              </Stat>
-            </CardInset>
-          </div>
+        <div className="flex h-36 items-end gap-3">
+          {runsByMonth.map(({ month, runs }) => (
+            <div key={month} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
+              <div className="w-full rounded-sm bg-(--chart-blue)" style={{ height: `${(runs / peak) * 100}%` }} />
+              <Txt variant="meta" tone="muted">
+                {month}
+              </Txt>
+            </div>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <CardInset>
+            <Stat>
+              <Stat.Label>Next deploy</Stat.Label>
+              <Stat.Value>Dec 5</Stat.Value>
+              <Stat.Caption>Scheduled, production</Stat.Caption>
+            </Stat>
+          </CardInset>
+          <CardInset>
+            <Stat>
+              <Stat.Label>Success rate</Stat.Label>
+              <Stat.Value>98.2%</Stat.Value>
+              <Stat.Caption>Up 1.4% this month</Stat.Caption>
+            </Stat>
+          </CardInset>
         </div>
       </CardContent>
       <CardFooter>
@@ -227,34 +226,32 @@ function RateLimitCard() {
         <CardDescription>Requests per minute before the gateway starts returning 429.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Model provider</FieldLabel>
-            <Select defaultValue="openai">
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="openai">OpenAI</SelectItem>
-                <SelectItem value="anthropic">Anthropic</SelectItem>
-                <SelectItem value="google">Google</SelectItem>
-              </SelectContent>
-            </Select>
-          </Field>
-          <Slider
-            label="Requests per minute"
-            locale="en-US"
-            value={[limit]}
-            onValueChange={([v]) => setLimit(v ?? limit)}
-            min={100}
-            max={10000}
-            step={100}
-          />
-          <Field>
-            <FieldLabel>Notes</FieldLabel>
-            <Textarea placeholder="Why this limit was set" rows={3} />
-          </Field>
-        </div>
+        <Field>
+          <FieldLabel>Model provider</FieldLabel>
+          <Select defaultValue="openai">
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="openai">OpenAI</SelectItem>
+              <SelectItem value="anthropic">Anthropic</SelectItem>
+              <SelectItem value="google">Google</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <Slider
+          label="Requests per minute"
+          locale="en-US"
+          value={[limit]}
+          onValueChange={([v]) => setLimit(v ?? limit)}
+          min={100}
+          max={10000}
+          step={100}
+        />
+        <Field>
+          <FieldLabel>Notes</FieldLabel>
+          <Textarea placeholder="Why this limit was set" rows={3} />
+        </Field>
       </CardContent>
       <CardFooter>
         <Button variant="primary">Save limit</Button>
@@ -271,22 +268,20 @@ function UsageCard() {
         <CardDescription>Resets on Jan 1</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <UsageRow
-            label="Tokens"
-            value="12.4M"
-            trend={[4, 5, 4.5, 6, 7, 6.5, 8, 9, 8.5, 10]}
-            color="var(--chart-green)"
-          />
-          <UsageRow
-            label="Tool calls"
-            value="48,210"
-            trend={[6, 5, 7, 6, 5, 6, 4, 5, 6, 7]}
-            color="var(--chart-purple)"
-          />
-          <Meter value={148} max={360} label="Compute" aria-label="Compute" aria-valuetext="148 of 360 GB-hours" />
-          <Meter value={9.1} max={10} label="Storage" aria-label="Storage" aria-valuetext="9.1 of 10 GB" />
-        </div>
+        <UsageRow
+          label="Tokens"
+          value="12.4M"
+          trend={[4, 5, 4.5, 6, 7, 6.5, 8, 9, 8.5, 10]}
+          color="var(--chart-green)"
+        />
+        <UsageRow
+          label="Tool calls"
+          value="48,210"
+          trend={[6, 5, 7, 6, 5, 6, 4, 5, 6, 7]}
+          color="var(--chart-purple)"
+        />
+        <Meter value={148} max={360} label="Compute" aria-label="Compute" aria-valuetext="148 of 360 GB-hours" />
+        <Meter value={9.1} max={10} label="Storage" aria-label="Storage" aria-valuetext="9.1 of 10 GB" />
       </CardContent>
     </Card>
   );
@@ -312,19 +307,17 @@ function ApiKeyCard() {
         <CardDescription>Rotate the key used by your deployed server.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Key name</FieldLabel>
-            <Input defaultValue="production-server" />
-          </Field>
-          <Field>
-            <FieldLabel>Current key</FieldLabel>
-            <Input type="password" defaultValue="sk_live_000000000000" readOnly />
-          </Field>
-          <Notice variant="destructive" title="Danger zone">
-            <Notice.Message>Revoking stops every client using this key.</Notice.Message>
-          </Notice>
-        </div>
+        <Field>
+          <FieldLabel>Key name</FieldLabel>
+          <Input defaultValue="production-server" />
+        </Field>
+        <Field>
+          <FieldLabel>Current key</FieldLabel>
+          <Input type="password" defaultValue="sk_live_000000000000" readOnly />
+        </Field>
+        <Notice variant="destructive" title="Danger zone">
+          <Notice.Message>Revoking stops every client using this key.</Notice.Message>
+        </Notice>
       </CardContent>
       <CardFooter>
         <Button icon={<IconKey2 />}>Rotate key</Button>
@@ -340,57 +333,12 @@ const runStates = {
   paused: { label: 'Paused', tone: 'neutral', glyph: 'ring', description: 'The run is waiting on approval.' },
 } satisfies Record<string, StatusPresentation>;
 
-const recentRuns: { name: string; detail: string; when: string; status: ReactNode }[] = [
-  {
-    name: 'support-agent',
-    detail: 'Answered ticket #4821',
-    when: 'Just now',
-    status: (
-      <Txt as="span" variant="caption">
-        <Status presentation={runStates.done} />
-      </Txt>
-    ),
-  },
-  {
-    name: 'research-agent',
-    detail: 'Summarized 12 sources',
-    when: '2 min ago',
-    status: (
-      <Txt as="span" variant="caption">
-        <Status presentation={runStates.running} />
-      </Txt>
-    ),
-  },
-  {
-    name: 'billing-workflow',
-    detail: 'Invoice sync',
-    when: '14 min ago',
-    status: (
-      <Txt as="span" variant="caption">
-        <Status presentation={runStates.failed} />
-      </Txt>
-    ),
-  },
-  {
-    name: 'triage-agent',
-    detail: 'Labeled 6 issues',
-    when: '1 h ago',
-    status: (
-      <Txt as="span" variant="caption">
-        <Status presentation={runStates.done} />
-      </Txt>
-    ),
-  },
-  {
-    name: 'nightly-evals',
-    detail: 'Waiting on approval',
-    when: '3 h ago',
-    status: (
-      <Txt as="span" variant="caption">
-        <Status presentation={runStates.paused} />
-      </Txt>
-    ),
-  },
+const recentRuns: { name: string; detail: string; when: string; status: StatusPresentation }[] = [
+  { name: 'support-agent', detail: 'Answered ticket #4821', when: 'Just now', status: runStates.done },
+  { name: 'research-agent', detail: 'Summarized 12 sources', when: '2 min ago', status: runStates.running },
+  { name: 'billing-workflow', detail: 'Invoice sync', when: '14 min ago', status: runStates.failed },
+  { name: 'triage-agent', detail: 'Labeled 6 issues', when: '1 h ago', status: runStates.done },
+  { name: 'nightly-evals', detail: 'Waiting on approval', when: '3 h ago', status: runStates.paused },
 ];
 
 function RecentRunsCard() {
@@ -406,27 +354,25 @@ function RecentRunsCard() {
         </CardAction>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col divide-y divide-border">
+        <ItemGroup>
           {recentRuns.map(run => (
-            <div key={run.name} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-icon">
-                <IconRobot />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col">
-                <Txt variant="label" font="mono">
-                  {run.name}
-                </Txt>
-                <Txt variant="caption" tone="muted">
-                  {run.detail}
-                </Txt>
-              </div>
-              <Txt variant="caption" tone="muted">
+            <Item
+              key={run.name}
+              media={
+                <ItemIcon>
+                  <IconRobot />
+                </ItemIcon>
+              }
+              title={run.name}
+              description={run.detail}
+            >
+              <Txt as="span" variant="caption" tone="muted">
                 {run.when}
               </Txt>
-              {run.status}
-            </div>
+              <Status presentation={run.status} />
+            </Item>
           ))}
-        </div>
+        </ItemGroup>
       </CardContent>
     </Card>
   );
@@ -441,34 +387,32 @@ function PreferencesCard() {
         <CardDescription>How Studio behaves for you.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <Field orientation="horizontal">
-            <FieldContent>
-              <FieldLabel>Trace sampling</FieldLabel>
-              <FieldDescription>Record a trace for every run.</FieldDescription>
-            </FieldContent>
-            <Switch defaultChecked aria-label="Trace sampling" />
-          </Field>
-          <Field orientation="horizontal">
-            <FieldContent>
-              <FieldLabel>Email alerts</FieldLabel>
-              <FieldDescription>When a workflow fails twice in a row.</FieldDescription>
-            </FieldContent>
-            <Switch aria-label="Email alerts" />
-          </Field>
-          <div className="flex flex-col gap-2">
-            <Txt variant="label">Density</Txt>
-            <SegmentedControl aria-label="Density" value={density} onValueChange={setDensity}>
-              <SegmentedControlItem value="compact">Compact</SegmentedControlItem>
-              <SegmentedControlItem value="comfortable">Comfortable</SegmentedControlItem>
-              <SegmentedControlItem value="spacious">Spacious</SegmentedControlItem>
-            </SegmentedControl>
-          </div>
-          <Field orientation="horizontal">
-            <Checkbox defaultChecked />
-            <FieldLabel>Open traces in a side panel</FieldLabel>
-          </Field>
-        </div>
+        <Field orientation="horizontal">
+          <FieldContent>
+            <FieldLabel>Trace sampling</FieldLabel>
+            <FieldDescription>Record a trace for every run.</FieldDescription>
+          </FieldContent>
+          <Switch defaultChecked aria-label="Trace sampling" />
+        </Field>
+        <Field orientation="horizontal">
+          <FieldContent>
+            <FieldLabel>Email alerts</FieldLabel>
+            <FieldDescription>When a workflow fails twice in a row.</FieldDescription>
+          </FieldContent>
+          <Switch aria-label="Email alerts" />
+        </Field>
+        <Field>
+          <FieldLabel>Density</FieldLabel>
+          <SegmentedControl aria-label="Density" value={density} onValueChange={setDensity}>
+            <SegmentedControlItem value="compact">Compact</SegmentedControlItem>
+            <SegmentedControlItem value="comfortable">Comfortable</SegmentedControlItem>
+            <SegmentedControlItem value="spacious">Spacious</SegmentedControlItem>
+          </SegmentedControl>
+        </Field>
+        <Field orientation="horizontal">
+          <Checkbox defaultChecked />
+          <FieldLabel>Open traces in a side panel</FieldLabel>
+        </Field>
       </CardContent>
       <CardFooter>
         <div className="flex w-full items-center justify-between gap-2">
@@ -503,34 +447,26 @@ function DeploymentTabsCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <Tabs defaultTab="overview">
-            <TabList variant="pill">
-              <Tab value="overview">Overview</Tab>
-              <Tab value="env">Environment</Tab>
-              <Tab value="logs">Logs</Tab>
-            </TabList>
-            <TabContent value="overview">
-              <div className="pt-4">
-                <KeyValueList data={deploymentFacts} />
-              </div>
-            </TabContent>
-            <TabContent value="env">
-              <div className="pt-4">
-                <Txt variant="body-sm" tone="muted">
-                  12 variables, 3 secrets.
-                </Txt>
-              </div>
-            </TabContent>
-            <TabContent value="logs">
-              <div className="pt-4">
-                <Txt variant="body-sm" tone="muted">
-                  No errors in the last 24 hours.
-                </Txt>
-              </div>
-            </TabContent>
-          </Tabs>
-        </div>
+        <Tabs defaultTab="overview">
+          <TabList variant="pill">
+            <Tab value="overview">Overview</Tab>
+            <Tab value="env">Environment</Tab>
+            <Tab value="logs">Logs</Tab>
+          </TabList>
+          <TabContent value="overview">
+            <KeyValueList data={deploymentFacts} />
+          </TabContent>
+          <TabContent value="env">
+            <Txt variant="body-sm" tone="muted">
+              12 variables, 3 secrets.
+            </Txt>
+          </TabContent>
+          <TabContent value="logs">
+            <Txt variant="body-sm" tone="muted">
+              No errors in the last 24 hours.
+            </Txt>
+          </TabContent>
+        </Tabs>
       </CardContent>
     </Card>
   );
@@ -562,25 +498,25 @@ function TeamCard() {
         <CardDescription>Invite people to this project.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <Input placeholder="name@company.com" />
-            </div>
-            <Button variant="primary">Invite</Button>
+        <div className="flex gap-2">
+          <div className="flex-1">
+            <Input placeholder="name@company.com" />
           </div>
+          <Button variant="primary">Invite</Button>
+        </div>
+        <ItemGroup>
           {members.map(member => (
-            <div key={member.email} className="flex items-center gap-3">
-              <Avatar size="control">
-                <Avatar.Fallback>{member.initials}</Avatar.Fallback>
-              </Avatar>
-              <div className="flex min-w-0 flex-1 flex-col">
-                <Txt variant="label">{member.name}</Txt>
-                <Txt variant="caption" tone="muted">
-                  {member.email}
-                </Txt>
-              </div>
-              <div className="w-28 shrink-0">
+            <Item
+              key={member.email}
+              media={
+                <Avatar size="md">
+                  <Avatar.Fallback>{member.initials}</Avatar.Fallback>
+                </Avatar>
+              }
+              title={member.name}
+              description={member.email}
+            >
+              <div className="w-28">
                 <Select defaultValue={member.role}>
                   <SelectTrigger size="sm" variant="ghost" aria-label={`Role for ${member.name}`}>
                     <SelectValue />
@@ -592,9 +528,9 @@ function TeamCard() {
                   </SelectContent>
                 </Select>
               </div>
-            </div>
+            </Item>
           ))}
-        </div>
+        </ItemGroup>
       </CardContent>
     </Card>
   );
@@ -608,19 +544,17 @@ function TypeCard() {
         <CardDescription>One role per job, from page titles to trace ids.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-2">
-          <Txt variant="display-lg">Agents</Txt>
-          <Txt variant="title">Build, deploy, observe</Txt>
-          <Txt variant="body">
-            Body text carries descriptions and reads comfortably at length across a card or a page.
-          </Txt>
-          <Txt variant="caption" tone="muted">
-            Captions explain a value without competing with it.
-          </Txt>
-          <Txt variant="meta" font="mono" tone="muted">
-            trace_id 7f3a…c19e
-          </Txt>
-        </div>
+        <Txt variant="display-lg">Agents</Txt>
+        <Txt variant="title">Build, deploy, observe</Txt>
+        <Txt variant="body">
+          Body text carries descriptions and reads comfortably at length across a card or a page.
+        </Txt>
+        <Txt variant="caption" tone="muted">
+          Captions explain a value without competing with it.
+        </Txt>
+        <Txt variant="meta" font="mono" tone="muted">
+          trace_id 7f3a…c19e
+        </Txt>
       </CardContent>
     </Card>
   );
@@ -648,33 +582,31 @@ function WorkspaceHeaderCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-3">
-            <Logo />
-            <ThemeToggle size="sm" />
-          </div>
-          <Breadcrumb label="Location" flush>
-            <Crumb as="a" to="#">
-              Acme
-            </Crumb>
-            <Crumb as="a" to="#">
-              Projects
-            </Crumb>
-            <Crumb as="span" to="#" isCurrent>
-              support-bot
-            </Crumb>
-          </Breadcrumb>
-          <div className="flex flex-wrap items-center gap-2">
-            <ProductAvatar product="studio" size="sm" />
-            <ProductBadge product="studio" />
-            <ProductBadge product="server" />
-            <ProductBadge product="observability" />
-          </div>
-          <TextAndIcon>
-            <IconClock />
-            <RelativeTimestamp value={new Date(Date.now() - 1000 * 60 * 42)} label="Updated" />
-          </TextAndIcon>
+        <div className="flex items-center justify-between gap-3">
+          <Logo />
+          <ThemeToggle size="sm" />
         </div>
+        <Breadcrumb label="Location" flush>
+          <Crumb as="a" to="#">
+            Acme
+          </Crumb>
+          <Crumb as="a" to="#">
+            Projects
+          </Crumb>
+          <Crumb as="span" to="#" isCurrent>
+            support-bot
+          </Crumb>
+        </Breadcrumb>
+        <div className="flex flex-wrap items-center gap-2">
+          <ProductAvatar product="studio" size="sm" />
+          <ProductBadge product="studio" />
+          <ProductBadge product="server" />
+          <ProductBadge product="observability" />
+        </div>
+        <TextAndIcon>
+          <IconClock />
+          <RelativeTimestamp value={new Date(Date.now() - 1000 * 60 * 42)} label="Updated" />
+        </TextAndIcon>
       </CardContent>
     </Card>
   );
@@ -691,19 +623,17 @@ function CommandSearchCard() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <SearchInput label="Search agents" placeholder="Search agents" value={query} onValueChange={setQuery} />
-          <InputGroup>
-            <InputGroupAddon>
-              <InputGroupText>https://</InputGroupText>
-            </InputGroupAddon>
-            <InputGroupInput placeholder="api.acme.dev" />
-          </InputGroup>
-          <Field>
-            <FieldLabel>Framework</FieldLabel>
-            <Combobox options={frameworkOptions} placeholder="Select a framework" />
-          </Field>
-        </div>
+        <SearchInput label="Search agents" placeholder="Search agents" value={query} onValueChange={setQuery} />
+        <InputGroup>
+          <InputGroupAddon>
+            <InputGroupText>https://</InputGroupText>
+          </InputGroupAddon>
+          <InputGroupInput placeholder="api.acme.dev" />
+        </InputGroup>
+        <Field>
+          <FieldLabel>Framework</FieldLabel>
+          <Combobox options={frameworkOptions} placeholder="Select a framework" />
+        </Field>
       </CardContent>
     </Card>
   );
@@ -723,36 +653,34 @@ function ModelCard() {
         <CardDescription>Pick the reasoning budget for this agent.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <RadioGroup defaultValue="balanced">
-            <FieldItem>
-              <RadioGroupItem value="fast" />
-              <FieldLabel>Fast, lowest cost</FieldLabel>
-            </FieldItem>
-            <FieldItem>
-              <RadioGroupItem value="balanced" />
-              <FieldLabel>Balanced</FieldLabel>
-            </FieldItem>
-            <FieldItem>
-              <RadioGroupItem value="deep" />
-              <FieldLabel>Deep reasoning</FieldLabel>
-            </FieldItem>
-          </RadioGroup>
-          <TokenBudget label="Message window" tokens={14_900} threshold={30_000} tone="messages" working={false} />
-          <ButtonsGroup>
-            <Button>Duplicate</Button>
-            <Button>Export</Button>
-            <DropdownMenu>
-              <DropdownMenu.Trigger aria-label="More actions">More</DropdownMenu.Trigger>
-              <DropdownMenu.Content>
-                <DropdownMenu.Item>Rename</DropdownMenu.Item>
-                <DropdownMenu.Item>Move to folder</DropdownMenu.Item>
-                <DropdownMenu.Separator />
-                <DropdownMenu.Item>Delete</DropdownMenu.Item>
-              </DropdownMenu.Content>
-            </DropdownMenu>
-          </ButtonsGroup>
-        </div>
+        <RadioGroup defaultValue="balanced">
+          <FieldItem>
+            <RadioGroupItem value="fast" />
+            <FieldLabel>Fast, lowest cost</FieldLabel>
+          </FieldItem>
+          <FieldItem>
+            <RadioGroupItem value="balanced" />
+            <FieldLabel>Balanced</FieldLabel>
+          </FieldItem>
+          <FieldItem>
+            <RadioGroupItem value="deep" />
+            <FieldLabel>Deep reasoning</FieldLabel>
+          </FieldItem>
+        </RadioGroup>
+        <TokenBudget label="Message window" tokens={14_900} threshold={30_000} tone="messages" working={false} />
+        <ButtonsGroup>
+          <Button>Duplicate</Button>
+          <Button>Export</Button>
+          <DropdownMenu>
+            <DropdownMenu.Trigger aria-label="More actions">More</DropdownMenu.Trigger>
+            <DropdownMenu.Content>
+              <DropdownMenu.Item>Rename</DropdownMenu.Item>
+              <DropdownMenu.Item>Move to folder</DropdownMenu.Item>
+              <DropdownMenu.Separator />
+              <DropdownMenu.Item>Delete</DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu>
+        </ButtonsGroup>
       </CardContent>
     </Card>
   );
@@ -798,11 +726,14 @@ function InstallCard() {
           <Steps.Step title="Install the SDK" description="Run this from the root of your project.">
             <CodeBlock code={installCommand} lang="bash" />
           </Steps.Step>
-          <Steps.Step title="Create an agent">
-            <Txt variant="body-sm" tone="muted">
-              Export it from <InlineCode>src/mastra/index.ts</InlineCode>.
-            </Txt>
-          </Steps.Step>
+          <Steps.Step
+            title="Create an agent"
+            description={
+              <>
+                Export it from <InlineCode>src/mastra/index.ts</InlineCode>.
+              </>
+            }
+          />
           <Steps.Step title="Copy your key">
             <div className="flex items-center gap-2">
               <Truncate variant="label" font="mono" charCount={18}>
@@ -832,45 +763,43 @@ function TracesCard() {
         <CardDescription>Latest runs with token usage.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <Table>
-            <Thead>
-              <Th>Run</Th>
-              <Th>Tokens</Th>
-              <Th>Status</Th>
-            </Thead>
-            <Tbody>
-              {traces.map(trace => (
-                <Row key={trace.id}>
-                  <TxtCell>{trace.agent}</TxtCell>
-                  <Cell>
-                    <CompactNumber value={trace.tokens} />
-                  </Cell>
-                  <Cell>
-                    <Status presentation={trace.status} />
-                  </Cell>
-                </Row>
-              ))}
-            </Tbody>
-          </Table>
-          <Pagination>
-            <PaginationContent>
-              <PaginationItem>
-                <PaginationPrevious disabled={page <= 0} onClick={() => setPage(page - 1)} />
+        <Table>
+          <Thead>
+            <Th>Run</Th>
+            <Th>Tokens</Th>
+            <Th>Status</Th>
+          </Thead>
+          <Tbody>
+            {traces.map(trace => (
+              <Row key={trace.id}>
+                <TxtCell>{trace.agent}</TxtCell>
+                <Cell>
+                  <CompactNumber value={trace.tokens} />
+                </Cell>
+                <Cell>
+                  <Status presentation={trace.status} />
+                </Cell>
+              </Row>
+            ))}
+          </Tbody>
+        </Table>
+        <Pagination>
+          <PaginationContent>
+            <PaginationItem>
+              <PaginationPrevious disabled={page <= 0} onClick={() => setPage(page - 1)} />
+            </PaginationItem>
+            {[0, 1, 2].map(p => (
+              <PaginationItem key={p}>
+                <PaginationLink aria-label={`Page ${p + 1}`} isActive={p === page} onClick={() => setPage(p)}>
+                  {p + 1}
+                </PaginationLink>
               </PaginationItem>
-              {[0, 1, 2].map(p => (
-                <PaginationItem key={p}>
-                  <PaginationLink aria-label={`Page ${p + 1}`} isActive={p === page} onClick={() => setPage(p)}>
-                    {p + 1}
-                  </PaginationLink>
-                </PaginationItem>
-              ))}
-              <PaginationItem>
-                <PaginationNext disabled={page >= 2} onClick={() => setPage(page + 1)} />
-              </PaginationItem>
-            </PaginationContent>
-          </Pagination>
-        </div>
+            ))}
+            <PaginationItem>
+              <PaginationNext disabled={page >= 2} onClick={() => setPage(page + 1)} />
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
       </CardContent>
     </Card>
   );
@@ -886,30 +815,28 @@ function SpanDetailsCard() {
         </CardAction>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <DataKeysAndValues>
-            <DataKeysAndValues.Key>Status</DataKeysAndValues.Key>
-            <DataKeysAndValues.Value>Running</DataKeysAndValues.Value>
-            <DataKeysAndValues.Key>Duration</DataKeysAndValues.Key>
-            <DataKeysAndValues.Value>1.23s</DataKeysAndValues.Value>
-            <DataKeysAndValues.Key>Model</DataKeysAndValues.Key>
-            <DataKeysAndValues.Value>gpt-4o</DataKeysAndValues.Value>
-          </DataKeysAndValues>
-          <ClampedText variant="caption">
-            The agent read the ticket, searched three knowledge base articles, called the refund tool once with the
-            order id, then drafted a reply for a human to approve. The refund tool returned a pending status, so the
-            reply asks the customer to wait for a confirmation email before trying again.
-          </ClampedText>
-          <Collapsible>
-            <CollapsibleTrigger>
-              <DisclosureChevron />
-              Raw input
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <CodeBlock code='{ "ticket": 4821 }' lang="json" />
-            </CollapsibleContent>
-          </Collapsible>
-        </div>
+        <DataKeysAndValues>
+          <DataKeysAndValues.Key>Status</DataKeysAndValues.Key>
+          <DataKeysAndValues.Value>Running</DataKeysAndValues.Value>
+          <DataKeysAndValues.Key>Duration</DataKeysAndValues.Key>
+          <DataKeysAndValues.Value>1.23s</DataKeysAndValues.Value>
+          <DataKeysAndValues.Key>Model</DataKeysAndValues.Key>
+          <DataKeysAndValues.Value>gpt-4o</DataKeysAndValues.Value>
+        </DataKeysAndValues>
+        <ClampedText variant="caption">
+          The agent read the ticket, searched three knowledge base articles, called the refund tool once with the order
+          id, then drafted a reply for a human to approve. The refund tool returned a pending status, so the reply asks
+          the customer to wait for a confirmation email before trying again.
+        </ClampedText>
+        <Collapsible>
+          <CollapsibleTrigger>
+            <DisclosureChevron />
+            Raw input
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <CodeBlock code='{ "ticket": 4821 }' lang="json" />
+          </CollapsibleContent>
+        </Collapsible>
       </CardContent>
     </Card>
   );
@@ -964,16 +891,12 @@ function LoadingCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <div className="flex items-center gap-3">
-            <Skeleton shape="circle" className="size-10" />
-            <div className="flex flex-1 flex-col gap-2">
-              <Skeleton className="h-4 w-1/2" />
-              <Skeleton className="h-3 w-3/4" />
-            </div>
-          </div>
-          <Skeleton shape="box" className="h-24 w-full" />
-        </div>
+        <Item
+          media={<Skeleton shape="circle" className="size-avatar-md" />}
+          title={<SkeletonText line="text-label" className="w-1/2" />}
+          description={<SkeletonText line="text-caption" className="h-3 w-3/4" />}
+        />
+        <Skeleton shape="box" className="h-24 w-full" />
       </CardContent>
     </Card>
   );
@@ -1004,10 +927,8 @@ function CodeReviewCard() {
         <CardDescription>Highlighted source and a side-by-side diff.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <CodeBlock code={agentSourceAfter} lang="typescript" />
-          <CodeDiff codeA={agentSourceBefore} codeB={agentSourceAfter} filename="src/agents/support.ts" />
-        </div>
+        <CodeBlock code={agentSourceAfter} lang="typescript" />
+        <CodeDiff codeA={agentSourceBefore} codeB={agentSourceAfter} filename="src/agents/support.ts" />
       </CardContent>
     </Card>
   );
@@ -1020,12 +941,10 @@ function ConversationCard() {
         <CardTitle>Conversation</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-3">
-          <Message from="user">Can I get a refund for order 1042?</Message>
-          <Message from="assistant">
-            Yes. The order is within 30 days, so I issued a full refund to the original card.
-          </Message>
-        </div>
+        <Message from="user">Can I get a refund for order 1042?</Message>
+        <Message from="assistant">
+          Yes. The order is within 30 days, so I issued a full refund to the original card.
+        </Message>
       </CardContent>
     </Card>
   );
@@ -1110,22 +1029,20 @@ function AgentSettingsFormCard() {
         </CardAction>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <KeyValueList data={agentFacts} />
-          <Form onSubmit={event => event.preventDefault()}>
-            <Field>
-              <Label htmlFor="max-steps">Max steps</Label>
-              <InputNumber defaultValue={5}>
-                <InputNumberGroup>
-                  <InputNumberDecrement />
-                  <InputNumberInput id="max-steps" />
-                  <InputNumberIncrement />
-                </InputNumberGroup>
-              </InputNumber>
-            </Field>
-            <CopyField value="agent_01KJGEY548CS1D3VYS5YY27PGS" label="agent ID" />
-          </Form>
-        </div>
+        <KeyValueList data={agentFacts} />
+        <Form onSubmit={event => event.preventDefault()}>
+          <Field>
+            <Label htmlFor="max-steps">Max steps</Label>
+            <InputNumber defaultValue={5}>
+              <InputNumberGroup>
+                <InputNumberDecrement />
+                <InputNumberInput id="max-steps" />
+                <InputNumberIncrement />
+              </InputNumberGroup>
+            </InputNumber>
+          </Field>
+          <CopyField value="agent_01KJGEY548CS1D3VYS5YY27PGS" label="agent ID" />
+        </Form>
       </CardContent>
     </Card>
   );
@@ -1157,38 +1074,36 @@ function ChangelogCard() {
         <CardTitle>Changelog</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-4">
-          <CollapsibleBox state={box} expandLabel="Show more">
-            {['Streaming tool calls', 'Agent networks', 'Faster cold starts', 'Workspace sandboxes'].map(item => (
-              <Txt key={item} as="p" variant="body-sm">
-                {item} shipped this week.
-              </Txt>
-            ))}
-          </CollapsibleBox>
-          <ScrollArea maxHeight="96px">
-            {Array.from({ length: 10 }, (_, index) => (
-              <Txt key={index} as="p" variant="body-sm" tone="muted">
-                Build {120 - index} passed
-              </Txt>
-            ))}
-          </ScrollArea>
-          <ContextMenu>
-            <ContextMenu.Trigger>
-              <Txt variant="caption" tone="muted">
-                Right click for actions
-              </Txt>
-            </ContextMenu.Trigger>
-            <ContextMenu.Content>
-              <ContextMenu.Item>Rename</ContextMenu.Item>
-              <ContextMenu.Item>Duplicate</ContextMenu.Item>
-              <ContextMenu.Separator />
-              <ContextMenu.Item>Delete</ContextMenu.Item>
-            </ContextMenu.Content>
-          </ContextMenu>
-          <div className="flex gap-2">
-            <ConfirmDeleteDialog />
-            <Button onClick={() => toast.success('Agent saved')}>Show toast</Button>
-          </div>
+        <CollapsibleBox state={box} expandLabel="Show more">
+          {['Streaming tool calls', 'Agent networks', 'Faster cold starts', 'Workspace sandboxes'].map(item => (
+            <Txt key={item} as="p" variant="body-sm">
+              {item} shipped this week.
+            </Txt>
+          ))}
+        </CollapsibleBox>
+        <ScrollArea maxHeight="96px">
+          {Array.from({ length: 10 }, (_, index) => (
+            <Txt key={index} as="p" variant="body-sm" tone="muted">
+              Build {120 - index} passed
+            </Txt>
+          ))}
+        </ScrollArea>
+        <ContextMenu>
+          <ContextMenu.Trigger>
+            <Txt variant="caption" tone="muted">
+              Right click for actions
+            </Txt>
+          </ContextMenu.Trigger>
+          <ContextMenu.Content>
+            <ContextMenu.Item>Rename</ContextMenu.Item>
+            <ContextMenu.Item>Duplicate</ContextMenu.Item>
+            <ContextMenu.Separator />
+            <ContextMenu.Item>Delete</ContextMenu.Item>
+          </ContextMenu.Content>
+        </ContextMenu>
+        <div className="flex gap-2">
+          <ConfirmDeleteDialog />
+          <Button onClick={() => toast.success('Agent saved')}>Show toast</Button>
         </div>
       </CardContent>
     </Card>
@@ -1245,15 +1160,7 @@ function PlanCard() {
         <GrainFill tone="info" width={480} height={112} />
       </CardMedia>
       <CardContent>
-        <div className="flex items-center gap-4">
-          <BillingIllustration name="teams" tone="ink" />
-          <div className="flex flex-1 flex-col">
-            <Txt variant="card-title">Teams plan</Txt>
-            <Txt variant="caption" tone="muted">
-              Renews Jan 3
-            </Txt>
-          </div>
-        </div>
+        <Item media={<BillingIllustration name="teams" tone="ink" />} title="Teams plan" description="Renews Jan 3" />
       </CardContent>
     </Card>
   );
@@ -1264,20 +1171,14 @@ export const Overview: Story = {
     <TooltipProvider>
       <div className="min-h-screen bg-background p-6 sm:p-8">
         <div className="mx-auto flex max-w-400 flex-col gap-8">
-          <header className="flex flex-col gap-2">
-            <Txt variant="eyebrow" tone="muted">
-              Design System
-            </Txt>
-            <Txt as="h1" variant="title">
-              Overview
-            </Txt>
-            <div className="max-w-180">
-              <Txt variant="body" tone="muted">
-                Every design system component used as defined, with no styling overrides, side by side so
-                inconsistencies between them stand out. Switch the theme in the toolbar to check both.
-              </Txt>
-            </div>
-          </header>
+          <PageHeader>
+            <PageHeader.Eyebrow>Design System</PageHeader.Eyebrow>
+            <PageHeader.Title>Overview</PageHeader.Title>
+            <PageHeader.Description>
+              Every design system component used as defined, with no styling overrides, side by side so inconsistencies
+              between them stand out. Switch the theme in the toolbar to check both.
+            </PageHeader.Description>
+          </PageHeader>
           <div className="columns-1 gap-6 2xl:columns-4 md:columns-2 xl:columns-3">
             <div className="mb-6 break-inside-avoid">
               <AgentRunsCard />

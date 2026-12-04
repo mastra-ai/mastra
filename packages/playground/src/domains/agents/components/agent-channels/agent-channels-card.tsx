@@ -37,7 +37,7 @@ export const AgentChannelsCard = ({ agentId }: { agentId: string }) => {
 
   return (
     <Card elevation="flat" data-testid="agent-channels-card">
-      <CardContent className="flex flex-col gap-1">
+      <CardContent className="gap-1">
         <CardTitle>{hasConnection ? 'Finish connecting your channels' : 'Connect your channels'}</CardTitle>
         <ul className="divide-y divide-border">
           {actions.map(({ platform, isPending }) => (

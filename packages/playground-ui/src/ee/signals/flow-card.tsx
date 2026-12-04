@@ -61,7 +61,7 @@ export function FlowCard({
       >
         SIGNALS
       </Txt>
-      <CardContent className="px-0 pt-4 pb-2 sm:pt-5 sm:pb-3">
+      <CardContent className="gap-0 px-0 pt-4 pb-2 sm:pt-5 sm:pb-3">
         <SortableSignalHeaders
           signalNames={headerSignalNames}
           reorderDisabled={reorderDisabled}

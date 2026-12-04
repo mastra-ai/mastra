@@ -59,7 +59,7 @@ export const studioComponents: Components<StudioCatalog> = {
   ),
   Card: ({ props, children }) => (
     <Card>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent>
         {(props.title || props.description) && (
           <div className="flex flex-col gap-1">
             {props.title && <CardTitle>{props.title}</CardTitle>}

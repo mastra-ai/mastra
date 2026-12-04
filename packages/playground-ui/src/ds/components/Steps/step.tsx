@@ -51,8 +51,10 @@ export function Step({ title, description, action, done, current, className, chi
         <span aria-hidden className="w-px flex-1 bg-border group-last/step:hidden" />
       </div>
 
-      <div className="flex min-w-0 flex-col gap-3 pb-8 group-last/step:pb-0">
-        <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-2 pb-6 group-last/step:pb-0">
+        {/* The title row is as tall as the marker, 2px more than its line on each side: with those 2px the
+            description sits the 4px under the title that every title keeps over its description. */}
+        <div className="flex flex-col gap-0.5">
           {/* As tall as the marker, so a one-line title centers on it. */}
           <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-6 gap-y-2">
             <Txt as={headingLevel === 2 ? 'h2' : 'h3'} variant="label" className="text-pretty">
@@ -61,7 +63,7 @@ export function Step({ title, description, action, done, current, className, chi
             {action != null ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
           </div>
           {description != null ? (
-            <Txt as="p" variant="body-sm" tone="muted" className="max-w-[70ch] text-pretty">
+            <Txt as="p" variant="caption" tone="muted" className="max-w-[70ch] text-pretty">
               {description}
             </Txt>
           ) : null}

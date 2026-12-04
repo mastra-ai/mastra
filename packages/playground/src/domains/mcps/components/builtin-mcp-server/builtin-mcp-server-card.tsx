@@ -58,7 +58,7 @@ function BuiltinMcpServerFrame({ status, children }: { status?: ReactNode; child
         <CardTitle className="shrink-0">Mastra (built-in)</CardTitle>
         {status}
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">{children}</CardContent>
+      <CardContent>{children}</CardContent>
     </Card>
   );
 }

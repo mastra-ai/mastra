@@ -4,6 +4,7 @@ import * as React from 'react';
 
 import { keepOwnAccessibleName } from '@/ds/components/Field/field-control-aria';
 import { selectionControlStyle } from '@/ds/primitives/selection-control';
+import { stackedLinesGap } from '@/ds/primitives/stack';
 import { cn } from '@/lib/utils';
 
 type RadioGroupProps = Omit<RadioGroupPrimitive.Props, 'className'> & {
@@ -15,7 +16,7 @@ const RadioGroup = React.forwardRef<HTMLDivElement, RadioGroupProps>(({ classNam
     <RadioGroupPrimitive
       ref={ref}
       data-slot="radio-group"
-      className={cn('grid gap-2', className)}
+      className={cn('grid gap-x-2', stackedLinesGap, className)}
       {...props}
       {...keepOwnAccessibleName(props)}
     />

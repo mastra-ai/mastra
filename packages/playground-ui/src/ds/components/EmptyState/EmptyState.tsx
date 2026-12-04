@@ -53,7 +53,8 @@ export function EmptyState({
     <>
       <HeadingTag className={cn('text-foreground', split ? 'text-heading' : 'text-subheading')}>{titleSlot}</HeadingTag>
       {descriptionSlot && (
-        <Txt variant={split ? 'body' : 'caption'} tone="muted" className="mt-1.5 max-w-md wrap-anywhere">
+        // 4px under the title, like every title over its description (`titleGap`).
+        <Txt variant={split ? 'body' : 'caption'} tone="muted" className="mt-1 max-w-md wrap-anywhere">
           {descriptionSlot}
         </Txt>
       )}

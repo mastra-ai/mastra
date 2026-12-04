@@ -28,7 +28,9 @@ export const TabContent = ({ children, value, flush = false, keepMounted = false
       className={cn(
         'grid overflow-y-auto ring-offset-background',
         // Flush panels give the row to their content (scroll region, code block) instead of padding it.
-        flush ? 'h-full min-h-0' : 'py-2',
+        // Others start 12px under the tab list and end with their content: the space after the tabs
+        // belongs to whatever holds them (a card's padding, a stack's gap).
+        flush ? 'h-full min-h-0' : 'pt-3',
         focusRing,
         className,
       )}
