@@ -176,11 +176,29 @@ function DialogContent({
   );
 }
 
+// Every part of the dialog sits on one inset: 16px from the sides, the same distance as the close button
+// (`right-4`), so the title, the body, a section and the last footer button share one edge.
+const dialogInset = 'px-4 py-2';
+
 function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('flex min-w-0 shrink-0 flex-col gap-1 px-5 py-2', className)}
+      className={cn('flex min-w-0 shrink-0 flex-col gap-1', dialogInset, className)}
+      {...props}
+    />
+  );
+}
+
+/**
+ * A row that stays put between the header and the body (a search field with its actions) or between the
+ * body and the footer (a form's error). It keeps the dialog's inset, so its content lines up with the title.
+ */
+function DialogSection({ className, ...props }: React.ComponentProps<'div'>) {
+  return (
+    <div
+      data-slot="dialog-section"
+      className={cn('flex min-w-0 shrink-0 items-center gap-2', dialogInset, className)}
       {...props}
     />
   );
@@ -190,7 +208,7 @@ function DialogFooter({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="dialog-footer"
-      className={cn('flex shrink-0 flex-wrap items-center justify-end gap-2 px-5 py-2', className)}
+      className={cn('flex shrink-0 flex-wrap items-center justify-end gap-2', dialogInset, className)}
       {...props}
     />
   );
@@ -206,7 +224,7 @@ export type DialogBodyProps = React.ComponentProps<'div'> & {
 function DialogBody({ className, layout = 'scroll', flush = false, children, ...props }: DialogBodyProps) {
   const bodyClassName = cn(
     'flex min-w-0 flex-col gap-4 text-body wrap-break-word text-muted-foreground',
-    !flush && 'px-5 py-2',
+    !flush && dialogInset,
     className,
   );
   if (layout === 'fill') {
@@ -276,6 +294,7 @@ export {
   DialogClose,
   DialogContent,
   DialogHeader,
+  DialogSection,
   DialogFooter,
   DialogBody,
   DialogTitle,

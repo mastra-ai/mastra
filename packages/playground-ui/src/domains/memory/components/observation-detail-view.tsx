@@ -337,7 +337,6 @@ export function ObservationDetailView({
                 codeB={activeObservations}
                 filename="observations.md"
                 layout="unified"
-                className="rounded-xl"
               />
             </Suspense>
           ) : activeObservations ? (

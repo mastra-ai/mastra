@@ -514,7 +514,7 @@ export function KnowledgePageDetail({
   return (
     <article key={page.id} aria-label={page.name} className={KNOWLEDGE_PAGE_ARTICLE}>
       <header className={KNOWLEDGE_PAGE_HEADER[compact ? 'compact' : 'full']}>
-        <Breadcrumb label="Breadcrumb" className="ml-[-.9em] min-w-0" listClassName="overflow-hidden">
+        <Breadcrumb label="Breadcrumb" flush className="min-w-0" listClassName="overflow-hidden">
           {ancestors.map(ancestor => (
             <Crumb key={ancestor.id} as="button" onClick={() => onPageClick(ancestor)}>
               {scopeTitle(ancestor)}

@@ -21,9 +21,13 @@ const groupSizeClasses: Record<AvatarSize, string> = {
     '[--avatar-group-size:var(--spacing-control-md)] [--avatar-group-gap:--spacing(0.5)] [--avatar-group-edge:1px]',
 };
 
+// Each avatar after the first slides a quarter under the one before it, and the mask cuts that quarter plus the
+// gap out of its left side. A photo loses a strip of background; initials would lose their first letter, so a
+// fallback centers them in the part that stays visible.
 const overlapClasses = [
   '*:not-first:ml-[calc(var(--avatar-group-size)/-4)]',
   '*:not-first:[mask-image:radial-gradient(circle_at_calc(var(--avatar-group-size)*-0.25)_50%,transparent_calc(var(--avatar-group-size)/2+var(--avatar-group-gap)),black_calc(var(--avatar-group-size)/2+var(--avatar-group-gap)+var(--avatar-group-edge)))]',
+  '*:not-first:**:data-[slot=avatar-fallback]:pl-[calc(var(--avatar-group-size)/4+var(--avatar-group-gap)+var(--avatar-group-edge))]',
 ];
 
 export function AvatarGroup({ size = 'sm', className, children, ...props }: AvatarGroupProps) {

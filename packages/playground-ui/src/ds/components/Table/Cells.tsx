@@ -22,8 +22,9 @@ export interface CellProps extends Omit<React.ComponentProps<'td'>, 'align'> {
   children: React.ReactNode;
 }
 
+// Cells carry the table's body role, so a bare value (a number, a status) reads at the size of `TxtCell`.
 const insetCellClass = cn(
-  'h-9 border-transparent bg-row bg-clip-padding px-2 py-1 align-middle whitespace-nowrap first:pl-3 last:pr-3',
+  'h-9 border-transparent bg-row bg-clip-padding px-2 py-1 align-middle text-body-sm whitespace-nowrap first:pl-3 last:pr-3',
   'group-data-column-dividers/table:border-l group-data-column-dividers/table:px-3',
 );
 
@@ -47,7 +48,7 @@ export const Cell = ({ className, children, tone = 'ink', align, ...props }: Cel
   }
   return (
     <td
-      className={cn(tableCellToneClasses[tone], 'first:pl-3 last:pr-3', className)}
+      className={cn(tableCellToneClasses[tone], 'text-body-sm first:pl-3 last:pr-3', className)}
       {...props}
       align={toNativeAlign(align)}
     >

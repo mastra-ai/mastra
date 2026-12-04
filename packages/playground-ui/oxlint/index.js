@@ -20,6 +20,7 @@
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
+//   playground-ui/spacing-scale      padding, margin and gap step along the spacing ladder (gap-4, not gap-5 or p-[13px])
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -708,6 +709,97 @@ function dateLocale(context) {
   };
 }
 
+// --- spacing-scale -------------------------------------------------------------------------------------
+// Padding, margin and gap step along one ladder. `--spacing` is a 4px multiplier, so Tailwind resolves any
+// number (`gap-5`, `py-2.5`, `p-13`): sizes need that (`max-w-140`, `h-36`), rhythm does not. Two distances
+// 4px apart read as a mistake rather than a choice, so the ladder leaves out the in-between rungs (10, 14, 20,
+// 40px…) and each step is one the eye can tell from the next. Foundations / Shape draws this same list.
+//
+// Checked: p*, m* (negative too), gap, gap-x/y and space-x/y, in a className, in cn() / clsx() / cva()
+// arguments, and in a variable named like a class list (`rowClass`, `itemClassName`, `panelStyles`). Copy
+// that only mentions a utility (`note="use p-4"`) is not a class and is left alone.
+// Allowed off the ladder: auto, a CSS variable (`p-(--gutter)`, `p-[var(--gutter)]`), calc(), and an em
+// offset that aligns to the text beside it (`-mt-[.3em]`).
+// Options: { scale: ['0', 'px', '0.5', …] }, the rungs to allow.
+export const spacingScale = ['0', 'px', '0.5', '1', '1.5', '2', '3', '4', '6', '8', '12', '16'];
+
+const SPACING_CLASS = /^(-?)(p[xytrblse]?|m[xytrblse]?|gap-[xy]|gap|space-[xy])-(.+)$/;
+const CLASS_CALLEES = new Set(['cn', 'clsx', 'cva', 'cx', 'twMerge', 'twJoin', 'classNames']);
+const CLASS_VARIABLE = /(class|classes|classname|style|styles)$/i;
+const rungPx = rung => (rung === 'px' ? 1 : Number(rung) * 4);
+
+// A string is a class list when it sits in a className, a class-merging call, or a class-list variable.
+function isClassContext(node) {
+  for (let current = node.parent; current; current = current.parent) {
+    switch (current.type) {
+      case 'JSXAttribute':
+        return current.name.type === 'JSXIdentifier' && /classname$/i.test(current.name.name);
+      case 'JSXElement':
+      case 'JSXFragment':
+        return false;
+      case 'CallExpression': {
+        const { callee } = current;
+        const name = callee.type === 'Identifier' ? callee.name : callee.property?.name;
+        if (CLASS_CALLEES.has(name)) return true;
+        break;
+      }
+      case 'VariableDeclarator':
+        return current.id.type === 'Identifier' && CLASS_VARIABLE.test(current.id.name);
+    }
+  }
+  return false;
+}
+
+// The rung a value stands for (`5`, `[13px]` → 3.25, `[0.6rem]` → 2.4), or undefined when it is allowed.
+function offScaleRung(value, allowed) {
+  if (allowed.has(value) || value === 'auto' || value.startsWith('(')) return undefined;
+  if (/^\d+(\.\d+)?$/.test(value)) return Number(value);
+  const arbitrary = /^\[(.*)\]$/.exec(value);
+  if (!arbitrary) return undefined; // a named theme rung, such as p-control-md
+  const inner = arbitrary[1];
+  if (/var\(|calc\(|^-?\d*\.?\d+em$/.test(inner)) return undefined;
+  const length = /^(\d*\.?\d+)(px|rem)$/.exec(inner);
+  return length ? (length[2] === 'px' ? Number(length[1]) / 4 : Number(length[1]) * 4) : NaN;
+}
+
+function spacingMessage(raw, prefix, utility, rung, allowed) {
+  const ladder = [...allowed].filter(step => step !== 'px').map(Number);
+  const below = ladder.filter(step => step < rung).at(-1);
+  const above = ladder.find(step => step > rung);
+  const suggest = [below, above]
+    .filter(step => step !== undefined)
+    .map(step => `${prefix}${utility}-${step} (${rungPx(step)}px)`)
+    .join(' or ');
+  const scale = [...allowed].map(rungPx).join(', ');
+  return Number.isNaN(rung) || !suggest
+    ? `${raw} is off the spacing scale (${scale}px). Use one of its rungs.`
+    : `${raw} is off the spacing scale (${scale}px). Use ${suggest}.`;
+}
+
+function spacingScaleRule(context) {
+  const allowed = new Set(context.options[0]?.scale ?? spacingScale);
+  const check = (node, text) => {
+    if (typeof text !== 'string' || !isClassContext(node)) return;
+    const reported = new Set();
+    for (const raw of text.split(/\s+/)) {
+      const segments = raw.split(':');
+      const bare = segments.pop().replace(/^!|!$/g, '');
+      const match = SPACING_CLASS.exec(bare);
+      if (!match || reported.has(raw)) continue;
+      const [, sign, utility, value] = match;
+      const rung = offScaleRung(value, allowed);
+      if (rung === undefined) continue;
+      reported.add(raw);
+      const prefix = segments.map(segment => `${segment}:`).join('') + sign;
+      context.report({ node, message: spacingMessage(raw, prefix, utility, rung, allowed) });
+    }
+  };
+  return {
+    Literal: node => check(node, node.value),
+    TemplateElement: node => check(node, node.value.raw),
+  };
+}
+
 const plugin = {
   meta: { name: 'playground-ui' },
   rules: {
@@ -725,6 +817,7 @@ const plugin = {
     'page-layout-props': { meta: { type: 'problem', schema: false }, create: pageLayoutProps },
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
+    'spacing-scale': { meta: { type: 'suggestion', schema: false }, create: spacingScaleRule },
   },
 };
 
@@ -735,6 +828,12 @@ export const copyRules = {
 
 export const pageRules = {
   'playground-ui/no-page-width': 'error',
+};
+
+// Not in `recommended` yet: code written before the ladder still uses in-between rungs. Turn it on per glob
+// as each area moves onto the ladder.
+export const spacingRules = {
+  'playground-ui/spacing-scale': 'error',
 };
 
 export const copyRuleExclusions = {

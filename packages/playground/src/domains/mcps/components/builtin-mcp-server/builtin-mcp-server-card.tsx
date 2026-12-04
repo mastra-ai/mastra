@@ -54,7 +54,7 @@ export function BuiltinMcpServerCard({ descriptor }: { descriptor: Descriptor })
 function BuiltinMcpServerFrame({ status, children }: { status?: ReactNode; children: ReactNode }) {
   return (
     <Card role="region" aria-label="Mastra (built-in) MCP server">
-      <CardHeader className="flex-row flex-wrap items-center gap-3 space-y-0 border-b border-border">
+      <CardHeader variant="bar" className="flex-wrap">
         <CardTitle className="shrink-0">Mastra (built-in)</CardTitle>
         {status}
       </CardHeader>

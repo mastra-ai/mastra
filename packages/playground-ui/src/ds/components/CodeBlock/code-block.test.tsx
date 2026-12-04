@@ -227,11 +227,10 @@ describe('CodeBlock — copying', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy the install command' })).toBeTruthy());
   });
 
-  it('keeps a caller class alongside its own', () => {
+  it('forwards a caller class', () => {
     const { container } = renderBlock(<CodeBlock code="npm i" className="my-own-class" />);
 
     const figure = container.querySelector('figure');
     expect(figure?.classList.contains('my-own-class')).toBe(true);
-    expect(figure?.classList.contains('rounded-2xl')).toBe(true);
   });
 });

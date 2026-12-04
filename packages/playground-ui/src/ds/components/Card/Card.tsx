@@ -17,8 +17,14 @@ const emphasisOnHover = cn(
   'motion-safe:not-disabled:not-aria-disabled:focus-visible:[&_[data-emphasis=pop]]:scale-110',
 );
 
+// `text-body-sm` is the card's base role: text placed straight in a card (a count, a diff stat, a trigger
+// label) reads as dense body instead of falling back to the browser's 16px. Parts that carry a role of their
+// own (CardTitle, Txt, controls) keep it.
 const cardVariants = cva(
-  cn(raisedSurfaceStyle, 'rounded-xl transition-all duration-normal ease-out-custom motion-reduce:transition-none'),
+  cn(
+    raisedSurfaceStyle,
+    'rounded-xl text-body-sm transition-all duration-normal ease-out-custom motion-reduce:transition-none',
+  ),
   {
     variants: {
       elevation: {
@@ -84,12 +90,60 @@ export function CardLink({ className, elevation, LinkComponent: Link = 'a', ...p
 }
 
 // Card Header component
-export type CardHeaderProps = React.HTMLAttributes<HTMLDivElement>;
+// `stacked` (default): title over description, no bottom padding. The CardContent below brings its own 12px,
+// so the title sits 12px from the top, the sides and the content alike. A `CardAction` takes a second column
+// beside the title.
+// `bar`: one row (a title beside tabs or a status) closed by a hairline, like a toolbar on top of the card.
+const cardHeaderVariants = cva('px-3', {
+  variants: {
+    variant: {
+      stacked:
+        'grid auto-rows-min gap-1.5 pt-3 has-[>[data-slot=card-action]]:grid-cols-[minmax(0,1fr)_auto] has-[>[data-slot=card-action]]:gap-x-3',
+      bar: 'flex items-center gap-3 border-b border-border py-1',
+    },
+  },
+  defaultVariants: {
+    variant: 'stacked',
+  },
+});
 
-export const CardHeader = React.forwardRef<HTMLDivElement, CardHeaderProps>(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn('flex flex-col space-y-1.5 px-3 py-1', className)} {...props} />
+export type CardHeaderProps = React.HTMLAttributes<HTMLDivElement> & VariantProps<typeof cardHeaderVariants>;
+
+export const CardHeader = React.forwardRef<HTMLDivElement, CardHeaderProps>(({ className, variant, ...props }, ref) => (
+  <div ref={ref} data-slot="card-header" className={cn(cardHeaderVariants({ variant }), className)} {...props} />
 ));
 CardHeader.displayName = 'CardHeader';
+
+// Card Action component
+// Controls or a reading that belong to the title (a "View all" link, a picker, a diff stat), at the end of
+// the title's line. It pulls in 4px above and below so a 28px control (`size="sm"`, `icon-sm`) shares the
+// title's 20px line instead of pushing the title down.
+export type CardActionProps = React.HTMLAttributes<HTMLDivElement>;
+
+export const CardAction = React.forwardRef<HTMLDivElement, CardActionProps>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    data-slot="card-action"
+    className={cn('col-start-2 row-start-1 -my-1 flex items-center gap-1 justify-self-end', className)}
+    {...props}
+  />
+));
+CardAction.displayName = 'CardAction';
+
+// Card Media component
+// A full-bleed band (an image, a gradient fill) at the top or bottom of the card. It takes the card's
+// corners and positions what it holds, so a `GrainFill` or an image fills it. The caller sets its height.
+export type CardMediaProps = React.HTMLAttributes<HTMLDivElement>;
+
+export const CardMedia = React.forwardRef<HTMLDivElement, CardMediaProps>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    data-slot="card-media"
+    className={cn('relative overflow-hidden first:rounded-t-[inherit] last:rounded-b-[inherit]', className)}
+    {...props}
+  />
+));
+CardMedia.displayName = 'CardMedia';
 
 // Card Title component
 export type CardTitleProps = React.HTMLAttributes<HTMLHeadingElement>;
@@ -135,7 +189,7 @@ CardContent.displayName = 'CardContent';
 export type CardFooterProps = React.HTMLAttributes<HTMLDivElement>;
 
 export const CardFooter = React.forwardRef<HTMLDivElement, CardFooterProps>(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn('flex items-center p-3 pt-0', className)} {...props} />
+  <div ref={ref} className={cn('flex items-center gap-2 p-3 pt-0', className)} {...props} />
 ));
 CardFooter.displayName = 'CardFooter';
 

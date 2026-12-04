@@ -21,7 +21,16 @@ export const Default: Story = {
 
 export const Circle: Story = {
   args: {
-    className: 'h-12 w-12 rounded-full',
+    shape: 'circle',
+    className: 'size-12',
+  },
+};
+
+/** A box inside a card (a chart, a code block) takes the nested corner. */
+export const Box: Story = {
+  args: {
+    shape: 'box',
+    className: 'h-24 w-75',
   },
 };
 

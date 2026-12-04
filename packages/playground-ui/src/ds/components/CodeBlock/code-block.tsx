@@ -59,8 +59,10 @@ export function CodeBlock({
       data-slot="code-block"
       // A scrolling `pre` still reports its longest line as an intrinsic width, which
       // grows every ancestor; containment keeps the block inside the width it is given.
+      // `rounded-lg bg-nested` is the box-inside-a-card recipe (`CardInset`), so the block
+      // nests inside a card's corner instead of rounding wider than it.
       className={cn(
-        'group relative flex w-full flex-col overflow-hidden rounded-2xl bg-nested [contain:inline-size]',
+        'group relative flex w-full flex-col overflow-hidden rounded-lg bg-nested [contain:inline-size]',
         className,
       )}
     >

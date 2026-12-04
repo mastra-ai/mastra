@@ -30,7 +30,7 @@ export function SkillEditorDialog({ skill, pending, onClose, ...props }: SkillEd
         <DialogHeader className="pt-6">
           <DialogTitle>{skill ? skill.name : 'New skill'}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="px-5 pb-5">
+        <DialogBody className="pb-5">
           {skill ? (
             <EditBody skill={skill} pending={pending} {...props} />
           ) : (

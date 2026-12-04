@@ -1,4 +1,4 @@
-import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { copyRuleExclusions, recommended as playgroundUiRules, spacingRules } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -101,6 +101,17 @@ export default defineConfig({
     {
       files: ['src/ds/**/*.{ts,tsx}'],
       rules: { 'playground-ui/font-mono': 'off' },
+    },
+    {
+      // The spacing ladder (Foundations / Shape). On where the design system presents itself; widen the
+      // glob as each area moves off the in-between rungs.
+      files: [
+        'src/ds/overview/**/*.{ts,tsx}',
+        'src/ds/tokens/**/*.{ts,tsx}',
+        'src/ds/primitives/{control-sizes,fields-on-surfaces}.stories.tsx',
+        'src/ds/components/Card/**/*.{ts,tsx}',
+      ],
+      rules: spacingRules,
     },
     {
       files: [

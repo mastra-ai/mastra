@@ -4,6 +4,7 @@ import * as React from 'react';
 
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
+import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
 const HoverCard = PreviewCardPrimitive.Root;
@@ -12,9 +13,22 @@ export type HoverCardTriggerProps = Omit<PreviewCardPrimitive.Trigger.Props, 'cl
   className?: string;
 };
 
+// A bare trigger is a term with more behind it: a dotted underline that firms up on hover or focus, the same
+// cue as a metrics column header. A rendered element (a button, a link, a badge) keeps its own look.
+const termTriggerClassName = cn(
+  'cursor-help rounded-xs text-foreground underline decoration-placeholder/45 decoration-dotted underline-offset-4',
+  'transition-[text-decoration-color] duration-150 hover:decoration-placeholder focus-visible:decoration-placeholder',
+  focusRing,
+);
+
 const HoverCardTrigger = React.forwardRef<HTMLAnchorElement, HoverCardTriggerProps>(
   ({ className, delay = 250, ...props }, ref) => (
-    <PreviewCardPrimitive.Trigger ref={ref} delay={delay} className={className} {...props} />
+    <PreviewCardPrimitive.Trigger
+      ref={ref}
+      delay={delay}
+      className={cn(props.render === undefined && termTriggerClassName, className)}
+      {...props}
+    />
   ),
 );
 HoverCardTrigger.displayName = 'HoverCardTrigger';

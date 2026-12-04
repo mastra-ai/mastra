@@ -8,7 +8,7 @@ import { isIconButtonSize } from '@/ds/components/Button/Button';
 import type { ButtonProps } from '@/ds/components/Button/Button';
 import { keepOwnAccessibleName } from '@/ds/components/Field/field-control-aria';
 import { controlIconState } from '@/ds/primitives/control-icon';
-import { ControlSizeContext, controlHeight, controlSpacing } from '@/ds/primitives/control-size';
+import { ControlSizeContext, controlHeight, controlMinHeight, controlSpacing } from '@/ds/primitives/control-size';
 import type { ControlSize } from '@/ds/primitives/control-size';
 import {
   deprecatedErrorAria,
@@ -88,6 +88,7 @@ function InputGroup({ className, size, ...props }: InputGroupProps) {
       className={cn(
         inputGroupClassName,
         controlHeight[resolved],
+        controlMinHeight[resolved],
         controlSpacing[resolved],
         controlIconState,
         'has-[:disabled]:[--control-icon:var(--control-icon-rest)]',

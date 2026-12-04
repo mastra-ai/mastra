@@ -2,6 +2,7 @@ import React from 'react';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { textStyle } from '@/ds/primitives/text';
 import { VisuallyHidden } from '@/ds/primitives/visually-hidden';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/lib/utils';
@@ -20,6 +21,8 @@ export type KeyValueListItemData = {
   value: Value;
   icon?: React.ReactNode;
   separator?: React.ReactNode;
+  /** The value is a machine identifier (a commit, an id, a hash): set it in the mono face at the list's size. */
+  mono?: boolean;
 };
 
 type Value = React.ReactNode | KeyValueListItemValue[];
@@ -42,12 +45,12 @@ export function KeyValueList({ data, className, labelsAreHidden, isLoading, Link
 
   return (
     <dl className={cn('grid grid-cols-[auto_1fr] content-start items-start gap-x-4', className)}>
-      {data.map(({ key, label, value, icon, separator }, index) => {
+      {data.map(({ key, label, value, icon, separator, mono }, index) => {
         const isValueItemArray = Array.isArray(value);
 
         return (
           <React.Fragment key={key ?? index}>
-            <dt className={cn('flex min-h-9 items-center justify-between gap-8 text-body text-muted-foreground')}>
+            <dt className={cn('flex min-h-9 items-center justify-between gap-8 text-body-sm text-muted-foreground')}>
               <span
                 className={cn(
                   'flex items-center gap-2',
@@ -67,8 +70,9 @@ export function KeyValueList({ data, className, labelsAreHidden, isLoading, Link
             </dt>
             <dd
               className={cn(
-                'flex min-h-9 flex-wrap items-center gap-2 py-1 text-body text-wrap text-foreground',
-                'truncate [&>a]:flex [&>a]:min-h-7 [&>a]:w-auto [&>a]:max-w-full [&>a]:items-center [&>a]:gap-2 [&>a]:rounded-md [&>a]:bg-muted [&>a]:px-2 [&>a]:py-0.5 [&>a]:text-body [&>a]:leading-none [&>a]:text-foreground [&>a]:transition-colors',
+                'flex min-h-9 flex-wrap items-center gap-2 py-1 text-body-sm text-wrap text-foreground',
+                mono && textStyle({ font: 'mono' }),
+                'truncate [&>a]:flex [&>a]:min-h-7 [&>a]:w-auto [&>a]:max-w-full [&>a]:items-center [&>a]:gap-2 [&>a]:rounded-md [&>a]:bg-muted [&>a]:px-2 [&>a]:py-0.5 [&>a]:text-body-sm [&>a]:leading-none [&>a]:text-foreground [&>a]:transition-colors',
                 '[&>a:hover]:bg-fill-subtle [&>a:hover]:text-foreground',
                 '[&>a>svg]:ml-[-0.5em] [&>a>svg]:size-[1em] [&>a>svg]:text-muted-foreground',
               )}

@@ -26,7 +26,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/compon
 import { Combobox } from '@/ds/components/Combobox';
 import type { ComboboxOption } from '@/ds/components/Combobox';
 
-import { DialogBody, DialogFooter } from '@/ds/components/Dialog';
+import { DialogBody, DialogFooter, DialogSection } from '@/ds/components/Dialog';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Field, FieldDescription, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
@@ -419,9 +419,11 @@ export function CustomProviderForm({
         {(modelTestOutdated || connectionOutdated) && <OutdatedResult />}
       </DialogBody>
       {error && (
-        <Txt as="p" variant="caption" className="px-5 pt-2 text-destructive-foreground" role="alert">
-          {error}
-        </Txt>
+        <DialogSection>
+          <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+            {error}
+          </Txt>
+        </DialogSection>
       )}
       <DialogFooter>
         {onCancel && (

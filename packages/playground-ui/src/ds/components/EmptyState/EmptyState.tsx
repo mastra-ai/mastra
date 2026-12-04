@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
 import { IconCircleX } from '@/ds/icons/central/IconCircleX';
+import { textStyle } from '@/ds/primitives/text';
 import { cn } from '@/lib/utils';
 
 type EmptyStateTone = 'default' | 'error';
@@ -58,9 +59,12 @@ export function EmptyState({
       )}
       {actionSlot && <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>{actionSlot}</div>}
       {statusSlot && (
-        <Txt as="p" variant="caption" tone="muted" className="mt-2 flex max-w-full items-center gap-2">
+        // A div, not a paragraph: the status is often a Spinner or a loader beside its text.
+        <div
+          className={cn(textStyle({ variant: 'caption', tone: 'muted' }), 'mt-2 flex max-w-full items-center gap-2')}
+        >
           {statusSlot}
-        </Txt>
+        </div>
       )}
     </>
   );

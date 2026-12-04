@@ -59,7 +59,7 @@ export const Default: Story = {
       <CardContent>
         <p className="text-caption text-muted-foreground">Last run completed 4 minutes ago with 12 sources.</p>
       </CardContent>
-      <CardFooter className="gap-2">
+      <CardFooter>
         <Button variant="primary">Open agent</Button>
         <Button variant="ghost">Configure</Button>
       </CardFooter>
@@ -69,7 +69,7 @@ export const Default: Story = {
 
 export const Elevation: Story = {
   render: () => (
-    <div className="grid w-[min(44rem,calc(100vw-2rem))] grid-cols-1 gap-5 sm:grid-cols-2">
+    <div className="grid w-[min(44rem,calc(100vw-2rem))] grid-cols-1 gap-6 sm:grid-cols-2">
       {(['flat', 'raised'] as const).map(elevation => (
         <Card key={elevation} elevation={elevation}>
           <CardHeader>
@@ -311,7 +311,7 @@ function InsetRows() {
 export const Inset: Story = {
   render: args => (
     <Card {...args} className="w-[min(32rem,calc(100vw-2rem))]">
-      <CardHeader className="pt-3">
+      <CardHeader>
         <CardTitle>Importer</CardTitle>
         <CardDescription>Syncs a connection's documents into Knowledge as pages your agents can read.</CardDescription>
       </CardHeader>

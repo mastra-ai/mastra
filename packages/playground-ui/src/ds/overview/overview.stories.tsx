@@ -9,10 +9,19 @@ import { BrandLoader } from '../components/BrandLoader';
 import { Breadcrumb, Crumb } from '../components/Breadcrumb';
 import { Button } from '../components/Button';
 import { ButtonsGroup } from '../components/ButtonsGroup';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '../components/Card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardInset,
+  CardMedia,
+  CardTitle,
+} from '../components/Card';
 import { Checkbox } from '../components/Checkbox';
 import { ClampedText } from '../components/ClampedText';
-import { Code } from '../components/Code';
 import { CodeBlock } from '../components/CodeBlock';
 import { CodeDiff } from '../components/CodeDiff';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/Collapsible';
@@ -116,6 +125,7 @@ import { Skeleton } from '../components/Skeleton';
 import { Slider } from '../components/Slider';
 import { Sparkline } from '../components/Sparkline';
 import { Spinner } from '../components/Spinner';
+import { Stat } from '../components/Stat';
 import { Status, deployStates } from '../components/StatusIndicators';
 import type { StatusPresentation } from '../components/StatusIndicators';
 import { Steps } from '../components/Steps';
@@ -172,7 +182,7 @@ function AgentRunsCard() {
         <CardDescription>Last 6 months, all environments</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           <div className="flex h-36 items-end gap-3">
             {runsByMonth.map(({ month, runs }) => (
               <div key={month} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
@@ -184,8 +194,20 @@ function AgentRunsCard() {
             ))}
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <Stat label="Next deploy" value="Dec 5" caption="Scheduled, production" />
-            <Stat label="Success rate" value="98.2%" caption="Up 1.4% this month" />
+            <CardInset>
+              <Stat>
+                <Stat.Label>Next deploy</Stat.Label>
+                <Stat.Value>Dec 5</Stat.Value>
+                <Stat.Caption>Scheduled, production</Stat.Caption>
+              </Stat>
+            </CardInset>
+            <CardInset>
+              <Stat>
+                <Stat.Label>Success rate</Stat.Label>
+                <Stat.Value>98.2%</Stat.Value>
+                <Stat.Caption>Up 1.4% this month</Stat.Caption>
+              </Stat>
+            </CardInset>
           </div>
         </div>
       </CardContent>
@@ -193,20 +215,6 @@ function AgentRunsCard() {
         <Button>View full report</Button>
       </CardFooter>
     </Card>
-  );
-}
-
-function Stat({ label, value, caption }: { label: string; value: string; caption: string }) {
-  return (
-    <div className="flex flex-col gap-1 rounded-lg bg-muted p-3">
-      <Txt variant="eyebrow" tone="muted">
-        {label}
-      </Txt>
-      <Txt variant="subheading">{value}</Txt>
-      <Txt variant="caption" tone="muted">
-        {caption}
-      </Txt>
-    </div>
   );
 }
 
@@ -219,7 +227,7 @@ function RateLimitCard() {
         <CardDescription>Requests per minute before the gateway starts returning 429.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           <Field>
             <FieldLabel>Model provider</FieldLabel>
             <Select defaultValue="openai">
@@ -233,28 +241,15 @@ function RateLimitCard() {
               </SelectContent>
             </Select>
           </Field>
-          <div className="flex flex-col gap-3">
-            <div className="flex items-baseline justify-between">
-              <Txt variant="label">Requests per minute</Txt>
-              <Txt variant="heading">{limit.toLocaleString('en-US')}</Txt>
-            </div>
-            <Slider
-              value={[limit]}
-              onValueChange={([v]) => setLimit(v ?? limit)}
-              min={100}
-              max={10000}
-              step={100}
-              aria-label="Requests per minute"
-            />
-            <div className="flex justify-between">
-              <Txt variant="caption" tone="muted">
-                100 (min)
-              </Txt>
-              <Txt variant="caption" tone="muted">
-                10,000 (max)
-              </Txt>
-            </div>
-          </div>
+          <Slider
+            label="Requests per minute"
+            locale="en-US"
+            value={[limit]}
+            onValueChange={([v]) => setLimit(v ?? limit)}
+            min={100}
+            max={10000}
+            step={100}
+          />
           <Field>
             <FieldLabel>Notes</FieldLabel>
             <Textarea placeholder="Why this limit was set" rows={3} />
@@ -276,7 +271,7 @@ function UsageCard() {
         <CardDescription>Resets on Jan 1</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           <UsageRow
             label="Tokens"
             value="12.4M"
@@ -300,12 +295,10 @@ function UsageCard() {
 function UsageRow({ label, value, trend, color }: { label: string; value: string; trend: number[]; color: string }) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <div className="flex flex-col">
-        <Txt variant="caption" tone="muted">
-          {label}
-        </Txt>
-        <Txt variant="display">{value}</Txt>
-      </div>
+      <Stat>
+        <Stat.Label>{label}</Stat.Label>
+        <Stat.Value>{value}</Stat.Value>
+      </Stat>
       <Sparkline values={trend} color={color} />
     </div>
   );
@@ -328,12 +321,14 @@ function ApiKeyCard() {
             <FieldLabel>Current key</FieldLabel>
             <Input type="password" defaultValue="sk_live_000000000000" readOnly />
           </Field>
-          <Button icon={<IconKey2 />}>Rotate key</Button>
           <Notice variant="destructive" title="Danger zone">
             <Notice.Message>Revoking stops every client using this key.</Notice.Message>
           </Notice>
         </div>
       </CardContent>
+      <CardFooter>
+        <Button icon={<IconKey2 />}>Rotate key</Button>
+      </CardFooter>
     </Card>
   );
 }
@@ -402,13 +397,13 @@ function RecentRunsCard() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-3">
-          <CardTitle>Recent runs</CardTitle>
+        <CardTitle>Recent runs</CardTitle>
+        <CardDescription>Agents and workflows across your project.</CardDescription>
+        <CardAction>
           <Button variant="ghost" size="sm" iconEnd={<IconArrowRight />}>
             View all
           </Button>
-        </div>
-        <CardDescription>Agents and workflows across your project.</CardDescription>
+        </CardAction>
       </CardHeader>
       <CardContent>
         <div className="flex flex-col divide-y divide-border">
@@ -446,7 +441,7 @@ function PreferencesCard() {
         <CardDescription>How Studio behaves for you.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel>Trace sampling</FieldLabel>
@@ -476,7 +471,7 @@ function PreferencesCard() {
         </div>
       </CardContent>
       <CardFooter>
-        <div className="justify-between">
+        <div className="flex w-full items-center justify-between gap-2">
           <Button variant="ghost">Reset</Button>
           <Button variant="primary">Save preferences</Button>
         </div>
@@ -489,20 +484,16 @@ function EmptyCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col items-center gap-3 py-10 text-center">
-          <Button size="icon-md" aria-label="Create agent">
-            <IconPlusMedium />
-          </Button>
-          <Txt variant="card-title">No agents yet</Txt>
-          <div className="max-w-64">
-            <Txt variant="body-sm" tone="muted">
-              Create your first agent to start running tools, memory and evals.
-            </Txt>
-          </div>
-          <Button variant="primary" size="sm">
-            Create agent
-          </Button>
-        </div>
+        <EmptyState
+          iconSlot={<IconRobot />}
+          titleSlot="No agents yet"
+          descriptionSlot="Create your first agent to start running tools, memory and evals."
+          actionSlot={
+            <Button variant="primary" icon={<IconPlusMedium />}>
+              Create agent
+            </Button>
+          }
+        />
       </CardContent>
     </Card>
   );
@@ -520,20 +511,8 @@ function DeploymentTabsCard() {
               <Tab value="logs">Logs</Tab>
             </TabList>
             <TabContent value="overview">
-              <div className="flex flex-col gap-3 pt-4">
-                <KeyRow icon={<IconServer />} label="Server" value="mastra-prod-eu" />
-                <KeyRow icon={<IconCodeBrackets />} label="Commit" value="3e18ee6" mono />
-                <KeyRow icon={<IconClock />} label="Deployed" value="Today, 16:50" />
-                <KeyRow
-                  icon={<IconShieldCheck />}
-                  label="Health"
-                  value={
-                    <Status
-                      presentation={{ ...deployStates.ready, description: 'Serving traffic.' }}
-                      className="text-caption"
-                    />
-                  }
-                />
+              <div className="pt-4">
+                <KeyValueList data={deploymentFacts} />
               </div>
             </TabContent>
             <TabContent value="env">
@@ -557,25 +536,17 @@ function DeploymentTabsCard() {
   );
 }
 
-function KeyRow({ icon, label, value, mono }: { icon: ReactNode; label: string; value: ReactNode; mono?: boolean }) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="text-icon">{icon}</span>
-      <div className="flex-1">
-        <Txt variant="body-sm" tone="muted">
-          {label}
-        </Txt>
-      </div>
-      {typeof value === 'string' ? (
-        <Txt variant="label" font={mono ? 'mono' : undefined}>
-          {value}
-        </Txt>
-      ) : (
-        value
-      )}
-    </div>
-  );
-}
+const deploymentFacts = [
+  { key: 'server', label: 'Server', value: 'mastra-prod-eu', icon: <IconServer /> },
+  { key: 'commit', label: 'Commit', value: '3e18ee6', mono: true, icon: <IconCodeBrackets /> },
+  { key: 'deployed', label: 'Deployed', value: 'Today, 16:50', icon: <IconClock /> },
+  {
+    key: 'health',
+    label: 'Health',
+    value: <Status presentation={{ ...deployStates.ready, description: 'Serving traffic.' }} />,
+    icon: <IconShieldCheck />,
+  },
+];
 
 const members = [
   { name: 'Ada Park', email: 'ada@acme.dev', initials: 'AP', role: 'owner' },
@@ -633,9 +604,8 @@ function TypeCard() {
   return (
     <Card>
       <CardHeader>
-        <Txt variant="eyebrow" tone="muted">
-          Typography
-        </Txt>
+        <CardTitle>Typography</CardTitle>
+        <CardDescription>One role per job, from page titles to trace ids.</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="flex flex-col gap-2">
@@ -664,11 +634,11 @@ function StatusCard() {
         <CardDescription>Status dots for deploy and run states.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-wrap gap-x-5 gap-y-3 text-caption text-foreground">
+        <Txt as="p" variant="caption" tone="ink" className="flex flex-wrap gap-x-4 gap-y-2">
           {Object.values(deployStates).map(state => (
             <Status key={state.label} presentation={{ ...state, description: state.label }} />
           ))}
-        </div>
+        </Txt>
       </CardContent>
     </Card>
   );
@@ -683,7 +653,7 @@ function WorkspaceHeaderCard() {
             <Logo />
             <ThemeToggle size="sm" />
           </div>
-          <Breadcrumb label="Location">
+          <Breadcrumb label="Location" flush>
             <Crumb as="a" to="#">
               Acme
             </Crumb>
@@ -792,21 +762,24 @@ function AgentThinkingCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col items-center gap-3 py-6 text-center">
-          <AgentIndicator state="thinking" />
-          <Txt variant="card-title">support-agent is working</Txt>
-          <Txt variant="body-sm" tone="muted">
+        <EmptyState
+          iconSlot={<AgentIndicator state="thinking" />}
+          titleSlot="support-agent is working"
+          descriptionSlot={
             <RotatingText
               messages={['Reading the ticket…', 'Searching docs…', 'Drafting a reply…']}
               intervalMs={1500}
             />
-          </Txt>
-          <div className="flex items-center gap-3">
-            <Spinner />
-            <Spinner variant="pulse" />
-            <PendingIndicator />
-          </div>
-        </div>
+          }
+          statusSlot={
+            <>
+              <Spinner />
+              <Spinner variant="pulse" />
+              <PendingIndicator />
+              <BrandLoader size="sm" />
+            </>
+          }
+        />
       </CardContent>
     </Card>
   );
@@ -832,9 +805,9 @@ function InstallCard() {
           </Steps.Step>
           <Steps.Step title="Copy your key">
             <div className="flex items-center gap-2">
-              <Txt variant="label" font="mono">
-                <Truncate charCount={18}>sk_live_7f3a9c19e2b04d</Truncate>
-              </Txt>
+              <Truncate variant="label" font="mono" charCount={18}>
+                sk_live_7f3a9c19e2b04d
+              </Truncate>
               <CopyButton content="sk_live_7f3a9c19e2b04d" tooltip="Copy key" />
             </div>
           </Steps.Step>
@@ -874,9 +847,7 @@ function TracesCard() {
                     <CompactNumber value={trace.tokens} />
                   </Cell>
                   <Cell>
-                    <Txt as="span" variant="caption">
-                      <Status presentation={trace.status} />
-                    </Txt>
+                    <Status presentation={trace.status} />
                   </Cell>
                 </Row>
               ))}
@@ -909,10 +880,10 @@ function SpanDetailsCard() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between gap-3">
-          <CardTitle>Span details</CardTitle>
+        <CardTitle>Span details</CardTitle>
+        <CardAction>
           <DiffStat additions={12} deletions={3} />
-        </div>
+        </CardAction>
       </CardHeader>
       <CardContent>
         <div className="flex flex-col gap-4">
@@ -931,8 +902,8 @@ function SpanDetailsCard() {
           </ClampedText>
           <Collapsible>
             <CollapsibleTrigger>
-              Raw input
               <DisclosureChevron />
+              Raw input
             </CollapsibleTrigger>
             <CollapsibleContent>
               <CodeBlock code='{ "ticket": 4821 }' lang="json" />
@@ -952,7 +923,7 @@ function OverlaysCard() {
         <CardDescription>Tooltip, hover card and popover.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -978,7 +949,7 @@ function OverlaysCard() {
           </Popover>
           <Avatar.Group>
             {members.map(member => (
-              <Avatar key={member.email} size="sm">
+              <Avatar key={member.email}>
                 <Avatar.Fallback>{member.initials}</Avatar.Fallback>
               </Avatar>
             ))}
@@ -993,15 +964,15 @@ function LoadingCard() {
   return (
     <Card>
       <CardContent>
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-4">
           <div className="flex items-center gap-3">
-            <Skeleton className="size-10 rounded-full" />
+            <Skeleton shape="circle" className="size-10" />
             <div className="flex flex-1 flex-col gap-2">
               <Skeleton className="h-4 w-1/2" />
               <Skeleton className="h-3 w-3/4" />
             </div>
           </div>
-          <Skeleton className="h-24 w-full rounded-lg" />
+          <Skeleton shape="box" className="h-24 w-full" />
         </div>
       </CardContent>
     </Card>
@@ -1033,8 +1004,8 @@ function CodeReviewCard() {
         <CardDescription>Highlighted source and a side-by-side diff.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-3">
-          <Code code={agentSourceAfter} lang="typescript" />
+        <div className="flex flex-col gap-4">
+          <CodeBlock code={agentSourceAfter} lang="typescript" />
           <CodeDiff codeA={agentSourceBefore} codeB={agentSourceAfter} filename="src/agents/support.ts" />
         </div>
       </CardContent>
@@ -1054,72 +1025,71 @@ function ConversationCard() {
           <Message from="assistant">
             Yes. The order is within 30 days, so I issued a full refund to the original card.
           </Message>
-          <Comment variant="embed">
-            <CommentList>
-              <CommentItem>
-                <CommentItemHeader>
-                  <CommentItemAuthor>Ada Lovelace</CommentItemAuthor>
-                  <CommentItemTimestamp dateTime="2026-12-03T09:00:00Z">2h ago</CommentItemTimestamp>
-                </CommentItemHeader>
-                <CommentItemBody>Good answer. Let&apos;s add the refund policy link.</CommentItemBody>
-              </CommentItem>
-            </CommentList>
-            <CommentComposer aria-label="Add a comment" onSubmit={event => event.preventDefault()}>
-              <CommentComposerInput aria-label="Comment" placeholder="Reply">
-                <CommentComposerSend />
-              </CommentComposerInput>
-            </CommentComposer>
-          </Comment>
         </div>
       </CardContent>
     </Card>
   );
 }
 
-function RoutingRulesCard() {
+// An embedded thread is a raised surface of its own, so it sits on the page like a card, never inside one.
+function ReviewThread() {
+  return (
+    <Comment variant="embed">
+      <CommentList>
+        <CommentItem>
+          <CommentItemHeader>
+            <CommentItemAuthor>Ada Lovelace</CommentItemAuthor>
+            <CommentItemTimestamp dateTime="2026-12-03T09:00:00Z">2h ago</CommentItemTimestamp>
+          </CommentItemHeader>
+          <CommentItemBody>Good answer. Let&apos;s add the refund policy link.</CommentItemBody>
+        </CommentItem>
+      </CommentList>
+      <CommentComposer aria-label="Add a comment" onSubmit={event => event.preventDefault()}>
+        <CommentComposerInput aria-label="Comment" placeholder="Reply">
+          <CommentComposerSend />
+        </CommentComposerInput>
+      </CommentComposer>
+    </Comment>
+  );
+}
+
+// A rule card is a card: the rules list on the page, never inside another card.
+function RoutingRules() {
   const [logic, setLogic] = useState<RuleLogic>('AND');
   const [enabled, setEnabled] = useState(true);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Routing rules</CardTitle>
-        <CardDescription>Send matching tickets to an agent.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-col gap-4">
-          <RuleCard inactive={!enabled}>
-            <RuleCardHeader>
-              <RuleCardDragHandle aria-label="Reorder billing" />
-              <RuleCardStep>If</RuleCardStep>
-              <RuleCardTitle>Billing</RuleCardTitle>
-              <Switch aria-label="Use billing" checked={enabled} onCheckedChange={setEnabled} />
-            </RuleCardHeader>
-            <RuleCardBody>
-              <RuleLines role="group" aria-label="billing conditions">
-                <RuleLine>
-                  <RuleLineKeyword>Where</RuleLineKeyword>
-                  <RuleLineContent>
-                    <Badge>Label is billing</Badge>
-                    <RuleLineRemove aria-label="Remove condition" />
-                  </RuleLineContent>
-                </RuleLine>
-                <RuleLine>
-                  <RuleLineLogic value={logic} onValueChange={setLogic} />
-                  <RuleLineContent>
-                    <Badge>Priority is high</Badge>
-                    <RuleLineHint>Matches 12 open tickets.</RuleLineHint>
-                  </RuleLineContent>
-                </RuleLine>
-              </RuleLines>
-            </RuleCardBody>
-            <RuleCardOutcome label="Send to">
-              <Badge variant="info">billing-agent</Badge>
-            </RuleCardOutcome>
-          </RuleCard>
-          <RuleAddButton icon={<IconPlusMedium />}>Add route</RuleAddButton>
-        </div>
-      </CardContent>
-    </Card>
+    <div className="flex flex-col gap-4">
+      <RuleCard inactive={!enabled}>
+        <RuleCardHeader>
+          <RuleCardDragHandle aria-label="Reorder billing" />
+          <RuleCardStep>If</RuleCardStep>
+          <RuleCardTitle>Billing</RuleCardTitle>
+          <Switch aria-label="Use billing" checked={enabled} onCheckedChange={setEnabled} />
+        </RuleCardHeader>
+        <RuleCardBody>
+          <RuleLines role="group" aria-label="billing conditions">
+            <RuleLine>
+              <RuleLineKeyword>Where</RuleLineKeyword>
+              <RuleLineContent>
+                <Badge>Label is billing</Badge>
+                <RuleLineRemove aria-label="Remove condition" />
+              </RuleLineContent>
+            </RuleLine>
+            <RuleLine>
+              <RuleLineLogic value={logic} onValueChange={setLogic} />
+              <RuleLineContent>
+                <Badge>Priority is high</Badge>
+                <RuleLineHint>Matches 12 open tickets.</RuleLineHint>
+              </RuleLineContent>
+            </RuleLine>
+          </RuleLines>
+        </RuleCardBody>
+        <RuleCardOutcome label="Send to">
+          <Badge variant="info">billing-agent</Badge>
+        </RuleCardOutcome>
+      </RuleCard>
+      <RuleAddButton icon={<IconPlusMedium />}>Add route</RuleAddButton>
+    </div>
   );
 }
 
@@ -1135,6 +1105,9 @@ function AgentSettingsFormCard() {
     <Card>
       <CardHeader>
         <CardTitle>Agent settings</CardTitle>
+        <CardAction>
+          <ThinkingLevelPicker options={ALL_LEVELS} value={thinking} label="Thinking" onChange={setThinking} />
+        </CardAction>
       </CardHeader>
       <CardContent>
         <div className="flex flex-col gap-4">
@@ -1150,7 +1123,6 @@ function AgentSettingsFormCard() {
                 </InputNumberGroup>
               </InputNumber>
             </Field>
-            <ThinkingLevelPicker options={ALL_LEVELS} value={thinking} label="Thinking" onChange={setThinking} />
             <CopyField value="agent_01KJGEY548CS1D3VYS5YY27PGS" label="agent ID" />
           </Form>
         </div>
@@ -1185,10 +1157,10 @@ function ChangelogCard() {
         <CardTitle>Changelog</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-4">
           <CollapsibleBox state={box} expandLabel="Show more">
             {['Streaming tool calls', 'Agent networks', 'Faster cold starts', 'Workspace sandboxes'].map(item => (
-              <Txt key={item} as="p" variant="body">
+              <Txt key={item} as="p" variant="body-sm">
                 {item} shipped this week.
               </Txt>
             ))}
@@ -1232,7 +1204,7 @@ const requestData = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, 
 function RunsKpiCard() {
   return (
     <MetricsKpiCard>
-      <MetricsKpiCard.Label icon={<IconRobot />}>Agent runs</MetricsKpiCard.Label>
+      <MetricsKpiCard.Label icon={<IconRobot />}>Runs, last 24h</MetricsKpiCard.Label>
       <MetricsKpiCard.ValueRow>
         <MetricsKpiCard.Value>
           <CompactNumber value={12310} />
@@ -1269,9 +1241,9 @@ function RequestsCard() {
 function PlanCard() {
   return (
     <Card>
-      <div className="h-28 overflow-hidden rounded-t-xl">
+      <CardMedia className="h-28">
         <GrainFill tone="info" width={480} height={112} />
-      </div>
+      </CardMedia>
       <CardContent>
         <div className="flex items-center gap-4">
           <BillingIllustration name="teams" tone="ink" />
@@ -1281,7 +1253,6 @@ function PlanCard() {
               Renews Jan 3
             </Txt>
           </div>
-          <BrandLoader size="sm" />
         </div>
       </CardContent>
     </Card>
@@ -1291,7 +1262,7 @@ function PlanCard() {
 export const Overview: Story = {
   render: () => (
     <TooltipProvider>
-      <div className="min-h-screen bg-background p-6 sm:p-10">
+      <div className="min-h-screen bg-background p-6 sm:p-8">
         <div className="mx-auto flex max-w-400 flex-col gap-8">
           <header className="flex flex-col gap-2">
             <Txt variant="eyebrow" tone="muted">
@@ -1378,7 +1349,10 @@ export const Overview: Story = {
               <ConversationCard />
             </div>
             <div className="mb-6 break-inside-avoid">
-              <RoutingRulesCard />
+              <ReviewThread />
+            </div>
+            <div className="mb-6 break-inside-avoid">
+              <RoutingRules />
             </div>
             <div className="mb-6 break-inside-avoid">
               <AgentSettingsFormCard />

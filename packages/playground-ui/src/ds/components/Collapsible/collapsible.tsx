@@ -14,12 +14,21 @@ type CollapsibleTriggerProps = Omit<CollapsiblePrimitive.Trigger.Props, 'classNa
 const CollapsibleTrigger = React.forwardRef<HTMLButtonElement, CollapsibleTriggerProps>(
   ({ className, asChild, children, ...props }, ref) => {
     const renderProps = asChild && React.isValidElement(children) ? { render: children as React.ReactElement } : {};
+    // A bare trigger lays its label and chevron out on one line. A rendered element keeps its own layout.
+    const ownsLayout = !asChild && props.render === undefined;
 
     return (
       <CollapsiblePrimitive.Trigger
         ref={ref}
         data-slot="collapsible-trigger"
-        className={cn('-outline-offset-2', transitions.colors, focusRing, 'hover:text-foreground', className)}
+        className={cn(
+          ownsLayout && 'inline-flex items-center gap-1.5 text-left',
+          '-outline-offset-2',
+          transitions.colors,
+          focusRing,
+          'hover:text-foreground',
+          className,
+        )}
         {...renderProps}
         {...props}
       >
