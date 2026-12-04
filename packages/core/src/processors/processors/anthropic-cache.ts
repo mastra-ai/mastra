@@ -40,6 +40,10 @@ const countPromptMarks = (prompt: LanguageModelV2Prompt) => {
   return count;
 };
 
+/** Memory's hint for this call: `'before-memory'` on the message before its context, `true` on its last chunk. */
+const cacheBoundaryHint = (message: PromptMessage) =>
+  (message.providerOptions?.mastra as { cacheBoundary?: unknown } | undefined)?.cacheBoundary;
+
 const isObservationChunk = (content: string) =>
   content.startsWith('<observations>\n') && content.endsWith('\n</observations>');
 
@@ -59,10 +63,11 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * Marks, at most four (Anthropic's limit), on this model call's prompt only, so nothing is stored:
  * 1. The last system message: the end of the instructions and memory's context.
  * 2. The system message just before observational memory's context, so the instructions stay cached when memory
- *    rewrites its observations.
+ *    rewrites its observations. Memory hints it with `providerOptions.mastra.cacheBoundary: 'before-memory'`; without
+ *    the hint, memory's context is found by the system messages it tagged `observational-memory` in the message list.
  * 3. The latest message: the conversation so far.
- * 4. The last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary`,
- *    else the last chunk by its text), so an update that only adds chunks still reads the older ones back. It is the
+ * 4. The last observation chunk of memory's context (the one memory hints with `providerOptions.mastra.cacheBoundary:
+ *    true`, else the last chunk by its text), so an update that only adds chunks still reads the older ones back. It is the
  *    one optional mark, left out when the tools' marks, request-level caching or marks already on the prompt would
  *    make it the fifth.
  *
@@ -99,7 +104,13 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     if (state) state[STATE_OTHER_MARKS_KEY] = toolMarks + (hasCacheMark(providerOptions) ? 1 : 0);
   }
 
-  processLLMRequest({ prompt, model, apiProviderId, messageList, state }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
+  processLLMRequest({
+    prompt,
+    model,
+    apiProviderId,
+    messageList,
+    state,
+  }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
     if (!isAnthropicRoute(apiProviderId, model)) return undefined;
 
     const out = [...prompt];
@@ -109,16 +120,22 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     if (lastIndex >= 0 && lastIndex !== lastSystemIndex) out[lastIndex] = this.#mark(out[lastIndex]!);
 
     const chatRoute = (apiProviderId ?? model?.provider)?.endsWith('.chat');
+    if (chatRoute) return { prompt: out };
+
     const memory = new Set(
-      chatRoute
-        ? []
-        : (messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG) ?? [])
-            .map(message => message.content)
-            .filter((content): content is string => typeof content === 'string'),
+      (messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG) ?? [])
+        .map(message => message.content)
+        .filter((content): content is string => typeof content === 'string'),
     );
-    const isMemory = (message: PromptMessage) => message.role === 'system' && memory.has(message.content);
-    const memoryStart = out.findIndex(isMemory);
-    if (memoryStart < 0) return { prompt: out };
+    const hintedBeforeMemory = out.findIndex(
+      message => message.role === 'system' && cacheBoundaryHint(message) === 'before-memory',
+    );
+    // Without memory's tags, everything after its 'before-memory' hint up to the last system message is its context.
+    const isMemory = (message: PromptMessage, index: number) =>
+      message.role === 'system' &&
+      (memory.size > 0 ? memory.has(message.content) : hintedBeforeMemory >= 0 && index > hintedBeforeMemory);
+    const memoryStart = hintedBeforeMemory >= 0 ? hintedBeforeMemory + 1 : out.findIndex(isMemory);
+    if (memoryStart < 0 || memoryStart > lastSystemIndex) return { prompt: out };
 
     const beforeMemory = memoryStart - 1;
     if (beforeMemory >= 0 && beforeMemory !== lastSystemIndex && out[beforeMemory]!.role === 'system') {
@@ -130,12 +147,11 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
 
     const chunks = out
       .map((message, index) => ({ message, index }))
-      .filter(({ message, index }) => index > memoryStart && index <= lastSystemIndex && isMemory(message));
-    const hinted = chunks.findLast(
-      ({ message }) => (message.providerOptions?.mastra as { cacheBoundary?: unknown })?.cacheBoundary === true,
-    );
+      .filter(({ message, index }) => index > memoryStart && index <= lastSystemIndex && isMemory(message, index));
+    const hinted = chunks.findLast(({ message }) => cacheBoundaryHint(message) === true);
     const boundary =
-      hinted ?? chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
+      hinted ??
+      chunks.findLast(({ message }) => typeof message.content === 'string' && isObservationChunk(message.content));
     if (boundary) out[boundary.index] = this.#mark(boundary.message);
 
     return { prompt: out };
