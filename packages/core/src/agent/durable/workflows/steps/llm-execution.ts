@@ -1401,6 +1401,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           agentId,
                           requestContext,
                           workspace: registryEntry?.workspace,
+                          model: currentModel,
                           requireApproval: (tool as any).requireApproval,
                           backgroundConfig: (tool as any).background,
                           agentBackgroundConfig: registryEntry?.backgroundTasksConfig,
