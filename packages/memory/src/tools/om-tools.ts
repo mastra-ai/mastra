@@ -1782,13 +1782,11 @@ export const recallTool = (
               },
               before: {
                 type: 'string',
-                description:
-                  'Only show results before this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").',
+                description: `Only show results before this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-15", "2026-03-10T00:00:00Z").`,
               },
               after: {
                 type: 'string',
-                description:
-                  'Only show results after this date. Applies to mode="threads" (thread creation date) and mode="search" (observation date). ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").',
+                description: `Only show results after this date. Applies to mode="threads" (thread creation date)${searchEnabled ? ' and mode="search" (observation date)' : ''}. ISO 8601 or natural date string (e.g. "2026-03-01", "2026-03-10T00:00:00Z").`,
               },
             }
           : {
@@ -1854,8 +1852,9 @@ export const recallTool = (
           type: 'integer',
           minimum: 1,
           maximum: 20,
-          description:
-            'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.',
+          description: searchEnabled
+            ? 'Maximum items per page: defaults to 20 for messages, 5 for observations. For search, target number of excerpts (default 10), plus compact references for evidence already in context; bounded backfill may return fewer excerpts.'
+            : 'Maximum items per page: defaults to 20 for messages.',
         },
         detail: {
           type: 'string',

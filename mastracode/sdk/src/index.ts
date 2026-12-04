@@ -369,6 +369,12 @@ export interface MastraCodeConfig {
    * LibSQL fallback — if the injected store fails, that's a hard error.
    */
   storage?: StorageConfig | MastraCompositeStore;
+  /**
+   * Experimental. Give the code agent Code Mode: an `execute` tool that runs a program calling its
+   * tools, each nested call gated by the same approval rules as a direct call. Defaults to the
+   * `experimentalCodeMode` global setting (off).
+   */
+  experimentalCodeMode?: boolean;
   /** Scorers for the code agent. None run by default. */
   scorers?: Parameters<typeof createCodingAgent>[0]['scorers'];
   /** Disable persistence of rich scorer results. Default: true. */
@@ -668,6 +674,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const eventedStorageVersion = experimentalAgent === 'evented' ? resolveEventedStorageVersion() : undefined;
   const agentStreamsOff = resolveAgentStreamsOff();
   const backgroundToolsEnabled = globalSettings.backgroundTools?.enabled ?? false;
+  const codeMode = config?.experimentalCodeMode ?? globalSettings.experimentalCodeMode ?? false;
   const storedGatewayKey = authStorage.getStoredApiKey(MASTRA_GATEWAY_PROVIDER);
   const storedGatewayUrl = globalSettings.memoryGateway?.baseUrl;
 
@@ -1302,6 +1309,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // the resolver below: the resolver runs before every LLM call, and rebuilding
   // stateful processors per request would reset them.
   const staticConfiguredInputProcessors = Array.isArray(config?.inputProcessors) ? config.inputProcessors : [];
+  // Imported only when on, so Mastra Code without Code Mode never loads the interpreter.
+  const codeModeProcessor = codeMode
+    ? new (await import('@mastra/psychoscript')).PsychoscriptCodeModeProcessor()
+    : undefined;
   const mastraCodeInputProcessors: InputProcessor[] = [
     ...staticConfiguredInputProcessors,
     new PlanRejectionAbortProcessor(),
@@ -1620,8 +1631,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
         const skills = mastraCodeSkillsProcessor({ workspace, requestContext });
         return skills ? [skills, ...rest] : rest;
       };
-      if (typeof config?.inputProcessors !== 'function') return resolveProcessors([]);
-      return resolveProcessors(await config.inputProcessors({ requestContext }));
+      // Code Mode wraps every tool the step resolved, including tools other processors add, so it
+      // runs last. The Agent puts this lane after its own derived processors.
+      const withCodeMode = (processors: Awaited<ReturnType<typeof resolveProcessors>>) =>
+        codeModeProcessor ? [...processors, codeModeProcessor] : processors;
+      if (typeof config?.inputProcessors !== 'function') return withCodeMode(await resolveProcessors([]));
+      return withCodeMode(await resolveProcessors(await config.inputProcessors({ requestContext })));
     },
     // Like the input lane, plugin processors sit last — after the layers they
     // customize, before the channel and memory layers the Agent appends.
@@ -2000,6 +2015,10 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
 
   controller.onSessionCreated(session => {
     liveSessions.add(session);
+    // Code Mode's `execute` program can act only through nested tool calls, and each of those is
+    // judged by the approval rules under its own name. An in-memory grant, rather than a saved rule,
+    // keeps it out of the user's rules and below any rule they set for `execute`.
+    if (codeMode) session.grantTool('execute');
   });
   controller.onSessionDeleted(session => {
     liveSessions.delete(session);

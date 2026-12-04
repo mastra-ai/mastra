@@ -1,10 +1,10 @@
 import type { AggregateSpansArgs, AggregateTracesArgs, DashboardQuery } from '@mastra/client-js';
+import type { TraceAggregateInterval } from '@mastra/core/storage';
 import {
   countTraceAggregateBuckets,
   TRACE_AGGREGATE_DEFAULT_LIMIT,
   TRACE_AGGREGATE_MAX_ROWS,
-} from '@mastra/core/storage';
-import type { TraceAggregateInterval } from '@mastra/core/storage';
+} from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/react/hooks/dashboards';
 import { AGGREGATE_PRIORITY } from '@mastra/react/hooks/metrics';
 import type { AggregatePriority, MetricsQueryFilters } from '@mastra/react/hooks/metrics';
