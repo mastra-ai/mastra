@@ -790,6 +790,7 @@ export class ObservationalMemory {
       ),
       previousObserverTokens: config.observation?.previousObserverTokens ?? false,
       instruction: config.observation?.instruction,
+      inputProcessors: config.observation?.inputProcessors,
       threadTitle: config.observation?.threadTitle ?? false,
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
@@ -830,6 +831,7 @@ export class ObservationalMemory {
             config.reflection?.observationTokens ?? OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
           ),
       instruction: config.reflection?.instruction,
+      inputProcessors: config.reflection?.inputProcessors,
       extractors: composeReflectionExtractors({
         extract: config.reflection?.extract,
         continuationHints: config.reflection?.continuationHints,
