@@ -342,8 +342,17 @@ export function buildPlatformConnectRoutes(options: BuildPlatformConnectRoutesOp
         if (!provider) return c.json({ error: 'unknown_provider' }, 404);
         const resolved = await resolveOrgTenant(c, auth);
         if ('response' in resolved) return resolved.response;
-        // Clients that collect no settings send no body.
-        const body = connectSessionBodySchema.safeParse((await c.req.json().catch(() => undefined)) ?? {});
+        // Clients that collect no settings send no body. Anything else must be valid JSON.
+        const raw = await c.req.text();
+        let input: unknown = {};
+        if (raw.trim()) {
+          try {
+            input = JSON.parse(raw);
+          } catch {
+            return c.json({ error: 'invalid_body', message: 'Body must be valid JSON.' }, 400);
+          }
+        }
+        const body = connectSessionBodySchema.safeParse(input);
         if (!body.success) {
           return c.json({ error: 'invalid_body', message: 'params must be an object of string values.' }, 400);
         }

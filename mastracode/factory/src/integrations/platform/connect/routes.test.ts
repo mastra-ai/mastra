@@ -310,6 +310,28 @@ describe('platform connect routes', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('mints a session for a bodyless request and rejects malformed or null bodies before calling the platform', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => json(SESSION, 201));
+    const app = buildApp(org1(), fetchImpl);
+    const url = '/web/integrations/platform/gitlab/connect-session';
+
+    const bodyless = await app.request(url, { method: 'POST' });
+    expect(bodyless.status).toBe(201);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body ?? '{}'))).not.toHaveProperty('connectionConfig');
+
+    for (const body of ['{"params":', 'null']) {
+      const response = await app.request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_body' });
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('mints a reconnect session only for a project connection owned by the provider', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async input => {
       const url = String(input);
