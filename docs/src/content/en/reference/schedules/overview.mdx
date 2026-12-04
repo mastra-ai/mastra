@@ -452,7 +452,7 @@ await mastra.schedules.delete('pinger')
 ]}
 />
 
-The schedule doesn't store the outcome of its runs. To check the last automatic run of a workflow schedule, look it up by `lastRunId`. For a manual fire, use the `claimId` that `run()` returns instead; workflow runs use it as their run ID. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
+The schedule doesn't store the outcome of its runs. To check the last automatic run of a workflow schedule, look it up by `lastRunId`. For a manual fire, use the `claimId` that `run()` returns instead. Workflow runs use it as their run ID. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
 
 ```typescript
 const schedule = await mastra.schedules.get('daily-report-schedule')
