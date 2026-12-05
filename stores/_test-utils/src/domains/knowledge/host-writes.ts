@@ -209,11 +209,12 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
           scope: 'org:acme',
           path: 'hub',
           name: 'Hub',
-          body: 'See [[Target]] and [[org:acme#new/doc]].',
+          body: 'See [[Target]] and [[org:acme#new/doc/kid]].',
         })
       ).page;
       const doc = (await knowledge.upsertPage({ scope: 'org:acme', path: 'doc', name: 'Doc', body: 'none' })).page;
       const target = (await knowledge.upsertPage({ scope: 'org:acme', path: 'draft', name: 'Draft' })).page;
+      const kid = (await knowledge.upsertPage({ scope: 'org:acme', path: 'doc/kid', name: 'Kid' })).page;
 
       const edited = await store.updatePage({ id: doc.id, expectedVersion: 1, body: 'See [[Draft]].', provenance });
       await knowledge.relinkPage({ id: doc.id, change: 'body' });
@@ -226,11 +227,11 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       const destination = (await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New' })).page;
       await store.movePage({ id: doc.id, expectedVersion: edited.version, parentId: destination.id, provenance });
       await knowledge.relinkPage({ id: doc.id, change: 'moved' });
-      expect((await out(hub.id)).sort()).toEqual([target.id, doc.id].sort());
+      expect((await out(hub.id)).sort()).toEqual([target.id, kid.id].sort());
 
       await store.deletePage({ id: target.id, expectedVersion: 2, deletedBy: 'agent:a' });
       await knowledge.relinkPage({ id: target.id, change: 'removed' });
-      expect(await out(hub.id)).toEqual([doc.id]);
+      expect(await out(hub.id)).toEqual([kid.id]);
     });
   });
 }

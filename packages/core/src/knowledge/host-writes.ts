@@ -95,8 +95,8 @@ export interface KnowledgeRelinkPageInput {
   /**
    * What the write outside the host's by-ref methods changed:
    * - `body`: the page's body. Its own links are synced.
-   * - `created`, `renamed`, `removed`: its own links are synced and pages linking to it, or by a
-   *   name or ref it answers to (or answered to), are re-resolved.
+   * - `created`, `renamed`, `removed`: its own links are synced, and pages linking to it, or linking
+   *   by a name or ref it answers to, are re-resolved (a removed page's name and refs still count).
    * - `moved`: every page in its subtree has its links synced, and links to any of them are
    *   re-resolved.
    */
