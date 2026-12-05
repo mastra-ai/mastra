@@ -159,6 +159,23 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     });
   });
 
+  await t.test('uses the default when a provider blocks past the rollout deadline', async () => {
+    const provider: FlagProvider = {
+      async evaluate() {
+        // Block the event loop so the provider can resolve before the overdue timer runs.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        return { flags: { [flags.experimentalModel]: { value: 'beta' } } };
+      },
+    };
+
+    const execution = await resolveFlags(provider, { userId: 'alice' }, [flags.experimentalModel], 10);
+    assert.deepEqual(execution.consume(flags.experimentalModel), {
+      value: 'stable',
+      source: 'default',
+      reason: 'timeout',
+    });
+  });
+
   await t.test('distinguishes empty, partial, and failed SDK responses and reports only consumed variants', async t => {
     const variants: Record<string, unknown> = {
       control: 'stable',
