@@ -10,9 +10,7 @@ export function OnboardingCodebaseRow({
 }: ChangeSectionProps & { repository?: SourceControlRepository; factoryName?: string }) {
   if (!repository) return <OnboardingNextRow section="vcs" />;
   const trimmedName = factoryName?.trim();
-  const subValue =
-    trimmedName && trimmedName !== repository.name
-      ? `${trimmedName} · ${repository.defaultBranch}`
-      : repository.defaultBranch;
-  return <OnboardingDoneRow section="vcs" value={repository.fullName} subValue={subValue} {...change} />;
+  const value =
+    trimmedName && trimmedName !== repository.name ? `${trimmedName} · ${repository.fullName}` : repository.fullName;
+  return <OnboardingDoneRow section="vcs" value={value} subValue={repository.defaultBranch} {...change} />;
 }

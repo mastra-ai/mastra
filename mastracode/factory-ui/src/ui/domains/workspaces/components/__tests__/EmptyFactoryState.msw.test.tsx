@@ -1111,7 +1111,7 @@ describe('Account presets', () => {
 
     await user.click(codebase.getByRole('button', { name: 'Continue' }));
     const codebaseRow = screen.getByRole('button', { name: 'Change codebase' }).closest('section, div');
-    expect(codebaseRow).toHaveTextContent('Core Engineering · main');
+    expect(codebaseRow).toHaveTextContent('Core Engineering · octo/hello');
 
     const work = await findActiveSection('Work');
     await user.click(await work.findByRole('button', { name: 'Continue' }));

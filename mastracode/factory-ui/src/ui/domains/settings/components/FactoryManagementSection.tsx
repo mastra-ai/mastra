@@ -7,8 +7,7 @@ import { useDeleteFactoryMutation, useFactoryQuery, useRenameFactoryMutation } f
 
 import { EnvironmentSection, EnvironmentSkeleton } from './EnvironmentSection';
 
-function useManagedFactory(): SettingsManagedFactory {
-  const { factoryId } = useParams<{ factoryId: string }>();
+function useManagedFactory(factoryId: string | undefined): SettingsManagedFactory {
   const factoryQuery = useFactoryQuery(factoryId);
   const factory = factoryQuery.data;
   const renameMutation = useRenameFactoryMutation();
@@ -53,11 +52,16 @@ function useManagedFactory(): SettingsManagedFactory {
   };
 }
 
-export function FactoryManagementSection() {
-  const factory = useManagedFactory();
+function FactoryManagementSectionBody({ factoryId }: { factoryId: string | undefined }) {
+  const factory = useManagedFactory(factoryId);
   return (
     <FactorySettingsHostContext.Provider value={{ manage: { factory } }}>
       <ManageFactorySection />
     </FactorySettingsHostContext.Provider>
   );
+}
+
+export function FactoryManagementSection() {
+  const { factoryId } = useParams<{ factoryId: string }>();
+  return <FactoryManagementSectionBody key={factoryId} factoryId={factoryId} />;
 }

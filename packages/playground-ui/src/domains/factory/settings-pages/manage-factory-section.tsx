@@ -41,17 +41,19 @@ function FactoryNameRow({
   const [draft, setDraft] = useState<string>();
   const [prevName, setPrevName] = useState(name);
   const [validationError, setValidationError] = useState<string>();
+  const [errorDismissed, setErrorDismissed] = useState(false);
 
   if (prevName !== name) {
     setPrevName(name);
     setDraft(undefined);
     setValidationError(undefined);
+    setErrorDismissed(false);
   }
 
   const current = draft ?? name;
   const trimmed = current.trim();
   const dirty = trimmed !== name;
-  const errorMsg = validationError ?? rename.error;
+  const errorMsg = validationError ?? (errorDismissed ? undefined : rename.error);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -62,9 +64,11 @@ function FactoryNameRow({
     if (!dirty) {
       setDraft(undefined);
       setValidationError(undefined);
+      setErrorDismissed(true);
       return;
     }
     setValidationError(undefined);
+    setErrorDismissed(false);
     void rename.onRename(trimmed).then(
       () => setDraft(undefined),
       () => {},
@@ -86,11 +90,13 @@ function FactoryNameRow({
               onChange={event => {
                 setDraft(event.target.value);
                 if (validationError) setValidationError(undefined);
+                if (!errorDismissed) setErrorDismissed(true);
               }}
               onKeyDown={event => {
                 if (event.key === 'Escape') {
                   setDraft(undefined);
                   setValidationError(undefined);
+                  setErrorDismissed(true);
                 }
               }}
             />

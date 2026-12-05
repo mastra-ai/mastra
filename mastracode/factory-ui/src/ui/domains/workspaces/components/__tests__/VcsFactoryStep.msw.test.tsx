@@ -868,5 +868,12 @@ describe('VCS Factory step', () => {
 
     await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
     expect(nameInput).toHaveValue('Platform Team');
+
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'web-app');
+    expect(onNameChange).toHaveBeenLastCalledWith('web-app');
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/web-app' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    expect(nameInput).toHaveValue('web-app');
   });
 });

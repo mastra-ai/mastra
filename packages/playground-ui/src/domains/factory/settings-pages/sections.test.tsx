@@ -340,7 +340,7 @@ describe('ManageFactorySection', () => {
     await waitFor(() => expect(onRename).toHaveBeenCalledWith('Platform Engineering'));
   });
 
-  it('displays rename error when provided by host', () => {
+  it('displays rename error when provided by host and dismisses it on edit or Escape', () => {
     render(
       <FactorySettingsHostContext.Provider
         value={{
@@ -357,5 +357,13 @@ describe('ManageFactorySection', () => {
       </FactorySettingsHostContext.Provider>,
     );
     expect(screen.getByText('Could not rename')).toBeTruthy();
+
+    const input = screen.getByRole('textbox', { name: 'Factory name' }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'New Name' } });
+    expect(screen.queryByText('Could not rename')).toBeNull();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('connect-fe');
+    expect(screen.queryByText('Could not rename')).toBeNull();
   });
 });

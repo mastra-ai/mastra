@@ -93,7 +93,7 @@ export function VcsFactoryStep({
   const chooseRepository = (repository: SourceControlRepository) => {
     if (customName !== undefined) {
       const trimmed = customName.trim();
-      if (!trimmed || trimmed === repositoryForProvider?.name || trimmed === repository.name) {
+      if (!trimmed) {
         setCustomName(undefined);
         onNameChange?.(undefined);
       } else {
@@ -104,12 +104,9 @@ export function VcsFactoryStep({
     onPreviewRepository?.(repository);
   };
   const resetChoice = () => {
-    if (customName !== undefined) {
-      const trimmed = customName.trim();
-      if (!trimmed || trimmed === repositoryForProvider?.name) {
-        setCustomName(undefined);
-        onNameChange?.(undefined);
-      }
+    if (customName !== undefined && !customName.trim()) {
+      setCustomName(undefined);
+      onNameChange?.(undefined);
     }
     setChosenRepository(undefined);
     onPreviewRepository?.(undefined);
@@ -316,7 +313,7 @@ export function VcsFactoryStep({
               const next = event.target.value;
               setCustomName(next);
               const trimmed = next.trim();
-              onNameChange?.(trimmed && trimmed !== repositoryForProvider.name ? trimmed : undefined);
+              onNameChange?.(trimmed || undefined);
             }}
             onKeyDown={event => {
               if (event.key === 'Enter') {

@@ -495,5 +495,49 @@ describe('Environment settings', () => {
 
     expect(await screen.findByText('Failed to update Factory (400)')).toBeInTheDocument();
     expect(nameInput).toHaveValue('Duplicate Name');
+
+    await user.type(nameInput, ' 2');
+    expect(screen.queryByText('Failed to update Factory (400)')).not.toBeInTheDocument();
+  });
+
+  it('discards an unsaved factory name draft when switching factories even if they share a name', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({
+          projects: [
+            { id: FACTORY_ID, name: 'Shared Name', repositories: [] },
+            { id: 'factory-b', name: 'Shared Name', repositories: [] },
+          ],
+        }),
+      ),
+      http.get(ENVIRONMENT_URL, () => HttpResponse.json({ environment: environmentPayload() })),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-b/environment`, () =>
+        HttpResponse.json({ environment: environmentPayload() }),
+      ),
+    );
+    const user = userEvent.setup();
+    function SwitchFactory() {
+      const navigate = useNavigate();
+      return (
+        <button onClick={() => navigate('/factories/factory-b/settings/factory')}>Switch to second factory</button>
+      );
+    }
+
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
+        <SwitchFactory />
+        <Routes>
+          <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const nameInput = await screen.findByRole('textbox', { name: 'Factory name' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Unsaved Draft');
+    expect(nameInput).toHaveValue('Unsaved Draft');
+
+    await user.click(screen.getByRole('button', { name: 'Switch to second factory' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Shared Name'));
   });
 });
