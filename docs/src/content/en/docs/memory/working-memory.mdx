@@ -66,6 +66,8 @@ Working memory can operate in two different scopes, allowing you to choose how m
 By default, working memory persists across all conversation threads for the same user (resourceId), enabling persistent user memory:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   storage,
   options: {
@@ -109,6 +111,8 @@ const response = await agent.generate('Hello!', {
 Thread-scoped memory isolates working memory to individual conversation threads. Each thread maintains its own isolated memory:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   storage,
   options: {
@@ -149,7 +153,9 @@ Templates guide the agent on what information to track and update in working mem
 
 Here's an example of a custom template. In this example the agent will store the users name, location, timezone, etc as soon as the user sends a message containing any of the info:
 
-```typescript {5-28}
+```typescript {7-30}
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   options: {
     workingMemory: {
@@ -204,6 +210,8 @@ template as a short form that you want the assistant to keep up to date.
 Use a shorter single block if you only need a few items:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const basicMemory = new Memory({
   options: {
     workingMemory: {
@@ -217,6 +225,8 @@ const basicMemory = new Memory({
 You can also store the key facts in a short paragraph format if you prefer a more narrative style:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const paragraphMemory = new Memory({
   options: {
     workingMemory: {
@@ -472,6 +482,9 @@ These overrides change the system instruction only. With `useStateSignals: true`
 By default, working memory reaches the model as part of the system message. You can opt into delivering it as a [state signal](/docs/signals/state-signals) instead by setting `useStateSignals: true`:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+
 const memory = new Memory({
   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
   options: {
