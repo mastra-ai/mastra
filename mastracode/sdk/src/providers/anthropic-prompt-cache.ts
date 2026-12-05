@@ -38,7 +38,6 @@ export function createAnthropicCacheProcessor(
   if (!processor || !skipCall) return processor;
   return {
     id: processor.id,
-    processInputStep: args => processor.processInputStep(args),
     processLLMRequest: async args => ((await skipCall(args)) ? undefined : processor.processLLMRequest(args)),
   };
 }

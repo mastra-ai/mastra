@@ -114,20 +114,16 @@ describe('cache_control the main agent sends for observational memory chunks', (
         .lastIndexOf(true);
       prompt[last] = { ...prompt[last], providerOptions: { mastra: { cacheBoundary: true } } };
     }
-    // The main agent's input step, then its model request, as the agent runs them.
+    // The main agent's model request, with the tools and request-level caching the call sends.
     const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
-    const state: Record<string, unknown> = {};
-    processor.processInputStep({
-      tools: Object.fromEntries((caller.tools ?? []).map(tool => [tool.name, tool])),
-      providerOptions: caller.automatic ? callerMark : undefined,
-      state,
-    } as any);
     const marked = processor.processLLMRequest({
       prompt,
       model,
       apiProviderId: model.provider,
       messageList: list,
-      state,
+      tools: Object.fromEntries((caller.tools ?? []).map(tool => [tool.name, tool])),
+      providerOptions: caller.automatic ? callerMark : undefined,
+      state: {},
     } as any);
     const before = bodies.length;
     const result = await (model as any).doGenerate({

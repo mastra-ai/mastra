@@ -99,14 +99,14 @@ describe('main agent AnthropicCacheProcessor', () => {
       async ({ model }) => model.id === 'mastra/anthropic/claude-sonnet-5-5',
     )!;
     const call = async (id: string) => {
-      const state = {};
       const args = {
         prompt: conversationPrompt(),
         model: { id, provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' },
         apiProviderId: 'anthropic.messages',
-        state,
+        messageList: new MessageList(),
+        tools: {},
+        state: {},
       } as any;
-      await processor.processInputStep!({ ...args, tools: {}, messageList: new MessageList() });
       const out = (await processor.processLLMRequest!(args))?.prompt as any[] | undefined;
       return out ? cachedIndexes(out) : [];
     };
@@ -419,14 +419,14 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     prompt[1] = { ...prompt[1], providerOptions: callerMark };
 
     const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
-    const state: Record<string, unknown> = {};
-    processor.processInputStep({ tools: {}, providerOptions: callerMark, state } as any);
     const marked = processor.processLLMRequest({
       prompt,
       model,
       apiProviderId: model.provider,
       messageList: list,
-      state,
+      tools: {},
+      providerOptions: callerMark,
+      state: {},
     } as any);
     const result = await (model as any).doGenerate({ prompt: marked?.prompt ?? prompt, providerOptions: callerMark });
     const body = bodies[0];
@@ -480,11 +480,16 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     let prompt: any[] = list.get.all.aiV5.prompt();
     if (runProcessor) {
       const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
-      const state: Record<string, unknown> = {};
-      processor.processInputStep({ tools: {}, providerOptions: automatic, state } as any);
       prompt =
-        processor.processLLMRequest({ prompt, model, apiProviderId: model.provider, messageList: list, state } as any)
-          ?.prompt ?? prompt;
+        processor.processLLMRequest({
+          prompt,
+          model,
+          apiProviderId: model.provider,
+          messageList: list,
+          tools: {},
+          providerOptions: automatic,
+          state: {},
+        } as any)?.prompt ?? prompt;
     }
     await (model as any).doGenerate({ prompt, providerOptions: automatic });
     return bodies[0];
