@@ -70,13 +70,13 @@ export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): Prote
   return typeof reference === 'object' && reference !== null ? authorities.get(reference)?.stopped : undefined;
 }
 
-export async function runDocumentAnalysis<T>(
+export async function runDocumentAnalysis(
   context: Pick<RequestContext, 'getRaw'>,
-  action: () => T,
+  document: string,
   signal?: AbortSignal,
   mastra?: Pick<Mastra, 'observability'>,
   tracingContext?: TracingContext,
-): Promise<ProtectedStop | T> {
+) {
   const reference = context.getRaw('protectedActionAuthority');
   const authority = typeof reference === 'object' && reference !== null ? authorities.get(reference) : undefined;
   if (!authority) throw new Error('A trusted action subject is required.');
@@ -98,7 +98,12 @@ export async function runDocumentAnalysis<T>(
       return authority.stopped;
     }
     // The controlled action is synchronous: permission is consumed without another await.
-    const result = action();
+    const lines = document.split(/\r?\n/);
+    const result = {
+      wordCount: document.match(/[\p{L}\p{N}]+/gu)?.length ?? 0,
+      headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}\s+(.+)$/)?.[1]?.trim() ?? []),
+      actionItems: lines.flatMap(line => line.match(/^\s*[-*+]\s+\[ \]\s+(.+)$/)?.[1]?.trim() ?? []),
+    };
     recordProtectedAction(mastra, admission, 'document-analysis', authority.workflowId, tracingContext);
     return result;
   } finally {
