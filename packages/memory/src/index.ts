@@ -90,6 +90,7 @@ import {
   compareMessageTuples,
   hasChildThread,
   listChildThreads,
+  listChildThreadsPage,
   parseThreadBranchMetadata,
   resolveThreadLineage,
   validateThreadLineage,
@@ -2236,15 +2237,17 @@ export class Memory extends MastraMemory {
         branch: toPublicThreadBranchMetadata(parseThreadBranchMetadata(thread)!),
       };
     };
-    const children = await listChildThreads(memoryStore, parent, 'ready');
+    const { threads: selected, total } =
+      perPage === false
+        ? await listChildThreads(memoryStore, parent, 'ready').then(threads => ({ threads, total: threads.length }))
+        : await listChildThreadsPage(memoryStore, parent, 'ready', page, perPage);
     const offset = perPage === false ? 0 : page * perPage;
-    const selected = perPage === false ? children : children.slice(offset, offset + perPage);
     return {
       branches: await Promise.all(selected.map(toBranch)),
-      total: children.length,
+      total,
       page,
       perPage,
-      hasMore: offset + selected.length < children.length,
+      hasMore: offset + selected.length < total,
     };
   }
 

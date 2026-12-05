@@ -262,6 +262,40 @@ export async function listLegacyThreadsPageOrThrow({
   return { ...result, threads: sanitizeLegacyThreadListOrThrow(result.threads) };
 }
 
+/** IDs of a resource's ready branch threads, read through the indexed branch-state key. */
+export async function listReadyBranchThreadIds(
+  memory: MastraMemory,
+  resourceId: string,
+  perPage: number | false,
+): Promise<Set<string>> {
+  const store = await memory.storage.getStore('memory');
+  if (!store) return new Set();
+  const { threads } = await store.listThreads({
+    filter: { resourceId, metadata: { [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready' } },
+    page: 0,
+    perPage,
+  });
+  return new Set(threads.map(thread => thread.id));
+}
+
+/** The visible threads among a search's result threads, read one row each. */
+export async function listVisibleResultThreadIds({
+  memory,
+  threadIds,
+  resourceId,
+}: {
+  memory: MastraMemory;
+  threadIds: string[];
+  resourceId?: string;
+}): Promise<Set<string>> {
+  const fetched = await Promise.all(Array.from(new Set(threadIds)).map(threadId => memory.getThreadById({ threadId })));
+  const owned = fetched.filter(
+    (thread): thread is StorageThreadType => !!thread && (!resourceId || thread.resourceId === resourceId),
+  );
+  const visible = memory.supportsThreadBranching ? owned : sanitizeLegacyThreadListOrThrow(owned);
+  return new Set(visible.map(thread => thread.id));
+}
+
 function isAccessDenied(error: unknown): boolean {
   return error instanceof HTTPException && (error.status === 403 || error.status === 404);
 }

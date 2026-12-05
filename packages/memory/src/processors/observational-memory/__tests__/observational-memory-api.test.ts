@@ -29,10 +29,10 @@ import { Extractor } from '../extractor';
 import { skillResultRedactor } from '../hooks';
 import { getBufferedChunks } from '../message-utils';
 import { ModelByInputTokens } from '../model-by-input-tokens';
+import { ObservationStrategy } from '../observation-strategies';
 import { ObservationalMemory } from '../observational-memory';
 import { ObserverRunner } from '../observer-runner';
 import type { ActivationTTL, ContinuationHintsConfig, ObserveHooks } from '../types';
-import { ObservationStrategy } from '../observation-strategies';
 
 // =============================================================================
 // Helpers

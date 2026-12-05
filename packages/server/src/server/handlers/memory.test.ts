@@ -1,7 +1,7 @@
 import { Agent, MessageList } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastra/core/memory';
-import { MockMemory, createThreadBranchError } from '@mastra/core/memory';
+import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY, MockMemory, createThreadBranchError } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -1784,12 +1784,10 @@ describe('Memory Handlers', () => {
 
     it('requires an explicit thread for resource search when accessible branches exist', async () => {
       enableBranching();
-      vi.spyOn(mockMemory, 'listThreads').mockResolvedValue({
-        threads: [root, child],
-        page: 0,
-        perPage: false,
-        total: 2,
-        hasMore: false,
+      const memoryStore = (await storage.getStore('memory'))!;
+      await memoryStore.saveThread({ thread: root });
+      await memoryStore.saveThread({
+        thread: { ...child, metadata: { [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready' } },
       });
       const recall = vi.spyOn(mockMemory, 'recall');
       const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
@@ -1812,6 +1810,31 @@ describe('Memory Handlers', () => {
         error: { code: 'BRANCH_INVALID_REQUEST' },
       });
       expect(recall).not.toHaveBeenCalled();
+    });
+
+    it('searches a branched resource without reading every thread or lineage', async () => {
+      enableBranching();
+      const memoryStore = (await storage.getStore('memory'))!;
+      await memoryStore.saveThread({ thread: root });
+      for (let index = 0; index < 30; index += 1) {
+        await memoryStore.saveThread({ thread: createThread({ id: `plain-${index}` }) });
+      }
+      const listThreads = vi.spyOn(mockMemory, 'listThreads');
+      const recall = vi.spyOn(mockMemory, 'recall').mockResolvedValue({ messages: [] } as any);
+      const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent }, storage });
+
+      await SEARCH_MEMORY_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        agentId: 'test-agent',
+        resourceId: 'test-resource',
+        threadId: root.id,
+        searchQuery: 'branch content',
+        limit: 20,
+      });
+
+      expect(recall).toHaveBeenCalled();
+      expect(listThreads.mock.calls.filter(([input]) => input.perPage === false)).toEqual([]);
+      expect(vi.mocked(mockMemory.getBranchHistory).mock.calls.map(([input]) => input.threadId)).toEqual([root.id]);
     });
 
     it('fails closed instead of falling back to raw storage', async () => {
@@ -1902,6 +1925,39 @@ describe('Memory Handlers', () => {
         expect(match?.context?.after.map(message => message.id)).toEqual(after);
       },
     );
+
+    it('searches a resource without listing every thread when FGA is off', async () => {
+      for (let index = 0; index < 30; index += 1) {
+        await mockMemory.createThread({ threadId: `thread-${index}`, resourceId: 'test-resource' });
+      }
+      await mockMemory.saveMessages({
+        messages: [
+          {
+            id: 'hit',
+            content: 'needle',
+            role: 'user',
+            type: 'text',
+            createdAt: new Date(),
+            threadId: 'thread-3',
+            resourceId: 'test-resource',
+          },
+        ] as MastraDBMessage[],
+      });
+      const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent }, storage });
+      const listThreads = vi.spyOn(mockMemory, 'listThreads');
+
+      const result = await SEARCH_MEMORY_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        agentId: 'test-agent',
+        resourceId: 'test-resource',
+        threadId: 'thread-3',
+        searchQuery: 'needle',
+        limit: 20,
+      });
+
+      expect(result.results.map(message => message.id)).toEqual(['hit']);
+      expect(listThreads.mock.calls.filter(([input]) => input.perPage === false)).toEqual([]);
+    });
 
     it('should filter resource-scoped search results to FGA-accessible threads', async () => {
       await mockMemory.createThread({ threadId: 'allowed-thread', resourceId: 'test-resource', title: 'Allowed' });

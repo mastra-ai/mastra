@@ -93,6 +93,8 @@ import {
   filterThreadsByBranchAccess,
   inspectVisibleMemoryThread,
   listLegacyThreadsPageOrThrow,
+  listReadyBranchThreadIds,
+  listVisibleResultThreadIds,
   sanitizeLegacyThreadListOrThrow,
   sanitizeThreadForResponse,
   throwThreadBranchNotFound,
@@ -3086,33 +3088,49 @@ export const SEARCH_MEMORY_ROUTE = createRoute({
       let accessibleThreadsForResource: StorageThreadType[] | undefined;
       let accessibleThreadIds: Set<string> | undefined;
 
-      if (effectiveResourceId && (resourceScope || !effectiveThreadId)) {
+      // Only FGA needs the resource's whole thread list (as before branching); otherwise results are
+      // checked per returned thread below, so a search never reads every thread or its lineage.
+      const filterWithFGA = shouldFilterThreadsWithFGA(mastra, requestContext);
+      const readyBranchIds =
+        effectiveResourceId && (resourceScope || !effectiveThreadId)
+          ? await listReadyBranchThreadIds(memory, effectiveResourceId, filterWithFGA ? false : 1)
+          : new Set<string>();
+      if (memory.supportsThreadBranching && !effectiveThreadId && readyBranchIds.size > 0) {
+        throw createThreadBranchError(
+          'BRANCH_INVALID_REQUEST',
+          'Resource-scoped search requires threadId when shared-history branches exist.',
+        );
+      }
+      if (!memory.supportsThreadBranching && readyBranchIds.size > 0) {
+        throw createThreadBranchError(
+          'BRANCHING_UNSUPPORTED',
+          'Thread branching requires a branching-capable memory implementation.',
+        );
+      }
+
+      if (effectiveResourceId && resourceScope && filterWithFGA) {
         const { threads } = await memory.listThreads({
           filter: { resourceId: effectiveResourceId },
           perPage: false,
           orderBy: { field: 'updatedAt', direction: 'DESC' },
         });
-        const authorizedThreads = shouldFilterThreadsWithFGA(mastra, requestContext)
-          ? await filterAccessibleThreads({ mastra, requestContext, threads })
-          : threads;
+        const authorizedThreads = await filterAccessibleThreads({ mastra, requestContext, threads });
 
         if (memory.supportsThreadBranching) {
           accessibleThreadsForResource = [];
           for (const thread of authorizedThreads) {
+            if (!readyBranchIds.has(thread.id)) {
+              accessibleThreadsForResource.push(thread);
+              continue;
+            }
             try {
-              const history = await authorizeThreadBranchHistory({
+              await authorizeThreadBranchHistory({
                 mastra,
                 requestContext,
                 memory,
                 threadId: thread.id,
                 effectiveResourceId,
               });
-              if (!effectiveThreadId && history.history.length > 1) {
-                throw createThreadBranchError(
-                  'BRANCH_INVALID_REQUEST',
-                  'Resource-scoped search requires threadId when shared-history branches exist.',
-                );
-              }
               accessibleThreadsForResource.push(thread);
             } catch (error) {
               if (error && typeof error === 'object' && (error as { id?: unknown }).id === 'BRANCH_NOT_FOUND') {
@@ -3246,11 +3264,16 @@ export const SEARCH_MEMORY_ROUTE = createRoute({
           threadConfig: config,
           vectorSearchString: threadConfig.semanticRecall && searchQuery ? searchQuery : undefined,
         });
-        accessibleMessages = accessibleThreadIds
-          ? result.messages.filter((message: MastraDBMessage) =>
-              accessibleThreadIds!.has(message.threadId || searchThreadId!),
-            )
-          : result.messages;
+        const visibleThreadIds =
+          accessibleThreadIds ??
+          (await listVisibleResultThreadIds({
+            memory,
+            threadIds: result.messages.map((message: MastraDBMessage) => message.threadId || searchThreadId!),
+            resourceId: effectiveResourceId,
+          }));
+        accessibleMessages = result.messages.filter((message: MastraDBMessage) =>
+          visibleThreadIds.has(message.threadId || searchThreadId!),
+        );
       }
 
       if (accessibleMessages.length === 0) {

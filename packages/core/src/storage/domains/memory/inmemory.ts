@@ -1024,10 +1024,10 @@ export class InMemoryMemory extends MemoryStorage {
       const bValue = isDateField ? new Date(b[field]).getTime() : b[field];
 
       if (typeof aValue === 'number' && typeof bValue === 'number') {
-        if (direction === 'ASC') {
-          return aValue - bValue;
-        }
-        return bValue - aValue;
+        const difference = direction === 'ASC' ? aValue - bValue : bValue - aValue;
+        if (difference !== 0) return difference;
+        const idOrder = a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        return direction === 'ASC' ? idOrder : -idOrder;
       }
       return direction === 'ASC'
         ? String(aValue).localeCompare(String(bValue))
