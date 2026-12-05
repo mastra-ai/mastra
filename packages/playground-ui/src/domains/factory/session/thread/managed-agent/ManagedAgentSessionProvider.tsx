@@ -10,7 +10,7 @@ import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/ll
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
-import { useChat, useMastraClient } from '@mastra/react';
+import { CLIENT_MESSAGE_ID_KEY, useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
@@ -50,6 +50,7 @@ import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcrip
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
 import type { ActivityStatus } from '@/ds/components/Activity';
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
+import { getClientMessageKey } from '@/ds/components/ThreadRail/thread-rail-turns';
 
 const NO_SELECTION: ModelSelectionRequest = { kind: 'default' };
 
@@ -179,6 +180,10 @@ export function ManagedAgentSessionProvider({
   const [resolvedPrompts, setResolvedPrompts] = useState<ReadonlySet<string>>(() => new Set());
   // Prompts shown before they go out, e.g. while a draft creates its thread. Sending one hands it to useChat.
   const [shownPrompts, setShownPrompts] = useState<MastraDBMessage[]>([]);
+  const dropShownPrompt = useCallback(
+    (id: string) => setShownPrompts(prev => prev.filter(prompt => prompt.id !== id)),
+    [],
+  );
   const [images, setImages] = useState<PendingImage[]>([]);
   const [evaluation, setEvaluation] = useState<GoalSnapshot>();
   const objective = useAgentObjective({ agentId, threadId: routedThreadId, resourceId });
@@ -318,7 +323,7 @@ export function ManagedAgentSessionProvider({
       const sendLevel = sendModel.thinkingLevel ?? sendPersonal?.thinkingLevel ?? undefined;
       // useChat keys its copy of a shown prompt by the prompt's id, so the bubble stays one element across the send.
       const shownMessageId = outgoing.shownMessageId;
-      setShownPrompts(prev => prev.filter(prompt => prompt.id !== shownMessageId));
+      if (shownMessageId) dropShownPrompt(shownMessageId);
       await chat.sendMessage({
         message: outgoing.text,
         clientMessageId: shownMessageId,
@@ -347,9 +352,7 @@ export function ManagedAgentSessionProvider({
     },
     // A send that failed before useChat took the prompt drops it, as useChat drops its own copy of a failed send.
     onError: (_error, message) => {
-      if (typeof message === 'string' || !message.shownMessageId) return;
-      const { shownMessageId } = message;
-      setShownPrompts(prev => prev.filter(prompt => prompt.id !== shownMessageId));
+      if (typeof message !== 'string' && message.shownMessageId) dropShownPrompt(message.shownMessageId);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: threadsKey }),
   });
@@ -474,13 +477,13 @@ export function ManagedAgentSessionProvider({
     setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
     return id;
   }, []);
-  const dropShownPrompt = useCallback(
-    (id: string) => setShownPrompts(prev => prev.filter(prompt => prompt.id !== id)),
-    [],
-  );
   const transcript = useMemo<ChatTranscriptApi>(() => {
+    // useChat's copy of a prompt carries the prompt's id as its client key; once it has one, it shows that.
+    const promptsOnlyShownHere = shownPrompts.filter(
+      prompt => !chat.messages.some(message => getClientMessageKey(message) === prompt.id),
+    );
     const state = managedAgentTranscript({
-      messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
+      messages: promptsOnlyShownHere.length ? [...chat.messages, ...promptsOnlyShownHere] : chat.messages,
       threadId: routedThreadId,
       running,
       notices,
@@ -608,19 +611,25 @@ export function ManagedAgentSessionProvider({
     // A handoff into a new thread starts it on the model or pack the card had picked.
     model: { setSelection: selectModel },
     followUp: routedThreadId
-      ? text => {
+      ? ({ text, shownMessageId }) => {
           const { attributes } = browserTimeZoneAttributes();
           return (
             client
               .getAgent(agentId)
               .queueMessage({
-                message: attributes ? { contents: text, attributes } : text,
+                // The server shows the queued message with this metadata, so useChat's copy keys as the prompt shown.
+                message: {
+                  contents: text,
+                  ...(attributes ? { attributes } : {}),
+                  ...(shownMessageId ? { metadata: { [CLIENT_MESSAGE_ID_KEY]: shownMessageId } } : {}),
+                },
                 resourceId,
                 threadId: routedThreadId,
               })
-              // A queued message has no copy in useChat until it is delivered, and nothing ties it to the prompt
-              // shown for it but its text, so that prompt leaves once the queue has it.
-              .finally(() => setShownPrompts(prev => withoutLatestPrompt(prev, text)))
+              // Queued or refused, the prompt is no longer this session's to show.
+              .finally(() => {
+                if (shownMessageId) dropShownPrompt(shownMessageId);
+              })
           );
         }
       : undefined,
@@ -674,11 +683,4 @@ interface ReplyInput {
   toolCallId: string;
   approved: boolean;
   resumeData?: ResumeData;
-}
-
-function withoutLatestPrompt(prompts: MastraDBMessage[], text: string): MastraDBMessage[] {
-  const index = prompts.findLastIndex(prompt =>
-    prompt.content.parts.some(part => part.type === 'text' && part.text === text),
-  );
-  return index === -1 ? prompts : prompts.toSpliced(index, 1);
 }

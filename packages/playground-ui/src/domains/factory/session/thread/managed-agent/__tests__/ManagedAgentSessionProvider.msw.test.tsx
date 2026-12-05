@@ -765,7 +765,7 @@ describe('ManagedAgentSessionProvider', () => {
       );
       function FollowUp() {
         const { followUp } = useChatSessionActions();
-        return <button onClick={() => void followUp?.('And after lunch?')}>Queue</button>;
+        return <button onClick={() => void followUp?.({ text: 'And after lunch?' })}>Queue</button>;
       }
       const thread = serveThread([]);
       renderSession(<FollowUp />);
@@ -779,6 +779,55 @@ describe('ManagedAgentSessionProvider', () => {
         resourceId: RESOURCE,
         threadId: THREAD,
       });
+    });
+
+    it('keeps a queued follow-up one bubble from the moment it shows', async () => {
+      const answer = Promise.withResolvers<void>();
+      let queued: unknown;
+      server.use(
+        http.post(`${AGENT_URL}/queue-message`, async ({ request }) => {
+          queued = await request.json();
+          await answer.promise;
+          return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
+        }),
+      );
+      function FollowUp() {
+        const { localUser } = useChatTranscript();
+        const { followUp } = useChatSessionActions();
+        const queue = () =>
+          void followUp?.({ text: 'And after lunch?', shownMessageId: localUser('And after lunch?') });
+        return <button onClick={queue}>Queue</button>;
+      }
+      const thread = serveThread([]);
+      renderSession(
+        <>
+          <SessionView emptyState={<p>No messages yet</p>} />
+          <FollowUp />
+        </>,
+      );
+      await thread.ready();
+
+      await userEvent.setup().click(screen.getByRole('button', { name: 'Queue' }));
+      const bubble = await screen.findByText('And after lunch?');
+      await waitFor(() => expect(queued).toBeDefined());
+      const clientMessageId = JSON.stringify(queued).match(/"clientMessageId":"([^"]+)"/)?.[1];
+      expect(clientMessageId).toBeDefined();
+
+      await thread.emit({
+        type: 'data-user-message-pending',
+        runId: 'run-1',
+        from: 'AGENT',
+        data: {
+          id: 'signal-2',
+          type: 'user',
+          contents: 'And after lunch?',
+          metadata: { status: 'queued', clientMessageId },
+        },
+      });
+      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+
+      await act(async () => answer.resolve());
+      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
     });
   });
 

@@ -75,7 +75,7 @@ export function ChatSessionActionsProvider({ children }: { children: ReactNode }
           messages,
         ),
       switchingThread,
-      followUp: followUp.mutateAsync,
+      followUp: ({ text }) => followUp.mutateAsync(text),
       model: { setSelection: setSessionModel.mutateAsync },
       threads: { list: threadsQuery.data },
       goal: {
