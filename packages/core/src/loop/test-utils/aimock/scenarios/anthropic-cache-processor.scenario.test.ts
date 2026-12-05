@@ -157,4 +157,55 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
     expect(body!.system?.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
     expect(countMarks(body!)).toBe(2);
   });
+
+  it('still marks the prompt when the step sends only an unmarked tool and four marked tools stay inactive', async () => {
+    const llm = getMock();
+    const sentBodies: WireBody[] = [];
+    const model = createAnthropic({
+      apiKey: 'test',
+      baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+      fetch: async (url, init) => {
+        sentBodies.push(JSON.parse(init!.body as string));
+        return fetch(url, init);
+      },
+    })(SCENARIO_MODEL_ID);
+    const makeTool = (id: string, marked: boolean) =>
+      createTool({
+        id,
+        description: `Tool ${id}`,
+        inputSchema: z.object({ key: z.string() }),
+        ...(marked ? { providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } } : {}),
+        execute: async () => ({ value: 42 }),
+      });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm,
+      model,
+      prompt: 'Hello',
+      instructions: ['AGENT_RULE: you are a helpful assistant.'],
+      inputProcessors: [new AnthropicCacheProcessor()],
+      tools: {
+        marked1: makeTool('marked1', true),
+        marked2: makeTool('marked2', true),
+        marked3: makeTool('marked3', true),
+        marked4: makeTool('marked4', true),
+        plain: makeTool('plain', false),
+      },
+      activeTools: ['plain'],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Hi there.' });
+      },
+    });
+
+    expect(await output.text).toContain('Hi there.');
+    const [body] = sentBodies;
+    expect(body!.tools?.map(tool => tool.name)).toEqual(['plain']);
+    // The inactive tools' marks never reach Anthropic, so they must not use up the four slots.
+    const mark = { type: 'ephemeral', ttl: '1h' };
+    expect(body!.system?.at(-1)?.cache_control).toEqual(mark);
+    const latest = body!.messages.at(-1)!.content as WireBlock[];
+    expect(latest.at(-1)!.cache_control).toEqual(mark);
+    expect(countMarks(body!)).toBe(2);
+  });
 });
