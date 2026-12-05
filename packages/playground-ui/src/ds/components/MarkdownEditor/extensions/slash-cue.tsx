@@ -51,8 +51,14 @@ class SlashCue extends WidgetType {
     const cue = document.createElement('button');
     cue.type = 'button';
     cue.tabIndex = -1;
+    // The hover fill bleeds past the text on both sides from a pseudo-element, so the button's own box starts where
+    // the line's text does: CodeMirror draws the caret against that box, and a negative margin pulled the caret off
+    // the text's left edge. It grows in from 96% as it fades in; with reduced motion it only fades.
     cue.className = cn(
-      'cm-md-slash-cue group/cue -mx-1 cursor-pointer rounded-md px-1 text-placeholder hover:bg-fill-subtle hover:text-muted-foreground',
+      'cm-md-slash-cue group/cue relative isolate cursor-pointer text-placeholder hover:text-muted-foreground',
+      'before:absolute before:-inset-x-1 before:inset-y-0 before:-z-10 before:rounded-md before:bg-fill-subtle',
+      'before:scale-96 before:opacity-0 hover:before:scale-100 hover:before:opacity-100 motion-reduce:before:scale-100',
+      'before:transition-[scale,opacity] before:duration-150 before:ease-out',
       controlStateColorTransition,
     );
     // Pressing it leaves the caret on its line; the menu opens on click, so any activation of the button counts.

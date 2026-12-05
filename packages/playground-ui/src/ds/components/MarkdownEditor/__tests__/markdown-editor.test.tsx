@@ -931,7 +931,8 @@ describe('MarkdownEditor — slash cue', () => {
 
     expect(cues()).toHaveLength(0);
     placeCaret(view, view.state.doc.line(2).from);
-    expect(cues().map(cue => cue.textContent)).toEqual(['Type / for blocks']);
+    // The first cue of a run fills in a microtask later, once its template has rendered.
+    await waitFor(() => expect(cues().map(cue => cue.textContent)).toEqual(['Type / for blocks']));
 
     const cue = screen.getByRole('button', { name: 'Type / for blocks' });
     expect(cue.querySelector('kbd')?.textContent).toBe('/');
