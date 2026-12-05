@@ -750,7 +750,8 @@ processLLMRequest?(
   {
     name: 'tools',
     type: 'Record<string, unknown>',
-    description: 'The tools of this call, after every `processInputStep` and `prepareStep` change.',
+    description:
+      "The tools of this call, after every `processInputStep` and `prepareStep` change. Empty when native structured output drops the tools under `toolChoice: 'none'`.",
     isOptional: true,
   },
   {

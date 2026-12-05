@@ -2154,7 +2154,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               apiProviderId: await resolveApiProviderId(currentStep.model),
               messageList,
               workspace: currentStep.workspace,
-              tools: currentStep.tools,
+              // A native structured-output request under toolChoice 'none' sends no tools (see prepareToolsAndToolChoice).
+              tools:
+                currentStep.toolChoice === 'none' &&
+                sendsNativeResponseFormat(currentStep.structuredOutput, currentStep.model)
+                  ? {}
+                  : currentStep.tools,
               activeTools: currentStep.activeTools as string[] | undefined,
               providerOptions: currentStep.providerOptions,
               stepNumber: inputData.output?.steps?.length || 0,

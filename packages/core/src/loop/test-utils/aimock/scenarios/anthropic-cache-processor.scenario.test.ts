@@ -293,4 +293,60 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
     expect(latest.at(-1)!.cache_control).toEqual(mark);
     expect(countMarks(body!)).toBe(2);
   });
+
+  it.each([
+    { how: 'the call', options: { toolChoice: 'none' as const } },
+    { how: 'prepareStep', options: { prepareStep: () => ({ toolChoice: 'none' as const }) } },
+  ])(
+    'still marks the prompt when $how turns tools off and native structured output drops them',
+    async ({ options }) => {
+      const llm = getMock();
+      const sentBodies: WireBody[] = [];
+      const model = createAnthropicV7({
+        apiKey: 'test',
+        baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+        fetch: async (url, init) => {
+          sentBodies.push(JSON.parse(init!.body as string));
+          return fetch(url, init);
+        },
+      })(SCENARIO_MODEL_ID);
+      const makeTool = (id: string) =>
+        createTool({
+          id,
+          description: `Tool ${id}`,
+          inputSchema: z.object({ key: z.string() }),
+          providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+          execute: async () => ({ value: 42 }),
+        });
+
+      await runLoopScenario({
+        engine,
+        llm,
+        model,
+        prompt: 'Return a summary.',
+        instructions: ['AGENT_RULE: be brief.'],
+        inputProcessors: [new AnthropicCacheProcessor()],
+        tools: {
+          marked1: makeTool('marked1'),
+          marked2: makeTool('marked2'),
+          marked3: makeTool('marked3'),
+          marked4: makeTool('marked4'),
+        },
+        structuredOutput: { schema: z.object({ summary: z.string() }) },
+        ...options,
+        fixtures: llm => {
+          llm.on({ endpoint: 'chat' }, { content: '{"summary":"Done."}' });
+        },
+      });
+
+      const [body] = sentBodies;
+      // The request sends none of the marked tools, so their marks take no slot.
+      expect(body!.tools?.map(tool => tool.name) ?? []).not.toEqual(expect.arrayContaining(['marked1']));
+      const mark = { type: 'ephemeral', ttl: '1h' };
+      expect(body!.system?.at(-1)?.cache_control).toEqual(mark);
+      const latest = body!.messages.at(-1)!.content as WireBlock[];
+      expect(latest.at(-1)!.cache_control).toEqual(mark);
+      expect(countMarks(body!)).toBe(2);
+    },
+  );
 });
