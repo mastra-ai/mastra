@@ -1049,7 +1049,6 @@ async function prepareInScope<OUTPUT>(
   const registryEntry: RunRegistryEntry = {
     mastra,
     tools,
-    requestTools: tools,
     methodType,
     saveQueueManager,
     memory,

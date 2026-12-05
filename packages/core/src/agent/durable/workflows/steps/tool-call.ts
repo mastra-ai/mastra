@@ -98,6 +98,7 @@ import {
   DURABLE_CONTEXT_SEGMENT_KEY,
   getLiveRunRequestContext,
   getRunRegistryEntry,
+  getStepSegment,
   globalRunRegistry,
   markRunActive,
 } from '../../run-registry';
@@ -128,6 +129,7 @@ import {
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
+  rebuildToolsForSegment,
   resolveTool,
   restoreRequestContext,
   toolRequiresApproval,
@@ -781,6 +783,28 @@ export function createDurableToolCallStep() {
         ? createObservabilityContext({ currentSpan: processorAgentSpan })
         : undefined;
 
+      // The cached tools were built for an earlier segment's caller, for example when another host
+      // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
+      // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
+      const stepSegment = getStepSegment(runId, requestContext);
+      if (
+        registryEntry &&
+        mastra &&
+        stepSegment !== undefined &&
+        registryEntry.toolsSegment !== undefined &&
+        registryEntry.toolsSegment !== stepSegment
+      ) {
+        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+          runId,
+          agentId: initData.agentId,
+          agentVersionId: initData.agentVersionId,
+          state: state as any,
+          options: agentOptions,
+          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext),
+        });
+        registryEntry.toolsSegment = stepSegment;
+      }
+
       let tool = registryEntry?.tools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
       // Tools rebuilt from the Mastra instance when the per-process registry is
@@ -845,6 +869,12 @@ export function createDurableToolCallStep() {
         });
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          // These tools were built for this segment's caller, so a later step from another segment
+          // must rebuild them rather than reuse them.
+          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
+          // The rebuilt tools write to this context (e.g. the delegation bail flag); an existing
+          // entry keeps its own requestContext, so later steps read the flag from here.
+          if (registryEntry) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
@@ -2753,7 +2783,12 @@ export function createDurableToolCallStep() {
         | undefined => {
         let bailed = false;
         let failure: SpanTermination | undefined;
-        for (const rc of [registryEntry?.requestContext, rebuiltRequestContext, requestContext]) {
+        for (const rc of [
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
           if (rc?.get('__mastra_delegationBailed')) {
             bailed = true;
             rc.set('__mastra_delegationBailed', false);
