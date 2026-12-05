@@ -78,8 +78,6 @@ export const FACTORY_BOARD_ITEMS_SCHEMA: CollectionSchema = {
     metadata: { type: 'json', nullable: true },
     revision: { type: 'integer', default: 1 },
     created_by: { type: 'text' },
-    /** The person the work is for: set once, by the first human who files, starts, moves or approves it. */
-    requested_by: { type: 'text', nullable: true },
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
     migrated_from_updated_at: { type: 'timestamp', nullable: true },
@@ -157,7 +155,6 @@ export interface BoardItemDbRecord extends Record<string, unknown> {
   metadata: Record<string, unknown> | null;
   revision: number;
   created_by: string;
-  requested_by: string | null;
   created_at: Date;
   updated_at: Date;
   migrated_from_updated_at: Date | null;
@@ -222,8 +219,6 @@ export const WORK_ITEMS_SCHEMA: CollectionSchema = {
     // Retired hands-off plan grant: plans are approved per board (`exitTool`).
     plans_preapproved_at: { type: 'timestamp', nullable: true },
     accepted_at: { type: 'timestamp', nullable: true },
-    // Written only in split dry-run mode, which serves cards from this table.
-    requested_by: { type: 'text', nullable: true },
     // Retired comment summaries: kept so replicas still on the old release can write them.
     comment_count: { type: 'integer', default: 0 },
     feed_activity_at: { type: 'timestamp', nullable: true },

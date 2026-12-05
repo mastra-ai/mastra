@@ -3,7 +3,6 @@ import {
   FACTORY_DISPATCH_FAILURE_CODES,
   externalSourceForWorkItem,
   FACTORY_TRIAGE_TYPES,
-  isHumanActorId,
   primarySource,
 } from '@internal/factory-contract';
 /**
@@ -466,8 +465,6 @@ export interface CommitFactoryTransitionInput {
   triageType?: FactoryTriageType;
   /** Record the person's acceptance of this item in the same revision-checked update; a no-op once set. */
   accept?: boolean;
-  /** The human behind this transition; recorded as the item's requester when it has none yet. */
-  requestedBy?: string;
 }
 
 export type CommitFactoryTransitionResult =
@@ -556,12 +553,6 @@ export interface BoardItemRow {
   acceptedAt: Date | null;
   revision: number;
   createdBy: string;
-  /**
-   * The person the work is for, which can differ from `createdBy` (a rule or the Factory files
-   * most cards). Set once, by the first human who files, starts, moves or approves the item;
-   * agents and rules never set it. Source-control writes from the item's sessions name them.
-   */
-  requestedBy?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -702,7 +693,6 @@ export interface WorkItemDbRow extends Record<string, unknown> {
   accepted_at: Date | null;
   revision: number;
   created_by: string;
-  requested_by?: string | null;
   created_at: Date;
   updated_at: Date;
   changed_at?: Date | null;
@@ -788,7 +778,6 @@ function toWorkItem(row: WorkItemDbRow): Card {
     acceptedAt: row.accepted_at ?? null,
     revision: row.revision,
     createdBy: row.created_by,
-    requestedBy: row.requested_by ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     changedAt: row.changed_at ?? null,
@@ -810,7 +799,6 @@ function patchColumns(changes: Partial<Card>): Partial<WorkItemDbRow> {
     ...(changes.triageType !== undefined ? { triage_type: changes.triageType } : {}),
     ...(changes.autonomyArmedAt !== undefined ? { autonomy_armed_at: changes.autonomyArmedAt } : {}),
     ...(changes.acceptedAt !== undefined ? { accepted_at: changes.acceptedAt } : {}),
-    ...(changes.requestedBy !== undefined ? { requested_by: changes.requestedBy } : {}),
     ...(changes.revision !== undefined ? { revision: changes.revision } : {}),
     ...(changes.updatedAt !== undefined ? { updated_at: changes.updatedAt } : {}),
   };
@@ -2466,7 +2454,6 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             const arm = input.autonomy === 'arm' && !existing.autonomyArmedAt;
             const disarm = input.autonomy === 'disarm' && existing.autonomyArmedAt !== null;
             const accept = input.accept === true && !existing.acceptedAt;
-            const request = input.requestedBy !== undefined && !existing.requestedBy;
             const triageType = existing.triageType ?? input.triageType ?? null;
             const classified = triageType !== existing.triageType;
             const changesBoard = input.destinationBoard !== undefined && input.destinationBoard !== existing.board;
@@ -2474,12 +2461,11 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             if (!changesBoard && existing.stages.length === 1 && existing.stages[0] === input.destinationStage) {
               // Classification is part of a terminal handoff, so unlike an
               // autonomy flip alone it is a revisioned work-item change.
-              return arm || disarm || accept || request || classified
+              return arm || disarm || accept || classified
                 ? patchColumns({
                     ...(arm ? { autonomyArmedAt: now } : {}),
                     ...(disarm ? { autonomyArmedAt: null } : {}),
                     ...(accept ? { acceptedAt: now } : {}),
-                    ...(request ? { requestedBy: input.requestedBy } : {}),
                     ...(classified ? { triageType, revision: existing.revision + 1, updatedAt: now } : {}),
                   })
                 : null;
@@ -2488,7 +2474,6 @@ export class WorkItemsStorage extends FactoryStorageDomain {
               ...(arm ? { autonomyArmedAt: now } : {}),
               ...(disarm ? { autonomyArmedAt: null } : {}),
               ...(accept ? { acceptedAt: now } : {}),
-              ...(request ? { requestedBy: input.requestedBy } : {}),
               ...(classified ? { triageType } : {}),
               ...(changesBoard ? { board: input.destinationBoard } : {}),
               stages: [input.destinationStage],
@@ -3299,18 +3284,8 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       const record = toDeferredDecision(row);
       await ops.deleteMany('factory_attention_receipts', proposalReceiptFilter(orgId, factoryProjectId, decisionId));
       if (record.workItemId) {
-        // The person who releases the run is who it is for, unless someone already asked for it.
-        const requestedBy = isHumanActorId(approvedBy) ? approvedBy : undefined;
-        await this.#cards(ops, { transaction: true }).updateAtomic(
-          { org_id: orgId, id: record.workItemId },
-          current => {
-            const request = requestedBy !== undefined && !current.requested_by;
-            if (current.autonomy_armed_at && !request) return null;
-            return {
-              ...(current.autonomy_armed_at ? {} : { autonomy_armed_at: now }),
-              ...(request ? { requested_by: requestedBy } : {}),
-            };
-          },
+        await this.#cards(ops, { transaction: true }).updateAtomic({ org_id: orgId, id: record.workItemId }, current =>
+          current.autonomy_armed_at ? null : { autonomy_armed_at: now },
         );
       }
       return record;

@@ -189,7 +189,6 @@ export function splitLegacyWorkItem(
       plans_preapproved_at: row.plans_preapproved_at ?? null,
       revision: revision ?? row.revision,
       created_by: row.created_by,
-      requested_by: row.requested_by ?? null,
       created_at: row.created_at,
       updated_at: row.updated_at,
       migrated_from_updated_at: row.updated_at,

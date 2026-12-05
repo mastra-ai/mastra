@@ -3,13 +3,16 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { workItemBranch } from '@internal/factory-contract';
+import type { FactoryRuleActor } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createBoardRegistry } from '../boards/registry.js';
-import { selfReviewWorkBoard } from '../boards/test-utils.js';
+import { createLifecycleTestRegistry, selfReviewWorkBoard } from '../boards/test-utils.js';
 import type { VersionControl } from '../capabilities/version-control.js';
+import { FactoryTransitionService } from '../rules/transition-service.js';
+import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -197,8 +200,9 @@ describe('createSourceControlTools', () => {
 
   describe('who a work item session acts for', () => {
     const factoryPrincipal = 'factory-project:project-1';
-    // A card the Factory started a run on, as rules and Factory-credential projects do.
-    const startCard = async (createdBy = factoryPrincipal) => {
+    // A card the Factory runs, as rules and Factory-credential projects do; its activity is
+    // recorded the way the board and the dispatcher record it.
+    const startCard = async (createdBy = 'factory-rule-dispatcher') => {
       const seed = await createFactoryStorageForTests();
       const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
       const { item } = await seed.workItems.prepareRunStart({
@@ -212,25 +216,42 @@ describe('createSourceControlTools', () => {
         kickoffKey: 'requester-test',
         kickoffMessage: null,
       });
-      const request = async (requestedBy: string, identity: string) => {
+      const transitions = new FactoryTransitionService({
+        storage: seed.workItems,
+        configVersion: 'requester-test',
+        boards: createLifecycleTestRegistry(),
+        audit: seed.audit,
+      });
+      const move = async (actor: FactoryRuleActor, stage: string, identity: string) => {
         const current = (await seed.workItems.get({ orgId: 'org-1', id: item.id }))!;
-        await seed.workItems.commitTransition({
+        const result = await transitions.transition({
           orgId: 'org-1',
           factoryProjectId: project.id,
           workItemId: item.id,
+          board: 'work',
+          stage,
           expectedRevision: current.revision,
-          destinationStage: 'execute',
-          actorId: requestedBy,
-          ingress: { identity, transitionId: identity },
+          actor,
+          ingress: { type: actor.type === 'human' ? 'human' : 'rule', identity },
+          cause: 'test',
           causalChain: [],
-          evaluation: { outcome: 'accepted', decisions: [] },
-          requestedBy,
-        });
+        } as FactoryTransitionRequest);
+        expect(result.status).toBe('accepted');
       };
-      return { seed, request };
+      // As the dispatcher records a run it starts: for the person who approved it, else for nobody.
+      const runStarted = (approvedBy?: string, workItemId = item.id) =>
+        seed.audit.record({
+          orgId: 'org-1',
+          factoryProjectId: project.id,
+          actorId: approvedBy ?? 'factory-rule-dispatcher',
+          actorType: approvedBy ? 'human' : 'system',
+          action: 'factory.run.started',
+          targets: [{ type: 'work_item', id: workItemId }],
+        });
+      return { seed, item, move, runStarted };
     };
     const openChangeRequest = async (
-      workItems: Awaited<ReturnType<typeof startCard>>['seed']['workItems'],
+      seed: Awaited<ReturnType<typeof startCard>>['seed'],
       context = requestContext({ userId: factoryPrincipal }),
     ) => {
       const setup = await fixture();
@@ -245,51 +266,66 @@ describe('createSourceControlTools', () => {
           },
         ],
         audit: setup.audit,
-        workItems,
+        auditHistory: seed.audit,
+        workItems: seed.workItems,
       });
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
       return { setup, tools, linkedLogins };
     };
+    const agent = { type: 'agent', id: 'binding-1', role: 'work' } as FactoryRuleActor;
 
-    it('acts for the person who started the card on a run the Factory started', async () => {
-      const { seed, request } = await startCard();
-      await request('ada', 'start-by-ada');
-      await request('grace', 'later-move-by-grace');
-      const { setup, tools, linkedLogins } = await openChangeRequest(seed.workItems);
+    it('acts for the first person to move a card a rule created, on the run a rule then starts', async () => {
+      const { seed, move, runStarted } = await startCard();
+      await move(agent, 'intake', 'agent-move');
+      await move({ type: 'human', id: 'ada' }, 'canceled', 'ada-move');
+      await move({ type: 'human', id: 'grace' }, 'intake', 'grace-move');
+      await runStarted();
+      const { setup, tools, linkedLogins } = await openChangeRequest(seed);
       expect(linkedLogins).toHaveBeenCalledWith(['ada']);
       expect(tools.source_control_create_change_request!.description).toContain('--assignee ada-gh');
       expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'ada' }));
     });
 
-    it('names nobody on a card no person asked for', async () => {
-      const { seed } = await startCard('factory-rule-dispatcher');
-      const { setup, tools, linkedLogins } = await openChangeRequest(seed.workItems);
+    it('acts for the person who approved the run on a card no person filed or moved', async () => {
+      const { seed, runStarted } = await startCard();
+      await runStarted(undefined);
+      await runStarted('grace', 'another-card');
+      await runStarted('ada');
+      const { setup } = await openChangeRequest(seed);
+      expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'ada' }));
+    });
+
+    it('names nobody on a card only rules, agents and the Factory touched', async () => {
+      const { seed, move, runStarted } = await startCard(factoryPrincipal);
+      await move(agent, 'intake', 'agent-move');
+      await move({ type: 'human', id: factoryPrincipal }, 'canceled', 'factory-move');
+      await runStarted();
+      const { setup, tools, linkedLogins } = await openChangeRequest(seed);
       expect(linkedLogins).not.toHaveBeenCalled();
       expect(tools.source_control_create_change_request!.description).not.toContain('--assignee');
       expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: undefined }));
     });
 
-    it('acts for the person who filed a card from before requests were recorded', async () => {
-      const { seed } = await startCard('ada');
-      const { setup } = await openChangeRequest(seed.workItems);
-      expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'ada' }));
+    it('acts for the person who filed the card, here the Slack sender, over later movers', async () => {
+      const { seed, move } = await startCard('slack-ada');
+      await move({ type: 'human', id: 'grace' }, 'intake', 'grace-move');
+      const { setup } = await openChangeRequest(seed);
+      expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'slack-ada' }));
     });
 
     it('acts for the Slack sender who steers the run over the card requester', async () => {
-      const { seed, request } = await startCard();
-      await request('ada', 'start-by-ada');
+      const { seed } = await startCard('ada');
       const context = requestContext({ userId: factoryPrincipal });
       context.set('mastra__factorySlackSender', { userId: 'grace', orgId: 'org-1' });
-      const { setup } = await openChangeRequest(seed.workItems, context);
+      const { setup } = await openChangeRequest(seed, context);
       expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'grace' }));
     });
 
     it('acts for the signed-in person who steers the run', async () => {
-      const { seed, request } = await startCard();
-      await request('ada', 'start-by-ada');
+      const { seed } = await startCard('ada');
       const context = requestContext({ userId: 'grace' });
       context.set('factoryInteractive', true);
-      const { setup } = await openChangeRequest(seed.workItems, context);
+      const { setup } = await openChangeRequest(seed, context);
       expect(setup.createPullRequest).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'grace' }));
     });
   });

@@ -63,7 +63,7 @@ export type CardInsert = Pick<
   | 'created_by'
   | 'created_at'
   | 'updated_at'
-> & { description?: string | null; requested_by?: string | null };
+> & { description?: string | null };
 
 export function splitCardRows(card: WorkItemDbRow, options: { workItemId: string; revision?: number }) {
   const rows = splitLegacyWorkItem(card, options);
@@ -119,7 +119,6 @@ function joinCard(
       accepted_at: board.accepted_at ?? null,
       revision: board.revision,
       created_by: board.created_by,
-      requested_by: board.requested_by ?? null,
       created_at: board.created_at,
       updated_at: board.updated_at,
       changed_at: board.changed_at,
@@ -321,7 +320,6 @@ export class Cards {
         autonomy_armed_at: null,
         plans_preapproved_at: null,
         accepted_at: null,
-        requested_by: null,
         description: null,
         ...card,
         id: randomUUID(),

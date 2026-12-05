@@ -34,7 +34,8 @@ import { normalizedVerdictLine } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
-import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
+import { auditCursorAt } from '../storage/domains/audit/base.js';
+import type { AuditAgentEmitter, AuditDomain } from '../storage/domains/audit/domain.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type {
   ProjectRepository,
@@ -75,6 +76,23 @@ interface SessionTarget {
 }
 
 type SessionWorkItems = Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
+type AuditHistory = Pick<AuditDomain, 'list'>;
+
+/** Where a write finds who it is for: the card a session runs for and the card's activity. */
+interface AttributionSources {
+  workItems?: SessionWorkItems;
+  audit?: AuditHistory;
+}
+
+/** Activity in which a person asks for a card's work: moving it, or starting or approving its run. */
+const REQUEST_ACTIONS = ['factory.work_item.stage_moved', 'factory.run.started', 'factory.run.approved'];
+const REQUEST_PAGE_SIZE = 100;
+const REQUEST_PAGES = 3;
+
+/** A person, not an agent, rule, provider account or Factory principal. */
+function isPerson(id: string | undefined): id is string {
+  return isHumanActorId(id) && !id.startsWith('gitlab:');
+}
 
 /**
  * The person a write from this session is for, or `undefined` for none. Platform labels the
@@ -87,22 +105,56 @@ type SessionWorkItems = Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 
 async function attributedUserId(
   requestContext: RequestContext,
   target: Pick<SessionTarget, 'userId'>,
-  workItems: SessionWorkItems | undefined,
+  sources: AttributionSources,
 ): Promise<string | undefined> {
   const sender = requestContext.get(FACTORY_SLACK_SENDER_KEY) as { userId: string } | undefined;
   if (sender) return slackPullRequestRequester(requestContext)?.userId;
-  const signedIn = requestContext.get(FACTORY_INTERACTIVE_KEY) === true && isHumanActorId(target.userId);
-  const item = signedIn ? undefined : await boundWorkItem(requestContext, workItems);
-  if (item === undefined) return isHumanActorId(target.userId) ? target.userId : undefined;
-  // Cards filed before requests were recorded name the person who filed them.
-  return item.requestedBy ?? (isHumanActorId(item.createdBy) ? item.createdBy : undefined);
+  const signedIn = requestContext.get(FACTORY_INTERACTIVE_KEY) === true && isPerson(target.userId);
+  const item = signedIn ? undefined : await boundWorkItem(requestContext, sources.workItems);
+  if (item === undefined) return isPerson(target.userId) ? target.userId : undefined;
+  return requesterOf(item, sources.audit);
+}
+
+/**
+ * Who a card's work is for: the person who filed it (a Slack-filed card's creator is the
+ * linked sender), else the first person its activity shows moving it or starting or
+ * approving its run. Both are fixed once they happen, so every write agrees.
+ */
+async function requesterOf(item: Card, audit: AuditHistory | undefined): Promise<string | undefined> {
+  if (isPerson(item.createdBy)) return item.createdBy;
+  if (!audit) return undefined;
+  try {
+    // Activity recorded at the card's creation can share its instant.
+    let after = auditCursorAt(new Date(item.createdAt.getTime() - 1));
+    for (let page = 0; page < REQUEST_PAGES; page++) {
+      const { events, nextCursor } = await audit.list({
+        orgId: item.orgId,
+        factoryProjectId: item.factoryProjectId,
+        actions: REQUEST_ACTIONS,
+        after,
+        limit: REQUEST_PAGE_SIZE,
+      });
+      const first = events.find(
+        event =>
+          event.actorType === 'human' &&
+          isPerson(event.actorId) &&
+          event.targets.some(target => target.type === 'work_item' && target.id === item.id),
+      );
+      if (first) return first.actorId;
+      if (!nextCursor) return undefined;
+      after = nextCursor;
+    }
+  } catch {
+    // Without its activity the write names nobody rather than failing.
+  }
+  return undefined;
 }
 
 /** The work item the session runs for; `undefined` when it runs for none. */
 async function boundWorkItem(
   requestContext: RequestContext,
   workItems: SessionWorkItems | undefined,
-): Promise<Pick<Card, 'requestedBy' | 'createdBy'> | undefined> {
+): Promise<Card | undefined> {
   if (!workItems) return undefined;
   try {
     const binding = await findSessionRunBinding(requestContext, workItems);
@@ -306,6 +358,7 @@ export async function createSourceControlTools({
   requestContext,
   providers,
   audit,
+  auditHistory,
   workItems,
   intake,
   workItem,
@@ -313,6 +366,8 @@ export async function createSourceControlTools({
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   audit: AuditAgentEmitter;
+  /** The project's activity, which names who a card asked by no filer is for. */
+  auditHistory?: AuditHistory;
   workItems?: Pick<
     WorkItemsStorage,
     'findActiveRunBindingByThread' | 'get' | 'getForProject' | 'listSessionSubscriptions'
@@ -351,8 +406,9 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
-  // Who this turn's writes are for; a brokered write re-resolves it, as the card may gain a requester mid-run.
-  const forUserId = await attributedUserId(requestContext, { userId: identity.userId }, workItems);
+  const attribution: AttributionSources = { workItems, audit: auditHistory };
+  // Who this turn's writes are for; a brokered write re-resolves it, as a person may take up the card mid-run.
+  const forUserId = await attributedUserId(requestContext, { userId: identity.userId }, attribution);
   const logins =
     forUserId && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
       ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins([forUserId]).catch(() => [])
@@ -375,7 +431,7 @@ export async function createSourceControlTools({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: await attributedUserId(requestContext, target, workItems),
+    actingUserId: await attributedUserId(requestContext, target, attribution),
   });
 
   const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
@@ -967,11 +1023,13 @@ export async function resolveReviewedChangeRequest({
   providers,
   boundChangeRequestId,
   workItems,
+  auditHistory,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   boundChangeRequestId: () => Promise<string | undefined>;
   workItems?: SessionWorkItems;
+  auditHistory?: AuditHistory;
 }): Promise<ReviewedChangeRequest | undefined> {
   const changeRequestId = await boundChangeRequestId();
   if (changeRequestId === undefined) return undefined;
@@ -981,7 +1039,7 @@ export async function resolveReviewedChangeRequest({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: await attributedUserId(requestContext, target, workItems),
+    actingUserId: await attributedUserId(requestContext, target, { workItems, audit: auditHistory }),
   };
   const read = async () => {
     const pullRequest = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: changeRequestId });

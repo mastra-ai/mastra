@@ -1,7 +1,6 @@
 import {
   BUSY_CARD_MOVE_REFUSAL,
   factoryRuleSourceForWorkItem,
-  isHumanActorId,
   phaseMayStartRun,
   workItemSource,
 } from '@internal/factory-contract';
@@ -874,10 +873,6 @@ export class FactoryTransitionService {
         ? { destinationBoard: request.toBoard }
         : {}),
       actorId: actorId(request.actor),
-      // A person who files, starts or moves the card is who the work is for; the store keeps the first.
-      ...(isHumanTransition(request) && isHumanActorId(actorId(request.actor))
-        ? { requestedBy: actorId(request.actor) }
-        : {}),
       ingress: { identity: request.ingress.identity, transitionId },
       causalChain: [...(request.causalChain ?? [])],
       evaluation,
