@@ -383,6 +383,7 @@ export function getDynamicMemory(
                 canUseProvider,
                 resolveModel: resolveMemoryModel,
                 temporalMarkers: true,
+                liveDateHints: false,
                 retrieval: threadOnlyRecall ? { vector: !!vector, scope: 'thread' } : vector ? { vector: true } : true,
                 scope: omScope,
                 // The main agent writes Anthropic cache entries with this TTL; 'auto' can't see it.
