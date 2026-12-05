@@ -85,6 +85,7 @@ import type {
   ResolveResourceId,
   ResolveThreadId,
   StreamingConfig,
+  StreamingOptions,
   ToolDisplay,
   ToolDisplayFn,
 } from './types';
@@ -2553,7 +2554,7 @@ export class AgentChannels {
    */
   private resolveStreaming(raw: StreamingConfig | undefined): {
     enabled: boolean;
-    options?: { updateIntervalMs?: number };
+    options?: StreamingOptions;
   } {
     if (raw === undefined || raw === false) return { enabled: false };
     if (raw === true) return { enabled: true, options: {} };

@@ -15,13 +15,53 @@ import {
   postTripwire,
   renderBuiltInToolEvent,
 } from './stream-helpers';
-import type { PostableMessage, ToolDisplayEvent, ToolDisplayFn, ToolDisplayResult } from './types';
+import type { PostableMessage, StreamingOptions, ToolDisplayEvent, ToolDisplayFn, ToolDisplayResult } from './types';
 
 /**
  * Header for the tool Plan widget. The rows carry the per-tool detail, so
  * the header is a fixed label rather than an echo of the current row.
  */
 const PLAN_TITLE = 'Working…';
+
+type Chunk = AgentChunkType<any>;
+
+const isToolLifecycleChunk = (chunk: Chunk) =>
+  chunk.type === 'tool-call' || chunk.type === 'tool-result' || chunk.type === 'tool-error';
+
+/**
+ * `streaming.holdToolsUntilText`: re-order the stream so tool lifecycle
+ * chunks seen before the run's first real text are yielded just before that
+ * text. Anything else that must not wait behind the held tools (an approval
+ * request, an error, an abort, a tripwire, a file, a new user message, or the
+ * end of the stream) releases them too. Records when each held chunk arrived
+ * in `heldAt` so tool durations stay accurate when it is replayed.
+ */
+async function* holdToolsUntilText(stream: AsyncIterable<Chunk>, heldAt: WeakMap<Chunk, number>) {
+  let held: Chunk[] | undefined = [];
+  for await (const chunk of stream) {
+    if (held) {
+      if (isToolLifecycleChunk(chunk)) {
+        heldAt.set(chunk, Date.now());
+        held.push(chunk);
+        continue;
+      }
+      const releases =
+        (chunk.type === 'text-delta' && /[^\s\u200B-\u200D\uFEFF]/.test(chunk.payload.text ?? '')) ||
+        chunk.type === 'tool-call-approval' ||
+        chunk.type === 'error' ||
+        chunk.type === 'abort' ||
+        chunk.type === 'tripwire' ||
+        chunk.type === 'file' ||
+        (chunk.type as string) === 'data-user-message';
+      if (releases) {
+        yield* held;
+        held = undefined;
+      }
+    }
+    yield chunk;
+  }
+  if (held) yield* held;
+}
 
 export interface StreamingDriverArgs {
   stream: AsyncIterable<AgentChunkType<any>>;
@@ -42,7 +82,7 @@ export interface StreamingDriverArgs {
    * chunk into the streaming session, subject to its `openIfEmpty` policy.
    */
   toolDisplayFn?: ToolDisplayFn;
-  streamingOptions?: { updateIntervalMs?: number };
+  streamingOptions?: StreamingOptions;
   channelToolNames: Set<string>;
   logger?: IMastraLogger;
   /**
@@ -114,9 +154,17 @@ export async function runStreamingDriver({
 
   // Only `'timeline'`/`'grouped'` configure the chat-SDK Plan widget. The
   // rest (`'cards'`/`'text'`/`'hidden'`) stream just the text body and post
-  // per-tool messages out-of-band via close/post/reopen.
-  const groupTasks: 'plan' | 'timeline' | undefined =
-    toolDisplay === 'timeline' ? 'timeline' : toolDisplay === 'grouped' ? 'plan' : undefined;
+  // per-tool messages out-of-band via close/post/reopen. A function-form
+  // `toolDisplay` can opt in via `streaming.groupTasks` for the
+  // task_updates it streams.
+  const groupTasks: 'plan' | 'timeline' | undefined = toolDisplayFn
+    ? streamingOptions?.groupTasks
+    : toolDisplay === 'timeline'
+      ? 'timeline'
+      : toolDisplay === 'grouped'
+        ? 'plan'
+        : undefined;
+  const keepSessionAcrossSteps = toolDisplay === 'grouped' || streamingOptions?.messagePer === 'run';
 
   // `'timeline'`/`'grouped'`/`'hidden'` push tool events as task_updates
   // into the active streaming Plan. `'cards'`/`'text'` (and `fn` returning
@@ -125,6 +173,7 @@ export async function runStreamingDriver({
   const rendersToolsInPlan = toolDisplay === 'timeline' || toolDisplay === 'grouped';
 
   const tracker = new ToolTracker();
+  const heldAt = new WeakMap<Chunk, number>();
   // Box the session in a ref object so TypeScript's CFA can't narrow it to
   // `null` across closure-mutation boundaries (we open/close via
   // `pushToSession` / `closeSession` helpers that mutate `sessionRef.current`,
@@ -400,7 +449,7 @@ export async function runStreamingDriver({
     await editOrPostMessage({ adapter, chatThread, messageId, message, logger });
   };
 
-  for await (const chunk of stream) {
+  for await (const chunk of streamingOptions?.holdToolsUntilText ? holdToolsUntilText(stream, heldAt) : stream) {
     // Reset the recall aggregator the moment anything other than an
     // observation activation appears. Without this, separate activation
     // bursts (text/tool calls in between) would merge into a single row.
@@ -494,8 +543,9 @@ export async function runStreamingDriver({
     if (chunk.type === 'step-finish') {
       // Each step posts as its own StreamingPlan in timeline/hidden so the
       // user sees discrete messages per step. `grouped` keeps the session
-      // open so every step's tasks merge into one plan widget.
-      if (toolDisplay !== 'grouped') {
+      // open so every step's tasks merge into one plan widget, and
+      // `messagePer: 'run'` keeps one message for the whole run.
+      if (!keepSessionAcrossSteps) {
         await closeSession();
       }
       continue;
@@ -531,11 +581,14 @@ export async function runStreamingDriver({
         if (toolDisplay === 'hidden') await closeSession();
         continue;
       }
-      const enr = tracker.trackStart({
-        toolCallId: chunk.payload.toolCallId,
-        toolName: chunk.payload.toolName,
-        args: chunk.payload.args,
-      });
+      const enr = tracker.trackStart(
+        {
+          toolCallId: chunk.payload.toolCallId,
+          toolName: chunk.payload.toolName,
+          args: chunk.payload.args,
+        },
+        heldAt.get(chunk),
+      );
       if (toolDisplay === 'hidden') {
         // In hidden mode the tool is silent, but we still want any pending
         // text to flush as its own post so the user sees a leading message
@@ -593,13 +646,16 @@ export async function runStreamingDriver({
 
     if (chunk.type === 'tool-result') {
       if (channelToolNames.has(chunk.payload.toolName)) continue;
-      const enr = tracker.enrichResult({
-        toolCallId: chunk.payload.toolCallId,
-        toolName: chunk.payload.toolName,
-        args: chunk.payload.args,
-        result: chunk.payload.result,
-        isError: chunk.payload.isError,
-      });
+      const enr = tracker.enrichResult(
+        {
+          toolCallId: chunk.payload.toolCallId,
+          toolName: chunk.payload.toolName,
+          args: chunk.payload.args,
+          result: chunk.payload.result,
+          isError: chunk.payload.isError,
+        },
+        heldAt.get(chunk),
+      );
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') continue;
 
@@ -667,12 +723,15 @@ export async function runStreamingDriver({
 
     if (chunk.type === 'tool-error') {
       if (channelToolNames.has(chunk.payload.toolName)) continue;
-      const enr = tracker.enrichError({
-        toolCallId: chunk.payload.toolCallId,
-        toolName: chunk.payload.toolName,
-        args: chunk.payload.args,
-        error: chunk.payload.error,
-      });
+      const enr = tracker.enrichError(
+        {
+          toolCallId: chunk.payload.toolCallId,
+          toolName: chunk.payload.toolName,
+          args: chunk.payload.args,
+          error: chunk.payload.error,
+        },
+        heldAt.get(chunk),
+      );
       const approvalStash = takePendingApproval(enr.toolCallId);
       if (toolDisplay === 'hidden') continue;
 

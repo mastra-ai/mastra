@@ -85,11 +85,12 @@ export class ToolTracker {
     return this.tools.has(toolCallId);
   }
 
-  trackStart(call: { toolCallId: string; toolName: string; args: unknown }): ToolEnrichment {
+  /** `at` is when the call happened, if it is being replayed later. */
+  trackStart(call: { toolCallId: string; toolName: string; args: unknown }, at = Date.now()): ToolEnrichment {
     const displayName = stripToolPrefix(call.toolName);
     const argsObj = typeof call.args === 'object' && call.args != null ? call.args : {};
     const argsSummary = formatArgsSummary(argsObj);
-    const startedAt = Date.now();
+    const startedAt = at;
     this.tools.set(call.toolCallId, {
       toolName: call.toolName,
       displayName,
@@ -107,20 +108,23 @@ export class ToolTracker {
     };
   }
 
-  enrichResult(call: {
-    toolCallId: string;
-    toolName: string;
-    args: unknown;
-    result: unknown;
-    isError?: boolean;
-  }): ToolEnrichment {
+  enrichResult(
+    call: {
+      toolCallId: string;
+      toolName: string;
+      args: unknown;
+      result: unknown;
+      isError?: boolean;
+    },
+    at = Date.now(),
+  ): ToolEnrichment {
     const tracked = this.tools.get(call.toolCallId);
     const displayName = tracked?.displayName ?? stripToolPrefix(call.toolName);
     const argsSummary =
       tracked?.argsSummary ?? formatArgsSummary(typeof call.args === 'object' && call.args != null ? call.args : {});
     const args = tracked?.args ?? call.args;
-    const startedAt = tracked?.startedAt ?? Date.now();
-    const durationMs = tracked ? Date.now() - tracked.startedAt : undefined;
+    const startedAt = tracked?.startedAt ?? at;
+    const durationMs = tracked ? at - tracked.startedAt : undefined;
     const isError = !!call.isError;
     const resultText = formatResult(call.result, isError);
     this.tools.delete(call.toolCallId);
@@ -137,14 +141,17 @@ export class ToolTracker {
     };
   }
 
-  enrichError(call: { toolCallId: string; toolName: string; args: unknown; error: unknown }): ToolEnrichment {
+  enrichError(
+    call: { toolCallId: string; toolName: string; args: unknown; error: unknown },
+    at = Date.now(),
+  ): ToolEnrichment {
     const tracked = this.tools.get(call.toolCallId);
     const displayName = tracked?.displayName ?? stripToolPrefix(call.toolName);
     const argsSummary =
       tracked?.argsSummary ?? formatArgsSummary(typeof call.args === 'object' && call.args != null ? call.args : {});
     const args = tracked?.args ?? call.args;
-    const startedAt = tracked?.startedAt ?? Date.now();
-    const durationMs = tracked ? Date.now() - tracked.startedAt : undefined;
+    const startedAt = tracked?.startedAt ?? at;
+    const durationMs = tracked ? at - tracked.startedAt : undefined;
     const errorText = formatResult(extractErrorMessage(call.error), true);
     this.tools.delete(call.toolCallId);
     return {

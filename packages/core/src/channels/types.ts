@@ -344,9 +344,40 @@ export type ToolDisplayResult =
  * to post + edit, which can feel noisy — leave it off there.
  *
  * - `true` — stream with default options.
- * - `{ updateIntervalMs }` — stream with a custom post-and-edit interval.
+ * - `{ ... }` — stream with the options below.
  */
-export type StreamingConfig = boolean | { updateIntervalMs?: number };
+export type StreamingConfig = boolean | StreamingOptions;
+
+/** Options for the object form of {@link StreamingConfig}. */
+export interface StreamingOptions {
+  /** Custom post-and-edit interval in milliseconds. */
+  updateIntervalMs?: number;
+  /**
+   * How the chat SDK groups `task_update` chunks that a function-form
+   * `toolDisplay` streams (`{ kind: 'stream' }`). `'plan'` collapses them
+   * into one plan block; `'timeline'` renders them as a step timeline.
+   * Leave unset to keep the chat SDK default. The built-in `'timeline'` and
+   * `'grouped'` modes set their own grouping and ignore this.
+   */
+  groupTasks?: 'plan' | 'timeline';
+  /**
+   * Hold tool messages until the run produces its first text, then post them
+   * (in order) before that text. Tools that run after the first text post
+   * as usual. Held tools are released early by an approval request, an error,
+   * an abort, or the end of the run, so nothing is dropped.
+   * @default false
+   */
+  holdToolsUntilText?: boolean;
+  /**
+   * `'step'` posts one streamed message per agent step. `'run'` keeps one
+   * streamed message open for the whole run, so tool updates and text from
+   * every step land in the same message. Tool output posted as separate
+   * messages (`'cards'`, `'text'`, or a `{ kind: 'post' }` result) still
+   * ends the current message, since it is a message of its own.
+   * @default 'step'
+   */
+  messagePer?: 'step' | 'run';
+}
 
 /**
  * `toolDisplay` modes that need a live streaming session (`StreamingPlan`) to
