@@ -4,6 +4,8 @@ import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
 import { lineHoldsBlocks } from './blocks';
 import { renderOnce } from './static-markup';
 import { Kbd } from '@/ds/components/Kbd/kbd';
+import { controlStateColorTransition } from '@/ds/primitives/transitions';
+import { cn } from '@/lib/utils';
 
 function openSlashMenu(view: EditorView) {
   const { head } = view.state.selection.main;
@@ -13,10 +15,16 @@ function openSlashMenu(view: EditorView) {
 
 let cueText: HTMLElement | undefined;
 
+// The `/` drops the key's raised rim for a flat fill: it names a key to type, not a control to press. The fill
+// steps up with the cue's hover so it doesn't sink into it.
 const renderCueText = () =>
   renderOnce(
     <>
-      Type <Kbd size="xs">/</Kbd> for blocks
+      Type{' '}
+      <Kbd size="xs" className="bg-fill shadow-none group-hover/cue:bg-fill-hover">
+        /
+      </Kbd>{' '}
+      for blocks
     </>,
   );
 
@@ -28,9 +36,15 @@ class SlashCue extends WidgetType {
   }
 
   toDOM(view: EditorView) {
-    const cue = document.createElement('span');
-    cue.className = 'cm-md-slash-cue';
-    cue.setAttribute('aria-hidden', 'true');
+    // A button for the pointer only: Tab indents in the editor, and the cue lives only while the caret is on its
+    // line, so a tab stop could never be reached. The keyboard's way in is the `/` the cue names.
+    const cue = document.createElement('button');
+    cue.type = 'button';
+    cue.tabIndex = -1;
+    cue.className = cn(
+      'cm-md-slash-cue group/cue -mx-1 cursor-pointer rounded-md px-1 text-placeholder hover:bg-fill-subtle hover:text-muted-foreground',
+      controlStateColorTransition,
+    );
     cue.addEventListener('mousedown', event => {
       event.preventDefault();
       openSlashMenu(view);

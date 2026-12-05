@@ -704,6 +704,53 @@ describe('MarkdownEditor — slash menu', () => {
     await user.keyboard('ome');
     expect(saved()).toBe('/home');
   });
+
+  it('scrolls the highlighted block into view as the arrows move past the rows that fit', async () => {
+    // jsdom has no layout: lay the rows out 30px apart in a 150px scroll viewport, five rows tall.
+    const rowHeight = 30;
+    const viewportHeight = 150;
+    const scrollerOf = (list: Element) => {
+      for (let node = list.parentElement; node; node = node.parentElement) {
+        if (node.style.overflowY === 'scroll') return node;
+      }
+      return null;
+    };
+    const layout = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const list = this.closest('[role="listbox"]');
+      const scroller = list && scrollerOf(list);
+      if (scroller && this.getAttribute('role') === 'option') {
+        const index = [...list.children].indexOf(this);
+        return new DOMRect(0, index * rowHeight - scroller.scrollTop, 200, rowHeight);
+      }
+      const listInside = this.querySelector('[role="listbox"]');
+      if (listInside && scrollerOf(listInside) === this) return new DOMRect(0, 0, 200, viewportHeight);
+      return new DOMRect();
+    });
+    onTestFinished(() => layout.mockRestore());
+    const { view } = open('');
+    const user = userEvent.setup();
+    const highlighted = () => {
+      const option = document.querySelector('[role="option"][aria-selected]');
+      if (!option) throw new Error('No highlighted block');
+      return { name: option.textContent, box: option.getBoundingClientRect() };
+    };
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const list = await screen.findByRole('listbox');
+    await waitFor(() => expect(scrollerOf(list)).not.toBeNull());
+    // CodeMirror ignores keys for a moment after the menu opens.
+    await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+
+    await user.keyboard('{ArrowDown>7/}');
+    await waitFor(() => expect(highlighted().box.bottom).toBeLessThanOrEqual(viewportHeight));
+    expect(highlighted().name).toMatch(/Quote/);
+    expect(highlighted().box.top).toBeGreaterThanOrEqual(0);
+
+    await user.keyboard('{ArrowUp>7/}');
+    await waitFor(() => expect(highlighted().box.top).toBeGreaterThanOrEqual(0));
+    expect(highlighted().name).toMatch(/^Text/);
+  });
 });
 
 describe('MarkdownEditor — slash cue', () => {
@@ -711,15 +758,15 @@ describe('MarkdownEditor — slash cue', () => {
 
   it('points to the slash menu on the empty line being written, and opens it when clicked', async () => {
     const { view, saved } = open('Intro\n\nOutro\n');
+    const user = userEvent.setup();
 
     expect(cues()).toHaveLength(0);
     placeCaret(view, view.state.doc.line(2).from);
     expect(cues().map(cue => cue.textContent)).toEqual(['Type / for blocks']);
 
-    const [cue] = cues();
-    if (!cue) throw new Error('No slash cue');
+    const cue = screen.getByRole('button', { name: 'Type / for blocks' });
     expect(cue.querySelector('kbd')?.textContent).toBe('/');
-    fireEvent.mouseDown(cue);
+    await user.click(cue);
 
     expect(await screen.findByRole('listbox')).not.toBeNull();
     expect(saved()).toBe('Intro\n/\nOutro\n');

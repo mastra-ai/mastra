@@ -14,6 +14,8 @@ type MenuScrollAreaProps = {
   size?: 'default' | 'sm';
   /** Renders the scrolling element as the library's list, e.g. `<SelectPrimitive.List />`. */
   viewportRender?: ScrollAreaViewportProps['render'];
+  /** The scrolling element, for a popup that moves its own highlight into view. */
+  viewportRef?: ScrollAreaViewportProps['ref'];
   children?: React.ReactNode;
 };
 
@@ -27,7 +29,7 @@ type MenuScrollAreaProps = {
  * body fill a popup whose height is set outright (Select aligned with its trigger).
  * Flex shrinking also keeps the viewport within the space left by a fixed popup header.
  */
-export function MenuScrollArea({ size = 'default', viewportRender, children }: MenuScrollAreaProps) {
+export function MenuScrollArea({ size = 'default', viewportRender, viewportRef, children }: MenuScrollAreaProps) {
   return (
     <ScrollArea className="flex h-full max-h-[inherit] min-h-0 flex-col">
       {/* Keeps a row scrolled into view by the keyboard clear of the 2rem edge fade. */}
