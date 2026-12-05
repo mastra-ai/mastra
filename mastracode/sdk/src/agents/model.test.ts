@@ -199,6 +199,36 @@ describe('request-scoped credentials', () => {
     await scoped.getApiKey('openai-codex');
     expect(base.getApiKey).toHaveBeenCalledWith('openai-codex', undefined);
   });
+
+  it('never resolves a control call on the context clone of a model call in flight', async () => {
+    const lookedUp: RequestContext[] = [];
+    const pending: Array<() => void> = [];
+    setCredentialStoreProvider(
+      () => undefined,
+      requestContext =>
+        new Promise(resolve => {
+          lookedUp.push(requestContext);
+          pending.push(() => resolve(undefined));
+        }),
+    );
+    const requestContext = new RequestContext();
+    const model = resolveModel('anthropic/claude-opus-5-5', { requestContext }) as unknown as {
+      doStream(options: unknown): Promise<unknown>;
+      resolveApiProviderId(): Promise<string | undefined>;
+    };
+
+    const stream = model.doStream({ prompt: [] }).catch(() => undefined);
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(1));
+    const providerId = model.resolveApiProviderId();
+    await vi.waitFor(() => expect(lookedUp).toHaveLength(2));
+
+    // Each call prepares credentials on its own copy of the request context.
+    expect(lookedUp[1]).not.toBe(lookedUp[0]);
+    expect(lookedUp).not.toContain(requestContext);
+    for (const settle of pending) settle();
+    await expect(providerId).resolves.toBeUndefined();
+    await stream;
+  });
 });
 
 describe('Kimi and Copilot model ids', () => {
