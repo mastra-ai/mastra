@@ -922,6 +922,10 @@ describe('ManagedAgentSessionProvider', () => {
         renderSession();
         await thread.ready();
 
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        expect(await screen.findByRole('group', { name: 'Thinking: High (Personal default)' })).toBeTruthy();
+        await user.keyboard('{Escape}');
+
         const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
           'textbox',
         );
@@ -930,6 +934,28 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
         expect(sentBody(thread.requests)).toContain('"providerOptions":{"openai":{"reasoningEffort":"high"}}');
+      });
+
+      it('shows the agent deciding the thinking when no level is picked anywhere, and sends none', async () => {
+        const user = userEvent.setup();
+        const thread = serveThread([]);
+        servePersonalDefaults();
+        serveThreadModel({ modelId: GPT });
+        renderSession();
+        await thread.ready();
+
+        await user.click(await screen.findByRole('button', { name: 'Session model' }));
+        const thinking = await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' });
+        expect(within(thinking).getByText('Default (Agent default)')).toBeTruthy();
+        await user.keyboard('{Escape}');
+        const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
+          'textbox',
+        );
+        await waitFor(() => expect(composer.getAttribute('aria-disabled')).not.toBe('true'));
+        await user.type(composer, 'Ship it{Enter}');
+
+        await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-message'));
+        expect(sentBody(thread.requests)).not.toContain('providerOptions');
       });
 
       it('waits for slow model defaults, then sends on the pack the thread picked', async () => {
