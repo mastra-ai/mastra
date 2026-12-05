@@ -18,7 +18,9 @@ describe('useKnowledgeSequence', () => {
         http.get(base, ({ request }) => {
           const params = new URL(request.url).searchParams;
           seen.push(params);
-          return HttpResponse.json(params.get('cursor') ? sequencePage(['c'], null) : sequencePage(['a', 'b'], 'older'));
+          return HttpResponse.json(
+            params.get('cursor') ? sequencePage(['c'], null) : sequencePage(['a', 'b'], 'older'),
+          );
         }),
       );
       const { result } = renderHookWithProviders(() =>
@@ -30,7 +32,10 @@ describe('useKnowledgeSequence', () => {
         }),
       );
       await waitFor(() => expect(result.current.every(state => state.isSuccess)).toBe(true));
-      expect(result.current.map(state => state.data?.items.map(entry => entry.externalId))).toEqual([['a', 'b'], ['c']]);
+      expect(result.current.map(state => state.data?.items.map(entry => entry.externalId))).toEqual([
+        ['a', 'b'],
+        ['c'],
+      ]);
       expect(seen.map(params => [params.get('q'), params.get('cursor')])).toEqual(
         expect.arrayContaining([
           ['deploy', null],
@@ -68,7 +73,10 @@ describe('useKnowledgeSequencePreviews', () => {
             liveOnly
               ? sequencePage(['a', 'b', 'c', 'd', 'e'], null)
               : {
-                  items: [sequenceItem('deleted', { deletedAt: '2026-11-02T00:00:00.000Z' }), ...sequencePage(['a', 'b', 'c', 'd'], null).items],
+                  items: [
+                    sequenceItem('deleted', { deletedAt: '2026-11-02T00:00:00.000Z' }),
+                    ...sequencePage(['a', 'b', 'c', 'd'], null).items,
+                  ],
                   nextCursor: 'older',
                 },
           );
@@ -77,7 +85,10 @@ describe('useKnowledgeSequencePreviews', () => {
       const { result, queryClient } = renderHookWithProviders(() =>
         useKnowledgeSequencePreviews({ knowledgeKey: 'main', pageIds: ['general'], limit: 5 }),
       );
-      queryClient.setQueryData(knowledgeSequenceQueryKey('main', 'general', { limit: 5 }), sequencePage(['stale'], null));
+      queryClient.setQueryData(
+        knowledgeSequenceQueryKey('main', 'general', { limit: 5 }),
+        sequencePage(['stale'], null),
+      );
       await waitFor(() =>
         expect(result.current[0]!.data?.items.map(entry => entry.externalId)).toEqual(['a', 'b', 'c', 'd', 'e']),
       );
