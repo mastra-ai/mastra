@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Agent } from '../../agent';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+} from '../../memory/branching';
 import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage';
 import { MastraLanguageModelV2Mock } from '../../test-utils/llm-mock';
@@ -139,5 +144,55 @@ describe('AgentController thread row reads', () => {
     const renamed = await memoryStore!.getThreadById({ threadId });
     expect(renamed?.title).toBe('Renamed');
     expect(renamed?.metadata?.memoryTokenLimiter).toEqual(limiter);
+  });
+
+  it("refuses a caller memory row whose owner differs from the controller's branch row", async () => {
+    // Controller storage and the caller's memory are different stores. The
+    // controller holds resource-b's ready branch; the caller's memory holds a
+    // row with the same id that claims resource-a. Controller storage owns the
+    // thread, so resource-a must not pass the ownership check through it.
+    const storage = new InMemoryStore();
+    const callerStorage = new InMemoryStore();
+    const memory = new MockMemory({ storage: callerStorage });
+    const agent = new Agent({
+      id: 'thread-row-agent',
+      name: 'Thread row agent',
+      instructions: 'Answer directly.',
+      model: new MastraLanguageModelV2Mock({}),
+    });
+    const controller = new AgentController({
+      workspace: createMockWorkspace(),
+      id: 'thread-row-controller',
+      storage,
+      memory: () => memory,
+      modes: [{ id: 'default', name: 'Default', default: true, defaultModelId: 'openai/gpt-5.5', agent }],
+    });
+    await controller.init();
+    const session = await controller.createSession({ id: 'session-a', resourceId: 'resource-a', ownerId: 'owner-a' });
+    const now = new Date(Date.UTC(2026, 0, 1));
+    const branchId = 'resource-b-branch';
+    const controllerStore = (await storage.getStore('memory'))!;
+    await controllerStore.saveThread({
+      thread: {
+        id: branchId,
+        resourceId: 'resource-b',
+        title: 'B branch',
+        createdAt: now,
+        updatedAt: now,
+        metadata: {
+          [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'ready', parentThreadId: 'resource-b-root' },
+          [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'resource-b-root',
+          [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+        },
+      },
+    });
+    await (await callerStorage.getStore('memory'))!.saveThread({
+      thread: { id: branchId, resourceId: 'resource-a', title: 'Claimed', createdAt: now, updatedAt: now },
+    });
+
+    await expect(session.thread.getById({ threadId: branchId })).rejects.toThrow();
+    await expect(session.thread.listMessages({ threadId: branchId })).rejects.toThrow();
+    await expect(session.thread.delete({ threadId: branchId })).rejects.toThrow();
+    expect((await controllerStore.getThreadById({ threadId: branchId }))?.resourceId).toBe('resource-b');
   });
 });
