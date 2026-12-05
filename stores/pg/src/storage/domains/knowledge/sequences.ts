@@ -1,5 +1,6 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
+  KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
@@ -35,6 +36,7 @@ function tables(schemaName?: string) {
     sequences: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.sequences),
     items: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.items),
     pages: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.pages),
+    activity: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.activity),
   };
 }
 
@@ -277,6 +279,21 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     );
     if (!row) throw new (await loadCore()).KnowledgeSequenceNotFoundError(sequenceId);
     return toSequence(row);
+  }
+
+  /** One `sequence-updated` event on the sequence page when the call changed an item and asked to be logged. */
+  async #logActivity(
+    tx: Queryable,
+    sequenceId: string,
+    activity: KnowledgeProvenance | undefined,
+    results: ReadonlyArray<{ status: string }>,
+  ): Promise<void> {
+    const { createKnowledgeUlid, knowledgeSequenceWriteChanged } = await loadCore();
+    if (!activity || !knowledgeSequenceWriteChanged(results)) return;
+    await tx.query(
+      `INSERT INTO ${this.#t.activity} ("id","action","scopeId","pageId","provenance","createdAt") SELECT $1, 'sequence-updated', p."scopeId", p."id", $3::jsonb, $4 FROM ${this.#t.pages} p WHERE p."id" = $2`,
+      [createKnowledgeUlid(), sequenceId, JSON.stringify(activity), new Date().toISOString()],
+    );
   }
 
   async #item(tx: Queryable, sequenceId: string, externalId: string): Promise<KnowledgeSequenceItemRecord | undefined> {
@@ -528,6 +545,14 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const row = await this.#client.oneOrNone(
+      `SELECT t.* FROM ${this.#t.sequences} t JOIN ${this.#t.pages} p ON p."id" = t."pageId" WHERE t."pageId" = $1 AND p."deletedAt" IS NULL FOR UPDATE OF t`,
+      [sequenceId],
+    );
+    return row ? toSequence(row) : null;
+  }
+
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     if (pageIds.length === 0) return [];
     const rows = await this.#client.any(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = ANY($1::text[])`, [
@@ -537,25 +562,30 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return pageIds.filter(id => found.has(id));
   }
 
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & { activity?: KnowledgeProvenance },
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
   }
 
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemUpserts } = await loadCore();
@@ -698,6 +728,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           planned.writes.map(write => write.item),
         );
         const results = storedResults(planned.results, stored);
+        await this.#logActivity(tx, sequenceId, input.activity, results);
         let index = 0;
         return input.items.map((_, original) => refused.get(original) ?? results[index++]!);
       }
@@ -707,6 +738,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         tx,
         writes.map(write => write.item),
       );
+      await this.#logActivity(tx, sequenceId, input.activity, results);
       return storedResults(results, stored);
     });
   }
@@ -716,14 +748,17 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
   }
 
   async removeItems(input: {
     sequenceId: string;
     items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemRemoves, KnowledgeSequenceItemInvalidError } = await loadCore();
@@ -756,7 +791,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         }
       }
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
-      return storedResults(results, await this.#write(tx, writes));
+      const stored = await this.#write(tx, writes);
+      await this.#logActivity(tx, sequenceId, input.activity, results);
+      return storedResults(results, stored);
     });
   }
 

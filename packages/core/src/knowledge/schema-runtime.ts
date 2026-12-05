@@ -11,7 +11,7 @@ export const KNOWLEDGE_STORE_SCHEMAS_TTL_MS = 30_000;
 export interface KnowledgeResolvedItemSchema {
   name: string;
   resolved: KnowledgePropertySchema | null;
-  /** True when no `propertySchemas` entry has this name: reads still work, item upserts are refused. */
+  /** True when neither config `propertySchemas` nor the store declares this name: reads still work, item upserts are refused. */
   schemaMissing: boolean;
 }
 
