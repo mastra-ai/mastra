@@ -460,13 +460,14 @@ export class RemoteSession {
 
   releaseToolResponse(): void {}
 
-  abort(): void {
-    void this.#remote
+  /** Resolves once the Factory has stopped the run; never rejects, a failure is reported as an error event. */
+  abort(): Promise<void> {
+    return this.#remote
       .abort()
       .catch(error => this.#emitError(`Abort failed: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   abortRun(): void {
-    this.abort();
+    void this.abort();
   }
 }
