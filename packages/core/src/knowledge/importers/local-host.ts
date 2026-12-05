@@ -804,18 +804,33 @@ export function createLocalKnowledgeImporterHost(
         );
       }
       try {
-        const { importers } = await storageAndImporters();
+        const { storage, importers } = await storageAndImporters();
         const run = await importers.getRun(runId);
         if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
         if (run.generation !== generation) {
           throw conflict('stale_generation', 'The run belongs to an older writer generation.');
         }
         const unique = [...new Set(sourceIds)];
-        const nodes = importers.getNodes
-          ? await importers.getNodes(run.bindingId, unique)
-          : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n);
+        const nodes = (
+          importers.getNodes
+            ? await importers.getNodes(run.bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n)
+        ).filter(node => node.fingerprint && !node.stub);
+        if (!nodes.length) return {};
+        // Only items whose page is still live in the target scope (as the sink's stateOf): a page a
+        // person deleted, merged away or moved out reads as no fingerprint, so the importer sends the
+        // item again and the sink recreates it.
+        const binding = await importers.getBinding(run.bindingId);
+        if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+        const [scope] = await storage.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
+        if (!scope) return {};
+        const pageIds = nodes.map(node => node.pageId);
+        const pages = await storage.getPages({ ids: pageIds, read: 'all' });
+        const live = new Set(
+          pages.filter(page => !page.deletedAt && !page.mergedInto && page.scopeId === scope.id).map(page => page.id),
+        );
         const out: Record<string, string> = {};
-        for (const node of nodes) if (node.fingerprint && !node.stub) out[node.sourceId] = node.fingerprint;
+        for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
         return out;
       } catch (error) {
         throw hostError(error);

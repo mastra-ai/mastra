@@ -296,6 +296,47 @@ describe('importer item fingerprints', () => {
     expect(read).toEqual({ kept: 'v1' });
   });
 
+  it('reads no fingerprint for an item whose page a person deleted, merged away or moved to another scope, so the next upsert brings it back', async () => {
+    const { knowledge, run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'deleted', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'merged', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'moved', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'kept', fingerprint: 'v1' }) },
+    ]);
+    const storage = await knowledge.getStorage();
+    const who = { kind: 'user' as const, author: 'user:pat' };
+    const deleted = (await page('crm/deleted'))!;
+    await storage.deletePage({ id: deleted.id, expectedVersion: deleted.version, deletedBy: 'user:pat' });
+    const merged = (await page('crm/merged'))!;
+    const kept = (await page('crm/kept'))!;
+    await storage.mergePages({
+      sourceId: merged.id,
+      sourceVersion: merged.version,
+      targetId: kept.id,
+      provenance: who,
+    });
+    const { scope: other } = await storage.materializeScope({
+      address: 'docs:other',
+      declaration: 'docs:$orgId',
+      name: 'docs:other',
+      provenance: who,
+    });
+    const moved = (await page('crm/moved'))!;
+    await storage.movePage({ id: moved.id, expectedVersion: moved.version, parentId: other.id, provenance: who });
+
+    let read: Record<string, string> | undefined;
+    await run([], async ctx => {
+      read = await ctx.items.fingerprints(['deleted', 'merged', 'moved', 'kept']);
+    });
+    expect(read).toEqual({ kept: 'v1' });
+
+    await run([{ op: 'upsert', item: item({ sourceId: 'deleted', fingerprint: 'v1' }) }]);
+    const back = await page('crm/deleted');
+    expect(back).toMatchObject({ body: 'body of deleted' });
+    expect(back!.id).not.toBe(deleted.id);
+  });
+
   it("reads this run's own upserts and removes before they land", async () => {
     const { run } = setup();
     await run([{ op: 'upsert', item: item({ sourceId: 'gone', fingerprint: 'v1' }) }]);
