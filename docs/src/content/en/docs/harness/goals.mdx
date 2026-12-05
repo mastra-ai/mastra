@@ -85,8 +85,9 @@ Omit `scorer` and Mastra builds a default LLM-as-judge scorer, which returns `1`
 - `goal.prompt`: Extra instructions for the judge. Defaults to the built-in goal judge prompt.
 - `goal.tools`: Read-only verification tools the judge can call before deciding, so it can confirm the work instead of grading the agent's text alone.
 - `goal.maxSteps`: Step budget for the judge's own agentic loop. Defaults to `5`.
+- `goal.inputProcessors`: Input processors for the judge's agent, such as a cache processor. None by default.
 
-Pass `goal.scorer` to replace the pipeline with your own [scorer](/reference/evals/create-scorer), either a scorer instance or a registered scorer id. The custom scorer brings its own judging, so `goal.prompt`, `goal.tools`, and `goal.maxSteps` no longer apply, and Mastra stops resolving the judge model for judging. A `goal.judge` resolver function still runs, and its return value is discarded.
+Pass `goal.scorer` to replace the pipeline with your own [scorer](/reference/evals/create-scorer), either a scorer instance or a registered scorer id. The custom scorer brings its own judging, so `goal.prompt`, `goal.tools`, `goal.maxSteps`, and `goal.inputProcessors` no longer apply, and Mastra stops resolving the judge model for judging. A `goal.judge` resolver function still runs, and its return value is discarded.
 
 Configure the default scorer with `judge`, `maxRuns`, and `prompt`:
 
