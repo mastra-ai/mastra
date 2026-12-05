@@ -913,13 +913,26 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = input.refs ?? [];
     const targets = input.toPageIds ?? [];
     if (refs.length === 0 && targets.length === 0) return [];
+    const args: Array<string | number> = [JSON.stringify(refs), JSON.stringify(targets)];
+    let after = '';
+    if (input.after) {
+      args.push(input.after.sequenceId, input.after.sequenceId, input.after.itemId);
+      after = ' AND (sequenceId > ? OR (sequenceId = ? AND itemId > ?))';
+    }
+    let limit = '';
+    if (input.limit !== undefined) {
+      args.push(input.limit);
+      limit = ' LIMIT ?';
+    }
     const { rows } = await this.#read.execute({
-      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (toPageId IS NULL AND ref IN (SELECT value FROM json_each(?))) OR toPageId IN (SELECT value FROM json_each(?)) ORDER BY sequenceId, itemId`,
-      args: [JSON.stringify(refs), JSON.stringify(targets)],
+      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE ((toPageId IS NULL AND ref IN (SELECT value FROM json_each(?))) OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
+      args,
     });
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
   }

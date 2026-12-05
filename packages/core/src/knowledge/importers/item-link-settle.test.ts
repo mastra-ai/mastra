@@ -153,4 +153,79 @@ describe('importer settle re-resolves timeline item links', () => {
     expect(await linksTo()).toEqual([timeline.id]);
     expect((await importers.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '').toBe('');
   });
+
+  it('re-resolves at most 100 items per slice, resuming where the last slice stopped', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+        })({ id: 'b1', target: 'docs:acme#notion' }),
+      ],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    let seq = started.lastSeq;
+    const flush = async (ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: ++seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush([{ op: 'upsert', item: { sourceId: 'home', title: 'Home', body: 'home' } }]);
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    const rota = await storage.createPage({
+      parentId: scope!.id,
+      key: 'rota',
+      name: 'Rota',
+      provenance: { author: 'user:alex' },
+    });
+    const timeline = await storage.createPage({
+      parentId: scope!.id,
+      key: 'general',
+      name: '#general',
+      provenance: { author: 'user:alex' },
+    });
+    await storage.sequences!.markSequence({ pageId: timeline.id });
+    // Each item's link already resolves to Rota, so listing by Rota keeps returning every one of them.
+    const [bodyLinks] = await knowledgeItemBodyLinks(storage, timeline, ['ask [[Rota]]']);
+    expect(bodyLinks).toEqual([{ ref: 'rota', toPageId: rota.id, count: 1 }]);
+    await storage.sequences!.upsertItems({
+      sequenceId: timeline.id,
+      items: Array.from({ length: 250 }, (_, i) => ({
+        externalId: `m${i}`,
+        occurredAt: new Date(Date.UTC(2026, 0, 1, 0, i)),
+        body: 'ask [[Rota]]',
+        writtenBy: 'user:alex',
+        resolvedSchema: null,
+        bodyLinks,
+      })),
+    });
+    const importers = storage.importers!;
+    const pending = async () => (await importers.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
+    await importers.setState('b1', {
+      [KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY]: JSON.stringify({ refs: [], toPageIds: [rota.id] }),
+    });
+    const writes = vi.spyOn(storage.sequences!, 'replaceItemLinks');
+    const written = new Set<string>();
+    const slices: number[] = [];
+    const states: string[] = [];
+    for (let slice = 0; slice < 3; slice++) {
+      writes.mockClear();
+      await flush([]);
+      slices.push(writes.mock.calls.length);
+      for (const [input] of writes.mock.calls) written.add(input.itemId);
+      states.push(await pending());
+    }
+    expect(slices).toEqual([100, 100, 50]);
+    expect(written.size).toBe(250);
+    expect(states[0]).not.toBe('');
+    expect(states[1]).not.toBe('');
+    expect(states[2]).toBe('');
+  });
 });

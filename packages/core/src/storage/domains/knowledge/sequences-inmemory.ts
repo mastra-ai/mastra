@@ -525,17 +525,25 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = new Set(input.refs ?? []);
     const targets = new Set(input.toPageIds ?? []);
+    const after = input.after;
     const sources: KnowledgeSequenceItemLinkSource[] = [];
     for (const [key, links] of this.#s.itemLinks) {
       if (links.some(link => (link.toPageId === null ? refs.has(link.ref) : targets.has(link.toPageId)))) {
         const [sequenceId, itemId] = JSON.parse(key) as [string, string];
+        if (after && (sequenceId < after.sequenceId || (sequenceId === after.sequenceId && itemId <= after.itemId)))
+          continue;
         sources.push({ sequenceId, itemId });
       }
     }
-    return sources;
+    sources.sort((a, b) =>
+      a.sequenceId === b.sequenceId ? (a.itemId < b.itemId ? -1 : 1) : a.sequenceId < b.sequenceId ? -1 : 1,
+    );
+    return input.limit === undefined ? sources : sources.slice(0, input.limit);
   }
 
   /** Live items `read` may see, with their resolved body links. */

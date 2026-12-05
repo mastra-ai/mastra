@@ -340,8 +340,11 @@ describe('timeline item body links', () => {
     for (const [i, name] of names.entries()) await write(`m${i}`, `see [[${name}]]`);
     const targets = { refs: names.map(name => knowledgeLinkRefKey(name)).sort(), toPageIds: [] };
     const first = await repairKnowledgeItemLinks(storage, targets, { limit: 1 });
-    expect(first.repaired).toBe(100);
+    expect(first.repaired).toBe(1);
     expect(first.left.refs).toEqual(targets.refs.slice(100));
+    expect(first.left.current?.refs).toEqual(targets.refs.slice(0, 100));
+    const rest = await repairKnowledgeItemLinks(storage, first.left, { limit: 1000 });
+    expect(rest).toEqual({ repaired: 149, left: { refs: [], toPageIds: [] } });
   });
 
   it('reindexKnowledgeLinks rebuilds item links from item text', async () => {

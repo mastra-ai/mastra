@@ -2167,6 +2167,25 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([]);
       });
 
+      it('pages the items that link a target in (sequenceId, itemId) order after a cursor', async () => {
+        const { sequences, item, target, rota } = await linked();
+        for (let i = 0; i < 5; i++)
+          await item(`m${i}`, i, { body: `[[Runbook]] ${i}`, bodyLinks: [link(target.id, 'runbook')] });
+        await item('other', 9, { body: '[[Rota]]', bodyLinks: [link(rota.id, 'rota')] });
+        const all = await sequences.listItemLinkSources({ toPageIds: [target.id] });
+        expect(all).toHaveLength(5);
+        expect(all.map(s => [s.sequenceId, s.itemId])).toEqual(
+          all.map(s => [s.sequenceId, s.itemId]).sort((a, b) => (a.join('\u0000') < b.join('\u0000') ? -1 : 1)),
+        );
+        const first = await sequences.listItemLinkSources({ toPageIds: [target.id], limit: 2 });
+        expect(first).toEqual(all.slice(0, 2));
+        const second = await sequences.listItemLinkSources({ toPageIds: [target.id], after: first[1]!, limit: 2 });
+        expect(second).toEqual(all.slice(2, 4));
+        const last = await sequences.listItemLinkSources({ toPageIds: [target.id], after: second[1]!, limit: 2 });
+        expect(last).toEqual(all.slice(4));
+        expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
+      });
+
       it('writes no body links for an unchanged, ignored or refused item', async () => {
         const { sequences, page, item, target, rota } = await linked();
         const first = await item('m1', 1, { body: 'b', editedAt: at(5), bodyLinks: [link(target.id, 'runbook')] });

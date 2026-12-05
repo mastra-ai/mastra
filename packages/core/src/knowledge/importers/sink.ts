@@ -1340,7 +1340,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   } else {
     const saved = input.settle.state[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
     let waiting = saved ? mergeKnowledgeItemLinkTargets(JSON.parse(saved), itemTargets) : itemTargets;
-    if (waiting.refs.length || waiting.toPageIds.length) {
+    if (waiting.current || waiting.refs.length || waiting.toPageIds.length) {
       input.settle.onStart?.();
       // Each item costs a read and a write, so a slice re-resolves at most one chunk's worth.
       const repaired = await repairKnowledgeItemLinks(input.storage, waiting, {
@@ -1349,7 +1349,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       });
       waiting = repaired.left;
     }
-    const pending = waiting.refs.length || waiting.toPageIds.length ? JSON.stringify(waiting) : '';
+    const pending = waiting.current || waiting.refs.length || waiting.toPageIds.length ? JSON.stringify(waiting) : '';
     if (pending !== saved) result.itemLinksPending = pending;
     if (pending && result.settle) result.settle.pending = true;
   }

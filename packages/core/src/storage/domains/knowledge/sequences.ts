@@ -576,12 +576,15 @@ export abstract class KnowledgeSequencesStorage {
     bodyLinks: KnowledgePageBodyLink[];
   }): Promise<void>;
   /**
-   * Items (distinct, any order, unfiltered: core-internal) with a body link that is unresolved with a
-   * `ref` in `refs`, or resolved to a page in `toPageIds`, as `listPageBodyLinkSources` for pages.
+   * Items (distinct, unfiltered: core-internal) with a body link that is unresolved with a `ref` in
+   * `refs`, or resolved to a page in `toPageIds`, as `listPageBodyLinkSources` for pages: ordered by
+   * `sequenceId` then `itemId`, after `after` when given, at most `limit` when given.
    */
   abstract listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]>;
   /**
    * Live items whose body links `toPageId`, on live sequence pages readable under `read`, other than

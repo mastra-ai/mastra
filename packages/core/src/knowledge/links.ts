@@ -1,6 +1,7 @@
 import type {
   KnowledgePage,
   KnowledgePageBodyLink,
+  KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemRecord,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
@@ -651,9 +652,15 @@ export async function repairKnowledgeLinks(
 export interface KnowledgeItemLinkTargets {
   refs: string[];
   toPageIds: string[];
+  /**
+   * A chunk a repair stopped part-way through: its items up to `after` are re-resolved, so the next
+   * repair lists the rest of it first. Its refs and page ids still name the items already done, so it
+   * resumes from `after` instead of looking them up again.
+   */
+  current?: { refs: string[]; toPageIds: string[]; after: KnowledgeSequenceItemLinkSource };
 }
 
-/** Adds `more` to `targets`, each list deduplicated and sorted. */
+/** Adds `more` to `targets`, each list deduplicated and sorted; a chunk `targets` stopped in stays first. */
 export function mergeKnowledgeItemLinkTargets(
   targets: KnowledgeItemLinkTargets,
   more: KnowledgeItemLinkTargets,
@@ -661,15 +668,16 @@ export function mergeKnowledgeItemLinkTargets(
   return {
     refs: [...new Set([...targets.refs, ...more.refs])].sort(),
     toPageIds: [...new Set([...targets.toPageIds, ...more.toPageIds])].sort(),
+    ...(targets.current ? { current: targets.current } : {}),
   };
 }
 
 /**
  * Re-resolves the links of timeline items that link `targets`, from their text as it is now, a
  * chunk of up to {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} refs and page ids at a time: one read
- * finds a chunk's items, and each item costs a read and a write. Chunks stop once `limit` items
- * were re-resolved or `until` (a time) passed, after at least one; the targets not looked up yet
- * come back in `left`.
+ * finds up to the items still allowed of a chunk, and each item costs a read and a write. It stops
+ * once `limit` items were re-resolved, or `until` (a time) passed after at least one chunk; the
+ * targets not looked up yet come back in `left`, with the chunk it stopped in as `left.current`.
  */
 export async function repairKnowledgeItemLinks(
   storage: KnowledgeStorage,
@@ -681,20 +689,33 @@ export async function repairKnowledgeItemLinks(
   const refs = [...targets.refs];
   const toPageIds = [...targets.toPageIds];
   const resolver = new BodyLinkResolver(storage);
+  let current = targets.current;
   let repaired = 0;
   let chunks = 0;
-  while ((refs.length || toPageIds.length) && repaired < options.limit) {
+  while ((current || refs.length || toPageIds.length) && repaired < options.limit) {
     if (chunks > 0 && options.until !== undefined && Date.now() >= options.until) break;
-    const chunk = {
+    const chunk = current ?? {
       refs: refs.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
       toPageIds: toPageIds.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
     };
-    const sources = await sequences.listItemLinkSources(chunk);
+    const limit = options.limit - repaired;
+    const sources = await sequences.listItemLinkSources({
+      refs: chunk.refs,
+      toPageIds: chunk.toPageIds,
+      ...(current ? { after: current.after } : {}),
+      limit,
+    });
     await refreshKnowledgeItemLinks(storage, sources, resolver);
     repaired += sources.length;
     chunks++;
+    // A full page may have more after it: the next repair resumes this chunk past its last item.
+    const last = sources.at(-1);
+    current =
+      sources.length === limit && last
+        ? { refs: chunk.refs, toPageIds: chunk.toPageIds, after: { sequenceId: last.sequenceId, itemId: last.itemId } }
+        : undefined;
   }
-  return { repaired, left: { refs, toPageIds } };
+  return { repaired, left: { refs, toPageIds, ...(current ? { current } : {}) } };
 }
 
 /** What {@link BodyLinkResolver} answers for each `(home, ref)`, keyed `home\0ref`, in a fixed number of reads. */
