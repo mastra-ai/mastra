@@ -413,8 +413,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       if (!this._endpoint || this.status !== 'running') await this.ensureRunning();
       const endpoint = this._endpoint;
       if (!endpoint) throw new SandboxNotReadyError(this.id);
-      // A mount lost at a resume: tried again before the call, which fails while it stays lost.
-      if (this.#lost.size) await this.#checkMounts();
+      // A mount lost at a resume: tried again before the call, which fails while it stays lost. A call that comes while
+      // the check after a resume is still running waits for it too, rather than use a path that isn't mounted yet.
+      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck)) await this.#checkMounts();
       if (!this.#volumes || this.#volumeOp.getStore()) return endpoint;
       if (!this.#volumesDue && this.#volumes.renewDue) {
         // A renewal that fails leaves the mounts on their current credentials until the next call tries again.
@@ -1147,11 +1148,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   /** Unmount a filesystem from a path in the VM. */
   async unmount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
-    this.#lost.delete(mountPath);
-    // Past the lost-mount check: unmounting one is how a caller gives up on it.
+    // Past the lost-mount check: unmounting one is how a caller gives up on it. The guard stays until it is unmounted.
     const endpoint = await this.#mountOp.run(true, () => this.endpoint());
     await this.unmountOn(this.mountContext(endpoint), mountPath);
     this.mounts.delete(mountPath);
+    this.#lost.delete(mountPath);
   }
 
   private async unmountOn(ctx: MountContext, mountPath: string): Promise<void> {
