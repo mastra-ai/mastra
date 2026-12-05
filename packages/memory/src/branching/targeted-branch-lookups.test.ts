@@ -146,6 +146,28 @@ describe('branch bookkeeping uses targeted thread lookups', () => {
     }
   });
 
+  it('reads only the requested page of a thread with many branches', async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    }
+    const reads: StorageListThreadsInput[] = [];
+    const listThreads = vi.mocked(store.listThreads).getMockImplementation()!;
+    vi.mocked(store.listThreads).mockImplementation(async input => {
+      reads.push(input);
+      return listThreads(input);
+    });
+
+    const page = await memory.listBranches({ threadId: 'root', page: 1, perPage: 5 });
+
+    expect(page.branches).toHaveLength(5);
+    expect([page.total, page.hasMore]).toEqual([12, true]);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      expect(read.perPage).not.toBe(false);
+      expect(read.perPage as number).toBeLessThanOrEqual(5);
+    }
+  });
+
   it('stores the indexed keys on branches and strips them from returned threads', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
 
