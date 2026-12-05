@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
+import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import probeImageSize from 'probe-image-size';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -580,6 +581,48 @@ describe('TokenCounter', () => {
         await countAsync('anthropic/claude-sonnet-4-5');
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(String(fetchMock.mock.calls[0]![0])).toContain('api.anthropic.com');
+      });
+
+      it('keeps configured gateway routing when counting PDFs', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ totalTokens: 1 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const model = new ModelRouterLanguageModel('mastra/google/gemini-2.5-flash');
+        const message = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        const counter = new TokenCounter();
+        const expected = new TokenCounter({ model: 'google/gemini-2.5-flash' }).countMessage(
+          pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+        );
+        const actual = await counter.runWithModelContext(model, () => counter.countMessageAsync(message));
+        const actorContext = { provider: model.provider, modelId: model.modelId, model };
+        const actorMessage = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        const actorActual = await counter.runWithModelContext(actorContext, () =>
+          counter.countMessageAsync(actorMessage),
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(actual).toBe(expected);
+        expect(actorActual).toBe(expected);
+      });
+
+      it('invalidates persisted v8 PDF local-fallback estimates', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as typeof fetch;
+        const model = 'google/gemini-2.5-flash';
+        const message = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        await new TokenCounter({ model }).countMessageAsync(message);
+        const part = message.content.parts[0];
+        const cache = part.providerMetadata.mastra.tokenEstimate;
+        const entries = cache.key ? [cache] : Object.values(cache);
+        for (const entry of entries as any[]) {
+          entry.v = 8;
+          entry.source = 'v8:tokenx';
+          entry.tokens = 52_341;
+        }
+        const persisted = JSON.parse(JSON.stringify(message));
+        const fresh = await new TokenCounter({ model }).countMessageAsync(
+          pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+        );
+        expect(await new TokenCounter({ model }).countMessageAsync(persisted)).toBe(fresh);
       });
 
       it('reads the provider and model after a mastra/ or openrouter/ prefix', () => {

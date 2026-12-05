@@ -57,7 +57,7 @@ const IMAGE_FILE_EXTENSIONS = new Set([
   'avif',
 ]);
 
-const TOKEN_ESTIMATE_CACHE_VERSION = 8;
+const TOKEN_ESTIMATE_CACHE_VERSION = 9;
 
 /**
  * Cache `source` marker for token estimates supplied by the caller via
@@ -413,12 +413,33 @@ function unwrapGatewayProvider(context: TokenCounterModelContext): ParsedModelCo
   };
 }
 
+// Gateway ID of models that the model router sends straight to their provider.
+const DIRECT_PROVIDER_GATEWAY_ID = 'models.dev';
+
+/**
+ * A model router instance (or OM's actor context holding one under `model`) names the gateway it
+ * routes through. Any gateway other than direct provider routing must not reach provider count endpoints.
+ */
+function readRouterGatewayId(model: object): string | undefined {
+  const routed = (model as { model?: unknown }).model;
+  for (const candidate of [model, routed]) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const gatewayId = (candidate as { gatewayId?: unknown }).gatewayId;
+    if (typeof gatewayId === 'string' && gatewayId) return gatewayId;
+  }
+  return undefined;
+}
+
 function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
-    return model.provider || model.modelId
-      ? unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId })
-      : undefined;
+    if (!model.provider && !model.modelId) return undefined;
+    const context = unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId });
+    const gatewayId = readRouterGatewayId(model)?.toLowerCase();
+    if (!context.gateway && gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
+      return { ...context, gateway: gatewayId };
+    }
+    return context;
   }
 
   const slashIndex = model.indexOf('/');
