@@ -2513,7 +2513,19 @@ export class WorkflowEventProcessor extends EventProcessor {
           step,
           onPublishError: error =>
             this.#failSleepCompletion(
-              { workflowId, runId, parentWorkflow, resumeSteps, stepResults, resumeData, requestContext, actor },
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
               error,
             ),
         },
@@ -2547,7 +2559,19 @@ export class WorkflowEventProcessor extends EventProcessor {
           step,
           onPublishError: error =>
             this.#failSleepCompletion(
-              { workflowId, runId, parentWorkflow, resumeSteps, stepResults, resumeData, requestContext, actor },
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
               error,
             ),
         },
