@@ -541,7 +541,7 @@ async function prepareInScope<OUTPUT>(
       }
     }
     requestContext.set('MastraMemory', { thread: threadObject, resourceId, memoryConfig });
-  } else {
+  } else if (memory) {
     // This run has no complete per-request memory context. Clear any
     // MastraMemory inherited from a caller-provided requestContext (e.g. a
     // parent agent's context during sub-agent delegation) so processor
@@ -715,6 +715,19 @@ async function prepareInScope<OUTPUT>(
       resumeScope?.();
     }
   }
+
+  const explicitContext = !memory
+    ? (requestContext.get('MastraMemory') as
+        | { thread?: { id?: string }; resourceId?: string; memoryConfig?: MemoryConfig }
+        | undefined)
+    : undefined;
+  const explicitMemoryContext = explicitContext?.thread?.id
+    ? {
+        thread: { id: explicitContext.thread.id },
+        resourceId: explicitContext.resourceId,
+        memoryConfig: explicitContext.memoryConfig,
+      }
+    : undefined;
 
   // Snapshot the request context AFTER input processors have run so their
   // writes reach the durable run (#23904) — cross-process engines rebuild the
@@ -1031,6 +1044,7 @@ async function prepareInScope<OUTPUT>(
     },
     state: {
       memoryConfig,
+      explicitMemoryContext,
       threadId,
       resourceId,
       threadExists,

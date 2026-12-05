@@ -11,6 +11,7 @@ import { resolveCurrentSpan } from '../../observability/utils';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../../tools/payload-transform';
 import type { IdGeneratorContext } from '../../types';
 import { safeStringify } from '../../utils/safe-stringify';
+import { inheritPersistencePolicy } from '../save-queue/persistence-policy';
 import { createSignal, isCreatedAgentSignal, isTransientSignalMessage, mastraDBMessageToSignal } from '../signals';
 import type { CreatedAgentSignal } from '../signals';
 import { AIV4Adapter, AIV5Adapter, AIV6Adapter } from './adapters';
@@ -705,6 +706,7 @@ export class MessageList {
       logger: this.logger,
       filterIncompleteToolCalls: this.filterIncompleteToolCalls,
     }).deserialize(this.serialize());
+    inheritPersistencePolicy(this, clone);
     for (const id of this.#messagesToResave) clone.#messagesToResave.add(id);
     return clone;
   }
