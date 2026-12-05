@@ -75,6 +75,18 @@ class SlashCue extends WidgetType {
     }
     return cue;
   }
+
+  // CodeMirror draws the caret from this box, and a button is as tall as the line, so the caret on the cue's line
+  // ran from the line's top to its bottom. The cue's own text has the glyph box any other line's text has.
+  coordsAt(dom: HTMLElement) {
+    const text = dom.firstChild;
+    if (text?.nodeType !== Node.TEXT_NODE) return null;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const glyphs = range.getBoundingClientRect();
+    const { left } = dom.getBoundingClientRect();
+    return { left, right: left, top: glyphs.top, bottom: glyphs.bottom };
+  }
 }
 
 const cue = Decoration.widget({ widget: new SlashCue(), side: 1 });
