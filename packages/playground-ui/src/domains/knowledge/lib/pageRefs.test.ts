@@ -55,6 +55,13 @@ describe('knowledgePageRefIndex', () => {
     expect(resolved('Workflows')).toBeUndefined();
   });
 
+  it('keeps a unique name resolving when the same page is listed twice', () => {
+    // The explorer has loaded the page and a [[page-id]] lookup fetched it again.
+    const twice = knowledgePageRefIndex([docs, workflows, { ...workflows }], new Map([['workflows', workflows]]));
+    expect(twice.resolve('Workflows')?.id).toBe('workflows');
+    expect(twice.resolve('workflows')?.id).toBe('workflows');
+  });
+
   it('skips deleted pages', () => {
     expect(resolved('gone')).toBeUndefined();
     expect(resolved('docs:mastra#gone')).toBeUndefined();

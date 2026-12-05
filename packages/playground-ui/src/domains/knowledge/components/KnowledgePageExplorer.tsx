@@ -40,7 +40,6 @@ import type { PageLinkLists } from './KnowledgePageDetail';
 import { KnowledgePageGraph } from './KnowledgePageGraph';
 import { KnowledgeNotesSkeleton, KnowledgePageSkeleton } from './KnowledgePageSkeleton';
 import { KNOWLEDGE_TREE_ROOT, KnowledgePageTree } from './KnowledgePageTree';
-import { KnowledgeSequenceItems } from './KnowledgeSequenceItems';
 import { KnowledgeSequencePreviewCard, KnowledgeSequencePreviewList } from './KnowledgeSequencePreview';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
@@ -99,7 +98,7 @@ export interface KnowledgeExplorerPageDetail {
   related: KnowledgePagePayload[];
   /** Notes on other pages that mention this one. */
   mentionedBy?: KnowledgeNotePayload[];
-  /** Set when the page is a sequence: its order and declared schemas. The explorer then lists its items through `useSequence`. */
+  /** Set when the page is a sequence: its order and declared schemas. The explorer then renders its host-owned item list. */
   sequence?: KnowledgeExplorerSequenceInfo;
 }
 
@@ -162,8 +161,6 @@ export interface KnowledgeExplorerQueryState<T> {
   isPending: boolean;
   isError: boolean;
   error: Error | null;
-  /** Fetches again after an error; the explorer offers a retry when the host passes it. */
-  refetch?: () => unknown;
 }
 
 export interface KnowledgeExplorerPageLinks {
@@ -188,6 +185,14 @@ const isJustCreated = (page: KnowledgePagePayload) => Date.now() - Date.parse(pa
  * project-scoped routes), so the explorer never knows a URL or an id outside the page ids it shows.
  * Pass the same functions every render: they are called as hooks.
  */
+export interface KnowledgeExplorerSequenceViewProps {
+  pageId: string;
+  info: KnowledgeExplorerSequenceInfo;
+  onOpenPage?: (pageId: string) => void;
+  onPageClick?: (page: KnowledgePagePayload) => void;
+  knownPages?: ReadonlyMap<string, KnowledgePagePayload>;
+}
+
 export interface KnowledgeExplorerSource {
   /** One page; `noteCursor` fetches a later page of its notes. Disabled when `pageId` is null. */
   usePage: (pageId: string | null, noteCursor?: string) => KnowledgeExplorerQueryState<KnowledgeExplorerPageDetail>;
@@ -212,11 +217,8 @@ export interface KnowledgeExplorerSource {
   usePageLinks?: (pageId: string | null) => KnowledgeExplorerQueryState<KnowledgeExplorerPageLinks>;
   /** A page's recent activity, newest first. */
   useActivity?: (pageId: string) => KnowledgeExplorerQueryState<KnowledgeExplorerActivity>;
-  /** A sequence page's items, one result per request in order (e.g. `useQueries`). Without it sequences show as plain pages. */
-  useSequence?: (
-    pageId: string,
-    requests: KnowledgeExplorerSequenceRequest[],
-  ) => Array<KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
+  /** The host owns sequence queries and composes the item-list parts. */
+  renderSequence?: (props: KnowledgeExplorerSequenceViewProps) => React.ReactNode;
   /**
    * The first `limit` items of each sequence page, in its own order, one result per id. The tree lists them
    * under an opened sequence and the graph under a focused one; they need not poll. Without it sequences
@@ -800,18 +802,15 @@ function SelectedPage({
       activity={activity.data?.events}
       sequencePreview={detail.data.sequence ? sequencePreview : undefined}
       sequence={
-        detail.data.sequence && source.useSequence ? (
-          <KnowledgeSequenceItems
-            key={pageId}
-            pageId={pageId}
-            info={detail.data.sequence}
-            useSequence={source.useSequence}
-            onOpenPage={onSelect}
-            useLinkedPages={source.useLinkedPages}
-            onPageClick={onPageClick}
-            knownPages={known}
-          />
-        ) : undefined
+        detail.data.sequence
+          ? source.renderSequence?.({
+              pageId,
+              info: detail.data.sequence,
+              onOpenPage: onSelect,
+              onPageClick,
+              knownPages: known,
+            })
+          : undefined
       }
       childPages={
         source.useTreeLevels ? (

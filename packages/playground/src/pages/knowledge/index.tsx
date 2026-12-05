@@ -12,6 +12,7 @@ import type {
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
+import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
   useKnowledgeActivity,
@@ -22,7 +23,6 @@ import {
   useKnowledgePage,
   useKnowledgePageGraph,
   useKnowledgeSearch,
-  useKnowledgeSequence,
   useKnowledgeSequencePreviews,
   useKnowledgeLinkedPages,
   useKnowledgeTreeLevels,
@@ -68,7 +68,9 @@ function Explorer({
       usePageLinks: pageId => useKnowledgePageLinks(knowledgeKey, pageId),
       useLinkedPages: keys => useKnowledgeLinkedPages(knowledgeKey, keys),
       useActivity: pageId => useKnowledgeActivity(knowledgeKey, live, pageId),
-      useSequence: (pageId, requests) => useKnowledgeSequence(knowledgeKey, live, pageId, requests),
+      renderSequence: props => (
+        <KnowledgeSequenceView key={props.pageId} {...props} knowledgeKey={knowledgeKey} live={live} />
+      ),
       useSequencePreviews: (pageIds, limit) => useKnowledgeSequencePreviews(knowledgeKey, pageIds, limit),
     }),
     [knowledgeKey, live],

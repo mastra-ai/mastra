@@ -8,9 +8,12 @@ import type {
   KnowledgeExplorerSequenceInfo,
   KnowledgeExplorerSequenceItem,
   KnowledgeExplorerSequenceRequest,
+  KnowledgeExplorerSequenceViewProps,
   KnowledgeExplorerView,
 } from './KnowledgePageExplorer';
 import { KnowledgePageExplorer } from './KnowledgePageExplorer';
+import { KnowledgeSequenceItems } from './KnowledgeSequenceItems';
+import type { KnowledgeSequenceTypeFilter } from './KnowledgeSequenceItems';
 
 const HOURS_AGO = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 const IMPORTER = { author: 'importer:kimp_cbd1e92f-c828-41a8-a118-dc6cbd322a16' };
@@ -243,6 +246,60 @@ const notes: KnowledgeNotePayload[] = [
   },
 ];
 
+/** A story host: holds the filters and cursors a real host keeps, and feeds the parts canned pages. */
+function StorySequence({ pageId, info, onOpenPage }: KnowledgeExplorerSequenceViewProps) {
+  const [query, setQuery] = useState('');
+  const [reversed, setReversed] = useState(false);
+  const [typeFilter, setTypeFilter] = useState<KnowledgeSequenceTypeFilter>({ kind: 'all' });
+  const [pages, setPages] = useState(1);
+  const position = info.orderBy === 'position';
+  const filters: KnowledgeExplorerSequenceRequest = {};
+  if (reversed) filters.order = position ? 'desc' : 'asc';
+  if (typeFilter.kind === 'type') filters.types = [typeFilter.type];
+  if (typeFilter.kind === 'untyped') filters.untyped = true;
+  if (query) filters.q = query;
+  const read = (cursor?: string) => (pageId === 'runbook' ? runbookFor : sequenceFor)({ ...filters, cursor });
+  const loaded = [read()];
+  while (loaded.length < pages && loaded.at(-1)?.nextCursor) loaded.push(read(loaded.at(-1)?.nextCursor ?? undefined));
+  const refilter =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      setPages(1);
+      set(value);
+    };
+  return (
+    <KnowledgeSequenceItems.Root>
+      <KnowledgeSequenceItems.Schema info={info} />
+      <KnowledgeSequenceItems.Filters
+        info={info}
+        from=""
+        to=""
+        reversed={reversed}
+        typeFilter={typeFilter}
+        query={query}
+        onQueryChange={refilter(setQuery)}
+        onFromChange={() => {}}
+        onToChange={() => {}}
+        onReverse={() => refilter(setReversed)(!reversed)}
+        onTypeChange={refilter(setTypeFilter)}
+      />
+      <KnowledgeSequenceItems.List
+        items={loaded.flatMap(page => page.items)}
+        info={info}
+        onOpenPage={onOpenPage}
+        query={query}
+      />
+      <KnowledgeSequenceItems.Pagination
+        error={null}
+        onRetry={() => {}}
+        hasMore={Boolean(loaded.at(-1)?.nextCursor)}
+        onLoadMore={() => setPages(count => count + 1)}
+        loadLabel={position ? 'Load more items' : 'Load older items'}
+      />
+    </KnowledgeSequenceItems.Root>
+  );
+}
+
 const ok = <T,>(data: T): KnowledgeExplorerQueryState<T> => ({ data, isPending: false, isError: false, error: null });
 const pending: KnowledgeExplorerQueryState<never> = { isPending: true, isError: false, error: null };
 const failed: KnowledgeExplorerQueryState<never> = {
@@ -315,8 +372,7 @@ function source(state: 'ready' | 'loading' | 'error'): KnowledgeExplorerSource {
           },
         ],
       }),
-    useSequence: (pageId, requests) =>
-      requests.map(request => ok(pageId === 'runbook' ? runbookFor(request) : sequenceFor(request))),
+    renderSequence: props => <StorySequence {...props} />,
   };
 }
 

@@ -1,15 +1,11 @@
-import { KnowledgeSequenceItems } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeSequenceItems';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
+import { KnowledgeSequenceView } from '../../../pages/knowledge/sequence';
 import { server } from '../../../test/msw-server';
 import { renderHookWithProviders, renderWithProviders, TEST_BASE_URL } from '../../../test/render';
-import { useKnowledgeSequence, useKnowledgeSequencePreviews } from '../use-studio-knowledge';
+import { useKnowledgeSequencePreviews } from '../use-studio-knowledge';
 import { sequenceItem, sequencePage, sequenceResponse, timelineInfo } from './fixtures/sequence';
-
-function useSequence(pageId: string, requests: Parameters<typeof useKnowledgeSequence>[3]) {
-  return useKnowledgeSequence('main', false, pageId, requests);
-}
 
 function Sequence({
   info = timelineInfo,
@@ -18,7 +14,9 @@ function Sequence({
   info?: typeof timelineInfo;
   onOpenPage?: (pageId: string) => void;
 }) {
-  return <KnowledgeSequenceItems pageId="general" info={info} useSequence={useSequence} onOpenPage={onOpenPage} />;
+  return (
+    <KnowledgeSequenceView knowledgeKey="main" live={false} pageId="general" info={info} onOpenPage={onOpenPage} />
+  );
 }
 
 describe('Studio sequence pagination', () => {
