@@ -26,15 +26,23 @@ type WireEvent = { uuid: string; event: string; distinct_id: string; properties:
 async function postHogServer(t: TestContext, respond: (request: WireRequest, response: ServerResponse) => void) {
   const evaluations: WireRequest[] = [];
   const events: WireEvent[] = [];
+  const bodyErrors: unknown[] = [];
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') {
       response.writeHead(404).end();
       return;
     }
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const buffer = Buffer.concat(chunks);
-    const body = JSON.parse((request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer).toString());
+    let body: WireRequest & { batch: WireEvent[] };
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const buffer = Buffer.concat(chunks);
+      body = JSON.parse((request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer).toString());
+    } catch (error) {
+      bodyErrors.push(error);
+      response.writeHead(400).end();
+      return;
+    }
     if (request.url?.startsWith('/flags/')) {
       evaluations.push(body);
       respond(body, response);
@@ -54,6 +62,7 @@ async function postHogServer(t: TestContext, respond: (request: WireRequest, res
   t.after(() => {
     server.close();
     server.closeAllConnections();
+    assert.deepEqual(bodyErrors, [], 'The SDK sent an unreadable request body');
   });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
