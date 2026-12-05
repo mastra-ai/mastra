@@ -6,7 +6,7 @@ Added a `placement: 'start'` option to the channel `threadLink` setting. With it
 
 ```ts
 threadLink: {
-  label: 'Open session ↗',
+  label: 'Open session →',
   placement: 'start',
   link: ({ threadId }) => `https://app.example.com/threads/${threadId}`,
 },

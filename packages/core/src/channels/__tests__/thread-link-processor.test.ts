@@ -170,7 +170,7 @@ describe('ChannelThreadLinkButtonProcessor', () => {
       },
     };
     const options: ChannelThreadLinkProcessorOptions = {
-      label: 'Open session ↗',
+      label: 'Open session →',
       placement,
       link: ({ threadId }) => `https://app.test/threads/${threadId}`,
     };
@@ -192,7 +192,7 @@ describe('ChannelThreadLinkButtonProcessor', () => {
     await step();
     expect(posts).toHaveLength(1);
     expect(JSON.stringify(posts[0])).toContain('"url":"https://app.test/threads/t1"');
-    expect(JSON.stringify(posts[0])).toContain('"label":"Open session ↗"');
+    expect(JSON.stringify(posts[0])).toContain('"label":"Open session →"');
     expect(statuses).toEqual(['is thinking...']);
     await feed(replyText);
     expect(await feed(replyEnd)).toBe(replyEnd);
@@ -203,7 +203,7 @@ describe('ChannelThreadLinkButtonProcessor', () => {
     await step();
     expect(posts).toHaveLength(1);
     await feed(replyText);
-    expect(await feed(replyEnd)).toMatchObject({ payload: { text: expect.stringContaining('Open session ↗') } });
+    expect(await feed(replyEnd)).toMatchObject({ payload: { text: expect.stringContaining('Open session →') } });
   });
 
   it('posts nothing on a reused thread or with the default reply placement', async () => {
