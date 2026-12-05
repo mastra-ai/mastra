@@ -24,8 +24,16 @@ export type TokenCounterModelContext = {
   modelId?: string;
 };
 
+export type TokenCountingApiKeys = {
+  openai?: string;
+  anthropic?: string;
+  google?: string;
+};
+
 type TokenCounterOptions = {
   model?: string | TokenCounterModelContext;
+  /** Keys for provider token-count endpoints. A key set here is used instead of the provider's env var. */
+  apiKeys?: TokenCountingApiKeys;
 };
 
 type ImageTokenDetail = 'low' | 'high' | 'auto';
@@ -1037,7 +1045,12 @@ function estimateGoogleImageTokens(
   };
 }
 
-function getProviderApiKey(provider: string): string | undefined {
+function getProviderApiKey(provider: string, apiKeys?: TokenCountingApiKeys): string | undefined {
+  const configured = apiKeys?.[provider as keyof TokenCountingApiKeys];
+  if (typeof configured === 'string' && configured.trim().length > 0) {
+    return configured.trim();
+  }
+
   for (const envVar of PROVIDER_API_KEY_ENV_VARS[provider] ?? []) {
     const value = process.env[envVar];
     if (typeof value === 'string' && value.trim().length > 0) {
@@ -1252,8 +1265,12 @@ function toGooglePart(part: CacheablePart): Record<string, unknown> | undefined 
   return { inlineData: { mimeType, data: base64 } };
 }
 
-async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('openai');
+async function fetchOpenAIAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKeys?: TokenCountingApiKeys,
+): Promise<number | undefined> {
+  const apiKey = getProviderApiKey('openai', apiKeys);
   const inputPart = toOpenAIInputPart(part);
   if (!apiKey || !inputPart) return undefined;
 
@@ -1288,8 +1305,9 @@ async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: Cacheab
 async function fetchAnthropicAttachmentTokenEstimate(
   modelId: string,
   part: CacheablePart,
+  apiKeys?: TokenCountingApiKeys,
 ): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('anthropic');
+  const apiKey = getProviderApiKey('anthropic', apiKeys);
   const contentPart = toAnthropicContentPart(part);
   if (!apiKey || !contentPart) return undefined;
 
@@ -1317,8 +1335,12 @@ async function fetchAnthropicAttachmentTokenEstimate(
   }
 }
 
-async function fetchGoogleAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('google');
+async function fetchGoogleAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKeys?: TokenCountingApiKeys,
+): Promise<number | undefined> {
+  const apiKey = getProviderApiKey('google', apiKeys);
   const googlePart = toGooglePart(part);
   if (!apiKey || !googlePart) return undefined;
 
@@ -1360,6 +1382,7 @@ export class TokenCounter {
       : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
   }
   private readonly defaultModelContext?: ParsedModelContext;
+  private readonly apiKeys?: TokenCountingApiKeys;
   private readonly inFlightAttachmentCounts = new Map<string, Promise<number | undefined>>();
   private readonly multimodalToolResultCounts = new WeakMap<object, { resultKey: string; tokens: number }>();
 
@@ -1371,6 +1394,7 @@ export class TokenCounter {
 
   constructor(options?: TokenCounterOptions) {
     this.defaultModelContext = parseModelContext(options?.model);
+    this.apiKeys = options?.apiKeys;
   }
 
   runWithModelContext<T>(model: string | TokenCounterModelContext | undefined, fn: () => T): T {
@@ -1776,15 +1800,15 @@ export class TokenCounter {
 
     try {
       if (provider === 'openai') {
-        return await fetchOpenAIAttachmentTokenEstimate(modelId, part);
+        return await fetchOpenAIAttachmentTokenEstimate(modelId, part, this.apiKeys);
       }
 
       if (provider === 'google') {
-        return await fetchGoogleAttachmentTokenEstimate(modelId, part);
+        return await fetchGoogleAttachmentTokenEstimate(modelId, part, this.apiKeys);
       }
 
       if (provider === 'anthropic') {
-        return await fetchAnthropicAttachmentTokenEstimate(modelId, part);
+        return await fetchAnthropicAttachmentTokenEstimate(modelId, part, this.apiKeys);
       }
     } catch {
       return undefined;

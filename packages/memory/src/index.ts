@@ -2468,6 +2468,7 @@ ${workingMemory}`;
             instruction: omConfig.observation.instruction,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
+            tokenCounting: omConfig.observation.tokenCounting,
             continuationHints: omConfig.observation.continuationHints,
             maxRetries: omConfig.observation.maxRetries,
             failurePolicy: omConfig.observation.failurePolicy,

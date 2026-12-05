@@ -333,6 +333,24 @@ export interface ObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+
+  /**
+   * Token counting for attachments (images and PDFs).
+   *
+   * By default, attachments are estimated locally. When a provider's API key is set
+   * (in `apiKeys` or in the provider's env var), attachments for that provider's models are
+   * counted with its token-count endpoint: OpenAI `input_tokens`, Anthropic `count_tokens`,
+   * Gemini `countTokens`. If the call fails or times out, the local estimate is used.
+   * Models behind `mastra/` and `openrouter/` always use the local estimate.
+   */
+  tokenCounting?: {
+    /** API keys for provider token-count endpoints. A key set here is used instead of the env var. */
+    apiKeys?: {
+      openai?: string;
+      anthropic?: string;
+      google?: string;
+    };
+  };
 }
 
 /**

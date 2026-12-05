@@ -383,6 +383,113 @@ describe('TokenCounter', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    describe('configured provider API keys', () => {
+      const remotePdfMessage = () =>
+        createMessage({
+          format: 2,
+          parts: [
+            {
+              type: 'file',
+              data: 'https://example.com/specs/plan.pdf',
+              mimeType: 'application/pdf',
+              filename: 'plan.pdf',
+            },
+          ],
+        });
+
+      it.each([
+        {
+          provider: 'openai',
+          model: 'openai/gpt-5',
+          envVars: ['OPENAI_API_KEY'],
+          body: { input_tokens: 4321 },
+          readKey: (init: RequestInit) => (init.headers as Record<string, string>).Authorization,
+          expectedKey: 'Bearer configured-openai',
+        },
+        {
+          provider: 'anthropic',
+          model: 'anthropic/claude-sonnet-4-5',
+          envVars: ['ANTHROPIC_API_KEY'],
+          body: { input_tokens: 4321 },
+          readKey: (init: RequestInit) => (init.headers as Record<string, string>)['x-api-key'],
+          expectedKey: 'configured-anthropic',
+        },
+        {
+          provider: 'google',
+          model: 'google/gemini-2.5-flash',
+          envVars: ['GOOGLE_GENERATIVE_AI_API_KEY', 'GOOGLE_API_KEY'],
+          body: { totalTokens: 4321 },
+          readKey: (init: RequestInit) => (init.headers as Record<string, string>)['x-goog-api-key'],
+          expectedKey: 'configured-google',
+        },
+      ])('counts $provider attachments with a configured key and no env key', async c => {
+        for (const envVar of c.envVars) vi.stubEnv(envVar, '');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => c.body });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const counter = new TokenCounter({
+          model: c.model,
+          apiKeys: { [c.provider]: `configured-${c.provider}` },
+        });
+        const tokens = await counter.countMessageAsync(remotePdfMessage());
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(c.readKey(fetchMock.mock.calls[0]![1])).toBe(c.expectedKey);
+        expect(tokens).toBeGreaterThan(4321);
+      });
+
+      it('prefers the configured key over the env key', async () => {
+        vi.stubEnv('OPENAI_API_KEY', 'env-openai');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 10 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const counter = new TokenCounter({ model: 'openai/gpt-5', apiKeys: { openai: 'configured-openai' } });
+        await counter.countMessageAsync(remotePdfMessage());
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect((fetchMock.mock.calls[0]![1].headers as Record<string, string>).Authorization).toBe(
+          'Bearer configured-openai',
+        );
+      });
+
+      it('keeps the local estimate when no key is configured or set in the env', async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn();
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const counter = new TokenCounter({ model: 'openai/gpt-5', apiKeys: { anthropic: 'other-provider' } });
+        const tokens = await counter.countMessageAsync(remotePdfMessage());
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(tokens).toBeGreaterThan(0);
+      });
+
+      it('falls back to the local estimate when the provider rejects the configured key', async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const counter = new TokenCounter({ model: 'openai/gpt-5', apiKeys: { openai: 'bad-key' } });
+        const tokens = await counter.countMessageAsync(remotePdfMessage());
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(tokens).toBeGreaterThan(0);
+      });
+
+      it('never sends a configured key for mastra/ or openrouter/ models', async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn();
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        for (const model of ['mastra/openai/gpt-5', 'openrouter/openai/gpt-5']) {
+          const counter = new TokenCounter({ model, apiKeys: { openai: 'configured-openai' } });
+          await counter.countMessageAsync(remotePdfMessage());
+        }
+
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+    });
+
     it('extracts inline image dimensions from image bytes when metadata is missing', () => {
       const counter = new TokenCounter({ model: 'openai/gpt-4o' });
       const message = createMessage({

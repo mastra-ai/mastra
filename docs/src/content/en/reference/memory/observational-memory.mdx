@@ -205,6 +205,13 @@ By default, live date hints follow the observation block rather than changing it
             defaultValue: "['image/*', 'application/pdf']",
           },
           {
+            name: 'tokenCounting',
+            type: '{ apiKeys?: { openai?: string; anthropic?: string; google?: string } }',
+            description:
+              "Counts image and PDF tokens with the provider's token-count endpoint instead of a local estimate. By default, attachments are estimated locally. When a provider's key is set in `apiKeys`, or in its environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`), attachments for that provider's models are counted with its endpoint. A key in `apiKeys` takes precedence over the environment variable. If the call fails or times out, the local estimate is used. Models behind `mastra/` and `openrouter/` always use the local estimate.",
+            isOptional: true,
+          },
+          {
             name: 'maxRetries',
             type: 'number',
             description:
