@@ -297,6 +297,36 @@ async function harness(
       },
       'admin',
     );
+    // Only routes move a card on a pull request event that doesn't settle it, and Factory's default
+    // ones are Work's: the admin writes Ship's, trusting only people with write access (or Factory).
+    const trustedActor = { field: 'actor.trusted', operator: 'equals', value: true } as const;
+    await seeded.boards.createIntakeRoute(
+      scope,
+      {
+        name: "Ship's builds go out for review",
+        on: ['pull_request.opened'],
+        when: {
+          operator: 'AND',
+          conditions: [
+            { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+            { field: 'card.phase', operator: 'in', value: ['make', 'check'] },
+            trustedActor,
+          ],
+        },
+        target: { boardKey: 'ship', phaseKey: 'pr' },
+      },
+      'admin',
+    );
+    await seeded.boards.createIntakeRoute(
+      scope,
+      {
+        name: 'Pushes re-review on Ship',
+        on: ['pull_request.synchronized'],
+        when: { operator: 'AND', conditions: [{ field: 'card.phase', operator: 'in', value: ['pr'] }, trustedActor] },
+        target: { boardKey: 'ship', phaseKey: 'pr' },
+      },
+      'admin',
+    );
     const routes = await seeded.boards.listIntakeRoutes(scope);
     await seeded.boards.reorderIntakeRoutes(
       scope,

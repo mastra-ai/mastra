@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import {
+  OBSERVABILITY_LIST_POLL_INTERVAL_MS,
+  OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
+} from '@mastra/react/hooks/observability';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
 import { Profiler, useState } from 'react';
@@ -58,13 +62,9 @@ import {
 } from './fixtures/traces-explorer';
 import { StudioFilterBar, StudioPanel, StudioSavedViews, StudioTracesExplorer } from './studio-traces-explorer';
 import type { StudioPanelProps, StudioTracesExplorerProps } from './studio-traces-explorer';
-import {
-  OBSERVABILITY_LIST_POLL_INTERVAL_MS,
-  OBSERVABILITY_LIST_REFETCH_INTERVAL_MS,
-} from '@/domains/observability/list-polling';
 import { savedViewFromSearchParams } from '@/domains/observability/saved-view-state';
-import { SavedViewsProvider } from '@/domains/observability/saved-views';
 import { createInMemorySavedViewsSource } from '@/domains/observability/saved-views/__tests__/fixtures/in-memory-source';
+import { SavedViewsHost } from '@/domains/observability/saved-views/__tests__/fixtures/saved-views-host';
 import { FilterBar } from '@/ds/components/FilterBar';
 import type { FilterBarExpression, FilterBarField } from '@/ds/components/FilterBar';
 import { TestLinkProvider } from '@/test/link-provider';
@@ -1877,13 +1877,13 @@ describe('TracesExplorer.Layout', () => {
       });
       const source = createInMemorySavedViewsSource([{ name: 'Errors', state }]);
       renderWithProviders(
-        <SavedViewsProvider source={source} queryKeyScope={['test']}>
+        <SavedViewsHost source={source}>
           <TestLinkProvider>
             <SearchParamsHost initial="">
               {urlState => <Harness tabs={<StudioSavedViews {...urlState} />} />}
             </SearchParamsHost>
           </TestLinkProvider>
-        </SavedViewsProvider>,
+        </SavedViewsHost>,
       );
       await screen.findByText('What is the weather in Paris?');
 

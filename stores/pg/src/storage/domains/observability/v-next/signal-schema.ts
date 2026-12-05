@@ -205,6 +205,9 @@ export const SPAN_LIGHT_SELECT_COLUMN_NAMES = [
   'isPending',
   'startedAt',
   'endedAt',
+  'outcome',
+  'stopReason',
+  'stopReasonContext',
 ] as const;
 
 function quotedColumnName(name: string): string {

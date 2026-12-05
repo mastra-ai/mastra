@@ -1,11 +1,10 @@
 import type { ModelPack, ModelSelectionRequest } from '@internal/factory-contract';
-import { useAvailableModelsQuery } from '@mastra/react/hooks/factory';
 import type { ReactNode } from 'react';
 import type { ChatSessionContextApi } from '../../context/ChatSessionContext';
 import { useSessionHost } from '../../context/SessionHostContext';
 import { useChatConnection } from '../../context/useChatConnection';
+import { useChatModelCatalog, useChatModelFactoryId } from '../../context/useChatModelCatalog';
 import { useChatModels } from '../../context/useChatModels';
-import { useChatModelScope } from '../../context/useChatModelScope';
 
 import { useChatSessionContext } from '../../context/useChatSessionContext';
 import { useOptionalChatThinking } from '../../context/useChatThinking';
@@ -46,10 +45,12 @@ function canSwitchModel({
 
 function useModelSwitch() {
   const chatSession = useChatSessionContext();
-  const { activeModelId, modelPacks, defaultModelPack, selectedPack, switching, select } = useChatModels();
+  const { activeModelId, modelPacks, defaultModelPack, selectedPack, packsRunFirstModelOnly, switching, select } =
+    useChatModels();
   const thinking = useOptionalChatThinking();
-  const { catalogTarget, modelScope, scopeLoading } = useChatModelScope();
-  const modelsQuery = useAvailableModelsQuery(catalogTarget);
+  const catalog = useChatModelCatalog();
+  const models = catalog?.models;
+  const modelsError = catalog?.modelsError;
   const defaultPackModelId = defaultModelPack?.models[0]?.modelId;
 
   const pick = (selection: ModelSelectionRequest, fallbackMessage: string) => {
@@ -60,21 +61,23 @@ function useModelSwitch() {
   };
 
   return {
-    modelsQuery,
+    models,
+    modelsError,
     activeModelId,
     modelPacks,
     defaultModelPack,
     selectedPack,
-    scopeLoading,
+    packsRunFirstModelOnly,
+    modelScope: catalog?.modelScope,
     busy: switching,
     switchable: select !== undefined && canSwitchModel(chatSession),
-    locked: switching || modelsQuery.isPending || scopeLoading,
+    locked: switching || (models === undefined && !modelsError),
     canReset:
       chatSession.kind === 'user' &&
-      modelScope !== 'factory' &&
+      catalog?.modelScope !== 'factory' &&
       defaultModelPack !== undefined &&
       selectedPack?.id !== defaultModelPack.id &&
-      Boolean(modelsQuery.data?.some(model => model.id === defaultPackModelId)),
+      Boolean(models?.some(model => model.id === defaultPackModelId)),
     pickModel: (modelId: string) => {
       if (selectedPack || modelId !== activeModelId) {
         pick({ kind: 'model', modelId, thinkingLevel: thinking?.override }, 'Failed to switch model');
@@ -116,11 +119,21 @@ function ModelMenu({
   unavailableReason,
   children,
 }: ModelMenuProps) {
-  const { modelsQuery, activeModelId, selectedPack, modelPacks, defaultModelPack, canReset, locked } = modelSwitch;
+  const {
+    models,
+    modelScope,
+    activeModelId,
+    selectedPack,
+    modelPacks,
+    defaultModelPack,
+    packsRunFirstModelOnly,
+    canReset,
+    locked,
+  } = modelSwitch;
   const { LinkComponent, links } = useSessionHost();
-  const { factoryId, modelScope } = useChatModelScope();
+  const factoryId = useChatModelFactoryId();
   const organizationScoped = useOrganizationScopedFactory();
-  const catalog = modelsQuery.data ?? [];
+  const catalog = models ?? [];
   const selected = catalog.find(option => option.id === activeModelId);
   const selectedProvider = selected?.provider ?? activeModelId?.split('/')[0];
   const value =
@@ -147,6 +160,7 @@ function ModelMenu({
             disabled={locked}
             onPick={modelSwitch.pickPack}
             renderProviderIcon={renderProviderIcon}
+            note={packsRunFirstModelOnly ? 'Only the first model in each pack runs here.' : undefined}
           />
         </>
       }
@@ -202,7 +216,7 @@ function LockedModelMenu({
 
 export function ModelPicker() {
   const modelSwitch = useModelSwitch();
-  const { modelsQuery, activeModelId, selectedPack, scopeLoading, switchable, busy } = modelSwitch;
+  const { models, modelsError, activeModelId, selectedPack, switchable, busy } = modelSwitch;
   const { modelLockedReason } = useChatSessionContext();
   const { status } = useChatConnection();
   const { isLoading, error, fallbackModelId } = useChatModels();
@@ -229,10 +243,7 @@ export function ModelPicker() {
   const label = activeModelId ? formatModelName(activeModelId) : 'No model';
   const fallbackNotice = fallbackModelId ? `Fallback: ${label} unavailable` : undefined;
   const notConfigured =
-    !scopeLoading &&
-    Boolean(activeModelId) &&
-    modelsQuery.isSuccess &&
-    !modelsQuery.data.some(model => model.id === activeModelId);
+    Boolean(activeModelId) && models !== undefined && !models.some(model => model.id === activeModelId);
   const trigger = (
     <>
       <ModelProviderMark modelId={displayedModelId} provider={displayedModelId?.split('/')[0]} />
@@ -272,11 +283,11 @@ export function ModelPicker() {
     );
   }
 
-  const noModelsToOffer = !modelsQuery.isPending && !modelsQuery.data?.length;
-  if (modelsQuery.isError && noModelsToOffer) {
+  const noModelsToOffer = (models !== undefined || modelsError !== undefined) && !models?.length;
+  if (modelsError && noModelsToOffer) {
     const unavailableLabel = `${label}: model list unavailable`;
     return (
-      <span className="text-destructive-foreground" aria-label={unavailableLabel} title={modelsQuery.error.message}>
+      <span className="text-destructive-foreground" aria-label={unavailableLabel} title={modelsError.message}>
         <Metadata>
           <Metadata.Item>{label}</Metadata.Item>
           <Metadata.Item>model list unavailable</Metadata.Item>
@@ -330,7 +341,7 @@ export function ModelPicker() {
 
 export function ChangeModelAction() {
   const modelSwitch = useModelSwitch();
-  if (!modelSwitch.switchable || !modelSwitch.modelsQuery.data?.length) return null;
+  if (!modelSwitch.switchable || !modelSwitch.models?.length) return null;
   return (
     <ModelMenu modelSwitch={modelSwitch} side="bottom" align="start">
       Change model

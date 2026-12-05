@@ -66,6 +66,7 @@ import type {
   DurableToolCallOutput,
   RunRegistryEntry,
 } from '../types';
+import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -93,6 +94,7 @@ import {
   expandDurableSteps,
   carriedSpanClocks,
 } from './shared';
+import { awaitCompletionPublishes, markRunEnded } from './shared/background-results';
 import {
   createDurableBackgroundTaskCheckStep,
   createDurableGoalStep,
@@ -369,6 +371,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           agentId,
           mastra,
           claim: getExecutionClaim(predicateParams.requestContext, runId),
+          // The iteration that wrote a tripwire part keeps its deferred step-finish off the thread.
+          threadState: { closed: state.threadTripwire === true },
         }),
     };
   }
@@ -419,6 +423,26 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
   protected override emitChunk(runtime: DurableLoopRuntime, chunk: unknown): void | Promise<void> {
     if (!runtime.pubsub) return;
     return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any);
+  }
+
+  /**
+   * Publish a signal part the loop drained into the transcript. Plain enqueues signal parts past the
+   * output processors, so they are final as produced and go out marked processed.
+   */
+  #emitSignalPart(
+    runtime: DurableLoopRuntime,
+    params: { getInitData(): unknown; requestContext?: any },
+    chunk: unknown,
+  ): void | Promise<void> {
+    if (!runtime.pubsub) return;
+    // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+    const leaves = leavesOutputProcessorsToCaller(
+      (params.getInitData() as DurableAgenticWorkflowInput).options,
+      getRunRegistryEntry(runtime.runId, runtime.mastra),
+      params.requestContext,
+      runtime.runId,
+    );
+    return emitChunkEvent(runtime.pubsub, runtime.runId, chunk as any, leaves ? undefined : true);
   }
 
   // ── Step factories ─────────────────────────────────────────────────────
@@ -473,7 +497,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: sealMessageId => list().rotateResponseMessageId(sealMessageId),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, stepParams, chunk),
             sealMessageId: execOutput.messageId,
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
@@ -841,6 +865,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         }
 
         try {
+          // The one chunk of a run that is not final at the source: it goes out unmarked, and the
+          // starting process's reader runs the output processors over it. ChannelReplyStreamProcessor
+          // pairs step-finish with the step's earlier parts, so it needs the state of the process that
+          // ran the model step, after the step's tools ran. This process may hold neither, and the model
+          // step runs before the tools. Processor state shared across servers is Linear COR-1401. The
+          // step-finish of a failed step goes out the same way (llm-execution's emitFatalErrorBail).
           await this.emitChunk(rt, deferredChunk);
           if (nextCursor) state.responseMessagesCursor = nextCursor;
         } catch (error) {
@@ -911,7 +941,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             drainPendingSignals,
             rotateResponseMessageId: () => list().rotateResponseMessageId(),
             addSignal: signal => list().addSignal(signal),
-            emitChunk: chunk => this.emitChunk(rt, chunk),
+            emitChunk: chunk => this.#emitSignalPart(rt, params, chunk),
             // Durable's shipped contract: drain is best-effort — redelivery
             // re-runs this site and signals stay queued on failure.
             errorPolicy: 'best-effort',
@@ -1216,6 +1246,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
                 agentId: state.agentId,
                 mastra,
                 claim: getExecutionClaim(requestContext, state.runId),
+                // After a tripwire part, the finish chunks and FINISH stay off the thread, including after this
+                // step's own tripwire, which closes the state as it is written.
+                threadState: { closed: state.threadTripwire === true },
               });
             const logger = mastra?.getLogger?.();
 
@@ -1280,9 +1313,21 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             }
 
             const tripwire = finishResult.tripwire;
+            // A process without the call's own outputProcessors leaves every chunk to the reader, unmarked.
+            const finalMark = leavesOutputProcessorsToCaller(
+              initData.options,
+              getRunRegistryEntry(state.runId, mastra as Mastra | undefined),
+              requestContext,
+              state.runId,
+            )
+              ? undefined
+              : true;
             if (pubsub && !tripwire) {
+              // The structuring model's chunks are final: plain's StructuredOutputProcessor enqueues them
+              // past the output processors, so readers must not run processors over them again. They
+              // stay after step-finish, where the structuring pass runs (D2).
               for (const chunk of finishResult.structuredOutputChunks ?? []) {
-                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any);
+                await emitChunkEvent(pubsub, state.runId, { ...chunk, runId: state.runId } as any, true);
               }
             }
 
@@ -1293,12 +1338,13 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             }
 
             if (tripwire && pubsub) {
-              await emitChunkEvent(pubsub, state.runId, {
-                type: 'tripwire',
-                runId: state.runId,
-                from: ChunkFrom.AGENT,
-                payload: tripwire,
-              });
+              // Marked processed: plain enqueues a processor's tripwire past the output processors.
+              await emitChunkEvent(
+                pubsub,
+                state.runId,
+                { type: 'tripwire', runId: state.runId, from: ChunkFrom.AGENT, payload: tripwire },
+                finalMark,
+              );
             }
 
             // generateTitle.emitEvent: hold FINISH until the title is saved, then stream it as a
@@ -1306,11 +1352,13 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             if (pubsub && !tripwire && finishResult.titleForStream) {
               const title = await finishResult.titleForStream;
               if (title && initData.state?.threadId) {
-                await emitChunkEvent(pubsub, state.runId, {
-                  type: 'data-thread-title',
-                  data: { threadId: initData.state.threadId, title },
-                  transient: true,
-                });
+                // Marked processed: plain writes the title through the finish writer, past the output processors.
+                await emitChunkEvent(
+                  pubsub,
+                  state.runId,
+                  { type: 'data-thread-title', data: { threadId: initData.state.threadId, title }, transient: true },
+                  finalMark,
+                );
               }
             }
 
@@ -1347,6 +1395,23 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               state: () => params.getState([CONSUMED_SIGNAL_IDS_KEY]),
             });
             if (closing) await closing;
+
+            // Background results this process is still processing go out before FINISH, after which no
+            // reader takes them. At the limit each call still pending gets a fixed tool-error instead, so
+            // the stream ends with an outcome for every call; its result, already saved, is then not
+            // published. Publishes in another process are not seen here (COR-1710).
+            if (
+              !(await awaitCompletionPublishes(getRunRegistryEntry(state.runId, mastra as Mastra | undefined), {
+                abandonAtLimit: true,
+              }))
+            ) {
+              logger?.warn?.('[DurableAgent] Background task results are still being processed at the end of the run', {
+                runId: state.runId,
+              });
+            }
+
+            // A background result that finishes from here on goes out unprocessed: no reader takes it.
+            markRunEnded(state.runId, mastra as Mastra | undefined);
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {

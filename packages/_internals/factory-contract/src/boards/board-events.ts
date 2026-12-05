@@ -155,8 +155,11 @@ export function combineUpdates(events: readonly BoardEventFacts[]): BoardEventFa
   const folded = events.some(event => event.actorTrusted === undefined)
     ? identified
     : { ...identified, actorTrusted: events.every(event => event.actorTrusted === true) };
-  if (events.some(event => event.pullRequestTrusted === undefined)) return folded;
-  return { ...folded, pullRequestTrusted: events.every(event => event.pullRequestTrusted === true) };
+  const trusted = events.some(event => event.pullRequestTrusted === undefined)
+    ? folded
+    : { ...folded, pullRequestTrusted: events.every(event => event.pullRequestTrusted === true) };
+  if (events.some(event => event.pullRequestWorking === undefined)) return trusted;
+  return { ...trusted, pullRequestWorking: events.every(event => event.pullRequestWorking === true) };
 }
 
 /**
@@ -184,9 +187,9 @@ export function testsField(group: RuleGroup | null, field: string): boolean {
   );
 }
 
-/** Whether the one condition only lets a trusted author's pull request through. */
-function requiresTrust(condition: RuleCondition): boolean {
-  if (condition.field !== 'pullRequest.trusted') return false;
+/** Whether the one condition only lets the event through when `field` (a trust fact) holds. */
+function requiresTrust(condition: RuleCondition, field: string): boolean {
+  if (condition.field !== field) return false;
   return (
     (condition.operator === 'equals' && condition.value === true) ||
     (condition.operator === 'not_equals' && condition.value === false)
@@ -194,27 +197,28 @@ function requiresTrust(condition: RuleCondition): boolean {
 }
 
 /**
- * Whether every way the group can match demands a trusted pull request author: one of an AND's
- * conditions requires it, or every branch of an OR does. Presence alone is not enough — an OR
- * that names `pullRequest.trusted` in one branch still matches an outside author through another.
+ * Whether every way the group can match demands that the trust fact `field` holds: one of an AND's
+ * conditions requires it, or every branch of an OR does. Presence alone is not enough — an OR that
+ * names the field in one branch still matches without it through another.
  */
-export function requiresTrustedPullRequest(group: RuleGroup | null): boolean {
+export function requiresTrusted(group: RuleGroup | null, field: 'pullRequest.trusted' | 'actor.trusted'): boolean {
   if (!group) return false;
   const requires = (member: RuleGroup | RuleCondition): boolean =>
-    'field' in member ? requiresTrust(member) : requiresTrustedPullRequest(member);
+    'field' in member ? requiresTrust(member, field) : requiresTrusted(member, field);
   if (group.operator === 'OR') return group.conditions.length > 0 && group.conditions.every(requires);
   return group.conditions.some(requires);
 }
 
 /**
- * Whether a rule's card moves would also act for outside authors' pull requests: it listens on a
- * pull request event that doesn't settle one, and its conditions don't demand a trusted author on
- * every path a card can match through.
+ * Whether a rule's card moves would also act on an outsider's say-so: it listens on a pull request
+ * event that doesn't settle one, and its conditions demand neither a trusted actor nor a trusted
+ * pull request author on every path a card can match through.
  */
 export function matchesOutsiderPullRequests(on: readonly string[], when: RuleGroup | null): boolean {
   return (
     on.some(event => event.startsWith('pull_request.') && !SETTLING_PULL_REQUEST_EVENTS.has(event)) &&
-    !requiresTrustedPullRequest(when)
+    !requiresTrusted(when, 'actor.trusted') &&
+    !requiresTrusted(when, 'pullRequest.trusted')
   );
 }
 
@@ -266,6 +270,12 @@ export interface BoardEventFacts {
    */
   actorTrusted?: boolean;
   /**
+   * On a pull request event: whether that pull request is the card's own, or the one the card
+   * works on (its session's, or the one a person picked). An outsider's pull request merely linked
+   * to an issue's card is not.
+   */
+  pullRequestWorking?: boolean;
+  /**
    * On the `pull_request.opened` a pull request linking to the card of the issue it closes brings:
    * that card as it was before the pull request joined it (see `closedIssueRuleFacts`).
    */
@@ -281,6 +291,11 @@ export function eventRuleFacts(event: BoardEventFacts): Record<string, unknown> 
     'event.labels.removed': event.labels?.removed,
     'event.assignees.added': event.assignees?.added,
     'event.assignees.removed': event.assignees?.removed,
+    // Fail closed: an event that doesn't say is from an untrusted actor, about a pull request the
+    // card doesn't work on.
+    ...(isPullRequestEvent(event.type)
+      ? { 'actor.trusted': event.actorTrusted === true, 'pullRequest.working': event.pullRequestWorking === true }
+      : {}),
   };
 }
 
@@ -300,8 +315,19 @@ export const CHANGE_RULE_FIELDS = [
   'event.assignees.removed',
 ] as const;
 
+/**
+ * What a pull request event says about who caused it and which pull request it is: whether the
+ * actor has write access (or is Factory), and whether the pull request is the one the card works on.
+ */
+export const PULL_REQUEST_EVENT_RULE_FIELDS = ['actor.trusted', 'pullRequest.working'] as const;
+
 /** Facts a route's `when` can test about the event, besides the card's own facts. */
-export const EVENT_RULE_FIELDS = ['event.type', 'event.reason', ...CHANGE_RULE_FIELDS] as const;
+export const EVENT_RULE_FIELDS = [
+  'event.type',
+  'event.reason',
+  ...CHANGE_RULE_FIELDS,
+  ...PULL_REQUEST_EVENT_RULE_FIELDS,
+] as const;
 
 /** Facts about the card an event would move; a new item has no card yet. */
 export const CARD_MOVE_RULE_FIELDS = ['card.phase'] as const;
@@ -382,6 +408,13 @@ export function routeEventsProblem(on: readonly string[], when: RuleGroup | null
   }
   if (when && on.every(onlyFilesNewCards) && namesField(when, CARD_MOVE_RULE_FIELDS)) {
     return '`card.phase` only applies to routes that move an existing card: a new item has no card yet.';
+  }
+  if (
+    when &&
+    !on.some(event => event.startsWith('pull_request.')) &&
+    namesField(when, PULL_REQUEST_EVENT_RULE_FIELDS)
+  ) {
+    return '`actor.trusted` and `pullRequest.working` only apply to routes that handle a pull_request.* event.';
   }
   if (when && !on.some(isUpdateEvent) && namesField(when, CHANGE_RULE_FIELDS)) {
     return 'What changed (`event.labels.*`, `event.assignees.*`) only applies to routes that handle work_item.updated or pull_request.updated.';

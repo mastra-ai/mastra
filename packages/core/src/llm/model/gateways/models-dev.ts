@@ -116,6 +116,18 @@ function resolveApiKeyFromEnv(apiKeyEnvVar: ProviderConfig['apiKeyEnvVar']): str
 // which providers from models.dev should be included in the registry.
 // At runtime, buildUrl() and buildHeaders() use the pre-generated PROVIDER_REGISTRY instead.
 const PROVIDER_OVERRIDES: Record<string, Partial<ProviderConfig>> = {
+  'cloudflare-ai-gateway': {
+    url: 'https://gateway.ai.cloudflare.com/v1/${CLOUDFLARE_ACCOUNT_ID}/${CLOUDFLARE_GATEWAY_ID}/compat',
+    apiKeyEnvVar: 'CLOUDFLARE_API_TOKEN',
+    npm: '@ai-sdk/openai-compatible',
+    modelOverrides: {},
+  },
+  cohere: {
+    url: 'https://api.cohere.ai/compatibility/v1',
+    apiKeyEnvVar: 'COHERE_API_KEY',
+    npm: '@ai-sdk/openai-compatible',
+    modelOverrides: {},
+  },
   google: {
     apiKeyEnvVar: ['GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
   },
@@ -238,11 +250,11 @@ export class ModelsDevGateway extends MastraModelGateway {
         // Collect per-model endpoint/shape/SDK overrides. Some providers serve
         // individual models over a different endpoint or request shape than the
         // provider default (e.g. OpenAI Responses vs chat-completions).
-        const modelOverrides: Record<string, ModelProviderOverride> = {};
+        const catalogModelOverrides: Record<string, ModelProviderOverride> = {};
         for (const [modelId, modelInfo] of allModels) {
           const ov = modelInfo?.provider;
           if (ov && (ov.api || ov.shape || ov.npm)) {
-            modelOverrides[modelId] = { api: ov.api, shape: ov.shape, npm: ov.npm };
+            catalogModelOverrides[modelId] = { api: ov.api, shape: ov.shape, npm: ov.npm };
           }
         }
 
@@ -267,6 +279,8 @@ export class ModelsDevGateway extends MastraModelGateway {
           ? PROVIDER_OVERRIDES[normalizedId]?.apiKeyHeader || 'Authorization'
           : undefined;
 
+        const npm = PROVIDER_OVERRIDES[normalizedId]?.npm ?? providerInfo.npm;
+        const modelOverrides = PROVIDER_OVERRIDES[normalizedId]?.modelOverrides ?? catalogModelOverrides;
         providerConfigs[normalizedId] = {
           url,
           apiKeyEnvVar,
@@ -278,13 +292,7 @@ export class ModelsDevGateway extends MastraModelGateway {
           gateway: `models.dev`,
           // Only store npm when it's a non-default SDK (not openai-compatible/gateway) to keep the registry small
           // Overrides take priority (e.g., moonshotai uses @ai-sdk/anthropic, not the openai-compatible listed in models.dev)
-          npm:
-            PROVIDER_OVERRIDES[normalizedId]?.npm ||
-            (providerInfo.npm &&
-            providerInfo.npm !== '@ai-sdk/openai-compatible' &&
-            providerInfo.npm !== '@ai-sdk/gateway'
-              ? providerInfo.npm
-              : undefined),
+          npm: npm !== '@ai-sdk/openai-compatible' && npm !== '@ai-sdk/gateway' ? npm : undefined,
           modelOverrides: Object.keys(modelOverrides).length > 0 ? modelOverrides : undefined,
           deprecatedModels: deprecatedModelIds.length > 0 ? deprecatedModelIds : undefined,
         };
@@ -350,7 +358,7 @@ export class ModelsDevGateway extends MastraModelGateway {
       return;
     }
 
-    return interpolateUrlTemplate(template, envVars);
+    return interpolateUrlTemplate(template, envVars, { rejectBlank: providerId === 'cloudflare-ai-gateway' });
   }
 
   getApiKey(modelId: string): Promise<string> {
@@ -366,7 +374,7 @@ export class ModelsDevGateway extends MastraModelGateway {
 
     const apiKey = resolveApiKeyFromEnv(config.apiKeyEnvVar);
 
-    if (!apiKey) {
+    if (!apiKey || ((provider === 'cloudflare-ai-gateway' || provider === 'cohere') && apiKey.trim() === '')) {
       const envVarDisplay = Array.isArray(config.apiKeyEnvVar) ? config.apiKeyEnvVar.join(' or ') : config.apiKeyEnvVar;
       throw new Error(`Could not find API key process.env.${envVarDisplay} for model id ${modelId}`);
     }

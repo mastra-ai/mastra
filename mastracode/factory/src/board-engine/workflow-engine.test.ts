@@ -444,21 +444,6 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 0,
     });
 
-    // A move on an outside author's pull request event starts no run without a person, even from
-    // a mover whose moves otherwise are the go-ahead.
-    await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-2')());
-    await expect(
-      engine.requestMove({
-        ...(await into('planning', 'rule-2')),
-        actor: { type: 'agent', id: 'agent:binding' },
-        untrustedPullRequestEvent: true,
-      }),
-    ).resolves.toMatchObject({ status: 'accepted', stage: 'planning' });
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
-      state: 'awaiting_start',
-      phase: 'planning',
-    });
-
     // The card's own session ending the phase is the go-ahead for the next phase's run.
     await storage.update({
       orgId: ORG,

@@ -1,60 +1,97 @@
 'use client';
 
-import { DatasetFieldErrors } from '../dataset-field-errors';
+import type { DatasetItem, UpdateDatasetItemParams } from '@mastra/client-js';
+import { useDatasetItemDraft } from '../../hooks/use-dataset-item-draft';
+import { parseJsonField, parseObjectField, parseToolMocksField, parseTrajectoryField } from '../../utils/item-fields';
+import type { ItemFieldError } from '../../utils/item-fields';
+import { DatasetItemFields } from '../dataset-item-fields-compound';
 import { Button } from '@/ds/components/Button';
-import { CodeEditor } from '@/ds/components/CodeEditor';
-import { Field, FieldDescription, FieldLabel } from '@/ds/components/Field';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
+import { usePendingAction } from '@/hooks/use-pending-action';
+import { toast } from '@/utils/toast';
 
-/** Schema validation error from API */
-export interface SchemaValidationError {
-  field: 'input' | 'groundTruth' | 'toolMocks';
-  errors: Array<{ path: string; message: string }>;
+/** What an edit changes on an item; the host adds which dataset and item it is. */
+export type DatasetItemChanges = Omit<UpdateDatasetItemParams, 'datasetId' | 'itemId'>;
+
+interface ItemDraft {
+  input: string;
+  groundTruth: string;
+  metadata: string;
+  trajectory: string;
+  toolMocks: string;
+  requestContext: string;
 }
 
-/**
- * Editable form view for updating dataset item
- */
-export interface EditModeContentProps {
-  inputValue: string;
-  setInputValue: (value: string) => void;
-  groundTruthValue: string;
-  setGroundTruthValue: (value: string) => void;
-  metadataValue: string;
-  setMetadataValue: (value: string) => void;
-  trajectoryValue: string;
-  setTrajectoryValue: (value: string) => void;
-  toolMocksValue: string;
-  setToolMocksValue: (value: string) => void;
-  requestContextValue: string;
-  setRequestContextValue: (value: string) => void;
-  validationErrors: SchemaValidationError | null;
-  onSave: () => void;
-  onCancel: () => void;
-  isSaving: boolean;
+/** An absent value leaves the editor empty; any other, `false` and `0` included, shows as JSON. */
+const toText = (value: unknown) => (value == null ? '' : JSON.stringify(value, null, 2));
+
+const draftOf = (item: DatasetItem): ItemDraft => ({
+  input: JSON.stringify(item.input, null, 2),
+  groundTruth: toText(item.groundTruth),
+  metadata: toText(item.metadata),
+  trajectory: toText(item.expectedTrajectory),
+  toolMocks: item.toolMocks?.length ? JSON.stringify(item.toolMocks, null, 2) : '',
+  requestContext: toText(item.requestContext),
+});
+
+/** The changes to save, or the first field that cannot be sent. A blank trajectory or tool mocks clears them. */
+function parseDraft(draft: ItemDraft): { changes: DatasetItemChanges } | { error: ItemFieldError } {
+  const input = parseJsonField('input', draft.input, 'Input', { required: true });
+  if ('error' in input) return input;
+  const groundTruth = parseJsonField('groundTruth', draft.groundTruth, 'Ground truth');
+  if ('error' in groundTruth) return groundTruth;
+  const metadata = parseObjectField('metadata', draft.metadata, 'Metadata');
+  if ('error' in metadata) return metadata;
+  const trajectory = parseTrajectoryField(draft.trajectory);
+  if ('error' in trajectory) return trajectory;
+  const toolMocks = parseToolMocksField(draft.toolMocks);
+  if ('error' in toolMocks) return toolMocks;
+  const requestContext = parseObjectField('requestContext', draft.requestContext, 'Request context');
+  if ('error' in requestContext) return requestContext;
+
+  return {
+    changes: {
+      input: input.value,
+      groundTruth: groundTruth.value,
+      metadata: metadata.value,
+      // Leaving these out would keep the saved ones: a blank editor clears them instead.
+      expectedTrajectory: trajectory.value ?? null,
+      toolMocks: toolMocks.value ?? [],
+      requestContext: requestContext.value,
+    },
+  };
 }
 
-export function EditModeContent({
-  inputValue,
-  setInputValue,
-  groundTruthValue,
-  setGroundTruthValue,
-  metadataValue,
-  setMetadataValue,
-  trajectoryValue,
-  setTrajectoryValue,
-  toolMocksValue,
-  setToolMocksValue,
-  requestContextValue,
-  setRequestContextValue,
-  validationErrors,
-  onSave,
-  onCancel,
-  isSaving,
-}: EditModeContentProps) {
+export interface DatasetItemEditFormProps {
+  item: DatasetItem;
+  /** Saves the changes. The form shows its progress, and the schema errors of a rejection on their fields. */
+  onSave: (changes: DatasetItemChanges) => Promise<void>;
+  /** Leaves the form, after a save or a cancel. */
+  onDone: () => void;
+}
+
+/** Edits a dataset item's payloads as JSON. */
+export function DatasetItemEditForm({ item, onSave, onDone }: DatasetItemEditFormProps) {
+  const { draft, edit, errors, refuse, showApiErrors } = useDatasetItemDraft(() => draftOf(item));
+  const saving = usePendingAction(onSave, {
+    onError: error => {
+      if (showApiErrors(error)) return;
+      toast.error(`Failed to update item: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    },
+  });
+
+  const save = async () => {
+    const parsed = parseDraft(draft);
+    if ('error' in parsed) return refuse(parsed.error);
+    if (await saving.run(parsed.changes)) {
+      toast.success('Item updated successfully');
+      onDone();
+    }
+  };
+
   return (
     <>
       <div className="mb-4">
@@ -64,78 +101,34 @@ export function EditModeContent({
       </div>
 
       <div className="space-y-6">
-        <Field invalid={validationErrors?.field === 'input'}>
-          <FieldLabel required>Input (JSON)</FieldLabel>
-          <CodeEditor value={inputValue} onChange={setInputValue} showCopyButton={false} className="min-h-[120px]" />
-          {validationErrors?.field === 'input' && <DatasetFieldErrors field="input" errors={validationErrors.errors} />}
-        </Field>
-
-        <Field invalid={validationErrors?.field === 'groundTruth'}>
-          <FieldLabel>Ground Truth (JSON, optional)</FieldLabel>
-          <CodeEditor
-            value={groundTruthValue}
-            onChange={setGroundTruthValue}
-            showCopyButton={false}
-            className="min-h-[100px]"
+        <DatasetItemFields errors={errors}>
+          <DatasetItemFields.Input value={draft.input} onChange={edit('input')} className="min-h-30" />
+          <DatasetItemFields.GroundTruth
+            value={draft.groundTruth}
+            onChange={edit('groundTruth')}
+            className="min-h-25"
           />
-          {validationErrors?.field === 'groundTruth' && (
-            <DatasetFieldErrors field="groundTruth" errors={validationErrors.errors} />
-          )}
-        </Field>
-
-        <Field>
-          <FieldLabel>Expected Trajectory (JSON, optional)</FieldLabel>
-          <CodeEditor
-            value={trajectoryValue}
-            onChange={setTrajectoryValue}
-            showCopyButton={false}
-            className="min-h-[80px]"
+          <DatasetItemFields.Trajectory value={draft.trajectory} onChange={edit('trajectory')} />
+          <DatasetItemFields.ToolMocks
+            value={draft.toolMocks}
+            onChange={edit('toolMocks')}
+            description='Ordered static mocks served in place of executing the tool. Each entry is { "toolName", "args", "output" }. Calling a mocked tool with non-matching args fails the item; unmocked tools run live.'
+            className="min-h-25"
           />
-        </Field>
-
-        <Field invalid={validationErrors?.field === 'toolMocks'}>
-          <FieldLabel>Tool Mocks (JSON array, optional)</FieldLabel>
-          <FieldDescription>
-            Ordered static mocks served in place of executing the tool. Each entry is{' '}
-            <code>{`{ "toolName", "args", "output" }`}</code>. Calling a mocked tool with non-matching args fails the
-            item; unmocked tools run live.
-          </FieldDescription>
-          <CodeEditor
-            value={toolMocksValue}
-            onChange={setToolMocksValue}
-            showCopyButton={false}
-            className="min-h-[100px]"
-          />
-          {validationErrors?.field === 'toolMocks' && (
-            <DatasetFieldErrors field="toolMocks" errors={validationErrors.errors} />
-          )}
-        </Field>
-
-        <Field>
-          <FieldLabel>Request Context (JSON, optional)</FieldLabel>
-          <CodeEditor
-            value={requestContextValue}
-            onChange={setRequestContextValue}
-            showCopyButton={false}
-            className="min-h-[80px]"
-          />
-        </Field>
-
-        <Field>
-          <FieldLabel>Metadata (JSON, optional)</FieldLabel>
-          <CodeEditor
-            value={metadataValue}
-            onChange={setMetadataValue}
-            showCopyButton={false}
-            className="min-h-[80px]"
-          />
-        </Field>
+          <DatasetItemFields.RequestContext value={draft.requestContext} onChange={edit('requestContext')} />
+          <DatasetItemFields.Metadata value={draft.metadata} onChange={edit('metadata')} />
+        </DatasetItemFields>
 
         <div className="flex gap-2 pt-4">
-          <Button icon={<IconCheckmark2Medium />} variant="primary" onClick={onSave} loading={isSaving}>
+          <Button
+            icon={<IconCheckmark2Medium />}
+            variant="primary"
+            onClick={() => void save()}
+            loading={saving.isRunning}
+          >
             Save changes
           </Button>
-          <Button icon={<IconCrossMedium />} onClick={onCancel} disabled={isSaving}>
+          <Button icon={<IconCrossMedium />} onClick={onDone} disabled={saving.isRunning}>
             Cancel
           </Button>
         </div>

@@ -12,14 +12,15 @@ import { cn } from '@/utils/cn';
 export interface CSVUploadStepProps {
   onFileSelect: (file: File) => void;
   isParsing: boolean;
-  error?: string | null;
+  /** Why the picked file could not be read. */
+  parseError?: string;
 }
 
 /**
  * File upload dropzone for CSV import.
  * Supports click-to-upload and drag-drop.
  */
-export function CSVUploadStep({ onFileSelect, isParsing, error }: CSVUploadStepProps) {
+export function CSVUploadStep({ onFileSelect, isParsing, parseError }: CSVUploadStepProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -75,7 +76,7 @@ export function CSVUploadStep({ onFileSelect, isParsing, error }: CSVUploadStepP
   );
 
   return (
-    <Field invalid={Boolean(error)} className="flex flex-col gap-3">
+    <Field invalid={Boolean(parseError)} className="flex flex-col gap-3">
       <FieldLabel className="sr-only">CSV file</FieldLabel>
       <Input
         ref={inputRef}
@@ -101,7 +102,7 @@ export function CSVUploadStep({ onFileSelect, isParsing, error }: CSVUploadStepP
           // Drag over state
           isDragOver && 'border-success-edge bg-success-subtle',
           // Error state
-          error && 'border-destructive-edge bg-destructive-subtle',
+          parseError && 'border-destructive-edge bg-destructive-subtle',
           // Disabled during parsing
           isParsing && 'cursor-wait opacity-60',
         )}
@@ -130,7 +131,7 @@ export function CSVUploadStep({ onFileSelect, isParsing, error }: CSVUploadStepP
         )}
       </div>
 
-      <FieldError>{error}</FieldError>
+      <FieldError>{parseError}</FieldError>
     </Field>
   );
 }

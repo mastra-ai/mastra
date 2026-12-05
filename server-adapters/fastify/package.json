@@ -1,6 +1,6 @@
 {
   "name": "@mastra/fastify",
-  "version": "1.5.31",
+  "version": "1.5.32-alpha.4",
   "description": "Mastra Fastify adapter for the server",
   "type": "module",
   "main": "dist/index.js",

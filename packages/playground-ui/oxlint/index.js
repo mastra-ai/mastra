@@ -10,6 +10,7 @@
 // Rules (plugin name `playground-ui`):
 //   playground-ui/icon-button-size   a <Button> holding only an icon uses an `icon-*` size
 //   playground-ui/button-icon-prop   an icon beside a <Button>'s label is its `icon` / `iconEnd`, not a child
+//   playground-ui/button-loading     a <Button> shows loading through `loading`, not a Spinner or spinning icon inside
 //   playground-ui/text-role          typography comes from a DS text role, not Tailwind's text-sm / text-[13px]
 //   playground-ui/txt-tone           ink on <Txt> is its `tone` prop, not a text-* colour class
 //   playground-ui/font-mono          mono comes from <Txt font="mono">, <InlineCode> or <CodeBlock>
@@ -20,6 +21,7 @@
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
+//   playground-ui/disclosure-chevron a chevron that moves as its trigger opens is <DisclosureChevron>, not a hand-rotated icon
 
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
 
@@ -242,12 +244,135 @@ function buttonIconProp(context) {
       const content = contentOf(node);
       for (const prop of components[name]) {
         if (attributes.has(prop)) continue;
-        for (const icon of iconsAtEdge(content, prop, iconImports))
+        for (const icon of iconsAtEdge(content, prop, iconImports)) {
+          // A loader belongs to `loading`, not to `icon`: button-loading reports it.
+          if (loadersIn(context.sourceCode, icon).length > 0) continue;
           context.report({
             node: icon,
             message: `Pass this icon through <${name}>'s \`${prop}\` prop, not as a child beside the label.`,
           });
+        }
       }
+    },
+  };
+}
+
+// The `const` declarator a name refers to, or undefined for a prop, a `let` or a destructured value.
+function constDeclarator(sourceCode, identifier) {
+  for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+    const variable = scope.set.get(identifier.name);
+    if (!variable) continue;
+    const declarator = variable.defs.length === 1 ? variable.defs[0].node : undefined;
+    const isConst = declarator?.type === 'VariableDeclarator' && declarator.parent.kind === 'const';
+    return isConst && declarator.id.type === 'Identifier' && declarator.init ? declarator : undefined;
+  }
+  return undefined;
+}
+
+// What `const name = …` holds. A constant that refers back to itself through other constants
+// (`const glyph = on ? <Icon /> : false && glyph`) stays unknown, so walking it ends.
+function constantInit(sourceCode, identifier) {
+  const declarator = constDeclarator(sourceCode, identifier);
+  return declarator && !refersBack(sourceCode, declarator.init, [declarator]) ? declarator.init : undefined;
+}
+
+function refersBack(sourceCode, node, path) {
+  if (!node || typeof node.type !== 'string') return false;
+  if (node.type === 'Identifier') {
+    const declarator = constDeclarator(sourceCode, node);
+    if (!declarator) return false;
+    return path.includes(declarator) || refersBack(sourceCode, declarator.init, [...path, declarator]);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || !value || typeof value !== 'object') continue;
+    // A member's property and an object's key are names, not references.
+    if (
+      !node.computed &&
+      ((node.type === 'MemberExpression' && key === 'property') || (node.type === 'Property' && key === 'key'))
+    )
+      continue;
+    for (const child of Array.isArray(value) ? value : [value]) if (refersBack(sourceCode, child, path)) return true;
+  }
+  return false;
+}
+
+// --- button-loading ------------------------------------------------------------------------------------
+// A button shows that its action is running through its `loading` prop, not a loader of its own: a `Spinner` or
+// a spinning icon in its children or its `icon` / `iconEnd`, under any wrapper, condition or `const`. What the
+// label says while it loads is the call site's choice.
+// Options: { components: ['Button'] }, the component names to check.
+const LOADING_BUTTONS = [...Object.keys(BUTTON_ICON_PROPS), 'AlertDialog.Action'];
+
+function attributesOf(element) {
+  const attributes = new Map();
+  for (const attribute of element.openingElement.attributes)
+    if (attribute.type === 'JSXAttribute') attributes.set(jsxName(attribute.name), attribute);
+  return attributes;
+}
+
+// A `Spinner`, or any glyph that spins (its class, or a `const` holding it, has `animate-spin`).
+function isLoader(sourceCode, node) {
+  if (node.type !== 'JSXElement') return false;
+  if (jsxName(node.openingElement.name) === 'Spinner') return true;
+  const className = attributesOf(node).get('className')?.value;
+  const resolve = identifier => constantInit(sourceCode, identifier);
+  return classValues(className, resolve).some(value => /(^|[\s:])animate-spin(\s|$)/.test(value));
+}
+
+// What a node renders: an element's children (its `children` prop too, not other props such as `render`), the
+// results of its conditions, what a `const` holds.
+function renderedParts(sourceCode, node) {
+  switch (node.type) {
+    case 'JSXExpressionContainer':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression':
+    case 'ParenthesizedExpression':
+      return [node.expression];
+    case 'JSXElement': {
+      const childrenProp = attributesOf(node).get('children')?.value;
+      return childrenProp ? [...node.children, childrenProp] : node.children;
+    }
+    case 'JSXFragment':
+      return node.children;
+    case 'ArrayExpression':
+      return node.elements.filter(Boolean);
+    case 'ConditionalExpression':
+      return [node.consequent, node.alternate];
+    case 'LogicalExpression':
+      return node.operator === '&&' ? [node.right] : [node.left, node.right];
+    case 'Identifier': {
+      const value = constantInit(sourceCode, node);
+      return value ? [value] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+// The loaders a node renders, each reported where the button uses it: a `const spinner = <Spinner />` shared by
+// several buttons is reported (and can be disabled) at each use, not where it's declared.
+function loadersIn(sourceCode, node, at) {
+  if (isLoader(sourceCode, node)) return [at ?? node];
+  const place = at ?? (node.type === 'Identifier' ? node : undefined);
+  return renderedParts(sourceCode, node).flatMap(part => loadersIn(sourceCode, part, place));
+}
+
+function buttonLoading(context) {
+  const { components = LOADING_BUTTONS } = context.options[0] ?? {};
+  const names = new Set(components);
+  const { sourceCode } = context;
+
+  return {
+    JSXElement(node) {
+      const name = jsxName(node.openingElement.name);
+      if (!names.has(name)) return;
+      const attributes = attributesOf(node);
+      const content = [...node.children, ...['children', 'icon', 'iconEnd'].map(prop => attributes.get(prop)?.value)];
+      for (const loader of new Set(content.filter(Boolean).flatMap(part => loadersIn(sourceCode, part))))
+        context.report({
+          node: loader,
+          message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
+        });
     },
   };
 }
@@ -256,25 +381,31 @@ const ICON_SIZE_CLASS = /(^|\s|:)(size|h|w)-(?!(icon-(xs|sm|md|lg)|full|auto|\[[
 const ICON_SIZE_MESSAGE =
   'Size an icon from its parent component or an <Icon size> wrapper, or with a size-icon-* class, not a size of its own.';
 
-function classValues(node) {
+function classValues(node, resolve) {
   if (!node) return [];
+  const next = child => classValues(child, resolve);
   switch (node.type) {
+    case 'Identifier':
+      return resolve ? next(resolve(node)) : [];
     case 'Literal':
       return [String(node.value)];
     case 'TemplateLiteral':
-      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(classValues)];
+      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(next)];
     case 'JSXExpressionContainer':
-      return classValues(node.expression);
+      return next(node.expression);
     case 'CallExpression':
-      return node.arguments.flatMap(classValues);
+      return node.arguments.flatMap(next);
     case 'ArrayExpression':
-      return node.elements.flatMap(classValues);
+      return node.elements.flatMap(next);
     case 'ObjectExpression':
-      return node.properties.flatMap(property => (property.type === 'Property' ? classValues(property.key) : []));
+      // A key is a class name, not a variable: only a computed key is read through `resolve`.
+      return node.properties.flatMap(property =>
+        property.type === 'Property' ? classValues(property.key, property.computed ? resolve : undefined) : [],
+      );
     case 'ConditionalExpression':
-      return [...classValues(node.consequent), ...classValues(node.alternate)];
+      return [...next(node.consequent), ...next(node.alternate)];
     case 'LogicalExpression':
-      return [...classValues(node.left), ...classValues(node.right)];
+      return [...next(node.left), ...next(node.right)];
     default:
       return [];
   }
@@ -298,6 +429,155 @@ function iconSizeFromParent(context) {
           (name === 'className' && classValues(attribute.value).some(value => ICON_SIZE_CLASS.test(value)));
         if (sized) context.report({ node: attribute, message: ICON_SIZE_MESSAGE });
       }
+    },
+  };
+}
+
+// --- disclosure-chevron --------------------------------------------------------------------------------
+// The chevron in an expandable trigger is <DisclosureChevron>: it follows its trigger's `aria-expanded` (or an
+// `open` prop) and moves the same way everywhere. Reported, when the state it follows is an open/expanded one:
+//   a chevron rotated by state   className={cn(open && 'rotate-180')}, group-data-[panel-open]:rotate-90
+//   a chevron swapped by state   {expanded ? <ChevronDown /> : <ChevronRight />}, const Icon = open ? A : B
+// A rotation or swap on any other state (a sort direction, hover, a static `rotate-180`) is left alone.
+const CHEVRON_NAME = /Chevron|^Caret(Up|Down|Left|Right)/;
+const isChevronName = name => CHEVRON_NAME.test(name) && !/^DisclosureChevron$/.test(name);
+// The state a disclosure follows: `open`, `expanded`, `collapsed`, `showDetails`, data-[state=open], aria-expanded.
+const DISCLOSURE_STATE = /open|close|expand|collaps|show|visible/i;
+// A sort direction turns a chevron too, but that chevron isn't a disclosure: `sorted === 'desc'`, aria-[sort=…].
+// Only a sort direction: `isSortMenuOpen` or `descriptionOpen` is still a disclosure.
+const SORT_STATE =
+  /\b(asc|desc|ascending|descending)\b|sort(ed)?(Dir|Direction|Order)|\bis(Asc|Desc)(ending)?\b|\[sort[=\]]|sort-(asc|desc)/i;
+const isDisclosureState = text => DISCLOSURE_STATE.test(text) && !SORT_STATE.test(text);
+const ROTATION = /(^|:)-?rotate-|rotate\(|^rotate$/;
+const DISCLOSURE_CHEVRON_MESSAGE =
+  'Use <DisclosureChevron> from @mastra/playground-ui/components/DisclosureChevron for a chevron that moves as its trigger opens, not a chevron rotated or swapped by hand. It follows the trigger\'s aria-expanded on its own (or pass `open`); direction="right" for one that turns 90°.';
+
+function disclosureChevron(context) {
+  const { sourceCode } = context;
+  const textOf = node => sourceCode.getText(node);
+  const report = node => context.report({ node, message: DISCLOSURE_CHEVRON_MESSAGE });
+
+  // Every static class (or style value) in an attribute, with the conditions that switch it on.
+  function staticParts(node, conditions = [], out = []) {
+    if (!node) return out;
+    const next = (child, test, positive = true) =>
+      staticParts(child, test === undefined ? conditions : [...conditions, { test, positive }], out);
+    switch (node.type) {
+      case 'Literal':
+        if (typeof node.value === 'string') out.push({ text: node.value, conditions });
+        break;
+      case 'TemplateLiteral':
+        for (const quasi of node.quasis) out.push({ text: quasi.value.raw, conditions });
+        node.expressions.forEach(expression => next(expression));
+        break;
+      case 'JSXExpressionContainer':
+      case 'ParenthesizedExpression':
+      case 'TSAsExpression':
+      case 'TSNonNullExpression':
+        next(node.expression);
+        break;
+      case 'CallExpression':
+        node.arguments.forEach(argument => next(argument));
+        break;
+      case 'ArrayExpression':
+        node.elements.forEach(element => element && next(element));
+        break;
+      case 'ObjectExpression':
+        for (const property of node.properties) {
+          if (property.type !== 'Property') continue;
+          // clsx's `{ 'rotate-180': open }`, or a style's `transform: open ? … : …`.
+          if (property.key.type === 'Literal') next(property.key, textOf(property.value));
+          // A style's `rotate: open ? '90deg' : '0deg'` rotates by its value alone.
+          const key = property.key.type === 'Identifier' ? property.key.name : property.key.value;
+          if (!property.computed && key === 'rotate') {
+            const start = out.length;
+            next(property.value);
+            for (const part of out.slice(start)) part.text = part.text.trim() ? `rotate(${part.text.trim()})` : '';
+          } else next(property.value);
+        }
+        break;
+      case 'ConditionalExpression':
+        next(node.consequent, textOf(node.test));
+        next(node.alternate, textOf(node.test), false);
+        break;
+      case 'LogicalExpression':
+        // `open && sorted && 'rotate-180'`: each side of the chain is its own condition.
+        if (node.operator === '&&') {
+          const sides = [];
+          for (let left = node.left; ; left = left.left) {
+            if (left.type === 'LogicalExpression' && left.operator === '&&') sides.push(left.right);
+            else {
+              sides.push(left);
+              break;
+            }
+          }
+          staticParts(node.right, [...conditions, ...sides.map(side => ({ test: textOf(side), positive: true }))], out);
+        } else [node.left, node.right].forEach(side => next(side));
+        break;
+    }
+    return out;
+  }
+
+  // A rotation switched on by an open state: by a condition on it, or by a variant such as `group-aria-expanded:`.
+  // A rotation that shows on both sides of a condition (`open ? 'rotate-90 a' : 'rotate-90 b'`) doesn't follow it.
+  function rotatesWithState(value) {
+    const parts = staticParts(value).map(({ text, conditions }) => ({
+      tokens: text.split(/\s+/).filter(token => ROTATION.test(token)),
+      conditions,
+    }));
+    // Another occurrence keeps the rotation when the condition flips only if it needs nothing else: no
+    // condition, or only the other side of this one. `selected && 'rotate-90'` doesn't.
+    // Conditions both occurrences share (`selected && (open ? 'rotate-90 a' : 'rotate-90 b')`) don't count.
+    const same = (a, b) => a.test === b.test && a.positive === b.positive;
+    const showsWithout = (token, { test, positive }, around) =>
+      parts.some(
+        part =>
+          part.tokens.includes(token) &&
+          part.conditions.every(
+            condition =>
+              (condition.test === test && condition.positive !== positive) ||
+              around.some(other => same(other, condition) && other.test !== test),
+          ),
+      );
+    return parts.some(({ tokens, conditions }) =>
+      tokens.some(token => {
+        const variants = token.includes(':') ? token.slice(0, token.lastIndexOf(':')) : '';
+        // A disclosure variant (`group-aria-expanded:`) says what it follows, whatever condition adds the class.
+        if (isDisclosureState(variants)) return true;
+        if (SORT_STATE.test(variants) || conditions.some(condition => SORT_STATE.test(condition.test))) return false;
+        return conditions.some(
+          condition => isDisclosureState(condition.test) && !showsWithout(token, condition, conditions),
+        );
+      }),
+    );
+  }
+
+  const chevronName = node => {
+    const value = node.type === 'JSXElement' ? node.openingElement.name : node;
+    const name = value.type === 'JSXIdentifier' || value.type === 'Identifier' ? value.name : '';
+    return isChevronName(name) ? name : undefined;
+  };
+  const unwrap = node =>
+    ['ParenthesizedExpression', 'TSAsExpression', 'TSNonNullExpression'].includes(node.type)
+      ? unwrap(node.expression)
+      : node;
+
+  return {
+    JSXOpeningElement(node) {
+      if (node.name.type !== 'JSXIdentifier' || !isChevronName(node.name.name)) return;
+      for (const attribute of node.attributes) {
+        if (attribute.type !== 'JSXAttribute' || !['className', 'style'].includes(attribute.name.name)) continue;
+        if (rotatesWithState(attribute.value)) report(attribute);
+      }
+    },
+    ConditionalExpression(node) {
+      const [a, b] = [chevronName(unwrap(node.consequent)), chevronName(unwrap(node.alternate))];
+      // Left and right point at previous and next, not at a disclosure.
+      const directions = [a, b]
+        .map(name => /Left|Right|Up|Top|Down/.exec(name ?? '')?.[0])
+        .sort()
+        .join();
+      if (a && b && a !== b && directions !== 'Left,Right' && isDisclosureState(textOf(node.test))) report(node);
     },
   };
 }
@@ -713,6 +993,7 @@ const plugin = {
   rules: {
     'icon-button-size': { meta: { type: 'suggestion', schema: false }, create: iconButtonSize },
     'button-icon-prop': { meta: { type: 'suggestion', schema: false }, create: buttonIconProp },
+    'button-loading': { meta: { type: 'suggestion', schema: false }, create: buttonLoading },
     'icon-size-from-parent': { meta: { type: 'suggestion', schema: false }, create: iconSizeFromParent },
     'text-role': { meta: { type: 'suggestion', schema: false }, create: textRole },
     'txt-tone': { meta: { type: 'suggestion', schema: false }, create: txtTone },
@@ -725,6 +1006,7 @@ const plugin = {
     'page-layout-props': { meta: { type: 'problem', schema: false }, create: pageLayoutProps },
     'date-locale': { meta: { type: 'suggestion', schema: false }, create: dateLocale },
     'no-page-spacing': { meta: { type: 'suggestion', schema: false }, create: noPageSpacing },
+    'disclosure-chevron': { meta: { type: 'suggestion', schema: false }, create: disclosureChevron },
   },
 };
 
@@ -747,6 +1029,7 @@ export const copyRuleExclusions = {
 export const recommended = {
   'playground-ui/icon-button-size': 'error',
   'playground-ui/button-icon-prop': 'error',
+  'playground-ui/button-loading': 'error',
   'playground-ui/icon-size-from-parent': 'error',
   'playground-ui/text-role': 'error',
   'playground-ui/txt-tone': 'error',
@@ -756,6 +1039,7 @@ export const recommended = {
   'playground-ui/page-layout-props': 'error',
   'playground-ui/date-locale': 'error',
   'playground-ui/no-page-spacing': 'error',
+  'playground-ui/disclosure-chevron': 'error',
   ...copyRules,
 };
 
