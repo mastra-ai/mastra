@@ -614,7 +614,8 @@ export function ManagedAgentSessionProvider({
     // A handoff into a new thread starts it on the model or pack the card had picked.
     model: { setSelection: selectModel },
     followUp: routedThreadId
-      ? ({ text, shownMessageId }) => {
+      ? (text, options) => {
+          const shownMessageId = options?.shownMessageId;
           const { attributes } = browserTimeZoneAttributes();
           return (
             client

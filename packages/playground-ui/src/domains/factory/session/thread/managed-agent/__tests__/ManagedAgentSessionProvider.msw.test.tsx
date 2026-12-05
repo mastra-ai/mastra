@@ -793,7 +793,7 @@ describe('ManagedAgentSessionProvider', () => {
       );
       function FollowUp() {
         const { followUp } = useChatSessionActions();
-        return <button onClick={() => void followUp?.({ text: 'And after lunch?' })}>Queue</button>;
+        return <button onClick={() => void followUp?.('And after lunch?')}>Queue</button>;
       }
       const thread = serveThread([]);
       renderSession(<FollowUp />);
@@ -827,7 +827,7 @@ describe('ManagedAgentSessionProvider', () => {
         const { localUser } = useChatTranscript();
         const { followUp } = useChatSessionActions();
         const queue = () =>
-          void followUp?.({ text: 'And after lunch?', shownMessageId: localUser('And after lunch?') })?.then(() =>
+          void followUp?.('And after lunch?', { shownMessageId: localUser('And after lunch?') })?.then(() =>
             queuedFollowUp.resolve(),
           );
         return <button onClick={queue}>Queue</button>;

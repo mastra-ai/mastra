@@ -40,7 +40,7 @@ export interface ChatSessionActionsApi {
   /** A thread switch is in flight; the bound thread is unknown until it lands. */
   switchingThread: boolean;
   /** Queues a message to run after the current one; `shownMessageId` names the bubble already showing it. */
-  followUp?: (message: Pick<OutgoingMessage, 'text' | 'shownMessageId'>) => Promise<unknown>;
+  followUp?: (text: string, options?: { shownMessageId?: string }) => Promise<unknown>;
   goal?: ChatGoalActions;
   /** Pins the session to a model before its first message. */
   model?: { setSelection: (selection: ModelSelectionRequest) => Promise<unknown> };
