@@ -4,7 +4,11 @@ import { MessageList } from '../../agent/message-list';
 import { REPROCESS_PART_KEY } from '../../processors/stream-reprocess';
 import { RequestContext } from '../../request-context';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
-import { ChannelThreadLinkProcessor, markNewChannelThread } from '../thread-link-processor';
+import {
+  ChannelThreadLinkButtonProcessor,
+  ChannelThreadLinkProcessor,
+  markNewChannelThread,
+} from '../thread-link-processor';
 
 const SUFFIX = '\n\n[Open thread ↗](https://app.test/threads/t1)';
 
@@ -118,5 +122,71 @@ describe('ChannelThreadLinkProcessor', () => {
     const messageList = saved(SUFFIX);
     processor.processOutputStep({ messageList, requestContext } as any);
     expect(messageList.get.response.db()[0]!.content.parts).toHaveLength(2);
+  });
+});
+
+describe('ChannelThreadLinkButtonProcessor', () => {
+  function start({ isNew = true, placement = 'start' as 'start' | 'reply', post = async (_: unknown) => ({}) } = {}) {
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: 't1' }, resourceId: 'slack:U1' });
+    if (isNew) markNewChannelThread(requestContext);
+    const posts: unknown[] = [];
+    const statuses: string[] = [];
+    const chatThread = {
+      post: async (message: unknown) => {
+        posts.push(message);
+        return post(message);
+      },
+      startTyping: async (status: string) => {
+        statuses.push(status);
+      },
+    };
+    const options = {
+      label: 'Open session ↗',
+      placement,
+      link: ({ threadId }: { threadId?: string }) => `https://app.test/threads/${threadId}`,
+    };
+    const button = new ChannelThreadLinkButtonProcessor({
+      options: () => options,
+      resolveRender: async () => ({ chatThread }) as any,
+      typingStatus: () => 'is thinking...',
+    });
+    const step = () => button.processInputStep({ requestContext, messageList: new MessageList() } as any);
+    const linkAfterReply = new ChannelThreadLinkProcessor(options);
+    const state: Record<string, unknown> = {};
+    const feed = (part: any) => linkAfterReply.processOutputStream({ part, state, requestContext } as any);
+    return { step, feed, posts, statuses, requestContext };
+  }
+
+  it('posts the link as a button when the run starts, sets the status again, and skips the reply link', async () => {
+    const { step, feed, posts, statuses } = start();
+    await step();
+    await step();
+    expect(posts).toHaveLength(1);
+    expect(JSON.stringify(posts[0])).toContain('"url":"https://app.test/threads/t1"');
+    expect(JSON.stringify(posts[0])).toContain('"label":"Open session ↗"');
+    expect(statuses).toEqual(['is thinking...']);
+    await feed(text);
+    expect(await feed(stepFinish)).toBe(stepFinish);
+  });
+
+  it('leaves the link to the first reply when the button fails to post', async () => {
+    const { step, feed, posts } = start({
+      post: async () => {
+        throw new Error('slack down');
+      },
+    });
+    await step();
+    expect(posts).toHaveLength(1);
+    await feed(text);
+    expect(await feed(stepFinish)).toMatchObject({ payload: { text: expect.stringContaining('Open session ↗') } });
+  });
+
+  it('posts nothing on a reused thread or with the default reply placement', async () => {
+    for (const options of [{ isNew: false }, { placement: 'reply' as const }]) {
+      const { step, posts } = start(options);
+      await step();
+      expect(posts).toEqual([]);
+    }
   });
 });

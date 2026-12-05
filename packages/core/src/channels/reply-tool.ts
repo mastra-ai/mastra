@@ -7,18 +7,10 @@ import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
 import type { ChatChannelRenderContext } from './output-processor';
-import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
-import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor';
+import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY, THREAD_LINK_STATE_KEY } from './thread-link-processor';
+import type { ChannelThreadLinkProcessorOptions, ThreadLinkState } from './thread-link-processor';
 
 export const REPLY_TOOL_NAME = 'reply_in_thread';
-
-/**
- * Which reply carries the session link: `claimed` while that reply is posting,
- * `posted` once it landed. Claimed before any await, so overlapping replies
- * can't both take it; a failed post hands it back to the next reply.
- */
-const LINKED_KEY = 'mastra__channelReplyLinked';
-type LinkState = 'claimed' | 'posted' | undefined;
 
 const replyInput = z
   .object({
@@ -66,10 +58,10 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
             await render.chatThread.post({ markdown: `${input.text}${suffix}` });
           }
         } catch (error) {
-          if (link) requestContext.set(LINKED_KEY, undefined satisfies LinkState);
+          if (link) requestContext.set(THREAD_LINK_STATE_KEY, undefined satisfies ThreadLinkState);
           throw error;
         }
-        if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
+        if (link) requestContext.set(THREAD_LINK_STATE_KEY, 'posted' satisfies ThreadLinkState);
         return { posted: true };
       },
     }),
@@ -85,12 +77,16 @@ function claimFirstReplyLink(
   requestContext: RequestContext,
   link: ChannelThreadLinkProcessorOptions | undefined,
 ): string | undefined {
-  if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || (requestContext.get(LINKED_KEY) as LinkState)) {
+  if (
+    !link ||
+    !requestContext.get(NEW_CHANNEL_THREAD_KEY) ||
+    (requestContext.get(THREAD_LINK_STATE_KEY) as ThreadLinkState)
+  ) {
     return undefined;
   }
   const memory = parseMemoryRequestContext(requestContext);
   const url = link.link({ requestContext, threadId: memory?.thread?.id, resourceId: memory?.resourceId });
-  if (url) requestContext.set(LINKED_KEY, 'claimed' satisfies LinkState);
+  if (url) requestContext.set(THREAD_LINK_STATE_KEY, 'claimed' satisfies ThreadLinkState);
   return url;
 }
 
