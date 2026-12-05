@@ -129,7 +129,7 @@ async function createMemoryConfig(
   projectScope: 'thread' | 'resource' = 'thread',
   vector?: unknown,
   settingsPath?: string,
-  options?: { disableSettingsOmSeed?: boolean },
+  options?: Parameters<typeof import('./memory.js').getDynamicMemory>[3],
 ) {
   vi.resetModules();
   memoryConstructorMock.mockClear();
@@ -682,6 +682,70 @@ describe('getDynamicMemory', () => {
       remapForCodexOAuth: true,
       requestContext,
       anthropicPromptCacheScope: 'system',
+    });
+  });
+
+  describe('observationalMemory tuning options', () => {
+    const observationExtractor = { slug: 'decisions' } as never;
+    const reflectionExtractor = { slug: 'open-questions' } as never;
+    const tuning = {
+      observationThreshold: 150_000,
+      observation: { bufferOnIdle: true, bufferActivation: 0.6, blockAfter: 1.3, extract: [observationExtractor] },
+      reflection: { bufferActivation: 0.4, blockAfter: 1.5, extract: [reflectionExtractor] },
+    };
+
+    it('passes buffering, blocking and extractor settings to core memory', async () => {
+      const { config } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'thread', undefined, undefined, {
+        observationalMemory: tuning,
+      });
+
+      const om = config.options.observationalMemory;
+      expect(om.observation).toMatchObject({
+        bufferTokens: 1 / 5,
+        bufferOnIdle: true,
+        bufferActivation: 0.6,
+        blockAfter: 1.3,
+        messageTokens: 150_000,
+        extract: [observationExtractor],
+      });
+      expect(om.reflection).toMatchObject({
+        bufferActivation: 0.4,
+        blockAfter: 1.5,
+        extract: [reflectionExtractor],
+      });
+    });
+
+    it('uses the configured threshold only as the default under a session or Factory value', async () => {
+      const session = await createMemoryConfig(
+        { projectPath: '/tmp/project', observationThreshold: 50_000 },
+        'thread',
+        undefined,
+        undefined,
+        { observationalMemory: tuning },
+      );
+      expect(session.config.options.observationalMemory.observation.messageTokens).toBe(50_000);
+
+      // A Factory row that leaves the threshold unset takes the configured default.
+      const factory = await createMemoryConfig(
+        { projectPath: '/tmp/project', factoryProjectId: 'project-1' },
+        'thread',
+        undefined,
+        undefined,
+        { observationalMemory: tuning },
+      );
+      expect(factory.config.options.observationalMemory.observation.messageTokens).toBe(150_000);
+    });
+
+    it('keeps async buffering off for resource-scoped OM', async () => {
+      const { config } = await createMemoryConfig({ projectPath: '/tmp/project' }, 'resource', undefined, undefined, {
+        observationalMemory: tuning,
+      });
+
+      expect(config.options.observationalMemory.observation).toMatchObject({
+        bufferTokens: false,
+        bufferActivation: undefined,
+      });
+      expect(config.options.observationalMemory.reflection.bufferActivation).toBeUndefined();
     });
   });
 });
