@@ -182,8 +182,9 @@ describe('thread lists stay bounded', () => {
   let memory: Memory;
   let store: MemoryStorage;
   let listInputs: StorageListThreadsInput[];
+  let afterPendingRead: (() => Promise<void>) | undefined;
 
-  async function markPending(threadId: string) {
+  async function setBranchState(threadId: string, state: 'pending' | 'ready') {
     const raw = (await store.getThreadById({ threadId }))!;
     const metadata = raw.metadata!;
     await store.updateThread({
@@ -193,12 +194,14 @@ describe('thread lists stay bounded', () => {
         ...metadata,
         [MASTRA_THREAD_BRANCH_METADATA_KEY]: {
           ...(metadata[MASTRA_THREAD_BRANCH_METADATA_KEY] as object),
-          state: 'pending',
+          state,
         },
-        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending',
+        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: state,
       },
     });
   }
+
+  const markPending = (threadId: string) => setBranchState(threadId, 'pending');
 
   async function readAllPages(perPage: number) {
     const pages = [];
@@ -220,10 +223,17 @@ describe('thread lists stay bounded', () => {
       await memory.createThread({ threadId: `plain-${index}`, resourceId });
     }
     listInputs = [];
+    afterPendingRead = undefined;
     const listThreads = store.listThreads.bind(store);
     vi.spyOn(store, 'listThreads').mockImplementation(async input => {
       listInputs.push(input);
-      return listThreads(input);
+      const result = await listThreads(input);
+      const hook = afterPendingRead;
+      if (hook && input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] === 'pending') {
+        afterPendingRead = undefined;
+        await hook();
+      }
+      return result;
     });
   });
 
@@ -243,7 +253,11 @@ describe('thread lists stay bounded', () => {
       [7, true],
       [7, false],
     ]);
-    expect(listInputs.every(input => input.perPage !== false && input.perPage! <= 3)).toBe(true);
+    // Only the hidden-row lookup is unpaged, and it matches no rows here.
+    const pageReads = listInputs.filter(
+      input => input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] !== 'pending',
+    );
+    expect(pageReads.every(input => input.perPage !== false && input.perPage! <= 3)).toBe(true);
   });
 
   it('hides pending branches with exact totals and page boundaries', async () => {
@@ -269,8 +283,29 @@ describe('thread lists stay bounded', () => {
       [4, 9, true],
       [1, 9, false],
     ]);
-    // Page n reads through its own end plus the two hidden rows, never the whole list.
-    expect(listInputs.every(input => input.perPage !== false)).toBe(true);
-    expect(Math.max(...listInputs.map(input => input.perPage as number))).toBe(2 * 4 + 4 + 2);
+    // Pending rows are listed on their own; every other read stays near one page plus the two hidden rows.
+    const pageReads = listInputs.filter(
+      input => input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] !== 'pending',
+    );
+    expect(pageReads.every(input => input.perPage !== false && input.perPage! <= 2 * (4 + 2))).toBe(true);
+  });
+
+  it('counts a branch that turned ready outside the page read as visible', async () => {
+    const orderBy = { field: 'createdAt', direction: 'ASC' } as const;
+    vi.advanceTimersByTime(1);
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    for (let index = 0; index < 4; index += 1) {
+      vi.advanceTimersByTime(1);
+      await memory.createThread({ threadId: `late-${index}`, resourceId });
+    }
+    await markPending(branch.thread.id);
+
+    afterPendingRead = () => setBranchState(branch.thread.id, 'ready');
+    const first = await memory.listThreads({ filter: { resourceId }, orderBy, page: 0, perPage: 3 });
+    expect(afterPendingRead).toBeUndefined();
+
+    // The branch sorts after the first page and was ready before that page's store read ended.
+    expect(first.threads.map(thread => thread.id)).toEqual(['root', 'plain-0', 'plain-1']);
+    expect(first).toMatchObject({ total: 12, hasMore: true });
   });
 });
