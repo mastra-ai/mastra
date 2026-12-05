@@ -2395,7 +2395,12 @@ export class ObservationalMemory {
         messages = result.messages;
       } else {
         const { threads } = await this.storage.listThreads({ filter: { resourceId } });
-        const safeThreads = threads.filter(thread => !thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY]);
+        const currentThread = participation.thread;
+        const pageThreads =
+          currentThread?.resourceId === resourceId && !threads.some(thread => thread.id === currentThread.id)
+            ? [...threads, currentThread]
+            : threads;
+        const safeThreads = pageThreads.filter(thread => !thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY]);
         const results = await Promise.all(
           safeThreads.map(thread =>
             this.storage.listMessages({
