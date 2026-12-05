@@ -173,9 +173,10 @@ const respond = createStep({
 
 function implementation(variant: 'stable' | 'beta') {
   const id = supportWorkflowIds[variant];
+  const inputSchema = assignmentSchema.extend({ workflowId: z.literal(id) });
   const action = createStep({
     id: `${id}-response`,
-    inputSchema: assignmentSchema,
+    inputSchema,
     outputSchema: implementationResultSchema,
     retries: 0,
     execute: async ({ mastra, inputData, requestContext, abortSignal, tracingContext }) => {
@@ -183,7 +184,7 @@ function implementation(variant: 'stable' | 'beta') {
       // The checkpoint stays in persisted state and this one-use server authority.
       // Native step data carries only the message and bounded implementation ID.
       const checkpoint = restoreAssignment({ checkpoint: authority.dispatch }, authority.subject);
-      if (checkpoint.workflowId !== id || inputData.workflowId !== id) {
+      if (checkpoint.workflowId !== id) {
         throw new Error('A protected workflow dispatch is required.');
       }
       authority.dispatch = undefined;
@@ -267,9 +268,7 @@ function implementation(variant: 'stable' | 'beta') {
       }
     },
   });
-  return createWorkflow({ id, inputSchema: assignmentSchema, outputSchema: implementationResultSchema })
-    .then(action)
-    .commit();
+  return createWorkflow({ id, inputSchema, outputSchema: implementationResultSchema }).then(action).commit();
 }
 export const supportWorkflowStable = implementation('stable');
 export const supportWorkflowBeta = implementation('beta');
