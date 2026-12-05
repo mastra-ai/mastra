@@ -87,7 +87,7 @@ export async function installOutputProcessors(options: {
   try {
     outputProcessors = await agent.listOutputProcessors(requestContext);
   } catch (error) {
-    throw new DurableProcessorRebuildError(input.agentId, error);
+    throw new DurableProcessorRebuildError(input.agentId, error, 'outputProcessors');
   }
   const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
   const entry = getRunRegistryEntry(runId, mastra);

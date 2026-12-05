@@ -58,9 +58,11 @@ async function startProcess(broken: Broken) {
     import('../utils/resolve-runtime'),
   ]);
   // Resolvers work while the agent is built and fail only once `down` is set.
-  const state = { down: false, outputProcessorRuns: 0 };
+  const state = { down: false, outputProcessorRuns: 0, thrown: [] as Error[] };
   const resolverDown = () => {
-    throw new Error('RESOLVER_DOWN');
+    const error = new Error('RESOLVER_DOWN');
+    state.thrown.push(error);
+    throw error;
   };
   const storage = new InMemoryStore();
   const memory = new MockMemory({ storage });
@@ -160,6 +162,12 @@ describe('DurableAgent.recover() with failing resolvers', () => {
       );
       expect(failure).toBeInstanceOf(restarted.DurableProcessorRebuildError);
       expect(String(failure?.message)).toContain('RESOLVER_DOWN');
+      expect(failure).toMatchObject({
+        field: broken === 'memory' ? 'memory' : 'inputProcessors',
+        mode: 'R',
+        details: { field: broken === 'memory' ? 'memory' : 'inputProcessors', mode: 'R' },
+      });
+      expect(restarted.state.thrown).toContain(failure.cause);
       expect(llm.getRequests()).toHaveLength(0);
       expect(restarted.state.outputProcessorRuns).toBe(0);
 
