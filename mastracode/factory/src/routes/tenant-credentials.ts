@@ -25,10 +25,9 @@ import {
   resolveTenantFromRequestContext,
   setCredentialStoreProvider,
 } from '@mastra/code-sdk/agents/credential-resolver';
-import { getOAuthProvider, PROVIDER_DEFAULT_MODELS } from '@mastra/code-sdk/auth/storage';
+import { getOAuthProvider } from '@mastra/code-sdk/auth/storage';
 import type { AuthCredential, CredentialStore, OAuthAccountRecord, OAuthCredential } from '@mastra/code-sdk/auth/types';
-import { MASTRA_GATEWAY_PROVIDER } from '@mastra/code-sdk/onboarding/settings';
-import { MASTRA_GATEWAY_PREFIX } from '@mastra/code-sdk/providers/model-ids';
+import { BUILTIN_MODEL_PACKS } from '@mastra/code-sdk/onboarding/builtin-model-packs';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MiddlewareHandler } from 'hono';
 
@@ -389,8 +388,8 @@ export async function primeTenantCredentialsForTenant(tenant: SdkCredentialTenan
 
 /**
  * The model a session should fall back to when its scope has no chosen default:
- * the provider default (`PROVIDER_DEFAULT_MODELS`) of the first provider the
- * tenant is connected to. Returns `undefined` when `currentModelId` is already
+ * the built-in Build model of the first connected provider in pack order.
+ * Gateway comes last. Returns `undefined` when `currentModelId` is already
  * usable, when no connected provider has a default, or before registration.
  */
 export async function resolveTenantProviderDefaultModel(
@@ -405,11 +404,9 @@ export async function resolveTenantProviderDefaultModel(
     return store.get(getAuthProviderId(provider)) !== undefined || store.allowsDeploymentCredentials(provider);
   };
   if (currentModelId && usable(currentModelId)) return undefined;
-  const providerDefault = Object.entries(PROVIDER_DEFAULT_MODELS).find(
-    ([provider]) => store.get(provider) !== undefined,
-  )?.[1];
-  if (providerDefault) return providerDefault;
-  return store.get(MASTRA_GATEWAY_PROVIDER) ? `${MASTRA_GATEWAY_PREFIX}anthropic/claude-opus-5.5` : undefined;
+  return Object.entries(BUILTIN_MODEL_PACKS).find(
+    ([provider, pack]) => pack.build && store.get(getAuthProviderId(provider)) !== undefined,
+  )?.[1].build;
 }
 
 /** Test hook: clear registration and cached tenant snapshots. */

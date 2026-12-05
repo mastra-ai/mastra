@@ -118,6 +118,32 @@ describe('Knowledge semantic search over sequence items', () => {
     expect(itemTexts(found)).toEqual(['reimbursement sent']);
   });
 
+  it('drops stamped items the reader cannot see before they take result slots', async () => {
+    await log('Globex log', 'org:globex', globex());
+    const [globexScope] = await store.getScopesByAddress(['org:globex']);
+    const ours = await log('Acme log');
+    for (let i = 0; i < 3; i++) {
+      const item = (await append(acme(), ours.ref, `refund refund money back ${i}`)).item;
+      const [record] = (
+        await store.sequences!.listItems({ sequenceId: ours.id, read: 'all', limit: 100 })
+      ).items.filter(row => row.body === item.body);
+      await store.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: ours.id,
+        externalId: record!.externalId,
+        occurredAt: record!.occurredAt,
+        body: record!.body,
+        writtenBy: record!.writtenBy,
+        stampScopeIds: [globexScope!.id],
+      });
+    }
+    await append(acme(), ours.ref, 'reimbursement sent');
+    await append(acme(), ours.ref, 'reimbursement queued');
+
+    const found = await acme()('knowledge_search', { query: 'refund', limit: 2 });
+    expect(itemTexts(found).sort()).toEqual(['reimbursement queued', 'reimbursement sent']);
+  });
+
   it('drops an item from meaning search when it is removed, and follows an edit', async () => {
     const support = await log('Support log');
     const a = (await append(acme(), support.ref, 'Customer wants money back')).item;

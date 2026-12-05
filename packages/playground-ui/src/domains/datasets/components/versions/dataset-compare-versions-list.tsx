@@ -1,127 +1,37 @@
 import type { DatasetItem } from '@mastra/client-js';
-import { Badge } from '@/ds/components/Badge';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
+import { CompareVersionInfo } from './compare-version-info';
+import { CompareVersionsEmptyCell } from './compare-versions-empty-cell';
+import { CompareVersionsLinkCell } from './compare-versions-link-cell';
+import { versionInfoConfig } from './version-info-config';
+import type { VersionInfoVariant } from './version-info-config';
 import { Txt } from '@/ds/components/Txt';
-import { IconCircleBanSign } from '@/ds/icons/central/IconCircleBanSign';
 import { IconMathEquals } from '@/ds/icons/central/IconMathEquals';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
-import { focusRing, transitions } from '@/ds/primitives/transitions';
+import { transitions } from '@/ds/primitives/transitions';
 import { useLinkComponent } from '@/lib/framework';
 import { cn } from '@/utils/cn';
 
 export interface DatasetCompareVersionsListProps {
-  datasetId: string;
   versionA: number;
   versionB: number;
-  allItems: Array<{ id: string; createdAt: Date }>;
-  itemsAMap: Map<string, DatasetItem>;
-  itemsBMap: Map<string, DatasetItem>;
+  /** The dataset's items as of version A, as the host loaded them. */
+  itemsA: DatasetItem[];
+  /** The dataset's items as of version B. */
+  itemsB: DatasetItem[];
 }
 
-const versionInfoConfig = {
-  added: {
-    badgeVariant: 'info' as const,
-    borderColor: 'border-info-edge',
-    icon: <IconPlusMedium />,
-    tooltip: 'Added in this version',
-  },
-  changed: {
-    badgeVariant: 'warning' as const,
-    borderColor: 'border-warning-edge',
-    icon: <IconPencil />,
-    tooltip: 'Changed in this version',
-  },
-  same: {
-    badgeVariant: 'success' as const,
-    borderColor: 'border-success-edge',
-    icon: <IconMathEquals />,
-    tooltip: 'Same in both versions',
-  },
-};
-
-type VersionInfoVariant = keyof typeof versionInfoConfig;
-type VersionStatus = 'same' | 'changed' | 'added' | 'removed';
-
-function EmptyCell({ red = false, tooltip }: { red?: boolean; tooltip: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={<span />}
-        role="img"
-        tabIndex={0}
-        aria-label={tooltip}
-        className={cn('rounded', focusRing)}
-      >
-        <IconCircleBanSign
-          className={cn('size-icon-lg text-subtle-foreground', {
-            'text-destructive-foreground': red,
-          })}
-        />
-      </TooltipTrigger>
-      <TooltipContent>{tooltip}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function LinkCell({
-  href,
-  tooltip,
-  className,
-  children,
-}: {
-  href: string;
-  tooltip?: string;
-  className?: string;
-  children: React.ReactNode;
-}) {
-  const { Link } = useLinkComponent();
-  const link = (
-    <Link
-      href={href}
-      className={cn(
-        'flex w-full items-center justify-center gap-4 rounded-lg px-3 py-2 text-left hover:bg-fill-subtle',
-        transitions.colors,
-        focusRing,
-        className,
-      )}
-    >
-      {children}
-    </Link>
-  );
-
-  if (tooltip === undefined) return link;
-
-  return (
-    <Tooltip>
-      <TooltipTrigger render={link} />
-      <TooltipContent>{tooltip}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-function VersionInfo({ variant, version }: { variant?: VersionInfoVariant; version?: number }) {
-  if (!variant) {
-    return (
-      <Txt as="span" tone="muted">
-        v. {version}
-      </Txt>
-    );
+/** Every item of either version, newest first, each once. */
+function unionOfItems(itemsA: DatasetItem[], itemsB: DatasetItem[]) {
+  const seen = new Map<string, { id: string; datasetId: string; createdAt: Date }>();
+  for (const item of [...itemsA, ...itemsB]) {
+    if (!seen.has(item.id))
+      seen.set(item.id, { id: item.id, datasetId: item.datasetId, createdAt: new Date(item.createdAt) });
   }
-  const { badgeVariant, icon, tooltip } = versionInfoConfig[variant];
-  return (
-    <div className="grid grid-cols-[1fr_auto]">
-      {version !== undefined && (
-        <Txt as="span" tone="muted" className="flex min-w-16 justify-end pr-3">
-          v. {version}
-        </Txt>
-      )}
-      <span className="inline-flex" role="img" aria-label={tooltip}>
-        <Badge variant={badgeVariant} size="xs" icon={icon} />
-      </span>
-    </div>
-  );
+  return [...seen.values()].toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 }
+
+type VersionStatus = 'same' | 'changed' | 'added' | 'removed';
 
 function getStatus(itemA?: DatasetItem, itemB?: DatasetItem): VersionStatus {
   if (itemA && itemB && itemA.datasetVersion === itemB.datasetVersion) return 'same';
@@ -144,20 +54,17 @@ function getVersionInfoVariant({
   return undefined;
 }
 
-export function DatasetCompareVersionsList({
-  datasetId,
-  versionA,
-  versionB,
-  allItems,
-  itemsAMap,
-  itemsBMap,
-}: DatasetCompareVersionsListProps) {
+/** The items of two versions side by side: what was added, changed, removed or kept. */
+export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB }: DatasetCompareVersionsListProps) {
   const { paths } = useLinkComponent();
   const isANewer = versionA > versionB;
+  const allItems = unionOfItems(itemsA, itemsB);
+  const itemsAMap = new Map(itemsA.map(item => [item.id, item]));
+  const itemsBMap = new Map(itemsB.map(item => [item.id, item]));
   return (
     <div className="overflow-y-auto">
       <ul className="grid content-start">
-        {allItems.map(({ id }) => {
+        {allItems.map(({ id, datasetId }) => {
           const itemA = itemsAMap.get(id);
           const itemB = itemsBMap.get(id);
           const status = getStatus(itemA, itemB);
@@ -187,32 +94,32 @@ export function DatasetCompareVersionsList({
               {status !== 'same' ? (
                 <>
                   {itemA?.datasetVersion ? (
-                    <LinkCell
+                    <CompareVersionsLinkCell
                       href={paths.datasetItemLink(datasetId, id)}
                       className="gap-2"
                       tooltip={versionAVariant ? versionInfoConfig[versionAVariant].tooltip : undefined}
                     >
-                      <VersionInfo variant={versionAVariant} version={itemA.datasetVersion} />
-                    </LinkCell>
+                      <CompareVersionInfo variant={versionAVariant} version={itemA.datasetVersion} />
+                    </CompareVersionsLinkCell>
                   ) : (
                     <div className="flex items-center justify-center">
-                      <EmptyCell
+                      <CompareVersionsEmptyCell
                         red={isANewer}
                         tooltip={isANewer ? 'Deleted in this version' : 'Not present in this version'}
                       />
                     </div>
                   )}
                   {itemB?.datasetVersion ? (
-                    <LinkCell
+                    <CompareVersionsLinkCell
                       href={paths.datasetItemLink(datasetId, id)}
                       className="gap-2"
                       tooltip={versionBVariant ? versionInfoConfig[versionBVariant].tooltip : undefined}
                     >
-                      <VersionInfo variant={versionBVariant} version={itemB.datasetVersion} />
-                    </LinkCell>
+                      <CompareVersionInfo variant={versionBVariant} version={itemB.datasetVersion} />
+                    </CompareVersionsLinkCell>
                   ) : (
                     <div className="flex items-center justify-center">
-                      <EmptyCell
+                      <CompareVersionsEmptyCell
                         red={!isANewer}
                         tooltip={!isANewer ? 'Deleted in this version' : 'Not present in this version'}
                       />
@@ -220,24 +127,24 @@ export function DatasetCompareVersionsList({
                   )}
                 </>
               ) : (
-                <LinkCell
+                <CompareVersionsLinkCell
                   href={paths.datasetItemLink(datasetId, id)}
                   className="col-span-2 gap-2"
                   tooltip={versionInfoConfig.same.tooltip}
                 >
-                  <VersionInfo variant="same" version={itemB?.datasetVersion} />
-                </LinkCell>
+                  <CompareVersionInfo variant="same" version={itemB?.datasetVersion} />
+                </CompareVersionsLinkCell>
               )}
 
               {status === 'changed' ? (
-                <LinkCell
+                <CompareVersionsLinkCell
                   href={`${paths.datasetItemLink(datasetId, id)}/versions?version=${itemA?.datasetVersion}&compare=${itemB?.datasetVersion}`}
                 >
                   Compare
-                </LinkCell>
+                </CompareVersionsLinkCell>
               ) : (
                 <div>
-                  <EmptyCell tooltip="Comparing is available only for changed items" />
+                  <CompareVersionsEmptyCell tooltip="Comparing is available only for changed items" />
                 </div>
               )}
             </li>

@@ -1,3 +1,4 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import {
   SpanDataPanelError,
   SpanDataPanelNotFound,
@@ -9,6 +10,6 @@ import { useThreadSpanDetail } from './use-thread-span-detail';
 export function ThreadSpanDetailState() {
   const { isLoading, error } = useThreadSpanDetail();
   if (isLoading) return <SpanDataPanelSkeleton />;
-  if (error) return <SpanDataPanelError error={error} />;
+  if (error) return <SpanDataPanelError sessionExpired={<SessionExpired />} error={error} />;
   return <SpanDataPanelNotFound />;
 }

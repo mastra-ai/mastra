@@ -1,6 +1,5 @@
 {
   "attachment": [
-    "amazon-fmr/ergo",
     "deepseek-ai/deepseek-v4.1-flash-1017",
     "google/gemma-4-31b-it",
     "meta/muse-spark-open",
@@ -38,10 +37,10 @@
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "openai/gpt-oss-120b": [
+    "deepseek-ai/deepseek-v4.1-flash-1017": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
     "deepseek-ai/deepseek-v4-pro-0813": [
@@ -50,22 +49,28 @@
         "values": ["none", "high", "max"]
       }
     ],
-    "deepseek-ai/deepseek-v4.1-flash-1017": [
+    "qwen/qwen3.8-27b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "meta/muse-spark-open": [
+    "amazon-fmr/ergo": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["none", "max"]
       }
     ],
     "motif-technologies/motif-3": [
       {
         "type": "effort",
         "values": ["none", "high"]
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "zai-org/glm-5.3": [
@@ -80,6 +85,12 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "google/gemma-4-31b-it": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
     "moonshotai/kimi-k3": [
       {
         "type": "effort",
@@ -92,22 +103,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "amazon-fmr/ergo": [
+    "meta/muse-spark-open": [
       {
         "type": "effort",
-        "values": ["none", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      }
-    ],
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ]
   }

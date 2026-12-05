@@ -1,42 +1,21 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { ModelNotice, ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
-import type { ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { useLLMProviders } from '@mastra/react/hooks/llm';
 import { usePlaygroundModelOptional } from '../context/playground-model-context';
-import { useBuilderFilteredModels, useBuilderFilteredProviders, useBuilderModelPolicy } from '@/domains/agent-builder';
+import { useBuilderModelPolicy } from '@/domains/agent-builder';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { findProviderById } from '@/domains/llm';
-import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
-import { useAllModels } from '@/domains/llm/hooks/use-filtered-models';
-import { useFilteredProviders } from '@/domains/llm/hooks/use-filtered-providers';
-import { providerNotice, useOnMastraPlatform, withModelSetup } from '@/domains/llm/model-setup';
+import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-providers';
+import { providerNotice, useOnMastraPlatform } from '@/domains/llm/model-setup';
 
 export const ComposerModelSwitcher = () => {
   const selection = usePlaygroundModelOptional();
-  const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const allProviders = dataProviders?.providers || [];
-  const sortedProviders = useFilteredProviders(useBuilderFilteredProviders(allProviders, policy), '', false);
-  const allowedModels = useBuilderFilteredModels(useAllModels(allProviders), policy);
-  const { onPlatform } = useOnMastraPlatform();
-  const listedProviders: ModelPickerProvider[] = sortedProviders.map(provider => ({
-    id: provider.id,
-    name: provider.name,
-    connected: provider.connected,
-    models: allowedModels
-      .filter(model => model.provider === provider.id)
-      .map(model => ({ id: model.model, releaseDate: model.releaseDate })),
-  }));
-  // What stops each provider from running, with a guide to set its key; the Gateway first, recommended.
-  const pickerProviders = withModelSetup(listedProviders, allProviders, onPlatform);
+  const { providers, isLoading: providersLoading, resolveProviderId } = useModelPickerProviders();
 
   if (!selection) return null;
-  const resolveProviderId = (providerId: string) => {
-    const cleaned = cleanProviderId(providerId);
-    return findProviderById(allProviders, cleaned)?.id || cleaned;
-  };
   // Reserve the picker footprint so the action row doesn't collapse then pop in.
   if (providersLoading) {
     // Lighter than the default `bg-muted`: the composer surface is already light, so the
@@ -55,13 +34,9 @@ export const ComposerModelSwitcher = () => {
   if (policy.active && policy.pickerVisible === false) {
     const lockedLabel = selectedProvider && selectedModel ? `${selectedProvider}/${selectedModel}` : 'Locked by admin';
     return (
-      <>
-        {/* The notice under the chat still opens the guide while the picker is locked. */}
-        <ModelSetupGuide />
-        <Badge icon={<IconLock />} data-testid="composer-model-locked">
-          {lockedLabel}
-        </Badge>
-      </>
+      <Badge icon={<IconLock />} data-testid="composer-model-locked">
+        {lockedLabel}
+      </Badge>
     );
   }
 
@@ -69,18 +44,15 @@ export const ComposerModelSwitcher = () => {
   const fullProviderId = resolveProviderId(selectedProvider);
 
   return (
-    <>
-      <ModelSetupGuide />
-      <ModelPicker
-        providers={pickerProviders}
-        value={fullProviderId ? { provider: fullProviderId, model: selectedModel } : undefined}
-        onValueChange={({ provider, model }) => setModel(provider, model)}
-        defaultModel={agentModel && { provider: resolveProviderId(agentModel.provider), model: agentModel.model }}
-        reset={resetModel && { label: "Reset to the agent's model", onClick: resetModel }}
-        openOnSelectedProvider
-        triggerClassName="max-w-48"
-      />
-    </>
+    <ModelPicker
+      providers={providers}
+      value={fullProviderId ? { provider: fullProviderId, model: selectedModel } : undefined}
+      onValueChange={({ provider, model }) => setModel(provider, model)}
+      defaultModel={agentModel && { provider: resolveProviderId(agentModel.provider), model: agentModel.model }}
+      reset={resetModel && { label: "Reset to the agent's model", onClick: resetModel }}
+      openOnSelectedProvider
+      triggerClassName="max-w-48"
+    />
   );
 };
 

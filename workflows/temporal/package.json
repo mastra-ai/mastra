@@ -1,6 +1,6 @@
 {
   "name": "@mastra/temporal",
-  "version": "0.6.4",
+  "version": "0.6.5-alpha.4",
   "description": "Mastra Temporal workflows integration - run Mastra workflows on the Temporal durable execution platform",
   "type": "module",
   "main": "dist/index.js",
@@ -58,7 +58,6 @@
     "@mastra/deployer": "workspace:*",
     "@temporalio/activity": "^1.24.0",
     "@temporalio/client": "^1.24.0",
-    "@temporalio/plugin": "^1.24.0",
     "@temporalio/worker": "^1.24.0",
     "@temporalio/workflow": "^1.24.0",
     "rollup": "^4.65.0"
@@ -76,7 +75,6 @@
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "webpack": "^5.112.2",
     "zod": "catalog:"
   },
   "homepage": "https://mastra.ai",

@@ -59,6 +59,7 @@ export class OrchestrationWorker extends MastraWorker {
   #processors = new WeakMap<Mastra, WorkflowEventProcessor>();
   #strategy?: StepExecutionStrategy;
   #running = false;
+  #starting?: Promise<void>;
   #releaseConsumer?: () => void;
 
   constructor(config: OrchestrationWorkerConfig = {}) {
@@ -129,15 +130,28 @@ export class OrchestrationWorker extends MastraWorker {
 
   async start(): Promise<void> {
     if (this.#running) return;
+    // Concurrent callers share one in-flight start so only one transport subscribes.
+    this.#starting ??= this.#start().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting;
+  }
+
+  override whenStarted(): Promise<void> {
+    return this.#starting ?? Promise.resolve();
+  }
+
+  async #start(): Promise<void> {
     if (!this.deps) throw new Error('OrchestrationWorker: call init() before start()');
 
     const group = this.#config.group ?? ORCHESTRATION_GROUP;
-    this.#transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
+    const transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
 
-    await this.#transport.start({
+    await transport.start({
       route: (event, ack, nack, extend) => this.#processEvent(event, ack, nack, extend),
     });
 
+    this.#transport = transport;
     this.#running = true;
     const processor = this.#processor;
     if (processor) {
@@ -146,6 +160,7 @@ export class OrchestrationWorker extends MastraWorker {
   }
 
   async stop(options?: WorkerStopOptions): Promise<void> {
+    await this.#starting?.catch(() => {});
     if (!this.#running) return;
 
     this.#releaseConsumer?.();
@@ -160,7 +175,12 @@ export class OrchestrationWorker extends MastraWorker {
     }
   }
 
+  /** True once started, and while a start is in flight, so callers that gate stop() on it don't skip a starting worker. */
   get isRunning(): boolean {
+    return this.#running || this.#starting !== undefined;
+  }
+
+  override get isStarted(): boolean {
     return this.#running;
   }
 

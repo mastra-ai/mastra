@@ -8,6 +8,7 @@ import { SpanErrorDetails } from './span-error-renderer';
 import { SpanInputRenderer } from './span-input-renderers';
 import { SpanOutputRenderer } from './span-output-renderers';
 import { asCoreSpan } from './span-payload-registry';
+import { RecordedToolCard } from '@/domains/chat/tools/recorded-tool-card';
 import { cn } from '@/lib/utils';
 
 type FixtureName = keyof typeof ALL_SPAN_FIXTURES;
@@ -29,7 +30,7 @@ function StorySpanPanel({ span }: { span: SpanRecord }) {
         <SpanDataPanel.Input />
       </SpanDataPanel.Tab>
       <SpanDataPanel.Tab value="output">
-        <SpanDataPanel.Output />
+        <SpanDataPanel.Output renderToolCall={call => <RecordedToolCard {...call} />} />
       </SpanDataPanel.Tab>
     </SpanDataPanel>
   );
