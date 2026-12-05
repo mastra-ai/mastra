@@ -12,7 +12,7 @@ import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
-import { getSandboxTemplateBuild } from './template.js';
+import { Template } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -153,7 +153,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
+    get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -214,15 +214,35 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  /** Reads the build by id; never submits a definition, so a read cannot start a build. */
-  async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
-    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
+  /**
+   * Reads the build by id; never submits a definition, so a read cannot start
+   * a build. Reads the log only when given an offset, so a status poll stays
+   * one call.
+   */
+  async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
+    const options = this.#buildOptions();
+    const found = await Template.getBuildStatus(
+      { templateId: buildId },
+      logsOffset === undefined ? options : { ...options, logsOffset },
+    );
     if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+    const logs: string[] = [];
+    let page = found.logEntries ?? [];
+    // Each read returns one page of the log; keep reading until a page is empty.
+    for (let pages = 0; page.length > 0 && pages < MAX_LOG_PAGES; pages++) {
+      logs.push(...page.map(entry => `[${entry.level}] ${entry.message}`));
+      const next = await Template.getBuildStatus(
+        { templateId: buildId },
+        { ...options, logsOffset: logsOffset! + logs.length },
+      );
+      page = next?.logEntries ?? [];
+    }
     return {
       buildId,
       templateId: found.templateId,
       status: found.status,
       ...(found.error ? { error: found.error } : {}),
+      ...(logs.length ? { logs } : {}),
     };
   }
 
@@ -240,6 +260,9 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return options;
   }
 }
+
+/** Caps one log read at a few thousand lines. */
+const MAX_LOG_PAGES = 50;
 
 function mapStatus(status: SandboxTemplateBuildResult['status']): FactorySandboxBuildStatus {
   return status;

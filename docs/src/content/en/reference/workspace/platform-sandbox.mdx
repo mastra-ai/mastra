@@ -171,6 +171,21 @@ await sandbox.start()
 
 `Template()` supports `cpuCount`, `memoryMB`, `docker`, `runCmd`, `setWorkdir`, `setEnvs`, `aptInstall`, `pipInstall`, and `npmInstall`. Platform serializes the builder internally and computes the content hash. Call `await template.build(options)` to start or reuse that provider build without provisioning a sandbox. It returns `ready`, `pending`, or `failed`, with the template ID and an optional retry hint or error.
 
+A failed build stays failed until the definition changes. To try the same definition again, pass `rebuild: true`:
+
+```typescript
+const result = await template.build({ rebuild: true })
+```
+
+Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. It resolves to `undefined` when the environment has no build for that template ID. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Without `logsOffset`, only the status and any error come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
+
+```typescript
+let logsOffset = 0
+const status = await Template.getBuildStatus({ templateId: result.templateId }, { logsOffset })
+for (const entry of status?.logEntries ?? []) console.log(entry.message)
+logsOffset += status?.logEntries?.length ?? 0
+```
+
 For E2B, `cpuCount()` and `memoryMB()` set the template build resources inherited by sandboxes created from the exact template or a resource-matched stale template. Both methods accept a positive safe integer. They default to 2 CPUs and 1,024 MB. Resource setters use last-value-wins semantics, and their effective values are part of the content identity. Omitting both setters is equivalent to explicitly selecting the defaults. If a pending build falls back to the provider base, that sandbox may use the provider's default resources. Check `templatePending` to detect this case.
 
 `docker()` installs Docker Engine and Compose in the E2B template. The daemon starts the first time something uses Docker, so sandboxes that never use it don't pay for it. Docker is part of the content identity only when it's on, so templates without it keep their IDs. Use at least 2,048 MB of memory with Docker.
