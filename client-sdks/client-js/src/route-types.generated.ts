@@ -236,12 +236,12 @@ type InputShared_Auxiliary_744 =
       arg: InputShared_Auxiliary_744;
     };
 
-type InputShared_Auxiliary_818 = {
+type InputShared_Auxiliary_819 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: InputShared_Auxiliary_818[] | undefined;
+  children?: InputShared_Auxiliary_819[] | undefined;
 };
 
 type Shared_Auxiliary_801 = {
@@ -5157,6 +5157,8 @@ export type GetAgentsAgentId_QueryParams = {
   status?: ('draft' | 'published') | undefined;
   /** Specific version ID to resolve. Takes precedence over status when both are provided. */
   versionId?: string | undefined;
+  /** Version tag to resolve, e.g. "production". Tags are set on the stored agent's `metadata.versionTags`. "published" and "draft" behave like the matching status. Ignored when versionId is provided. */
+  tag?: string | undefined;
 };
 
 export type GetAgentsAgentId_Response = Shared_Type_7;
@@ -6932,6 +6934,8 @@ export type GetAgentsAgentIdPlansFile_QueryParams = {
   status?: ('draft' | 'published') | undefined;
   /** Specific version ID to resolve. Takes precedence over status when both are provided. */
   versionId?: string | undefined;
+  /** Version tag to resolve, e.g. "production". Tags are set on the stored agent's `metadata.versionTags`. "published" and "draft" behave like the matching status. Ignored when versionId is provided. */
+  tag?: string | undefined;
   /** Relative path to a markdown plan under .mastracode/plans/ */
   path: string;
 };
@@ -16956,7 +16960,7 @@ export type PatchStoredAgentsStoredAgentId_PathParams = GetStoredAgentsStoredAge
 export type PatchStoredAgentsStoredAgentId_Body = {
   /** Author identifier for multi-tenant filtering */
   authorId?: (string | undefined) | undefined;
-  /** Additional metadata for the agent */
+  /** Additional metadata for the agent. Keys are merged into the existing metadata. Set `versionTags` to a map of tag name to version ID to name versions (e.g. { "production": "<versionId>" }); the map replaces the existing tags, so include every tag you want to keep. */
   metadata?:
     | (
         | {
@@ -18746,7 +18750,12 @@ export type GetStoredPromptBlocksStoredPromptBlockId_PathParams = {
   storedPromptBlockId: string;
 };
 
-export type GetStoredPromptBlocksStoredPromptBlockId_QueryParams = GetStoredAgentsStoredAgentId_QueryParams;
+export type GetStoredPromptBlocksStoredPromptBlockId_QueryParams = {
+  /** Which version to resolve: published (active version) or draft (latest version) */
+  status?: ('draft' | 'published' | 'archived') | undefined;
+  /** Version tag to resolve, e.g. "production". Tags are set on the prompt block's `metadata.versionTags`. "published" and "draft" are reserved and select the matching status. */
+  tag?: string | undefined;
+};
 
 export type GetStoredPromptBlocksStoredPromptBlockId_Response = Shared_Type_81;
 
@@ -20207,7 +20216,7 @@ export type PostStoredSkills_Body = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: InputShared_Auxiliary_818[] | undefined;
+  files?: InputShared_Auxiliary_819[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -20265,7 +20274,7 @@ export type PatchStoredSkillsStoredSkillId_Body = {
   /** List of asset file paths */
   assets?: (string[] | undefined) | undefined;
   /** Full file tree structure for the skill */
-  files?: (InputShared_Auxiliary_818[] | undefined) | undefined;
+  files?: (InputShared_Auxiliary_819[] | undefined) | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | (

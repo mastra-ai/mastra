@@ -1,11 +1,12 @@
 import { MastraClient } from '@mastra/client-js';
 import type { AgentEditorConfig } from '@mastra/core/agent';
 import { MastraReactProvider } from '@mastra/react';
-import { useAgentVersions } from '@mastra/react/hooks/agents';
+import { useAgentVersions, useStoredAgent, useStoredAgentMutations } from '@mastra/react/hooks/agents';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
+import { useMemo } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
@@ -1021,5 +1022,80 @@ describe('useAgentCmsForm — file-based agent', () => {
       expect(saves[0]?.body.instructions).toEqual([]);
       expect(saves[0]?.body.tools).toEqual(EDITED_TOOL);
     });
+  });
+});
+
+// The agent edit page feeds the stored agent into the form and saves version tags through the
+// same update mutation, which refetches the stored agent.
+describe('useAgentCmsForm — saving version tags while editing', () => {
+  const agentUrl = `${BASE_URL}/api/stored/agents/${storedAgentWithMemoryRef.id}`;
+
+  /** Serve the stored agent from mutable state so a PATCH is visible to the refetch that follows. */
+  const serveStoredAgent = () => {
+    const state = { agent: storedAgentWithMemoryRef, fetches: 0 };
+    server.use(
+      http.get(agentUrl, () => {
+        state.fetches += 1;
+        return HttpResponse.json(state.agent);
+      }),
+      http.patch(agentUrl, async ({ request }) => {
+        const body: unknown = await request.json();
+        if (!isRecord(body)) throw new Error('Expected update-stored-agent request body to be an object');
+        state.agent = { ...state.agent, ...body, updatedAt: '2026-06-17T00:00:00.000Z' };
+        return HttpResponse.json(state.agent);
+      }),
+    );
+    return state;
+  };
+
+  const useEditPage = () => {
+    const agentId = storedAgentWithMemoryRef.id;
+    const { data: agent } = useStoredAgent({ agentId, status: 'draft' });
+    const { updateStoredAgent } = useStoredAgentMutations({ agentId });
+    const dataSource = useMemo<AgentDataSource>(() => agent ?? {}, [agent]);
+    const cms = useAgentCmsForm({ mode: 'edit', agentId, dataSource, hasStoredOverride: true, onSuccess: () => {} });
+    return { agent, form: cms.form, updateStoredAgent };
+  };
+
+  const instructionText = (blocks: { content?: string }[] | undefined) => blocks?.map(block => block.content);
+
+  it('keeps unsaved instruction edits when a tag is saved', async () => {
+    serveStoredAgent();
+    const { result } = renderHook(() => useEditPage(), { wrapper: makeWrapper() });
+    await waitFor(() =>
+      expect(instructionText(result.current.form.getValues('instructionBlocks'))).toEqual(['Help customers.']),
+    );
+
+    act(() => {
+      result.current.form.setValue('instructionBlocks', [createInstructionBlock('Help customers kindly.')], {
+        shouldDirty: true,
+      });
+    });
+
+    await act(async () => {
+      await result.current.updateStoredAgent.mutateAsync({ metadata: { versionTags: { production: 'version-1' } } });
+    });
+
+    // The refetched agent carries the tag, so the data source the form reads from did change.
+    await waitFor(() => expect(result.current.agent?.metadata).toEqual({ versionTags: { production: 'version-1' } }));
+    expect(instructionText(result.current.form.getValues('instructionBlocks'))).toEqual(['Help customers kindly.']);
+    expect(result.current.form.formState.isDirty).toBe(true);
+  });
+
+  it('still loads new instructions when the stored agent itself changes', async () => {
+    const state = serveStoredAgent();
+    const { result } = renderHook(() => useEditPage(), { wrapper: makeWrapper() });
+    await waitFor(() =>
+      expect(instructionText(result.current.form.getValues('instructionBlocks'))).toEqual(['Help customers.']),
+    );
+
+    await act(async () => {
+      await result.current.updateStoredAgent.mutateAsync({ instructions: 'Help customers quickly.' });
+    });
+
+    await waitFor(() =>
+      expect(instructionText(result.current.form.getValues('instructionBlocks'))).toEqual(['Help customers quickly.']),
+    );
+    expect(state.fetches).toBeGreaterThan(1);
   });
 });

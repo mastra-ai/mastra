@@ -5,7 +5,7 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import { useMastraClient } from '@mastra/react';
 import { useStoredAgentMutations } from '@mastra/react/hooks/agents';
 import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useWatch } from 'react-hook-form';
 
 import { useAgentEditForm } from '../components/agent-edit-page/use-agent-edit-form';
@@ -17,7 +17,7 @@ import {
   transformIntegrationToolsForApi,
 } from '../utils/agent-form-mappers';
 import { collectMCPClientIds } from '../utils/collect-mcp-client-ids';
-import { computeAgentInitialValues } from '../utils/compute-agent-initial-values';
+import { computeAgentInitialValues, getAgentFormDataKey } from '../utils/compute-agent-initial-values';
 import type { AgentDataSource } from '../utils/compute-agent-initial-values';
 import { getEditorOwnership } from '../utils/editor-ownership';
 import {
@@ -92,12 +92,19 @@ export function useAgentCmsForm(options: UseAgentCmsFormOptions, requestContext?
   );
 
   const { form } = useAgentEditForm({ initialValues, isCodeAgentOverride });
+  const lastResetKey = useRef<string | undefined>(undefined);
 
   // Edit mode: reset form + resolve MCP client IDs when data source changes
   // Wrapped in useEffectEvent to avoid form/client/initialValues in the dependency array,
   // which caused infinite re-renders (form.reset -> form ref changes -> effect reruns).
   const resetFormWithData = useEffectEvent(() => {
     if (!initialValues || options.mode !== 'edit') return;
+
+    // The data source also changes when something the form doesn't hold changes, such as the
+    // version tags in the agent's metadata. Resetting then would throw away unsaved edits.
+    const resetKey = getAgentFormDataKey(options.dataSource);
+    if (lastResetKey.current === resetKey) return;
+    lastResetKey.current = resetKey;
 
     form.reset(initialValues);
 
