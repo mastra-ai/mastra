@@ -10,7 +10,7 @@ npm install @mastra/playground-ui
 
 ## Usage
 
-Import the package styles once in your React application.
+In an app that doesn't run Tailwind, import the compiled styles once.
 
 ```tsx
 import '@mastra/playground-ui/style.css';
@@ -21,13 +21,19 @@ export function SaveButton() {
 }
 ```
 
-With a Tailwind build of your own, compile one sheet instead of `style.css`: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
+### With a Tailwind build of your own
+
+An app that runs Tailwind v4 (4.3 or later) must not import `style.css`. Compile one sheet instead: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
 
 ```css
 @import 'tailwindcss';
 @import '@mastra/playground-ui/components.css';
 @import '@mastra/playground-ui/sources.css';
 ```
+
+`style.css` holds its own compiled utilities. Loaded next to the app's Tailwind output, every utility the two sheets share is declared twice, and the later copy can override a responsive variant, so a base class such as `flex-col` beats `md:flex-row`. Tailwind's guidance for component libraries is the same: put `@source` in the library's CSS and let the app `@import` it into its own build ([tailwindlabs/tailwindcss#18587](https://github.com/tailwindlabs/tailwindcss/discussions/18587)).
+
+### Fonts
 
 To use Mastra's product fonts, Mona Sans for text and Commit Mono for code, add `fonts.css`. The font files ship inside the package as woff2, split by script so a page only downloads the characters it renders, and the stylesheet points the font tokens at them. Without it, text uses the system font stacks.
 
@@ -149,6 +155,47 @@ The icons are committed to this package, so installing and building need no lice
 3. Commit `src/ds/icons/central/`. Don't edit the generated files by hand.
 
 Only add icons from this one style, and only icons a screen uses. The license covers icons inside Mastra's products. It doesn't cover the complete library, or offering the icons on their own as an icon set or download. See [CENTRAL-ICONS-LICENSE.md](./CENTRAL-ICONS-LICENSE.md). Never commit the license key.
+
+### Icon picker
+
+`IconPicker` lets a user give an entity an icon and a color. The host stores the value as plain JSON, two slugs such as `{ "name": "rocket", "color": "orange" }`, never a component name or a CSS color.
+
+Parse the stored value on read, draw it with `IconTile`, and place `IconPicker` where the user edits it:
+
+```tsx
+import {
+  IconPicker,
+  IconPickerColors,
+  IconPickerContent,
+  IconPickerGrid,
+  IconPickerHeader,
+  IconPickerSearch,
+  IconPickerTrigger,
+  IconTile,
+  parseIconAppearance,
+} from '@mastra/playground-ui/components/IconPicker';
+
+const icon = parseIconAppearance(board.icon);
+
+<IconTile appearance={icon} fallback={<IconKanbanView />} />;
+
+<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+  <IconPickerTrigger label="Board icon" />
+  <IconPickerContent>
+    <IconPickerHeader>
+      <IconPickerSearch />
+      <IconPickerColors />
+    </IconPickerHeader>
+    <IconPickerGrid />
+  </IconPickerContent>
+</IconPicker>;
+```
+
+The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking it sends `undefined`, so the entity goes back to the host default.
+
+`parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
+
+Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
 
 ### Tool icons
 

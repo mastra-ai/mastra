@@ -67,13 +67,19 @@
     "openai-gpt-5.6-terra"
   ],
   "reasoning": {
+    "openai-gpt-5.2": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
     "openai-gpt-5.1": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "openai-gpt-5-nano": [
+    "openai-gpt-5.6-sol": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
@@ -84,12 +90,17 @@
         "type": "budget_tokens"
       }
     ],
+    "claude-sonnet-4-5": [
+      {
+        "type": "budget_tokens"
+      }
+    ],
     "claude-sonnet-4-6": [
       {
         "type": "budget_tokens"
       }
     ],
-    "openai-gpt-5.6-sol": [
+    "openai-gpt-5.6-luna": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
@@ -101,24 +112,30 @@
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "claude-sonnet-4-5": [
-      {
-        "type": "budget_tokens"
-      }
-    ],
     "openai-gpt-5.6-terra": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
-    "openai-gpt-5-mini": [
+    "openai-gpt-5-nano": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
       }
     ],
     "openai-gpt-5.4": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high"]
+      }
+    ],
+    "claude-opus-4-5": [
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "openai-gpt-5-mini": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
@@ -133,23 +150,6 @@
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "openai-gpt-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "openai-gpt-5.6-luna": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high"]
-      }
-    ],
-    "claude-opus-4-5": [
-      {
-        "type": "budget_tokens"
       }
     ]
   }
