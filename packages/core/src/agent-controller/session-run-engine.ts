@@ -950,6 +950,17 @@ export class SessionRunEngine {
         const currentRunId = binding.runId;
         const currentThreadId = binding.threadId;
         const pubsub = typeof agent.getPubSub === 'function' ? agent.getPubSub() : undefined;
+        // A replayed call from a run another process holds (this session was
+        // reopened there, as during a deploy) is judged by saved rules alone, as
+        // a stored approval is: this session's auto-approve and grants are the
+        // host's defaults, not what the user chose when the call was parked.
+        // Otherwise it would approve the call itself with a replay context that
+        // carries no user, fail, and leave nothing here for the user to answer.
+        const heldElsewhere =
+          !!pubsub &&
+          reachesOtherProcesses(pubsub) &&
+          !!currentRunId &&
+          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
         const getLeaseProvider = (pubsub as { getLeaseProvider?: () => unknown } | undefined)?.getLeaseProvider;
         const hasPersistentLease = getLeaseProvider
           ? getLeaseProvider.call(pubsub) !== undefined
@@ -982,7 +993,13 @@ export class SessionRunEngine {
               .find(run => run.runId === currentRunId)
               ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId)?.requiresApproval;
           } catch (error) {
-            if (!(error instanceof MastraError) || error.id !== 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') {
+            // For a run another process holds, a failed read leaves this open:
+            // the wait below keeps reading and offers the call only once storage
+            // confirms it still awaits approval.
+            if (
+              !heldElsewhere &&
+              (!(error instanceof MastraError) || error.id !== 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE')
+            ) {
               throw error;
             }
           }
@@ -997,17 +1014,6 @@ export class SessionRunEngine {
         )
           break;
 
-        // A replayed call from a run another process holds (this session was
-        // reopened there, as during a deploy) is judged by saved rules alone, as
-        // a stored approval is: this session's auto-approve and grants are the
-        // host's defaults, not what the user chose when the call was parked.
-        // Otherwise it would approve the call itself with a replay context that
-        // carries no user, fail, and leave nothing here for the user to answer.
-        const heldElsewhere =
-          !!pubsub &&
-          reachesOtherProcesses(pubsub) &&
-          !!currentRunId &&
-          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
         // The holder saves the run as suspended shortly after it parks, and only
         // then can it be resumed from here. Wait for that before offering the
         // call, so an answer cannot arrive before it can land.

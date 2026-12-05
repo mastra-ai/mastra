@@ -239,6 +239,30 @@ describe('a call replayed from a run another process holds, while storage is dow
     }
   });
 
+  it('offers a parked approval when the first storage read fails', async () => {
+    const { agent, session, events } = await setup();
+    let reads = 0;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+      if (++reads === 1) throw new Error('storage unavailable');
+      return storedApproval as never;
+    });
+    const approveToolCall = vi.spyOn(session, 'approveToolCall').mockResolvedValue(undefined as never);
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    expect(events.map(event => event.type)).toContain('tool_approval_required');
+    expect(session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({ accepted: true });
+    await replaying;
+
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(approveToolCall).toHaveBeenCalledTimes(1);
+    expect(approveToolCall.mock.calls[0]?.[0]).toMatchObject({
+      toolCallId: 'call-1',
+      runId: 'run-a',
+      threadId: 'thread-a',
+    });
+  });
+
   it('does not offer an approval whose run was stopped while storage was read', async () => {
     const { agent, session, events } = await setup();
     const run = session.run.ensureAbortController();
