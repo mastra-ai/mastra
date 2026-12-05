@@ -107,6 +107,8 @@ describe('main agent AnthropicCacheProcessor', () => {
         tools: {},
         state: {},
       } as any;
+      // The loop runs every hook a processor defines, so a hook the wrapper forwards must exist on the core processor.
+      await processor.processInputStep?.(args);
       const out = (await processor.processLLMRequest!(args))?.prompt as any[] | undefined;
       return out ? cachedIndexes(out) : [];
     };
