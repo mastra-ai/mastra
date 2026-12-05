@@ -1,10 +1,10 @@
 ---
-title: "Migrate from Mastra Cloud | Migration Guide"
-description: "The Mastra platform replaces Mastra Cloud with separate Studio and Server products, CLI-driven deploys, and a new observability system."
+title: 'Migrate from Mastra Cloud | Migration Guide'
+description: 'The Mastra platform replaces Mastra Cloud with separate Studio and Server products, CLI-driven deploys, and a new observability system.'
 ---
 
-import Steps from "@site/src/components/Steps";
-import StepItem from "@site/src/components/StepItem";
+import Steps from '@site/src/components/Steps';
+import StepItem from '@site/src/components/StepItem';
 
 # Migrate from Mastra Cloud to Mastra platform
 
@@ -312,7 +312,7 @@ Mastra Cloud auto-deployed on push. The Mastra platform uses CLI-driven deploys,
 1. Create an API token:
 
    ```bash
-   mastra auth tokens create ci-deploy
+   mastra auth tokens create ci-deploy --permissions org:read,deploys:write
    ```
 
 1. Store the token as a GitHub Actions secret (e.g. `MASTRA_API_TOKEN`).
