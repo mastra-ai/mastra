@@ -155,7 +155,16 @@ export const livePreview = ViewPlugin.fromClass(
 
     update(update: ViewUpdate) {
       const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
-      if (update.docChanged || update.selectionSet || update.focusChanged || update.viewportChanged || treeChanged) {
+      // A reconfigure can switch the active-line markup on or off with the caret where it was.
+      const reconfigured = update.transactions.some(transaction => transaction.reconfigured);
+      if (
+        update.docChanged ||
+        update.selectionSet ||
+        update.focusChanged ||
+        update.viewportChanged ||
+        treeChanged ||
+        reconfigured
+      ) {
         this.decorations = previewDecorations(update.view);
       }
     }

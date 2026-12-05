@@ -13,7 +13,7 @@ type OpenOptions = { editable?: boolean; files?: string[]; revealMarkupOnActiveL
 
 const open = (initial: string, { editable = true, files, revealMarkupOnActiveLine }: OpenOptions = {}) => {
   const onChange = vi.fn<(value: string) => void>();
-  render(
+  const editor = (reveal?: boolean) => (
     <TooltipProvider>
       <MarkdownEditor
         aria-label="Instructions"
@@ -21,14 +21,20 @@ const open = (initial: string, { editable = true, files, revealMarkupOnActiveLin
         onChange={onChange}
         editable={editable}
         files={files}
-        revealMarkupOnActiveLine={revealMarkupOnActiveLine}
+        revealMarkupOnActiveLine={reveal}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
+  const { rerender } = render(editor(revealMarkupOnActiveLine));
   const textbox = screen.getByRole('textbox', { name: 'Instructions' });
   const view = EditorView.findFromDOM(textbox);
   if (!view) throw new Error('No editor view');
-  return { textbox, view, saved: () => onChange.mock.lastCall?.[0] };
+  return {
+    textbox,
+    view,
+    saved: () => onChange.mock.lastCall?.[0],
+    setReveal: (reveal: boolean) => rerender(editor(reveal)),
+  };
 };
 
 const shownLines = (textbox: HTMLElement) => [...textbox.querySelectorAll('.cm-line')].map(line => line.textContent);
@@ -99,6 +105,17 @@ describe('MarkdownEditor — what it shows', () => {
     select(view, 'careful\n- o');
 
     expect(shownLines(textbox)).toEqual(['Review', '> careful', '- one', '• two']);
+  });
+
+  it('follows revealMarkupOnActiveLine when it changes while the caret stays on the line', () => {
+    const { textbox, view, setReveal } = open('# Review\nBody');
+    placeCaret(view, view.state.doc.line(1).to);
+
+    setReveal(false);
+    expect(shownLines(textbox)).toEqual(['Review', 'Body']);
+
+    setReveal(true);
+    expect(shownLines(textbox)).toEqual(['# Review', 'Body']);
   });
 
   it('keeps headings, quotes and bullets rendered while the caret is in them when the markup stays hidden', () => {
