@@ -213,6 +213,8 @@ export class CustomEditor extends Editor {
   private lastCursorRow = -1;
   private lastRenderedRowCount = 0;
   private lastAutocompleteStartRow = -1;
+  /** True while the input holds an answer to a question: Enter submits it as typed, without completing it. */
+  answersQuestion?: () => boolean;
   /** Autocomplete list row under the mouse pointer, so hover follows the pointer when the list scrolls. */
   private hoveredAutocompleteRow: number | undefined;
   private inputLayout: InputLayout | undefined;
@@ -1322,7 +1324,7 @@ export class CustomEditor extends Editor {
       }
       const handler = this.actionHandlers.get('followUp');
       if (handler) {
-        if (this.isShowingAutocomplete()) {
+        if (this.isShowingAutocomplete() && !this.answersQuestion?.()) {
           if (this.completeAutocompleteSelection() && handler() !== false) {
             return;
           }

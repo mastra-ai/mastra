@@ -309,9 +309,10 @@ export class MastraTUI {
           return;
         }
       }
-      // A free-text answer is typed into the input itself: only Esc (skip) goes to the question.
+      // A free-text answer is typed into the input itself: only Esc (skip) goes to the question; Ctrl+C still
+      // reaches the editor's abort (pi-tui binds select.cancel to both).
       else if (this.state.activeInlineQuestion?.takesTypedAnswer) {
-        if (getKeybindings().matches(data, 'tui.select.cancel')) {
+        if (data !== '\x03' && getKeybindings().matches(data, 'tui.select.cancel')) {
           this.state.activeInlineQuestion.handleInput(data);
           return;
         }
@@ -327,6 +328,9 @@ export class MastraTUI {
       // Otherwise, handle normally
       originalHandleInput(data);
     };
+
+    // A typed answer is submitted as typed: Enter doesn't apply a highlighted slash-command suggestion first.
+    this.state.editor.answersQuestion = () => Boolean(this.state.activeInlineQuestion?.takesTypedAnswer);
 
     // Wire clipboard image paste
     this.state.editor.onImagePaste = image => {
