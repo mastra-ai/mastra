@@ -53,6 +53,8 @@ function parseRetryAfterMsHeader(value: string): number | undefined {
 
 /** RFC 9110 weekday, month and time-of-day vocabularies. */
 const WEEKDAY = 'Mon|Tue|Wed|Thu|Fri|Sat|Sun';
+/** Short weekday names indexed by `Date#getUTCDay()`. */
+const UTC_DAY_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const LONG_WEEKDAY = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
 const MONTH = 'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec';
 /** `hh:mm:ss`; the ranges are enforced in `parseHttpDateParts`. */
@@ -111,7 +113,7 @@ interface HttpDateParts {
  * onto `:59` with its extra second added, since `Date.parse` reads `:60` as the
  * start of the minute.
  */
-function parseHttpDateParts(parts: HttpDateParts): number | undefined {
+function parseHttpDateParts(parts: HttpDateParts, checkWeekday = true): number | undefined {
   const { day, month, year, hour, minute, second } = parts;
   const dayNumber = Number(day);
   const leapSecond = second === '60';
@@ -125,6 +127,8 @@ function parseHttpDateParts(parts: HttpDateParts): number | undefined {
   date.setUTCHours(Number(hour), Number(minute), leapSecond ? 59 : Number(second), 0);
   const parsed = date.getTime();
   if (!Number.isFinite(parsed)) return undefined;
+  // RFC 9110 requires the weekday to match the date.
+  if (checkWeekday && parts.weekday.slice(0, 3) !== UTC_DAY_WEEKDAYS[date.getUTCDay()]) return undefined;
 
   return leapSecond ? parsed + 1_000 : parsed;
 }
@@ -140,7 +144,7 @@ function rfc850Year(twoDigitYear: string, parts: Omit<HttpDateParts, 'year'>, no
   const base = digits < 50 ? 2000 + digits : 1900 + digits;
   // Same normalization as the final timestamp, so a leap second at the cutoff
   // is compared as the second after `:59`, not as the start of its minute.
-  const candidate = parseHttpDateParts({ ...parts, year: String(base) });
+  const candidate = parseHttpDateParts({ ...parts, year: String(base) }, false);
 
   const limit = new Date(now);
   limit.setUTCFullYear(limit.getUTCFullYear() + 50);

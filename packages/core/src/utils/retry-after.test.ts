@@ -141,6 +141,19 @@ describe('getRetryAfterMs', () => {
     expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBe(5_000);
   });
 
+  it.each([
+    'Mon, 15 Sep 2026 12:00:05 GMT',
+    'Monday, 15-Sep-26 12:00:05 GMT',
+    'Mon Sep 15 12:00:05 2026',
+    'Tue, 15 Sep 0026 12:00:05 GMT',
+  ])('falls through to the cause chain after the HTTP-date %s whose weekday or year does not match', value => {
+    const now = Date.parse('2026-09-15T12:00:00.000Z');
+    const inner = errorWithHeaders({ 'retry-after': '30' });
+    const outer = errorWithHeaders({ 'retry-after': value }, inner);
+
+    expect(getRetryAfterMs(outer, now)).toBe(30_000);
+  });
+
   it.each(OUT_OF_RANGE_TIMES_OF_DAY)('ignores HTTP-date %s whose time of day is out of range', (value, now) => {
     expect(getRetryAfterMs(errorWithHeaders({ 'retry-after': value }), now)).toBeUndefined();
   });
@@ -189,7 +202,7 @@ describe('getRetryAfterMs', () => {
 
   it('keeps an RFC 850 two-digit year that is under 50 years ahead of the clock', () => {
     expect(
-      getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Tuesday, 15-Sep-49 12:00:05 GMT' }), SEP_15_NOON_NOW),
+      getRetryAfterMs(errorWithHeaders({ 'retry-after': 'Wednesday, 15-Sep-49 12:00:05 GMT' }), SEP_15_NOON_NOW),
     ).toBe(Date.parse('2049-09-15T12:00:05.000Z') - SEP_15_NOON_NOW);
   });
 
