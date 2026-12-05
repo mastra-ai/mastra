@@ -38,6 +38,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     intake: {
       name: 'Intake',
       kind: 'resting',
+      icon: { name: 'circle-arrow', color: 'neutral' },
       // Never straight to Building: a plan comes first. Review takes a pull request's own card;
       // Done is where a completed source closes it. New projects' Work has no Triage; projects
       // stored before keep theirs (workSeedWithTriage).
@@ -46,6 +47,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     planning: {
       name: 'Planning',
       kind: 'working',
+      icon: { name: 'progress-quarter', color: 'cyan' },
       // Planning and Building share one session, so the builder keeps the plan's context.
       runner: { skill: 'factory-plan', context: 'work' },
       nextPhases: ['execute', 'intake', 'done', 'canceled'],
@@ -62,6 +64,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     execute: {
       name: 'Building',
       kind: 'working',
+      icon: { name: 'progress-half', color: 'blue' },
       runner: { skill: 'factory-build', context: 'work', goal: { objective: BUILD_OBJECTIVE, maxRuns: 20 } },
       // Review once the builder opened the change request; Planning again when the build shows
       // the plan was wrong.
@@ -81,6 +84,7 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       // review seat on the pull request's branch. Work has no self-review phase; a board that
       // wants one adds a review-context phase granting only factory_record_review_verdict.
       kind: 'working',
+      icon: { name: 'merge-request', color: 'green' },
       runner: { skill: 'factory-review', context: 'review' },
       tools: ['factory_record_review_verdict', 'factory_review_source'],
       // Merged, closed, or set aside in Intake. An issue card can go back to its builder for a
@@ -90,12 +94,14 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
     done: {
       name: 'Done',
       kind: 'terminal',
+      icon: { name: 'circle-check', color: 'purple' },
       // A review request on a finished pull request reopens its review.
       nextPhases: ['pr-review'],
     },
     canceled: {
       name: 'Canceled',
       kind: 'terminal',
+      icon: { name: 'circle-x', color: 'red' },
       // Revived into Intake; a pull request closed without merging and then reopened goes back to Review.
       nextPhases: ['intake', 'pr-review'],
     },

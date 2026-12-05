@@ -2478,6 +2478,9 @@ importers:
       '@internal/factory-contract':
         specifier: workspace:*
         version: link:../../packages/_internals/factory-contract
+      '@internal/icons':
+        specifier: workspace:*
+        version: link:../../packages/_internals/icons
       '@internal/lint':
         specifier: workspace:*
         version: link:../../packages/_config
@@ -3863,6 +3866,9 @@ importers:
 
   packages/_internals/factory-contract:
     devDependencies:
+      '@internal/icons':
+        specifier: workspace:*
+        version: link:../icons
       '@internal/lint':
         specifier: workspace:*
         version: link:../../_config

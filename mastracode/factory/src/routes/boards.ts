@@ -109,6 +109,7 @@ export class BoardRoutes extends Route<BoardRoutesDeps> {
           key: row.key,
           name: row.name,
           description: row.description,
+          icon: row.icon,
           phases: row.phases.map(({ position: _position, ...phase }) => phase),
           revision: row.revision,
           source: details?.source ?? 'stored',

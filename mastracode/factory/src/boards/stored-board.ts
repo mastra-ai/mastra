@@ -183,6 +183,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     phases[phase.key] = withoutUndefined({
       name: phase.name,
       description: phase.description ?? undefined,
+      icon: phase.icon ?? undefined,
       kind: phase.kind,
       nextPhases: storedNextPhases(phase, board.phases),
       runner,
@@ -197,6 +198,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     id: board.key,
     name: board.name,
     ...(board.description != null ? { description: board.description } : {}),
+    ...(board.icon ? { icon: board.icon } : {}),
     initialPhase: initial.key,
     phases,
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
@@ -283,6 +285,7 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
     key: board.id,
     name: board.name,
     ...(board.description !== undefined ? { description: board.description } : {}),
+    ...(board.icon ? { icon: { ...board.icon } } : {}),
     phases: order.map(key => storedPhase(key, board.phases[key]!)),
   };
 }
@@ -309,6 +312,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     key,
     name: phase.name,
     description: phase.description,
+    icon: phase.icon ? { ...phase.icon } : undefined,
     kind: phase.kind,
     nextPhases: [...phase.nextPhases],
     ...(phase.kind === 'working'

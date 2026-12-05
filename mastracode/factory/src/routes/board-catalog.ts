@@ -71,6 +71,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
               name: board.name,
               title: board.name,
               ...(board.description !== undefined ? { description: board.description } : {}),
+              ...(board.icon ? { icon: { ...board.icon } } : {}),
               initialPhase: board.initialPhase,
               flow: catalogFlow(boardFlow(board)),
               phases: Object.entries(board.phases).map(([phaseId, phase]) => ({
@@ -78,6 +79,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                 name: phase.name,
                 title: phase.name,
                 ...(phase.description !== undefined ? { description: phase.description } : {}),
+                ...(phase.icon ? { icon: { ...phase.icon } } : {}),
                 kind: phase.kind,
                 nextPhases: [...phase.nextPhases],
                 ...(phase.kind === 'working'
