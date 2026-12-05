@@ -817,6 +817,7 @@ describe('MarkdownEditor — Tab', () => {
   it.each([
     ['a list-like line in an indented code block', 'Intro\n\n    - a\n    - b', '    - b', '    - b'],
     ['a selection from a list item into a fence', '- a\n- b\n```\n- c\n```', '- b', '- c'],
+    ['a list-like line in a raw HTML block', 'Intro\n\n<div>\n- a\n- b\n</div>', '- b', '- b'],
   ])('leaves %s alone', async (_where, initial, start, end) => {
     const { view, saved } = open(initial);
     const user = userEvent.setup();
