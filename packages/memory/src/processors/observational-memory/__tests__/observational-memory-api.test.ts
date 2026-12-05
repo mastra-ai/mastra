@@ -26,6 +26,7 @@ import { ModelByInputTokens } from '../model-by-input-tokens';
 import { ObservationalMemory } from '../observational-memory';
 import { ObserverRunner } from '../observer-runner';
 import type { ActivationTTL, ContinuationHintsConfig, ObserveHooks } from '../types';
+import { ObservationStrategy } from '../observation-strategies';
 
 // =============================================================================
 // Helpers
@@ -3632,6 +3633,63 @@ describe('getOtherThreadsContext()', () => {
 
     expect(result).toContain('New sibling message');
     expect(result).not.toContain('Older sibling message');
+  });
+});
+
+describe('resource-scoped observation with more threads than one storage page', () => {
+  const resourceId = 'resource-many';
+  const threadCount = 150;
+  let storage: InMemoryMemory;
+
+  beforeEach(async () => {
+    storage = createInMemoryStorage();
+    for (let i = 0; i < threadCount; i++) {
+      const createdAt = new Date(Date.UTC(2026, 0, 1, 0, 0, i));
+      await storage.saveThread({
+        thread: { id: `thread-${i}`, resourceId, title: `Thread ${i}`, metadata: {}, createdAt, updatedAt: createdAt },
+      });
+    }
+  });
+
+  function spyReads() {
+    const listThreads = vi.spyOn(storage, 'listThreads');
+    const listMessages = vi.spyOn(storage, 'listMessages');
+    return {
+      unboundedThreadLists: () => listThreads.mock.calls.filter(([args]) => args.perPage === false).length,
+      messageReads: () => listMessages.mock.calls.length,
+    };
+  }
+
+  it('lists one page of sibling threads for other-thread context', async () => {
+    const om = createOM(storage, { scope: 'resource' });
+    const reads = spyReads();
+
+    await om.getOtherThreadsContext(resourceId, 'thread-0');
+
+    expect(reads.unboundedThreadLists()).toBe(0);
+    expect(reads.messageReads()).toBeLessThanOrEqual(100);
+  });
+
+  it('prepares a resource observation from one page of threads', async () => {
+    const om = createOM(storage, { scope: 'resource' });
+    const record = await om.getOrCreateRecord('thread-0', resourceId);
+    const strategy = ObservationStrategy.create(om, { record, threadId: 'thread-0', resourceId, messages: [] });
+    const reads = spyReads();
+
+    await strategy.prepare();
+
+    expect(reads.unboundedThreadLists()).toBe(0);
+    expect(reads.messageReads()).toBeLessThanOrEqual(100);
+  });
+
+  it('loads unobserved resource messages without listing every thread', async () => {
+    const om = createOM(storage, { scope: 'resource' });
+    await om.getOrCreateRecord('thread-0', resourceId);
+    const reads = spyReads();
+
+    await om.loadUnobservedMessages({ threadId: 'thread-0', resourceId });
+
+    expect(reads.unboundedThreadLists()).toBe(0);
   });
 });
 
