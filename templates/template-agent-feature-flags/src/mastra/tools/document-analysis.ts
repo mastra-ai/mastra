@@ -1,6 +1,6 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { supportFlags } from '../feature-flags/feature-flags.ts';
+import { supportFlags } from '../../configs/feature-flags.ts';
 import { flagRequestContextSchema, readFlag } from '../feature-flags/request-context.ts';
 
 export const documentAnalysis = createTool({

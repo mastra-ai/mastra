@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
+import { exampleProfiles } from '../src/configs/profiles.ts';
 
 const root = new URL('../', import.meta.url);
 const envFile = new URL('.env', root);
-const demoTokenNames = ['DEMO_ALICE_TOKEN', 'DEMO_BOB_TOKEN', 'DEMO_CHARLIE_TOKEN'];
 
 function setup() {
   const npm = process.env.npm_execpath;
@@ -17,7 +17,8 @@ function setup() {
   const envExists = existsSync(envFile);
   const contents = readFileSync(envExists ? envFile : new URL('.env.example', root), 'utf8');
   const values = parseEnv(contents);
-  const missingTokens = demoTokenNames.filter(name => !values[name]?.trim());
+  const tokenNames = new Set(Object.values(exampleProfiles).map(({ tokenEnv }) => tokenEnv));
+  const missingTokens = [...tokenNames].filter(name => !values[name]?.trim());
   const generated = missingTokens.map(name => `${name}=${randomBytes(32).toString('base64url')}\n`).join('');
 
   if (!envExists) {

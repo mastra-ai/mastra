@@ -1,0 +1,11 @@
+export const supportSettings = {
+  models: {
+    stable: 'openai/gpt-5-nano',
+    beta: 'openai/gpt-5-mini',
+  },
+  instructions: {
+    stable: 'Answer as a customer support agent. Give a concise answer with one practical next step.',
+    beta: 'Triage the support issue. Summarize the impact and give prioritized troubleshooting steps.',
+  },
+  defaultMaxSteps: 3,
+} as const;

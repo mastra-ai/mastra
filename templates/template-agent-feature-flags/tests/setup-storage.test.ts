@@ -16,10 +16,18 @@ test('setup_preserves_existing_environment_and_starts_local_storage', async t =>
   const npm = process.env.npm_execpath;
   assert.ok(npm, 'Run the test suite with npm test.');
   const setupScript = 'scripts/setup.mjs';
+  const presetsScript = 'scripts/prepare-studio-presets.mjs';
+  const profilesConfig = 'src/configs/profiles.ts';
   mkdirSync(join(directory, 'scripts'));
-  copyFileSync(new URL(`../${setupScript}`, import.meta.url), join(directory, setupScript));
+  mkdirSync(join(directory, 'src', 'configs'), { recursive: true });
+  for (const file of [setupScript, presetsScript, profilesConfig]) {
+    copyFileSync(new URL(`../${file}`, import.meta.url), join(directory, file));
+  }
   copyFileSync(new URL('../.env.example', import.meta.url), join(directory, '.env.example'));
-  writeFileSync(join(directory, 'package.json'), JSON.stringify({ scripts: { setup: `node ${setupScript}` } }));
+  writeFileSync(
+    join(directory, 'package.json'),
+    JSON.stringify({ type: 'module', scripts: { setup: `node ${setupScript}` } }),
+  );
 
   const setup = () =>
     execFileSync(process.execPath, [npm, 'run', 'setup'], {
@@ -56,6 +64,19 @@ test('setup_preserves_existing_environment_and_starts_local_storage', async t =>
     readFileSync(envPath, 'utf8') === afterSetup,
     'Repeated setup should leave the environment file unchanged.',
   );
+
+  writeFileSync(
+    join(directory, profilesConfig),
+    'export const exampleProfiles = { example: { name: "Example", tokenEnv: "DEMO_EXAMPLE_TOKEN" } };',
+  );
+  setup();
+  const customized = parseEnv(readFileSync(envPath, 'utf8'));
+  assert.ok(customized.DEMO_EXAMPLE_TOKEN);
+  assert.match(customized.DEMO_EXAMPLE_TOKEN, /^[\w-]{43}$/);
+  assert.equal(customized.DEMO_ALICE_TOKEN, 'existing');
+  execFileSync(process.execPath, [presetsScript], { cwd: directory });
+  const presets = JSON.parse(readFileSync(join(directory, '.mastra/request-context-presets.json'), 'utf8'));
+  assert.deepEqual(presets, { Example: { exampleProfile: 'example' } });
 
   const store = createDatabaseStorage({ NODE_ENV: 'production', MASTRA_DEV: 'true', MASTRA_PROJECT_ROOT: directory });
   assert.ok(store instanceof LibSQLStore);

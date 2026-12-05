@@ -1,12 +1,12 @@
 import type { Mastra } from '@mastra/core';
 import { z } from 'zod';
-import { supportFlags } from './feature-flags/feature-flags.ts';
+import { supportFlags } from '../configs/feature-flags.ts';
+import { supportSettings } from '../configs/support.ts';
 import { resolvePostHogFlags } from './feature-flags/posthog.ts';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
 import type { FlagExecution, FlagSnapshot, FlagSubject } from './feature-flags/resolver.ts';
 
 const supportKeys = Object.values(supportFlags);
-const defaultMaxSteps = 3;
 
 export const supportMessageSchema = z.string().trim().min(1).max(16_000);
 export const supportAgentIdSchema = z.enum(['support-agent', 'support-agent-v2']);
@@ -51,7 +51,8 @@ export async function generateSupportResponse(
   const agent = mastra.getAgentById(route.agentId);
   const requestContext = createFlagRequestContext(snapshot);
   const model = snapshot.decisions[supportFlags.experimentalModel];
-  const maxSteps = model?.source === 'provider' ? (model.payload?.maxSteps ?? defaultMaxSteps) : defaultMaxSteps;
+  const maxSteps =
+    (model?.source === 'provider' ? model.payload?.maxSteps : undefined) ?? supportSettings.defaultMaxSteps;
 
   execution?.consume(supportFlags.experimentalModel);
   const result = await agent.generate(message, { requestContext, maxSteps });

@@ -1,7 +1,7 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { flagCatalog, supportFlags } from '../feature-flags/feature-flags.ts';
+import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
 import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
 import { fallbackReasons, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
 import {
@@ -14,7 +14,7 @@ import {
   supportRouteSchema,
 } from '../support-router.ts';
 
-const supportInput = z.strictObject({
+export const supportInputSchema = z.strictObject({
   message: supportMessageSchema,
   pauseBeforeResponse: z.boolean().optional(),
 });
@@ -50,10 +50,11 @@ const stateSchema = z.strictObject({ checkpoint: checkpointSchema.optional() });
 // The runtime context carries an opaque reference. A serialized copy cannot supply a subject.
 const subjects = new WeakMap<object, FlagSubject>();
 
-export function createSupportWorkflowContext(subject: FlagSubject) {
+export function createSupportWorkflowContext(subject: FlagSubject, context = new RequestContext<unknown>()) {
   const reference = {};
   subjects.set(reference, subject);
-  return new RequestContext<unknown>([['supportSubject', reference]]);
+  context.set('supportSubject', reference);
+  return context;
 }
 
 function requireSubject(context: RequestContext): FlagSubject {
@@ -102,7 +103,7 @@ function workflowPrompt(message: string, snapshot: FlagSnapshot): string {
 
 const respond = createStep({
   id: 'respond-to-support-request',
-  inputSchema: supportInput,
+  inputSchema: supportInputSchema,
   outputSchema: supportResultSchema,
   stateSchema,
   resumeSchema: z.strictObject({ proceed: z.literal(true) }),
@@ -139,11 +140,11 @@ const respond = createStep({
   },
 });
 
+// Keep checkpoint validation on the step so Studio builds the run form from support input.
 export const supportWorkflow = createWorkflow({
   id: 'support-workflow',
-  inputSchema: supportInput,
+  inputSchema: supportInputSchema,
   outputSchema: supportResultSchema,
-  stateSchema,
 })
   .then(respond)
   .commit();

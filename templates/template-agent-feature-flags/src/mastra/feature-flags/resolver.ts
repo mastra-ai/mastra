@@ -1,4 +1,4 @@
-import { flagCatalog } from './feature-flags.ts';
+import { flagCatalog } from '../../configs/feature-flags.ts';
 import type { FlagDefinition, FlagPayload, FlagValue } from './flag-definitions.ts';
 
 type Catalog = typeof flagCatalog;

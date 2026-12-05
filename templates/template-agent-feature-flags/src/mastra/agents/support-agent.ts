@@ -1,8 +1,9 @@
 import { Agent } from '@mastra/core/agent';
-import { supportConfig } from './support-config.ts';
+import { supportSettings } from '../../configs/support.ts';
+import { supportBehavior } from './support-behavior.ts';
 
 export const supportAgent = new Agent({
   id: 'support-agent',
   name: 'Support Agent',
-  ...supportConfig('Answer as a customer support agent. Give a concise answer with one practical next step.'),
+  ...supportBehavior(supportSettings.instructions.stable),
 });
