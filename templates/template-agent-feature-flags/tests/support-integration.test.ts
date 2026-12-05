@@ -1749,7 +1749,7 @@ async function executeSupportEntry(
     assert.equal(run.status, 'success');
     result = run.result;
   }
-  if (result) assert.deepEqual(result, { agentId, answer: 'Check the sync queue.', decisions: expected });
+  if (entry !== 'studio') assert.deepEqual(result, { agentId, answer: 'Check the sync queue.', decisions: expected });
   assert.deepEqual(evaluations.slice(ordinaryBefore), [profile], 'All ordinary reads share one execution snapshot');
   assert.deepEqual(requestedFlags.at(-1), [advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2]);
   assert.deepEqual(
