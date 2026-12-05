@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { ProcessAPIErrorArgs, Processor, StreamErrorRetryProcessorOptions } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const providerRegistryMock = vi.hoisted((): Record<string, unknown> => ({}));
 const mastraCodeGatewayMock = {
@@ -308,6 +308,10 @@ const agentsMdInjectorConstructorMock = vi.fn();
 vi.mock('@mastra/core/processors', () => ({
   AnthropicCacheProcessor: class {
     readonly id = 'anthropic-cache';
+    processInputStep() {}
+    processLLMRequest() {
+      return { prompt: [{ role: 'system', content: 'marked' }] };
+    }
   },
   AgentsMDInjector: class {
     readonly id = 'agents-md-injector';
@@ -2450,53 +2454,63 @@ describe('createMastraCode', () => {
 
   describe('Anthropic cache processor on Mastra gateway routes', () => {
     const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
-    const resolveIds = async (route: { entries: { modelId: string }[]; modelId: string | undefined }) => {
-      requestModelRouteMock.mockReturnValue(route);
+    const nativeModel = 'anthropic/claude-opus-4-6';
+    type CacheProcessor = {
+      id?: string;
+      processLLMRequest: (args: unknown) => Promise<{ prompt: unknown[] } | undefined>;
+    };
+
+    // One processor serves the whole request, every fallback hop included.
+    const cacheProcessor = async () => {
+      requestModelRouteMock.mockReturnValue({
+        entries: [{ modelId: nativeModel }, { modelId: gatewayModel }],
+        modelId: nativeModel,
+      });
       resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
         modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
       );
-      try {
-        const { createMastraCode } = await import('../index.js');
-        await createMastraCode({ disablePlugins: true });
-        return (await resolveInputProcessors()).map(processor => processor.id);
-      } finally {
-        requestModelRouteMock.mockReset();
-        requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
-        resolveProviderWebSearchRouteMock.mockReset();
-      }
+      const { createMastraCode } = await import('../index.js');
+      await createMastraCode({ disablePlugins: true });
+      const processors = await resolveInputProcessors();
+      expect(processors.at(-1)?.id).toBe('anthropic-cache');
+      return processors.at(-1) as CacheProcessor;
     };
+    const marks = async (processor: CacheProcessor, id: string | undefined) =>
+      (
+        await processor.processLLMRequest({
+          prompt: [],
+          model: { id },
+          requestContext: new RequestContext(),
+          state: {},
+        })
+      )?.prompt.length === 1;
+
+    afterEach(() => {
+      requestModelRouteMock.mockReset();
+      requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
+      resolveProviderWebSearchRouteMock.mockReset();
+    });
 
     // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
-    // key's model middleware marks it.
-    it('leaves the cache processor out when the model goes to the gateway chat route', async () => {
-      expect(await resolveIds({ entries: [], modelId: gatewayModel })).not.toContain('anthropic-cache');
+    // key's model middleware marks it. A fallback hop can change the route, so each model call is checked.
+    it('marks a native call and leaves a gateway call alone on the same fallback route', async () => {
+      const processor = await cacheProcessor();
+      expect(await marks(processor, nativeModel)).toBe(true);
+      expect(await marks(processor, gatewayModel)).toBe(false);
+      expect(resolveProviderWebSearchRouteMock).toHaveBeenCalledWith(gatewayModel, expect.anything());
     });
 
-    it('leaves it out when any model in the fallback route goes to the gateway chat route', async () => {
-      const ids = await resolveIds({
-        entries: [{ modelId: 'anthropic/claude-opus-4-6' }, { modelId: gatewayModel }],
-        modelId: 'anthropic/claude-opus-4-6',
+    // With a credential tenant resolver each call runs on a request-scoped router named `mastracode/<model id>`.
+    it('reads the model id behind a request-scoped router', async () => {
+      expect(await marks(await cacheProcessor(), `mastracode/${gatewayModel}`)).toBe(false);
+    });
+
+    it('marks the call when its route cannot be read', async () => {
+      const processor = await cacheProcessor();
+      resolveProviderWebSearchRouteMock.mockImplementation(() => {
+        throw new Error('no credentials');
       });
-      expect(ids).not.toContain('anthropic-cache');
-    });
-
-    it('keeps it, last, for native Anthropic routes', async () => {
-      const ids = await resolveIds({ entries: [], modelId: 'anthropic/claude-opus-4-6' });
-      expect(ids.at(-1)).toBe('anthropic-cache');
-    });
-
-    it('keeps it, last, when the route cannot be read', async () => {
-      requestModelRouteMock.mockImplementation(() => {
-        throw new Error('no route');
-      });
-      try {
-        const { createMastraCode } = await import('../index.js');
-        await createMastraCode({ disablePlugins: true });
-        expect((await resolveInputProcessors()).map(processor => processor.id).at(-1)).toBe('anthropic-cache');
-      } finally {
-        requestModelRouteMock.mockReset();
-        requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
-      }
+      expect(await marks(processor, gatewayModel)).toBe(true);
     });
   });
 

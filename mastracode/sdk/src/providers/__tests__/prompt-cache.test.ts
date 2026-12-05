@@ -5,7 +5,7 @@ import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { AuthCredential, CredentialStore } from '../../auth/types.js';
-import { ANTHROPIC_PROMPT_CACHE_TTL } from '../anthropic-prompt-cache.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL, createAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
 import { createPromptCacheMiddleware, opencodeClaudeMaxProvider } from '../claude-max.js';
 
 function fakeStore(data: Record<string, AuthCredential>): CredentialStore {
@@ -92,6 +92,29 @@ describe('main agent AnthropicCacheProcessor', () => {
     expect(cachedIndexes(out)).toEqual([1, 4]);
     expect(out[1].providerOptions).toEqual(oneHourCache);
   });
+
+  // Fallback hops reuse the request's processor, so a gateway hop must not take the marks from a native one.
+  it('marks each native call and skips each call the route check names, on one instance', async () => {
+    const processor = createAnthropicCacheProcessor(
+      async ({ model }) => model.id === 'mastra/anthropic/claude-sonnet-5-5',
+    )!;
+    const call = async (id: string) => {
+      const state = {};
+      const args = {
+        prompt: conversationPrompt(),
+        model: { id, provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' },
+        apiProviderId: 'anthropic.messages',
+        state,
+      } as any;
+      await processor.processInputStep!({ ...args, tools: {}, messageList: new MessageList() });
+      const out = (await processor.processLLMRequest!(args))?.prompt as any[] | undefined;
+      return out ? cachedIndexes(out) : [];
+    };
+
+    expect(await call('anthropic/claude-sonnet-5-5')).toEqual([1, 4]);
+    expect(await call('mastra/anthropic/claude-sonnet-5-5')).toEqual([]);
+    expect(await call('anthropic/claude-sonnet-5-5')).toEqual([1, 4]);
+  });
 });
 
 describe('createPromptCacheMiddleware after the cache processor', () => {
@@ -164,7 +187,14 @@ describe('createPromptCacheMiddleware after the cache processor', () => {
     });
 
     it('writes 5m after a tool mark without a TTL', async () => {
-      const tools = [{ type: 'function', name: 'lookup', inputSchema: {}, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } }];
+      const tools = [
+        {
+          type: 'function',
+          name: 'lookup',
+          inputSchema: {},
+          providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+        },
+      ];
 
       const out = await transform({ prompt: conversationPrompt(), tools });
       expect(cachedIndexes(out)).toEqual([1, 4]);
