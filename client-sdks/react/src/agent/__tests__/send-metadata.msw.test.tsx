@@ -138,7 +138,8 @@ describe('useChat sendMessage metadata', () => {
     });
 
     expect(signals).toHaveLength(1);
-    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action' });
+    // The fallback carries the bubble's client key too, so its echo keeps the bubble.
+    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action', clientMessageId: expect.any(String) });
   });
 
   it('leaves the outgoing message unchanged when no metadata is provided', async () => {
