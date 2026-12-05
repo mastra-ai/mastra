@@ -246,6 +246,11 @@ type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: W
  */
 type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
+type ErrorWorkflowArgs = Pick<
+  ProcessorArgs,
+  'parentWorkflow' | 'workflowId' | 'runId' | 'resumeSteps' | 'stepResults' | 'resumeData' | 'requestContext' | 'actor'
+>;
+
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
@@ -1154,6 +1159,26 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
+  /**
+   * A sleep's completion event could not be published after retries. Fail the run so callers
+   * waiting on it hear back instead of hanging on a sleep that will never wake.
+   */
+  #failSleepCompletion(args: ErrorWorkflowArgs, error: unknown) {
+    const logger = this.mastra.getLogger();
+    logger?.error('Failed to publish workflow sleep completion; failing the run', {
+      workflowId: args.workflowId,
+      runId: args.runId,
+      error,
+    });
+    void this.errorWorkflow(args, getErrorFromUnknown(error)).catch(failError =>
+      logger?.error('Failed to publish workflow.fail after sleep completion failure', {
+        workflowId: args.workflowId,
+        runId: args.runId,
+        error: failError,
+      }),
+    );
+  }
+
   private async errorWorkflow(
     {
       parentWorkflow,
@@ -1164,7 +1189,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       resumeData,
       requestContext,
       actor,
-    }: Omit<ProcessorArgs, 'workflow'>,
+    }: ErrorWorkflowArgs,
     e: Error,
   ) {
     await this.#pubsub.publish('workflows', {
@@ -2492,7 +2517,10 @@ export class WorkflowEventProcessor extends EventProcessor {
           runStorage: this.#runStorage(workflowId, runId),
           step,
           onPublishError: error =>
-            this.mastra.getLogger()?.error('Failed to publish workflow sleep completion', { workflowId, runId, error }),
+            this.#failSleepCompletion(
+              { workflowId, runId, parentWorkflow, resumeSteps, stepResults, resumeData, requestContext, actor },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'sleepUntil') {
@@ -2523,7 +2551,10 @@ export class WorkflowEventProcessor extends EventProcessor {
           runStorage: this.#runStorage(workflowId, runId),
           step,
           onPublishError: error =>
-            this.mastra.getLogger()?.error('Failed to publish workflow sleep completion', { workflowId, runId, error }),
+            this.#failSleepCompletion(
+              { workflowId, runId, parentWorkflow, resumeSteps, stepResults, resumeData, requestContext, actor },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'foreach') {
@@ -4717,11 +4748,28 @@ export class WorkflowEventProcessor extends EventProcessor {
     const isSleep = step.type === 'sleep' || step.type === 'sleepUntil';
     const sleepSnapshot = isSleep ? await runStorage.loadStep(stepId) : undefined;
     const savedSleep = sleepSnapshot?.context[stepId];
-    if (savedSleep && savedSleep.startedAt !== prevResult.startedAt) return;
+    if (savedSleep && savedSleep.startedAt !== prevResult.startedAt) {
+      // A newer attempt of this sleep (restart/time travel) replaced the one whose timer fired.
+      this.mastra.getLogger()?.debug('Ignoring completion of a superseded sleep', {
+        workflowId: workflow.id,
+        runId,
+        stepId,
+        firedStartedAt: prevResult.startedAt,
+        currentStartedAt: savedSleep.startedAt,
+      });
+      return;
+    }
     const completedSleep = savedSleep?.status === 'success' ? savedSleep : undefined;
     if (sleepSnapshot && sleepSnapshot.status !== 'running') {
       // The final sleep may have stored success before publishing workflow.end.
       if (!completedSleep || !isRunEndingEvent('workflow.step.end', executionPath, sleepSnapshot, workflow.stepGraph)) {
+        // The run was cancelled, failed, or suspended while the timer was pending.
+        this.mastra.getLogger()?.debug('Ignoring sleep completion for a run that is no longer running', {
+          workflowId: workflow.id,
+          runId,
+          stepId,
+          runStatus: sleepSnapshot.status,
+        });
         return;
       }
     }

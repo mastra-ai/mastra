@@ -114,6 +114,39 @@ describe.each([1, 2] as const)('evented sleep completion (storage v%i)', storage
       }
     });
 
+    it.each([
+      ['retries a transient failure publishing the timer completion', 1, 'success'],
+      ['fails the run when the timer completion can never be published', Infinity, 'failed'],
+    ] as const)('%s', async (_name, rejections, status) => {
+      const { workflow, run, pubsub, after } = await setup();
+      const publish = pubsub.publish.bind(pubsub);
+      let rejected = 0;
+      vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event, options) => {
+        if (topic === 'workflows' && event.type === 'workflow.step.end' && event.data.executionPath[0] === 0) {
+          if (rejected < rejections) {
+            rejected++;
+            throw new Error('pubsub unavailable');
+          }
+        }
+        return publish(topic, event, options);
+      });
+      await workflow.startWorkers();
+      try {
+        const input = { value: 'order' };
+        const result = await run.start({ inputData: input });
+        expect(result.status).toBe(status);
+        if (status === 'success') {
+          expect(result).toMatchObject({ result: input });
+          expect(rejected).toBe(1);
+        } else {
+          expect(after).not.toHaveBeenCalled();
+          expect(rejected).toBe(3);
+        }
+      } finally {
+        await workflow.stopWorkers();
+      }
+    });
+
     it('does not advance a run canceled before timer completion is delivered', async () => {
       const { workflow, run, pubsub, snapshot, after, store } = await setup();
       const fired = Promise.withResolvers<void>();

@@ -80,6 +80,28 @@ export async function processWorkflowWaitForEvent(
   });
 }
 
+const SLEEP_COMPLETION_PUBLISH_ATTEMPTS = 3;
+
+/** Publishes a sleep's completion, retrying transient failures before reporting the last error. */
+export async function publishSleepCompletion(
+  pubsub: PubSub,
+  onPublishError: (error: unknown) => void,
+  event: Parameters<PubSub['publish']>[1],
+  retryDelayMs = 100,
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < SLEEP_COMPLETION_PUBLISH_ATTEMPTS; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, retryDelayMs * 2 ** (attempt - 1)));
+    try {
+      await pubsub.publish('workflows', event);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  onPublishError(lastError);
+}
+
 export async function processWorkflowSleep(
   {
     workflow,
@@ -164,31 +186,29 @@ export async function processWorkflowSleep(
 
   setLongTimeout(() => {
     const output = prevResult.status === 'success' ? prevResult.output : undefined;
-    void pubsub
-      .publish('workflows', {
-        type: 'workflow.step.end',
+    void publishSleepCompletion(pubsub, onPublishError, {
+      type: 'workflow.step.end',
+      runId,
+      data: {
+        workflowId,
         runId,
-        data: {
-          workflowId,
-          runId,
-          executionPath,
-          resumeSteps,
-          timeTravel,
-          restart,
-          stepResults,
-          prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
-          resumeData,
-          parentWorkflow,
-          activeStepsPath,
-          requestContext,
-          actor,
-          perStep,
-          state,
-          outputOptions,
-          guardedOnlySnapshotId,
-        },
-      })
-      .catch(onPublishError);
+        executionPath,
+        resumeSteps,
+        timeTravel,
+        restart,
+        stepResults,
+        prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
+        resumeData,
+        parentWorkflow,
+        activeStepsPath,
+        requestContext,
+        actor,
+        perStep,
+        state,
+        outputOptions,
+        guardedOnlySnapshotId,
+      },
+    });
   }, duration);
 }
 
@@ -277,30 +297,28 @@ export async function processWorkflowSleepUntil(
 
   setLongTimeout(() => {
     const output = prevResult.status === 'success' ? prevResult.output : undefined;
-    void pubsub
-      .publish('workflows', {
-        type: 'workflow.step.end',
+    void publishSleepCompletion(pubsub, onPublishError, {
+      type: 'workflow.step.end',
+      runId,
+      data: {
+        workflowId,
         runId,
-        data: {
-          workflowId,
-          runId,
-          executionPath,
-          resumeSteps,
-          timeTravel,
-          restart,
-          stepResults,
-          prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
-          resumeData,
-          parentWorkflow,
-          activeStepsPath,
-          requestContext,
-          actor,
-          perStep,
-          state,
-          outputOptions,
-          guardedOnlySnapshotId,
-        },
-      })
-      .catch(onPublishError);
+        executionPath,
+        resumeSteps,
+        timeTravel,
+        restart,
+        stepResults,
+        prevResult: { status: 'success', payload: output, output, startedAt, endedAt: Date.now() },
+        resumeData,
+        parentWorkflow,
+        activeStepsPath,
+        requestContext,
+        actor,
+        perStep,
+        state,
+        outputOptions,
+        guardedOnlySnapshotId,
+      },
+    });
   }, duration);
 }
