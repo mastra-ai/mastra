@@ -196,11 +196,13 @@ describe('UnixSocketPubSub lease recovery', () => {
     recoveryRace.leaseWrites = 0;
     recoveryRace.enabled = true;
 
-    const results = await Promise.all([
+    const settled = await Promise.allSettled([
       first.acquireLease(key, 'first-owner', 10_000),
       second.acquireLease(key, 'second-owner', 10_000),
     ]);
 
+    expect(settled.filter(result => result.status === 'rejected')).toEqual([]);
+    const results = settled.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
     expect(recoveryRace.isolatedRenames).toBe(1);
     expect(results.filter(result => result.acquired)).toHaveLength(1);
     const winner = results.find(result => result.acquired)!.owner;
