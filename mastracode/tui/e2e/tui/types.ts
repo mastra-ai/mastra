@@ -29,6 +29,7 @@ export type ScenarioName =
   | 'api-key-reopen-stored'
   | 'approval-overlay-focus'
   | 'ask-user-advanced-prompts'
+  | 'ask-user-typed-abort'
   | 'automated-chat'
   | 'automated-chat-unix-pubsub'
   | 'background-adoption-deferred'
