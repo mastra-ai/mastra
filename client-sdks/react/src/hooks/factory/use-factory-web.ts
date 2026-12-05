@@ -19,15 +19,7 @@ import type {
   WorkspaceFile,
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
-import {
-  keepPreviousData,
-  queryOptions,
-  skipToken,
-  useMutation,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import { useFactoryWeb } from './context';
@@ -189,13 +181,19 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
   const queryKey = session
     ? sessionModelCatalogQueryOptions(web, session).queryKey
     : availableModelsQueryOptions(web, target).queryKey;
-  return useQuery<SettingsModelCatalog | SessionModelCatalog, Error, AvailableModelOption[]>({
+  return useQuery<
+    SettingsModelCatalog | SessionModelCatalog,
+    Error,
+    AvailableModelOption[],
+    ReturnType<typeof factoryWebKeys.availableModels>
+  >({
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
-    // A chat that gains its session switches to the session's catalog, which a host can take seconds to answer;
-    // its picker keeps the models it showed until then.
-    placeholderData: keepPreviousData,
+    // A draft that gains its session moves from the settings catalog to the session's, which a host can take
+    // seconds to answer; its picker keeps the draft's models until then. Another session's models never stand in.
+    placeholderData: (previous, previousQuery) =>
+      session && !previousQuery?.queryKey[1]?.sessionId ? previous : undefined,
     select: catalog => catalog.models,
   });
 }

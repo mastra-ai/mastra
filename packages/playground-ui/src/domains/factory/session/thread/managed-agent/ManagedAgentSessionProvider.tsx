@@ -173,7 +173,14 @@ export function ManagedAgentSessionProvider({
 }) {
   const client = useMastraClient();
   const queryClient = useQueryClient();
-  const chat = useChat({ agentId, resourceId, threadId, enableThreadSignals: true, withInitialHistory: !newThread });
+  const chat = useChat({
+    agentId,
+    resourceId,
+    threadId,
+    newThread,
+    enableThreadSignals: true,
+    withInitialHistory: !newThread,
+  });
   // A thread not created yet has no history, model or goal to read; everything stored is read for this one.
   const routedThreadId = newThread ? undefined : threadId;
   const [notices, setNotices] = useState<NoticeEntry[]>([]);

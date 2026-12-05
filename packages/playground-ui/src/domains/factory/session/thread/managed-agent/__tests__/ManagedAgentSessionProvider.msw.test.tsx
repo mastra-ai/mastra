@@ -388,13 +388,17 @@ describe('ManagedAgentSessionProvider', () => {
       expect(screen.getAllByText('Plan the launch')).toEqual([bubble]);
     });
 
-    it('reads nothing for the thread until it exists', async () => {
+    it('reads nothing for the thread and does not subscribe to it until it exists', async () => {
       const thread = serveThread([]);
       const reads: string[] = [];
       server.use(
         http.get(`${TEST_BASE_URL}/api/memory/threads/${THREAD}`, () => {
-          reads.push(THREAD);
+          reads.push('thread');
           return HttpResponse.json({ id: THREAD, title: 'Notes', resourceId: RESOURCE });
+        }),
+        http.post(`${AGENT_URL}/threads/subscribe`, () => {
+          reads.push('subscribe');
+          return new HttpResponse(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
         }),
       );
       const view = renderWithProviders(draft(true));
@@ -403,7 +407,31 @@ describe('ManagedAgentSessionProvider', () => {
       expect(thread.requests).toEqual([]);
 
       view.rerender(draft(false));
-      await waitFor(() => expect(reads).toEqual([THREAD]));
+      await waitFor(() => expect(reads.toSorted()).toEqual(['subscribe', 'thread']));
+    });
+
+    it('keeps the prompt one bubble when the server takes it on the legacy route', async () => {
+      const user = userEvent.setup();
+      serveThread([]);
+      let streamed = false;
+      server.use(
+        http.post(`${AGENT_URL}/send-message`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/signals`, () => new HttpResponse(null, { status: 404 })),
+        http.post(`${AGENT_URL}/stream`, () => {
+          streamed = true;
+          return new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }),
+      );
+      renderWithProviders(draft(false));
+
+      await user.click(await screen.findByRole('button', { name: 'Show prompt' }));
+      const bubble = await screen.findByText('Plan the launch');
+      await user.click(screen.getByRole('button', { name: 'Send prompt' }));
+      await waitFor(() => expect(streamed).toBe(true));
+
+      expect(screen.getAllByText('Plan the launch')).toEqual([bubble]);
     });
   });
 
