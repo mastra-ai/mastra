@@ -1,0 +1,350 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { InMemoryStore } from '../../storage';
+import { Knowledge, createKnowledgeImporterHost } from '../index';
+import { KnowledgeImporter } from './define';
+import type { KnowledgeImporterContext } from './define';
+import { parseKnowledgeImporterFlushBody } from './host';
+import { knowledgeImportItemProblem, knowledgeImportLinkMarker } from './sink';
+import type { KnowledgeImporterOp, KnowledgeImportItem } from './types';
+
+/** Item page keys, inline link markers and fingerprints. */
+
+const item = (fields: Partial<KnowledgeImportItem> & { sourceId: string }): KnowledgeImportItem => ({
+  title: fields.sourceId.toUpperCase(),
+  body: `body of ${fields.sourceId}`,
+  ...fields,
+});
+
+function setup() {
+  let ops: KnowledgeImporterOp[] = [];
+  let probe: ((ctx: KnowledgeImporterContext<Record<string, never>, never>) => Promise<void>) | undefined;
+  const knowledge = new Knowledge({
+    storage: new InMemoryStore(),
+    scopes: { 'docs:$orgId': {} },
+    importers: [
+      new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+        async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+          for (const op of ops) {
+            if (op.op === 'upsert') await ctx.items.upsert(op.item);
+            else if (op.op === 'declare') await ctx.items.declare(op.item);
+            else await ctx.items.remove(op.sourceId);
+          }
+          await probe?.(ctx);
+        }
+      })({ id: 'b1', target: 'docs:acme#crm' }),
+    ],
+  });
+  const run = (next: KnowledgeImporterOp[], after?: typeof probe) => {
+    ops = next;
+    probe = after;
+    return knowledge.importers!.run('b1');
+  };
+  const scopeId = async () => {
+    const storage = await knowledge.getStorage();
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    return scope!.id;
+  };
+  const page = async (path: string) => {
+    const storage = await knowledge.getStorage();
+    return storage.getPageByPath({ scopeId: await scopeId(), path: path.split('/'), read: 'all' });
+  };
+  const edit = async (path: string, body: string) => {
+    const storage = await knowledge.getStorage();
+    const current = (await page(path))!;
+    return storage.updatePage({
+      id: current.id,
+      expectedVersion: current.version,
+      body,
+      provenance: { kind: 'user', author: 'user:pat' },
+    });
+  };
+  return { knowledge, run, page, edit };
+}
+
+describe('importer item keys', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keys a parented item by its key instead of its sourceId', async () => {
+    const { run, page } = setup();
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'hubspot:company:1', title: 'Acme', key: 'acme' }) },
+      { op: 'upsert', item: item({ sourceId: 'hubspot:note:7', parent: 'hubspot:company:1', key: '7' }) },
+      { op: 'upsert', item: item({ sourceId: 'hubspot:note:8', parent: 'hubspot:company:1' }) },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 3, refused: 0 } });
+    expect((await page('crm/acme'))?.name).toBe('Acme');
+    expect((await page('crm/acme/7'))?.body).toBe('body of hubspot:note:7');
+    // Without a key the page keeps the escaped sourceId.
+    expect((await page('crm/acme/hubspot~3Anote~3A8'))?.body).toBe('body of hubspot:note:8');
+  });
+
+  it('re-keys a page when its key changes, and rewrites the links to it', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'c1', key: 'old' }) },
+      { op: 'upsert', item: item({ sourceId: 'c2', links: [{ sourceId: 'c1', rel: 'see' }] }) },
+    ]);
+    const before = (await page('crm/old'))!;
+    expect((await page('crm/c2'))?.body).toBe('body of c2\n\nLinks:\n- see: [[docs:acme#crm/old]]');
+
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'c1', key: 'new' }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
+    expect(await page('crm/old')).toBeNull();
+    expect((await page('crm/new'))?.id).toBe(before.id);
+    expect((await page('crm/c2'))?.body).toBe('body of c2\n\nLinks:\n- see: [[docs:acme#crm/new]]');
+  });
+
+  it('keeps the key of an existing page when the item sends none', async () => {
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'c1', key: 'acme' }) }]);
+    await run([{ op: 'upsert', item: item({ sourceId: 'c1', body: 'changed' }) }]);
+    expect((await page('crm/acme'))?.body).toBe('changed');
+  });
+
+  it("refuses a key another of the binding's items holds, and lands the rest", async () => {
+    const { run, page } = setup();
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'a', key: 'same' }) },
+      { op: 'upsert', item: item({ sourceId: 'b', key: 'same' }) },
+      { op: 'upsert', item: item({ sourceId: 'c' }) },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 2, refused: 1 } });
+    expect(receipt.refused).toEqual([{ sourceId: 'b', reason: 'occupied' }]);
+    expect((await page('crm/same'))?.body).toBe('body of a');
+  });
+
+  it.each([
+    ['key with path', { key: 'a', path: ['a'] }, /key is not allowed with path/],
+    ['an empty key', { key: '' }, /key must not be empty or blank/],
+    ['a blank key', { key: '  ' }, /key must not be empty or blank/],
+    ['a key too long encoded', { key: ':'.repeat(171) }, /512/],
+    ['a fingerprint over 256 characters', { fingerprint: 'f'.repeat(257) }, /fingerprint must be at most 256/],
+  ])('refuses %s', (_name, fields, problem) => {
+    expect(knowledgeImportItemProblem({ sourceId: 'x', title: 'X', ...fields }, 1)).toMatch(problem);
+  });
+
+  it('accepts a key with a parent, and a 256-character fingerprint', () => {
+    expect(knowledgeImportItemProblem({ sourceId: 'x', title: 'X', key: 'k', parent: 'p' }, 1)).toBeNull();
+    expect(
+      knowledgeImportItemProblem({ sourceId: 'x', title: 'X', body: '', fingerprint: 'f'.repeat(256) } as never, 1),
+    ).toBeNull();
+  });
+
+  it('carries key and fingerprint through the flush body', () => {
+    const body = { ops: [{ op: 'upsert', item: { ...item({ sourceId: 'a' }), key: 'k', fingerprint: 'v1' } }] };
+    expect(parseKnowledgeImporterFlushBody(body).ops[0]).toEqual(body.ops[0]);
+    expect(() =>
+      parseKnowledgeImporterFlushBody({ ops: [{ op: 'declare', item: { sourceId: 'a', title: 'A', key: 3 } }] }),
+    ).toThrow(TypeError);
+  });
+
+  it('refuses keyed items on a store without page re-key', async () => {
+    const { knowledge, run, page } = setup();
+    const storage = await knowledge.getStorage();
+    const capabilities = storage.getCapabilities();
+    vi.spyOn(Object.getPrototypeOf(storage), 'getCapabilities').mockReturnValue({
+      ...capabilities,
+      supportsPageRekey: false,
+    });
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'a', key: 'k' }) },
+      { op: 'upsert', item: item({ sourceId: 'b' }) },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { created: 1, refused: 1 } });
+    expect(await page('crm/k')).toBeNull();
+  });
+});
+
+describe('importer inline links', () => {
+  it('writes a marked link in place and leaves it out of the links section', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'acme', title: 'Acme' }) },
+      { op: 'upsert', item: item({ sourceId: 'bob', title: 'Bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner: Bob ${knowledgeImportLinkMarker('bob')}\nCompany: Acme ${knowledgeImportLinkMarker('acme')}`,
+          links: [
+            { sourceId: 'bob', rel: 'owner' },
+            { sourceId: 'acme', rel: 'company' },
+            { sourceId: 'acme', rel: 'see' },
+          ],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe(
+      'Owner: Bob [[docs:acme#crm/bob]]\nCompany: Acme [[docs:acme#crm/acme]]',
+    );
+  });
+
+  it('puts an unmarked link in the section next to marked ones', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      { op: 'upsert', item: item({ sourceId: 'acme' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob' }, { sourceId: 'acme', rel: 'company' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe(
+      'Owner [[docs:acme#crm/bob]]\n\nLinks:\n- company: [[docs:acme#crm/acme]]',
+    );
+  });
+
+  it('leaves out a marker that names no link, and one whose item has no page yet until it has one', async () => {
+    const { run, page } = setup();
+    await run([
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner: Bob ${knowledgeImportLinkMarker('bob')}, by ${knowledgeImportLinkMarker('nobody')}.`,
+          links: [{ sourceId: 'bob' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe('Owner: Bob, by .');
+
+    // A later run lands the target; settle writes the link in.
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob' }) }]);
+    expect((await page('crm/deal'))?.body).toBe('Owner: Bob [[docs:acme#crm/bob]], by .');
+  });
+
+  it('rewrites an inline link when its target moves', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'folder' }) },
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
+    expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/folder/bob]]');
+  });
+
+  it('leaves a page a person edited when the inline link target moves', async () => {
+    const { run, page, edit } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'folder' }) },
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob' }],
+        }),
+      },
+    ]);
+    await edit('crm/deal', 'My notes\n\nOwner [[docs:acme#crm/bob]]');
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
+    expect((await page('crm/deal'))?.body).toBe('My notes\n\nOwner [[docs:acme#crm/bob]]');
+  });
+
+  it('strips the delimiters from a sourceId inside a marker', () => {
+    expect(knowledgeImportLinkMarker('a\uE001b')).toBe('\uE000ab\uE001');
+  });
+});
+
+describe('importer item fingerprints', () => {
+  it('reads back the fingerprint each item landed with on the next run', async () => {
+    const { run } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'a', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'b' }) },
+      { op: 'declare', item: { sourceId: 'c', title: 'C' } },
+    ]);
+    let read: Record<string, string> | undefined;
+    await run([], async ctx => {
+      read = await ctx.items.fingerprints(['a', 'b', 'c', 'missing']);
+    });
+    expect(read).toEqual({ a: 'v1' });
+  });
+
+  it('keeps a fingerprint across a declare, and clears it on an upsert without one and on remove', async () => {
+    const { run } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'kept', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'cleared', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'removed', fingerprint: 'v1' }) },
+    ]);
+    await run([
+      { op: 'declare', item: { sourceId: 'kept', title: 'KEPT' } },
+      { op: 'upsert', item: item({ sourceId: 'cleared' }) },
+      { op: 'remove', sourceId: 'removed' },
+    ]);
+    let read: Record<string, string> | undefined;
+    await run([], async ctx => {
+      read = await ctx.items.fingerprints(['kept', 'cleared', 'removed']);
+    });
+    expect(read).toEqual({ kept: 'v1' });
+  });
+
+  it("reads this run's own upserts and removes before they land", async () => {
+    const { run } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'gone', fingerprint: 'v1' }) }]);
+    let read: Record<string, string> | undefined;
+    await run(
+      [
+        { op: 'upsert', item: item({ sourceId: 'new', fingerprint: 'v2' }) },
+        { op: 'remove', sourceId: 'gone' },
+      ],
+      async ctx => {
+        read = await ctx.items.fingerprints(['new', 'gone']);
+      },
+    );
+    expect(read).toEqual({ new: 'v2' });
+  });
+
+  it('reads nothing from a host without readFingerprints', async () => {
+    const { knowledge, run } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'a', fingerprint: 'v1' }) }]);
+    const host = createKnowledgeImporterHost(knowledge, {
+      bindings: [{ id: 'b1', importer: 'notes', target: 'docs:acme#crm', settings: {}, credentials: {} }],
+    });
+    const { readFingerprints: _dropped, ...withoutRead } = host;
+    let read: Record<string, string> | undefined;
+    const { runKnowledgeImport } = await import('./runner');
+    await runKnowledgeImport({
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+            read = await ctx.items.fingerprints(['a']);
+          }
+        })({ id: 'b1', target: 'docs:acme#crm' }),
+      ],
+      host: withoutRead,
+      bindingId: 'b1',
+    });
+    expect(read).toEqual({});
+  });
+
+  it('refuses more than 500 sourceIds in one host read', async () => {
+    const { knowledge } = setup();
+    const host = createKnowledgeImporterHost(knowledge, {
+      bindings: [{ id: 'b1', importer: 'notes', target: 'docs:acme#crm', settings: {}, credentials: {} }],
+    });
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    const sourceIds = Array.from({ length: 501 }, (_, i) => `s${i}`);
+    await expect(
+      host.readFingerprints!({ runId: started.runId, generation: started.generation, sourceIds }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+});

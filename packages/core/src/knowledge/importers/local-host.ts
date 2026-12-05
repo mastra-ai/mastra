@@ -10,6 +10,7 @@ import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { KnowledgeImporterHostError } from './define';
 import {
+  MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
   KnowledgeImporterHostConflictError,
   canonicalJson,
   knowledgeImporterFlushDigest,
@@ -756,7 +757,7 @@ export function createLocalKnowledgeImporterHost(
         if (pathsUnsupported && !pathWarned.has(flush.runId)) {
           pathWarned.add(flush.runId);
           writer.warn(
-            `Knowledge importer: run ${flush.runId} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+            `Knowledge importer: run ${flush.runId} refused items placed by path or key: placing them needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
           );
         }
         await runEmbeds(storage, embeds);
@@ -790,6 +791,32 @@ export function createLocalKnowledgeImporterHost(
           await locked.heartbeat(runId);
           return { cancel: false };
         });
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readFingerprints({ runId, generation, sourceIds }) {
+      if (sourceIds.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
+        throw new KnowledgeImporterHostError(
+          `Read at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ} fingerprints at a time.`,
+          400,
+        );
+      }
+      try {
+        const { importers } = await storageAndImporters();
+        const run = await importers.getRun(runId);
+        if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+        if (run.generation !== generation) {
+          throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+        }
+        const unique = [...new Set(sourceIds)];
+        const nodes = importers.getNodes
+          ? await importers.getNodes(run.bindingId, unique)
+          : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n);
+        const out: Record<string, string> = {};
+        for (const node of nodes) if (node.fingerprint && !node.stub) out[node.sourceId] = node.fingerprint;
+        return out;
       } catch (error) {
         throw hostError(error);
       }

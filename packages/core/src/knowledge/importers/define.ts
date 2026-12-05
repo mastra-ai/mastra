@@ -23,6 +23,13 @@ export interface KnowledgeImporterItems {
   declare(item: KnowledgeImportDeclaration): Promise<void>;
   /** Only on a positive signal from the source (archived, trashed), never because an item was missing. */
   remove(sourceId: string): Promise<void>;
+  /**
+   * The last `fingerprint` each item landed with, by sourceId; an item with none (never imported,
+   * removed, or sent without one) is left out. Reads this run's own upserts and removes first, landed
+   * or not. Empty on a host that doesn't keep fingerprints, so fetch what it leaves out.
+   * @experimental
+   */
+  fingerprints(sourceIds: string[]): Promise<Record<string, string>>;
 }
 
 /** The importer's cursor store. Values are strings; keep them small. */

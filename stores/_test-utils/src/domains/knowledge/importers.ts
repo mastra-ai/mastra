@@ -435,6 +435,23 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
     });
 
     describe('nodes', () => {
+      it('keeps a node template and fingerprint through saveNode and writeNodes, and reads null when absent', async () => {
+        await importers.saveNode({ ...node('a', 'page-a'), template: 'see \uE000b\uE001', fingerprint: 'v1' });
+        await importers.saveNode(node('b', 'page-b'));
+        expect(await importers.getNode('b1', 'a')).toMatchObject({ template: 'see \uE000b\uE001', fingerprint: 'v1' });
+        expect(await importers.getNode('b1', 'b')).toMatchObject({ template: null, fingerprint: null });
+        if (importers.writeNodes) {
+          await importers.writeNodes({
+            deletes: [],
+            saves: [
+              { ...node('a', 'page-a'), template: null, fingerprint: 'v2' },
+              { ...node('c', 'page-c'), template: 't', fingerprint: null },
+            ],
+          });
+          expect(await importers.getNode('b1', 'a')).toMatchObject({ template: null, fingerprint: 'v2' });
+          expect(await importers.getNode('b1', 'c')).toMatchObject({ template: 't', fingerprint: null });
+        }
+      });
       it("reads many of a binding's nodes in one call, each as getNode returns it", async ctx => {
         // Optional: adapters written before it leave it out, and the importer reads one getNode each.
         if (!importers.getNodes) ctx.skip();
