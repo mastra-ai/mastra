@@ -167,6 +167,8 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       unknown: 'surprise',
       mismatchedVariant: 'stable',
       invalidPayload: 'beta',
+      absentPayload: 'beta',
+      nullPayload: 'beta',
       inactive: false,
     };
     const server = await postHogServer(t, ({ distinct_id: id }, response) => {
@@ -205,7 +207,12 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
               rule_type: 'experiment',
               rule_id: 'd8436614-7bba-4887-a373-77570bc8f95d',
               variant_key: id === 'mismatchedVariant' ? 'beta' : variant || undefined,
-              payload: JSON.stringify(id === 'invalidPayload' ? { maxSteps: 0 } : { maxSteps: 3 }),
+              payload:
+                id === 'absentPayload'
+                  ? null
+                  : JSON.stringify(
+                      id === 'nullPayload' ? null : id === 'invalidPayload' ? { maxSteps: 0 } : { maxSteps: 3 },
+                    ),
             },
           },
         },
@@ -224,6 +231,8 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       unread,
       unknown,
       invalidPayload,
+      absentPayload,
+      nullPayload,
       inactive,
       empty,
       unavailable,
@@ -236,6 +245,8 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       run('unread'),
       run('unknown'),
       run('invalidPayload'),
+      run('absentPayload'),
+      run('nullPayload'),
       run('inactive'),
       run('empty'),
       run('unavailable'),
@@ -243,7 +254,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       run('legacy'),
       run('mismatchedVariant'),
     ]);
-    assert.equal(server.evaluations.length, 11);
+    assert.equal(server.evaluations.length, 13);
     assert.deepEqual(control.consume(flags.workflowV2), { value: false, source: 'default', reason: 'provider-error' });
     assert.deepEqual(control.consume(flags.advancedDocumentAnalysis), { value: false, source: 'provider' });
     assert.deepEqual(control.consume(flags.betaSupportAgent), {
@@ -273,10 +284,12 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       payload: { maxSteps: 3 },
     });
     assert.equal(unread.snapshot.decisions[flags.experimentalModel]?.value, 'beta');
+    assert.deepEqual(absentPayload.snapshot.decisions[flags.experimentalModel], { value: 'beta', source: 'provider' });
 
     for (const [execution, reason] of [
       [unknown, 'invalid-value'],
       [invalidPayload, 'invalid-payload'],
+      [nullPayload, 'invalid-payload'],
       [inactive, 'inactive'],
       [empty, 'missing'],
       [unavailable, 'provider-error'],
@@ -290,7 +303,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     const repeatedTreatment = await run('treatment');
     repeatedTreatment.consume(flags.experimentalModel);
     await provider.shutdown();
-    assert.equal(server.evaluations.length, 12);
+    assert.equal(server.evaluations.length, 14);
     assert.equal(server.events.length, 4);
     for (const [person, variant] of [
       ['control', 'stable'],

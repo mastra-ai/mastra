@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1181,6 +1181,134 @@ async function checkpointProcess(env: NodeJS.ProcessEnv, operation: string, args
   );
   return JSON.parse(stdout.trimEnd().split('\n').at(-1)!);
 }
+
+test('checkpoint_demo_cli_preserves_a_stopped_beta_run_across_processes', { timeout: 90_000 }, async t => {
+  let permit = true;
+  let flags: Partial<Record<FlagKey, boolean | string>> = betaFlags;
+  const services = await supportServices(
+    t,
+    () => flags,
+    undefined,
+    (_userId, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          featureFlags: { [criticalFlags.betaRuntimeEnabled]: permit },
+          errorsWhileComputingFlags: false,
+        }),
+      );
+    },
+  );
+  const directory = await mkdtemp(join(tmpdir(), 'mastra-checkpoint-observer-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const invocations = join(directory, 'invocations.jsonl');
+  const observer = join(directory, 'observe.mjs');
+  await writeFile(invocations, '');
+  // Observe the real native generation boundary independently of HTTP transport.
+  // An allowed resume below proves the observer detects an actual invocation.
+  await writeFile(
+    observer,
+    `import { appendFileSync } from 'node:fs';
+import { mastra } from ${JSON.stringify(new URL('../src/mastra/index.ts', import.meta.url).href)};
+for (const key of ['supportAgent', 'supportAgentV2']) {
+  const agent = mastra.getAgent(key);
+  const generate = agent.generate;
+  agent.generate = function (...args) {
+    appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({ agentId: agent.id }) + '\\n');
+    return generate.apply(this, args);
+  };
+}
+`,
+  );
+  const script = fileURLToPath(new URL('../scripts/checkpoint-demo.mjs', import.meta.url));
+  const env = {
+    ...services.env,
+    NODE_ENV: 'test',
+    MASTRA_DEV: 'false',
+    MASTRA_TELEMETRY_DISABLED: 'true',
+    MASTRA_ENVIRONMENT_ID: '',
+    MASTRA_ENVIRONMENT_NAME: '',
+    MASTRA_PLATFORM_REGION: '',
+    TURSO_DATABASE_URL: '',
+    TURSO_AUTH_TOKEN: '',
+    DATABASE_URL: '',
+    BETA_CRITICAL_REQUEST_TIMEOUT_MS: '1000',
+    BETA_CRITICAL_MAX_AGE_MS: '1500',
+  };
+  const command = (...args: string[]) =>
+    promisify(execFile)(process.execPath, ['--experimental-strip-types', '--import', observer, script, ...args], {
+      env,
+      cwd: directory,
+      timeout: 20_000,
+      maxBuffer: 2_000_000,
+    });
+  const run = async (...args: string[]) => {
+    const { stdout } = await command(...args);
+    const records = stdout.split('\n').filter(line => line.startsWith('{'));
+    assert.equal(records.length, 1, stdout);
+    return JSON.parse(records[0]);
+  };
+
+  const suspended = await run('start');
+  assert.equal(suspended.betaReady, true);
+  assert.equal(suspended.nativeStatus, 'suspended');
+  assert.deepEqual(suspended.assignment, {
+    workflowId: 'support-workflow-beta',
+    agentId: 'support-agent-v2',
+    decisions: betaDecision,
+  });
+  const { betaReady: _betaReady, ...saved } = suspended;
+  assert.deepEqual(await run('inspect', saved.runId), saved);
+  assert.equal(await readFile(invocations, 'utf8'), '');
+  assert.equal(services.requests.length, 0);
+
+  flags = stableFlags;
+  permit = false;
+  const stopped = await run('resume', saved.runId);
+  assert.equal(stopped.nativeStatus, 'success');
+  assert.equal(await readFile(invocations, 'utf8'), '', 'The blocked resume never invokes native generation');
+  assert.deepEqual(stopped.assignment, saved.assignment);
+  assert.deepEqual(stopped.audit, {
+    workflowId: 'support-workflow-beta',
+    checkpoint: 'workflow-response',
+    action: 'blocked',
+    reason: 'kill-switch-active',
+  });
+  assert.deepEqual(stopped.stop, {
+    status: 'stopped',
+    code: 'kill-switch-active',
+    reason: 'kill-switch-active',
+  });
+  assert.deepEqual(await run('inspect', saved.runId), stopped);
+  permit = true;
+  await assert.rejects(command('resume', saved.runId), (error: any) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /Resume requires an unused suspended beta checkpoint/);
+    return true;
+  });
+  await assert.rejects(
+    command('resume', 'support-checkpoint-demo-00000000-0000-4000-8000-000000000000'),
+    (error: any) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /This run does not belong to the checkpoint demo/);
+      return true;
+    },
+  );
+  assert.deepEqual(await run('inspect', saved.runId), stopped);
+  assert.deepEqual(services.evaluations, ['alice'], 'Resume keeps the original assignment without reevaluating it');
+  assert.equal(services.criticalEvaluations.length, 2, 'Terminal or foreign runs cannot reopen a protected action');
+  assert.equal(await readFile(invocations, 'utf8'), '', 'No protected native generation was invoked');
+  assert.equal(services.requests.length, 0, 'No model request crossed the controlled service boundary');
+
+  flags = betaFlags;
+  const allowed = await run('start');
+  const completed = await run('resume', allowed.runId);
+  assert.equal(completed.audit.action, 'completed');
+  assert.deepEqual(JSON.parse((await readFile(invocations, 'utf8')).trim()), { agentId: 'support-agent-v2' });
+  assert.deepEqual(
+    services.requests.map(request => request.model),
+    ['gpt-5-mini'],
+  );
+});
 
 test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', { timeout: 180_000 }, async t => {
   let flags: Partial<Record<FlagKey, boolean | string>> = betaFlags;

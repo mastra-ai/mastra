@@ -20,7 +20,7 @@ interface PostHogConfig {
 }
 
 type FlagIssue = 'missing' | 'invalid-value' | 'provider-error';
-type WireFlag = { value: boolean | string } | { reason: FlagIssue };
+type WireFlag = { value: boolean | string; payloadAbsent?: true } | { reason: FlagIssue };
 type RequestStatus = {
   failure?: 'provider-error' | 'timeout';
   flags: Map<string, WireFlag>;
@@ -50,7 +50,9 @@ function readWireFlag(flag: unknown): WireFlag {
     ) {
       return { reason: 'invalid-value' };
     }
-    return readWireValue(value);
+    const wire = readWireValue(value);
+    // V2 uses literal null for absent payloads. Serialized JSON null remains an explicit payload.
+    return 'value' in wire && isRecord(metadata) && metadata.payload === null ? { ...wire, payloadAbsent: true } : wire;
   }
 
   const { enabled, variant } = flag;
@@ -227,7 +229,7 @@ export function createPostHogFlagProvider(
           if (wireFlag && 'reason' in wireFlag) return [key, wireFlag];
           const value = snapshot.getFlag(key, { sendFeatureFlagEvents: false });
           if (wireFlag && value !== undefined && value !== wireFlag.value) return [key, { reason: 'invalid-value' }];
-          return [key, { value, payload: snapshot.getFlagPayload(key) }];
+          return [key, { value, payload: wireFlag?.payloadAbsent ? undefined : snapshot.getFlagPayload(key) }];
         }),
       );
       return {
