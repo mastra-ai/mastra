@@ -42,7 +42,7 @@ import { selectionPack } from '../chat/services/modelSelection';
 import { initialChatRuntime, runtimeReducer } from '../chat/services/runtime';
 import type { GoalSnapshot } from '../chat/services/runtime';
 import { chatSessionPhase } from '../chat/services/sessionStatus';
-import { AGENT_THINKING_DEFAULT, personalThinkingDefault } from '../chat/services/thinkingLevels';
+import { personalThinkingDefault } from '../chat/services/thinkingLevels';
 import { managedAgentTranscript } from './managedAgentTranscript';
 import { browserTimeZoneAttributes } from '@/domains/agents/chat/browser-time-zone';
 import type { PendingImage } from '@/domains/chat/transcript';
@@ -115,7 +115,7 @@ const NO_PERSONAL_DEFAULTS_RESPONSE: PersonalModelDefaultsResponse = {
   defaultModelPackId: null,
 };
 
-/** A host that reads no personal defaults gets none: no packs, and no thinking level unless the thread picks one. */
+/** A host that reads no personal defaults gets none: no packs and the built-in thinking default. */
 const NO_PERSONAL_DEFAULTS: PersonalModelDefaults = {
   data: NO_PERSONAL_DEFAULTS_RESPONSE,
   error: undefined,
@@ -162,7 +162,7 @@ export function ManagedAgentSessionProvider({
   activeModelId?: string;
   /**
    * The person's model packs and thinking default, read by the host with `usePersonalModelDefaults`.
-   * Without it the session offers no packs and sends no thinking level unless the thread picks one.
+   * Without it the session offers no packs and uses the built-in thinking default.
    */
   personalDefaults?: PersonalModelDefaults;
   /** Reports the open thread's belt state (`working`, `ready` = waiting on you, or none) to hosts that draw it outside the view. */
@@ -585,12 +585,7 @@ export function ManagedAgentSessionProvider({
 
   const threadsLoaded = !threadsQuery.isPending;
   const thinking = useMemo<ChatThinkingApi>(() => {
-    // With no level of its own or the person's, a send carries none and the agent decides; the picker says so.
-    const thinkingDefault = defaultsPending
-      ? undefined
-      : personal?.thinkingLevel
-        ? personalThinkingDefault(personal.thinkingLevel)
-        : AGENT_THINKING_DEFAULT;
+    const thinkingDefault = personalThinkingDefault(personal?.thinkingLevel ?? null);
     const override = resolvedModel.thinkingLevel;
     const sessionLevel = storedModel.thinkingLevel;
     return {
@@ -602,7 +597,7 @@ export function ManagedAgentSessionProvider({
       resetLevel: () => detachFromPack(undefined),
       sessionLevel: { loaded: threadsLoaded, level: sessionLevel, load: async () => sessionLevel },
     };
-  }, [personal, defaultsPending, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
+  }, [personal, resolvedModel, storedModel, detachFromPack, threadsLoaded, defaultsError]);
 
   const threadList = threadsQuery.data?.threads;
   const actions: ChatSessionActionsApi = {

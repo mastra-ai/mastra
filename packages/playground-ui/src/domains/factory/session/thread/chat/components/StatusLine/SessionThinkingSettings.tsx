@@ -1,4 +1,3 @@
-import { UNSET_THINKING_LEVEL_LABEL } from '../../services/thinkingLevels';
 import { useSessionThinking } from './useSessionThinking';
 
 import { ThinkingLevelRamp } from '@/ds/components/ThinkingLevel';
@@ -38,7 +37,6 @@ export function SessionThinkingSettings({ modelId, switchingModel }: SessionThin
         options={options}
         value={state.effective.level}
         label="Thinking"
-        unsetLabel={UNSET_THINKING_LEVEL_LABEL}
         onChange={setLevel}
         reset={state.resettable ? { label: 'Use default', onClick: resetLevel } : undefined}
       />

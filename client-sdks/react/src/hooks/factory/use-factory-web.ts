@@ -181,19 +181,10 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
   const queryKey = session
     ? sessionModelCatalogQueryOptions(web, session).queryKey
     : availableModelsQueryOptions(web, target).queryKey;
-  return useQuery<
-    SettingsModelCatalog | SessionModelCatalog,
-    Error,
-    AvailableModelOption[],
-    ReturnType<typeof factoryWebKeys.availableModels>
-  >({
+  return useQuery<SettingsModelCatalog | SessionModelCatalog, Error, AvailableModelOption[]>({
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
-    // A draft that gains its session moves from the settings catalog to the session's, which a host can take
-    // seconds to answer; its picker keeps the draft's models until then. Another session's models never stand in.
-    placeholderData: (previous, previousQuery) =>
-      session && !previousQuery?.queryKey[1]?.sessionId ? previous : undefined,
     select: catalog => catalog.models,
   });
 }

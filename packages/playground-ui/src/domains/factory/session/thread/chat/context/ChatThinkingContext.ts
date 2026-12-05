@@ -1,12 +1,11 @@
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { createContext } from 'react';
 
-import type { AgentThinkingDefault, EffectiveThinkingLevel, ThinkingDefault } from '../services/thinkingLevels';
+import type { EffectiveThinkingLevel, ThinkingDefault } from '../services/thinkingLevels';
 
 export interface ChatThinkingApi {
-  /** What the next message runs on. An agent default sends no level, leaving it to the agent. */
-  level: EffectiveThinkingLevel | AgentThinkingDefault | undefined;
-  thinkingDefault: ThinkingDefault | AgentThinkingDefault | undefined;
+  level: EffectiveThinkingLevel | undefined;
+  thinkingDefault: ThinkingDefault | undefined;
   loadError: Error | undefined;
   override: ThinkingLevelSetting | undefined;
   setLevel: (level: ThinkingLevelSetting) => Promise<void>;

@@ -10,18 +10,13 @@ import { cn } from '@/lib/utils';
 
 export interface ThinkingLevelRampProps<T extends string> {
   options: readonly ThinkingLevelOption<T>[];
-  /** Undefined while no level is set: the ramp keeps its size, with no pill. */
+  /** Undefined while no level can be picked: the ramp keeps its size, with no pill and a disabled slider. */
   value: T | undefined;
   label: string;
   /** Pulses the track while the level loads. */
   loading?: boolean;
-  /** Why no level can be picked, shown beside the label above the track. The slider is disabled. */
+  /** Why no level can be picked, shown beside the label above the track. */
   unavailableReason?: string;
-  /**
-   * What runs while no level is set, shown beside the label above the track, e.g. a default
-   * that sends no level at all. The slider stays enabled, so picking a level sets one.
-   */
-  unsetLabel?: string;
   /** A text button at the end of the label row, e.g. a way back to an inherited level. */
   reset?: { label: string; onClick: () => void };
   /** Returning the write lets the ramp hold the dropped stop until it lands. */
@@ -75,7 +70,6 @@ export function ThinkingLevelRamp<T extends string>({
   label,
   loading,
   unavailableReason,
-  unsetLabel,
   reset,
   onChange,
 }: ThinkingLevelRampProps<T>) {
@@ -96,8 +90,7 @@ export function ThinkingLevelRamp<T extends string>({
     previewStop(stop);
   };
 
-  const disabled = value === undefined && unsetLabel === undefined;
-  const note = value === undefined ? (unsetLabel ?? unavailableReason) : undefined;
+  const disabled = value === undefined;
   const lastStop = Math.max(options.length - 1, 0);
   const picked = shownStop >= 0;
   const warning = shownOption?.emphasis === 'warning';
@@ -159,9 +152,9 @@ export function ThinkingLevelRamp<T extends string>({
           {label}
         </Txt>
         <div className="flex min-w-0 items-baseline gap-2">
-          {note ? (
-            <Txt as="span" variant="caption" tone="muted" className="truncate" title={note}>
-              {note}
+          {disabled && unavailableReason ? (
+            <Txt as="span" variant="caption" tone="muted" className="truncate" title={unavailableReason}>
+              {unavailableReason}
             </Txt>
           ) : null}
           {reset ? (
@@ -247,7 +240,7 @@ export function ThinkingLevelRamp<T extends string>({
           onChange={(event: ChangeEvent<HTMLInputElement>) => moveTo(Number(event.target.value))}
           ref={inputRef}
           aria-label={label}
-          aria-valuetext={shownOption?.label ?? note}
+          aria-valuetext={shownOption?.label ?? unavailableReason}
           disabled={disabled}
           className={cn('pointer-events-none absolute inset-0 size-full rounded-full', invisibleRangeInputClassName)}
         />

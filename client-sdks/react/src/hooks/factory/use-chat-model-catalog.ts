@@ -81,20 +81,15 @@ export function useChatModelCatalogRead(
   const sessionModelsQuery = useSessionModelCatalogQuery(sessionTarget);
   const storedScope = project.data?.modelScope;
   const draftScope = storedScope === 'hybrid' ? kind : storedScope;
-  const draftScopeLoading = Boolean(factoryId && !project.isSuccess);
+  const modelScope = sessionTarget
+    ? (sessionModelsQuery.data?.modelScope ?? (sessionModelsQuery.isSuccess ? draftScope : undefined))
+    : draftScope;
+  const scopeLoading = sessionTarget ? sessionModelsQuery.isPending : Boolean(factoryId && !project.isSuccess);
   const catalogTarget: AvailableModelsTarget = sessionTarget ?? {
     ...newChatCatalogTarget(draftScope, factoryId),
-    enabled: !draftScopeLoading,
+    enabled: !scopeLoading,
   };
-  const modelsQuery = useAvailableModelsQuery(catalogTarget);
-  const { data: models, error: modelsError } = modelsQuery;
-  // While a session's own catalog loads, the chat goes on with the catalog it showed before, scope included.
-  const keepsShownCatalog = modelsQuery.isPlaceholderData;
-  const modelScope = sessionTarget
-    ? (sessionModelsQuery.data?.modelScope ??
-      (sessionModelsQuery.isSuccess || keepsShownCatalog ? draftScope : undefined))
-    : draftScope;
-  const scopeLoading = sessionTarget ? sessionModelsQuery.isPending && !keepsShownCatalog : draftScopeLoading;
+  const { data: models, error: modelsError } = useAvailableModelsQuery(catalogTarget);
   const { data: viewerModels } = useAvailableModelsQuery({
     scope: 'user',
     enabled: Boolean(readViewerModels) && modelScope === 'user',
