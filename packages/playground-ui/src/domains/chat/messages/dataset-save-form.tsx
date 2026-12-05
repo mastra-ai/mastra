@@ -33,12 +33,7 @@ export function DatasetSaveForm({ draft, renderPicker, isListedDataset, saving, 
 
         <Field>
           <FieldLabel>Input (JSON)</FieldLabel>
-          <CodeEditor
-            value={input}
-            onChange={setInput}
-            showCopyButton={false}
-            className="max-h-60 min-h-30 overflow-auto"
-          />
+          <CodeEditor value={input} onChange={setInput} showCopyButton={false} className="max-h-60 min-h-30" />
         </Field>
 
         <Field>
@@ -47,7 +42,7 @@ export function DatasetSaveForm({ draft, renderPicker, isListedDataset, saving, 
             value={groundTruth}
             onChange={setGroundTruth}
             showCopyButton={false}
-            className="max-h-40 min-h-20 overflow-auto"
+            className="max-h-40 min-h-20"
           />
         </Field>
       </DialogBody>

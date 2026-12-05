@@ -53,7 +53,7 @@ export const useCodemirrorTheme = (font: CodemirrorFont = 'mono'): Extension => 
 
 const codeEditorVariants = cva(
   cn(
-    'relative font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
+    'relative flex flex-col font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
     'transition-colors duration-normal ease-out-custom',
   ),
   {
@@ -223,6 +223,9 @@ export const CodeEditor = forwardRef<ReactCodeMirrorRef, CodeEditorProps>(
           placeholder={placeholder}
           height="100%"
           style={{ height: '100%' }}
+          // A column of boxes that may shrink, so a wrapper capped with `max-h-*` squeezes CodeMirror's scroller,
+          // the editor's one scrolling box, rather than spilling past the wrapper.
+          className="flex min-h-0 grow flex-col [&>.cm-editor]:min-h-0"
           autoFocus={autoFocus}
           basicSetup={{ lineNumbers, foldGutter: false }}
         />
