@@ -176,6 +176,21 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     });
   });
 
+  await t.test('classifies provider rejections using the rollout deadline', async () => {
+    const provider: FlagProvider = {
+      async evaluate({ userId }) {
+        if (userId === 'late') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        throw new Error('provider rejected');
+      },
+    };
+
+    const key = flags.experimentalModel;
+    const prompt = await resolveFlags(provider, { userId: 'prompt' }, [key]);
+    const late = await resolveFlags(provider, { userId: 'late' }, [key], 10);
+    assert.deepEqual(prompt.consume(key), { value: 'stable', source: 'default', reason: 'provider-error' });
+    assert.deepEqual(late.consume(key), { value: 'stable', source: 'default', reason: 'timeout' });
+  });
+
   await t.test('distinguishes empty, partial, and failed SDK responses and reports only consumed variants', async t => {
     const variants: Record<string, unknown> = {
       control: 'stable',

@@ -97,6 +97,8 @@ async function evaluateWithinDeadline(
 ): Promise<FlagEvaluation> {
   const expiresAt = performance.now() + timeoutMs;
   const timeout: FlagEvaluation = { flags: {}, failure: 'timeout' };
+  const providerFailed = (): FlagEvaluation =>
+    performance.now() > expiresAt ? timeout : { flags: {}, failure: 'provider-error' };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const deadline = new Promise<FlagEvaluation>(resolve => {
@@ -104,10 +106,10 @@ async function evaluateWithinDeadline(
     });
     const evaluation = provider
       .evaluate(subject, keys)
-      .then(result => (performance.now() > expiresAt ? timeout : result));
+      .then(result => (performance.now() > expiresAt ? timeout : result), providerFailed);
     return await Promise.race([deadline, evaluation]);
   } catch {
-    return { flags: {}, failure: 'provider-error' };
+    return providerFailed();
   } finally {
     clearTimeout(timer);
   }
