@@ -15,14 +15,6 @@
     "zai-org/GLM-5.4"
   ],
   "reasoning": {
-    "google/gemma-4-31B-it": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
     "zai-org/GLM-5.2": [
       {
         "type": "toggle"
@@ -44,6 +36,15 @@
         "type": "budget_tokens"
       }
     ],
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
     "zai-org/GLM-5.4": [
       {
         "type": "effort",
@@ -53,10 +54,9 @@
         "type": "budget_tokens"
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
+    "google/gemma-4-31B-it": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       },
       {
         "type": "budget_tokens"
