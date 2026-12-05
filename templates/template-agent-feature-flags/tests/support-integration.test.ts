@@ -1365,6 +1365,7 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
       const snapshot = JSON.parse(
         await readFile(new URL(`./fixtures/support-v1-${variant}.json`, import.meta.url), 'utf8'),
       );
+      const requestsBefore: number = services.requests.length;
       const restored = await checkpointProcess(
         { ...services.env, MASTRA_STORAGE_URL: pathToFileURL(baselineCopy).href },
         'resume',
@@ -1377,7 +1378,9 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
       );
       assert.equal(restored.snapshot.value.audit.workflowId, `support-workflow-${variant}`);
       assert.equal(services.evaluations.length, 2);
-      assert.equal(JSON.stringify(services.requests.at(-1)?.input).includes('most likely cause'), variant === 'beta');
+      const request: ModelRequest | undefined = services.requests[requestsBefore];
+      assert.ok(request, `Resuming the legacy ${variant} workflow must invoke the model`);
+      assert.equal(JSON.stringify(request.input).includes('most likely cause'), variant === 'beta');
     }
   }
 
@@ -1385,6 +1388,7 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
     const legacy = await run('import', { variant });
     assert.equal(legacy.snapshot.value.checkpoint.version, 1);
     const before = services.evaluations.length;
+    const requestsBefore: number = services.requests.length;
     const restored = await run('resume', { runId: legacy.runId });
     assert.equal(restored.result.status, 'success', JSON.stringify(restored.result));
     const expected = variant === 'beta' ? { ...betaDecision, documentAnalysis: false } : stableDecision;
@@ -1392,7 +1396,9 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
     assert.equal(restored.snapshot.value.checkpoint.workflowId, `support-workflow-${variant}`);
     assert.equal(restored.snapshot.value.audit.workflowId, `support-workflow-${variant}`);
     assert.equal(services.evaluations.length, before);
-    assert.equal(JSON.stringify(services.requests.at(-1)?.input).includes('most likely cause'), variant === 'beta');
+    const request: ModelRequest | undefined = services.requests[requestsBefore];
+    assert.ok(request, `Resuming the legacy ${variant} workflow must invoke the model`);
+    assert.equal(JSON.stringify(request.input).includes('most likely cause'), variant === 'beta');
   }
 
   flags = betaFlags;
