@@ -343,6 +343,12 @@ assert.equal(subpathOnlyValue, 'c');`,
           const transpiledRes = await fetch(`http://localhost:${port}/transpiled`);
           expect(transpiledRes.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
           await expect(transpiledRes.json()).resolves.toEqual(transpiledRouteBody);
+
+          // A workspace package reached only through `await import()` is bundled and transpiled, along with
+          // the workspace packages it imports, instead of being left external as TypeScript source.
+          const dynamicRes = await fetch(`http://localhost:${port}/dynamic-workspace`);
+          expect(dynamicRes.status, 'mastra build left a dynamically imported workspace package external').toBe(200);
+          await expect(dynamicRes.json()).resolves.toEqual({ value: 'lazy:ok' });
         } finally {
           if (proc) {
             try {
