@@ -12,9 +12,10 @@ import { TEST_BASE_URL } from '../../../test/render';
 import { FactoryBasePathProvider } from '../context';
 import { factoryKeys } from '../keys';
 import { moveAnswered } from '../submitted-moves';
+import { useBindCardSession } from '../use-bind-card-session';
 import { useCardSessions, useRecentAuditEvents } from '../use-board-activity';
 import { useRunQueue } from '../use-factory-decisions';
-import { useBoardPhasesQuery, useTransitionWorkItemMutation } from '../use-work-items';
+import { useBoardPhasesQuery, useSessionWorkItemsQuery, useTransitionWorkItemMutation } from '../use-work-items';
 
 const FP = 'fp-1';
 const API = `${TEST_BASE_URL}/web/factory/projects/${FP}`;
@@ -257,5 +258,37 @@ describe('when the board reads who is working on its cards', () => {
     const many = renderHook(() => useRecentAuditEvents('fp-1', 'board', 200, ['u1']), { wrapper });
     await waitFor(() => expect(limits).toEqual(['10', '200']));
     await waitFor(() => expect(many.result.current.data?.events[0]?.id).toBe('e-2'));
+  });
+});
+
+describe('when a card is bound to a session', () => {
+  it('shows the card on the session it was bound to', async () => {
+    let bound = false;
+    server.use(
+      http.get(`${API}/work-items`, ({ request: req }) =>
+        HttpResponse.json({
+          workItems:
+            bound && new URL(req.url).searchParams.get('sessionId') === 's1'
+              ? [{ ...wireCard('backlog'), sessions: { chat: { sessionId: 's1', threadId: 's1', branch: 'main' } } }]
+              : [],
+        }),
+      ),
+      http.patch('*/work-items/w1', () => {
+        bound = true;
+        return HttpResponse.json({
+          workItem: { ...wireCard('backlog'), sessions: { chat: { sessionId: 's1', threadId: 's1', branch: 'main' } } },
+        });
+      }),
+    );
+    const { wrapper } = setup();
+    const { result } = renderHook(
+      () => ({ sessionCards: useSessionWorkItemsQuery(FP, 's1'), bind: useBindCardSession(FP) }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.sessionCards.data).toEqual([]));
+
+    await act(() => result.current.bind({ workItemId: 'w1', sessionId: 's1', threadId: 's1', branch: 'main' }));
+
+    await waitFor(() => expect(result.current.sessionCards.data?.map(item => item.id)).toEqual(['w1']));
   });
 });
