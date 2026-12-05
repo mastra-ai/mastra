@@ -246,11 +246,6 @@ type ControlAtDispatch = { ready?: boolean; missedAborts?: number; storedRun?: W
  */
 type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState | null | undefined> };
 
-type ErrorWorkflowArgs = Pick<
-  ProcessorArgs,
-  'parentWorkflow' | 'workflowId' | 'runId' | 'resumeSteps' | 'stepResults' | 'resumeData' | 'requestContext' | 'actor'
->;
-
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
@@ -1163,7 +1158,7 @@ export class WorkflowEventProcessor extends EventProcessor {
    * A sleep's completion event could not be published after retries. Fail the run so callers
    * waiting on it hear back instead of hanging on a sleep that will never wake.
    */
-  #failSleepCompletion(args: ErrorWorkflowArgs, error: unknown) {
+  #failSleepCompletion(args: Omit<ProcessorArgs, 'workflow'>, error: unknown) {
     const logger = this.mastra.getLogger();
     logger?.error('Failed to publish workflow sleep completion; failing the run', {
       workflowId: args.workflowId,
@@ -1189,7 +1184,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       resumeData,
       requestContext,
       actor,
-    }: ErrorWorkflowArgs,
+    }: Omit<ProcessorArgs, 'workflow'>,
     e: Error,
   ) {
     await this.#pubsub.publish('workflows', {
