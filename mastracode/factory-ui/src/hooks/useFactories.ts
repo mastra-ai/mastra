@@ -1,4 +1,4 @@
-import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../api/config';
@@ -148,12 +148,28 @@ export function useRenameFactoryMutation(factoryProjectId?: string) {
   });
 }
 
-export function useIsRenamingFactory(factoryProjectId: string | undefined) {
-  return (
-    useIsMutating({
+export function useFactoryRenameState(factoryProjectId: string | undefined) {
+  const states = useMutationState({
+    filters: {
       mutationKey: renameFactoryMutationKey(factoryProjectId),
-    }) > 0
-  );
+      exact: true,
+    },
+    select: mutation => ({
+      status: mutation.state.status,
+      errorMessage:
+        mutation.state.status === 'error'
+          ? mutation.state.error instanceof Error
+            ? mutation.state.error.message
+            : 'Failed to rename Factory'
+          : undefined,
+    }),
+  });
+  const pending = states.some(state => state.status === 'pending');
+  const latest = states.at(-1);
+  return {
+    pending,
+    error: !pending && latest?.status === 'error' ? latest.errorMessage : undefined,
+  };
 }
 
 export function useDeleteFactoryMutation() {

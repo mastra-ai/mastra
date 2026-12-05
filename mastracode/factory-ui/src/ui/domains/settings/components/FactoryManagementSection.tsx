@@ -6,7 +6,7 @@ import { useParams } from 'react-router';
 import {
   useDeleteFactoryMutation,
   useFactoryQuery,
-  useIsRenamingFactory,
+  useFactoryRenameState,
   useRenameFactoryMutation,
 } from '../../../../hooks/useFactories';
 
@@ -16,7 +16,7 @@ function useManagedFactory(factoryId: string | undefined): SettingsManagedFactor
   const factoryQuery = useFactoryQuery(factoryId);
   const factory = factoryQuery.data;
   const renameMutation = useRenameFactoryMutation(factoryId);
-  const renamingInFlight = useIsRenamingFactory(factoryId);
+  const renameState = useFactoryRenameState(factoryId);
   const deleteMutation = useDeleteFactoryMutation();
 
   if (!factoryId || (factoryQuery.isSuccess && !factory)) {
@@ -25,7 +25,6 @@ function useManagedFactory(factoryId: string | undefined): SettingsManagedFactor
   if (factoryQuery.isError && !factory) return { status: 'error', message: factoryQuery.error.message };
   if (!factory) return { status: 'pending', skeleton: <EnvironmentSkeleton label="Loading Factory settings" /> };
 
-  const renamingThisFactory = renameMutation.variables?.factoryProjectId === factory.id;
   const deletingThisFactory = deleteMutation.variables === factory.id;
 
   return {
@@ -36,13 +35,8 @@ function useManagedFactory(factoryId: string | undefined): SettingsManagedFactor
         await renameMutation.mutateAsync({ factoryProjectId: factory.id, name });
         toast.success('Factory renamed');
       },
-      pending: renamingInFlight || (renameMutation.isPending && renamingThisFactory),
-      error:
-        renameMutation.isError && renamingThisFactory
-          ? renameMutation.error instanceof Error
-            ? renameMutation.error.message
-            : 'Failed to rename Factory'
-          : undefined,
+      pending: renameState.pending,
+      error: renameState.error,
     },
     environment: <EnvironmentSection factoryId={factory.id} />,
     remove: {

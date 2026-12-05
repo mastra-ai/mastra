@@ -621,4 +621,74 @@ describe('Environment settings', () => {
     await user.type(screen.getByRole('textbox', { name: 'Factory name' }), 'Factory A Final');
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
   });
+
+  it('shows a failed rename error after switching factories and back before the request settles', async () => {
+    let resolveRename!: (value: Response) => void;
+
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({
+          projects: [
+            { id: FACTORY_ID, name: 'Factory A', repositories: [] },
+            { id: 'factory-b', name: 'Factory B', repositories: [] },
+          ],
+        }),
+      ),
+      http.get(ENVIRONMENT_URL, () => HttpResponse.json({ environment: environmentPayload() })),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-b/environment`, () =>
+        HttpResponse.json({ environment: environmentPayload() }),
+      ),
+      http.patch(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, () => {
+        return new Promise<Response>(resolve => {
+          resolveRename = resolve;
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    function SwitchFactories() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate(`/factories/${FACTORY_ID}/settings/factory`)}>Switch to A</button>
+          <button onClick={() => navigate('/factories/factory-b/settings/factory')}>Switch to B</button>
+        </>
+      );
+    }
+
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
+        <SwitchFactories />
+        <Routes>
+          <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const nameInput = await screen.findByRole('textbox', { name: 'Factory name' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Factory A Failing');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(resolveRename).toBeDefined());
+
+    // Switch away to Factory B and return while the rename is still pending
+    await user.click(screen.getByRole('button', { name: 'Switch to B' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Factory B'));
+
+    await user.click(screen.getByRole('button', { name: 'Switch to A' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toBeDisabled());
+
+    // Settling with an error after remount surfaces the failure on Factory A (and not Factory B)
+    resolveRename(HttpResponse.json({ error: 'Name already taken' }, { status: 400 }));
+    expect(await screen.findByText('Failed to update Factory (400)')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Switch to B' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Factory B'));
+    expect(screen.queryByText('Failed to update Factory (400)')).not.toBeInTheDocument();
+
+    // Returning to Factory A still shows the failure
+    await user.click(screen.getByRole('button', { name: 'Switch to A' }));
+    expect(await screen.findByText('Failed to update Factory (400)')).toBeInTheDocument();
+  });
 });
