@@ -926,7 +926,7 @@ export class MemoryMySQL extends MemoryStorage {
       const rows = await this.operations.loadMany<ThreadRow>({
         tableName: TABLE_THREADS,
         whereClause,
-        orderBy: `${quoteIdentifier(field, 'column name')} ${direction}`,
+        orderBy: `${quoteIdentifier(field, 'column name')} ${direction}, ${quoteIdentifier('id', 'column name')} ${direction}`,
         offset,
         limit: limitValue,
       });

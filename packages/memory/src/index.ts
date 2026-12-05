@@ -225,6 +225,27 @@ type NormalizedObservationalMemoryConfig = MemoryObservationalMemoryOptions & {
 const WORKING_MEMORY_START_TAG = '<working_memory>';
 const WORKING_MEMORY_END_TAG = '</working_memory>';
 
+/** The smallest store page that holds store rows [start, start + size) in one read. */
+function coveringStorePage(start: number, size: number): { page: number; perPage: number } {
+  for (let perPage = size; ; perPage++) {
+    const page = Math.floor(start / perPage);
+    if (start + size <= (page + 1) * perPage) return { page, perPage };
+  }
+}
+
+/** Thread-list order as the stores apply it: the sort field, then id, both in one direction. */
+function threadListComparator(
+  orderBy: StorageListThreadsInput['orderBy'],
+): (a: StorageThreadType, b: StorageThreadType) => number {
+  const field = orderBy?.field === 'updatedAt' ? 'updatedAt' : 'createdAt';
+  const sign = orderBy?.direction === 'ASC' ? 1 : -1;
+  return (a, b) => {
+    const byField = new Date(a[field]).getTime() - new Date(b[field]).getTime();
+    if (byField !== 0) return sign * byField;
+    return sign * (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -1499,35 +1520,53 @@ export class Memory extends MastraMemory {
       return { threads, total: threads.length, page, perPage, hasMore: false };
     }
 
-    // Pending branches are hidden. Count them with the caller's filter so the page read stays
-    // bounded: none (the usual case) means the store's own page is already the right one.
-    const pending = await memoryStore.listThreads({
-      ...args,
-      filter: {
-        ...args.filter,
-        metadata: { ...args.filter?.metadata, [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending' },
-      },
-      page: 0,
-      perPage: 1,
-    });
-    if (pending.total === 0) {
+    // Pending branches are hidden. They exist only while branchThread runs, or after it crashed,
+    // so listing them with the caller's filter is a short read. None (the usual case) means the
+    // store's own page is already the right one.
+    const listPending = async () =>
+      (
+        await memoryStore.listThreads({
+          ...args,
+          filter: {
+            ...args.filter,
+            metadata: { ...args.filter?.metadata, [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'pending' },
+          },
+          page: 0,
+          perPage: false,
+        })
+      ).threads;
+    const pendingBefore = await listPending();
+    if (pendingBefore.length === 0) {
       const result = await memoryStore.listThreads({ ...args, page, perPage });
       const threads = result.threads.filter(isVisible).map(sanitizeThread);
       return { threads, total: result.total, page, perPage, hasMore: result.hasMore };
     }
 
-    // Each hidden row can shift the page by one, so read through the page end plus that many.
+    // Visible row N sits at store row N plus the pending rows before it, so the page's rows are
+    // within store rows [offset, offset + perPage + pending). Read one store page that covers them.
+    // Pending state inside that read is exact; rows outside it are placed by (sort field, id).
     const offset = page * perPage;
-    const window = await memoryStore.listThreads({ ...args, page: 0, perPage: offset + perPage + pending.total });
-    const visible = window.threads.filter(isVisible).map(sanitizeThread);
-    const total = Math.max(0, window.total - pending.total);
-    return {
-      threads: visible.slice(offset, offset + perPage),
-      total,
-      page,
-      perPage,
-      hasMore: offset + perPage < total,
-    };
+    const read = coveringStorePage(offset, perPage + pendingBefore.length);
+    const window = await memoryStore.listThreads({ ...args, ...read });
+    const windowStart = read.page * read.perPage;
+    const windowIds = new Set(window.threads.map(thread => thread.id));
+    let outside = pendingBefore.filter(thread => !windowIds.has(thread.id));
+    if (outside.length > 0) {
+      // A branch only leaves pending, so one pending before and after the read was pending during it.
+      const stillPending = new Set((await listPending()).map(thread => thread.id));
+      outside = outside.filter(thread => stillPending.has(thread.id));
+    }
+    const compare = threadListComparator(args.orderBy);
+    const first = window.threads[0];
+    const last = window.threads[window.threads.length - 1];
+    const pendingBeforeWindow = outside.filter(thread => !first || compare(thread, first) < 0).length;
+    const pendingAfterWindow = last ? outside.filter(thread => compare(thread, last) > 0).length : 0;
+    const visible = window.threads.filter(isVisible);
+    const pendingInWindow = window.threads.length - visible.length;
+    const skip = offset - (windowStart - pendingBeforeWindow);
+    const threads = visible.slice(skip, skip + perPage).map(sanitizeThread);
+    const total = Math.max(0, window.total - pendingInWindow - pendingBeforeWindow - pendingAfterWindow);
+    return { threads, total, page, perPage, hasMore: offset + threads.length < total };
   }
 
   private async handleWorkingMemoryFromMetadata({
