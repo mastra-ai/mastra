@@ -149,6 +149,11 @@ const PROVIDER_OVERRIDES: Record<string, Partial<ProviderConfig>> = {
   },
 };
 
+function readBaseUrlOverride(providerId: string, envVars?: typeof process.env): string | undefined {
+  const baseUrlEnvVar = `${providerId.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
+  return envVars?.[baseUrlEnvVar] || process.env[baseUrlEnvVar];
+}
+
 export class ModelsDevGateway extends MastraModelGateway {
   readonly id = 'models.dev';
   readonly name = 'models.dev';
@@ -337,6 +342,18 @@ export class ModelsDevGateway extends MastraModelGateway {
     return this.reasoningCapabilities;
   }
 
+  /**
+   * Whether this model's endpoint is moved away from the provider's registry URL, by a
+   * `<PROVIDER>_BASE_URL` env var or a per-model API override.
+   * @internal
+   */
+  _hasEndpointOverride(routerId: string, envVars?: typeof process.env): boolean {
+    const { providerId, modelId } = parseModelRouterId(routerId);
+    return Boolean(
+      this.providerConfigs[providerId]?.modelOverrides?.[modelId]?.api || readBaseUrlOverride(providerId, envVars),
+    );
+  }
+
   buildUrl(routerId: string, envVars?: typeof process.env): string | undefined {
     const { providerId, modelId } = parseModelRouterId(routerId);
 
@@ -348,8 +365,7 @@ export class ModelsDevGateway extends MastraModelGateway {
     const template = perModelApi ?? config?.url;
 
     // Explicit <PROVIDER>_BASE_URL override wins, even for providers without a registry url template
-    const baseUrlEnvVar = `${providerId.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
-    const customBaseUrl = envVars?.[baseUrlEnvVar] || process.env[baseUrlEnvVar];
+    const customBaseUrl = readBaseUrlOverride(providerId, envVars);
     if (customBaseUrl) {
       return customBaseUrl;
     }
