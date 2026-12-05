@@ -3294,10 +3294,12 @@ const THREAD_LINK_BUTTON_PROCESSOR_ID = 'channel-thread-link-button';
  * thread it answers in (#31310).
  */
 function runPlatform(requestContext: RequestContext): string | undefined {
-  return (
-    (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
-    (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform
-  );
+  return platformOf(requestContext.get('channel')) ?? platformOf(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY));
+}
+
+function platformOf(entry: unknown): string | undefined {
+  if (typeof entry !== 'object' || entry === null || !('platform' in entry)) return undefined;
+  return typeof entry.platform === 'string' ? entry.platform : undefined;
 }
 
 /** Reply mode keeps reply text and tool calls out of the thread and shows progress in the status, unless set. */
