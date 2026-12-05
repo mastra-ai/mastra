@@ -90,6 +90,12 @@ async function supportServices(
   const rejected: string[] = [];
   const exposureWaiters: { count: number; resolve: () => void }[] = [];
   const criticalWaiters: { count: number; resolve: () => void }[] = [];
+  const criticalResponses: Promise<void | { error: unknown }>[] = [];
+
+  async function assertCriticalResponses() {
+    const failure = (await Promise.all(criticalResponses)).find(result => result !== undefined);
+    if (failure) throw failure.error;
+  }
 
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -100,14 +106,23 @@ async function supportServices(
       if (flag_keys_to_evaluate?.includes(featureFlags.betaRuntimeEnabled.key)) {
         criticalEvaluations.push({ userId: distinct_id, keys: flag_keys_to_evaluate });
         for (const waiter of criticalWaiters) if (criticalEvaluations.length >= waiter.count) waiter.resolve();
-        if (critical) await critical(distinct_id, response);
-        else
+        if (critical) {
+          const reply = Promise.resolve()
+            .then(() => critical(distinct_id, response))
+            .catch((error: unknown) => {
+              if (!response.headersSent) response.statusCode = 500;
+              response.end();
+              return { error };
+            });
+          criticalResponses.push(reply);
+        } else {
           response.writeHead(200, { 'content-type': 'application/json' }).end(
             JSON.stringify({
               featureFlags: { [featureFlags.betaRuntimeEnabled.key]: true },
               errorsWhileComputingFlags: false,
             }),
           );
+        }
         return;
       }
       evaluations.push(distinct_id);
@@ -273,6 +288,7 @@ async function supportServices(
         server.closeAllConnections();
       }),
   );
+  t.after(assertCriticalResponses);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const url = `http://127.0.0.1:${address.port}`;
@@ -302,6 +318,7 @@ async function supportServices(
     traces,
     metrics,
     rejected,
+    assertCriticalResponses,
     env,
   };
 }
@@ -1537,7 +1554,7 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
     };
     const modelBefore = services.requests.length;
     const ordinaryBefore = services.evaluations.length;
-    const stopped = await run('resume', { runId: saved.runId });
+    const stopped = await run('resume', { runId: saved.runId }).finally(services.assertCriticalResponses);
     observe = undefined;
     const reason = failure === 'active' ? 'kill-switch-active' : 'provider-error';
     assert.equal(stopped.result.status, 'success');
