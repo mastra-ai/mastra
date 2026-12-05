@@ -24,7 +24,7 @@ export type WidgetPlan =
 
 /**
  * The queries the page's gates apply to with `state` picked: the kind's `gatedQueries`, or every
- * view's. A kind planning no requests fetches on its own, behind its own `ViewGate`, so the planner
+ * view's. A kind planning no requests may fetch on its own or render static content, so the planner
  * never holds it up.
  */
 export function plannedQueries({ kind, views }: ReadyPreparedWidget, state: WidgetState) {

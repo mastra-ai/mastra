@@ -71,22 +71,15 @@ describe('AgentObservationalMemory tooltip', () => {
     ),
     'utf-8',
   );
-  const displaySource = readFileSync(
-    resolve(
-      __dirname,
-      '../../../../../../../playground-ui/src/domains/memory/components/observational-memory-display.tsx',
-    ),
-    'utf-8',
-  );
 
   it('shows ModelByInputTokens routing in the OM tooltip when available', () => {
     expect(hostSource).toContain('const observationModelRouting =');
     expect(hostSource).toContain('const reflectionModelRouting =');
     expect(hostSource).toContain('observationModelRouting={observationModelRouting}');
     expect(hostSource).toContain('reflectionModelRouting={reflectionModelRouting}');
-    expect(displaySource).toContain('modelRouting?: Array<{ upTo: number; model: string }>;');
-    expect(displaySource).toContain('≤{formatTokens(route.upTo)} → {route.model}');
-    expect(displaySource).toContain('modelRouting={observationModelRouting}');
-    expect(displaySource).toContain('modelRouting={reflectionModelRouting}');
+    expect(hostSource).toContain('modelRouting?: Array<{ upTo: number; model: string }>;');
+    expect(hostSource).toContain('≤{formatTokens(route.upTo)} → {route.model}');
+    expect(hostSource).toContain('modelRouting={observationModelRouting}');
+    expect(hostSource).toContain('modelRouting={reflectionModelRouting}');
   });
 });
