@@ -76,8 +76,17 @@ describe('root span indexes on an upgraded database', () => {
     } finally {
       reader.release(true);
     }
+    // The reader blocks the legacy DROP, so it is left in place instead of stalling init.
     expect(await rootIndexes()).toEqual([
       `${schema}_mastra_ai_spans_root_spans_idx`,
+      `${schema}_mastra_ai_spans_root_startedatz_idx`,
+      `${schema}_mastra_ai_spans_root_thread_startedatz_idx`,
+    ]);
+    // A later init with no open readers drops it.
+    const next = newStore();
+    await next.init();
+    await next.close();
+    expect(await rootIndexes()).toEqual([
       `${schema}_mastra_ai_spans_root_startedatz_idx`,
       `${schema}_mastra_ai_spans_root_thread_startedatz_idx`,
     ]);
