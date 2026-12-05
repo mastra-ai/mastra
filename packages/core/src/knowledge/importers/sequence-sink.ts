@@ -46,7 +46,12 @@ export interface KnowledgeImportSequenceSinkResult {
   refused: KnowledgeImportRefusal[];
   /** Whether anything was written: a declaration or an item. */
   applied: boolean;
+  /** Items each sequence's flush created, updated or removed, to (re)index after commit. */
+  embeds: KnowledgeImportItemEmbedJob[];
 }
+
+/** A sequence's changed items, by external id, for the semantic index. */
+export type KnowledgeImportItemEmbedJob = { sequenceId: string; externalIds: string[] };
 
 /** Declaration errors that refuse that one page's declaration; all happen before markSequence writes. */
 const declarationRefused = (error: unknown) =>
@@ -91,6 +96,7 @@ export async function applyKnowledgeImportSequenceOps(
     items: { created: 0, updated: 0, unchanged: 0, removed: 0, refused: 0 },
     refused: [],
     applied: false,
+    embeds: [],
   };
   if (input.declarations.length === 0 && input.ops.length === 0) return result;
   const sequences = storage.sequences;
@@ -152,6 +158,7 @@ export async function applyKnowledgeImportSequenceOps(
       continue;
     }
     const upserts: KnowledgeImportSequenceItem[] = [];
+    const changed = new Set<string>();
     const removes: KnowledgeSequenceItemRemoveInput[] = [];
     for (const op of ops) {
       const externalId = op.op === 'sequenceItem' ? op.sequenceItem.externalId : op.externalId;
@@ -196,6 +203,7 @@ export async function applyKnowledgeImportSequenceOps(
           if (written.status === 'created' || written.status === 'updated') {
             result.items[written.status]++;
             result.applied = true;
+            changed.add(upserts[i]!.externalId);
           } else result.items.unchanged++;
         });
       } catch (error) {
@@ -204,16 +212,18 @@ export async function applyKnowledgeImportSequenceOps(
     }
     if (removes.length > 0) {
       try {
-        for (const removed of await sequences.removeItems({ sequenceId: pageId, items: removes })) {
+        for (const [i, removed] of (await sequences.removeItems({ sequenceId: pageId, items: removes })).entries()) {
           if (removed.status === 'removed') {
             result.items.removed++;
             result.applied = true;
+            changed.add(removes[i]!.externalId);
           } else result.items.unchanged++;
         }
       } catch (error) {
         refuseIfGone(error, removes);
       }
     }
+    if (changed.size > 0) result.embeds.push({ sequenceId: pageId, externalIds: [...changed] });
   }
   return result;
 }
