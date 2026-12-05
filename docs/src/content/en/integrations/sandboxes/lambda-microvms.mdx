@@ -286,7 +286,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'unresponsiveTimeoutMs',
     type: 'number',
     description:
-      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137 and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out. Once a check finds the VM running, the silence has to last this long again before the VM is ended, so time it spent suspended never counts, even when another server resumed it.',
+      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137 and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out. Once a check finds the VM running, the silence has to last this long again before the VM is ended, so time it spent suspended before that check never counts, even when another server resumed it. AWS reports no resume time for a VM, so a suspend and resume by another server after that check can still count toward the limit.',
     isOptional: true,
     defaultValue: '300000',
   },
