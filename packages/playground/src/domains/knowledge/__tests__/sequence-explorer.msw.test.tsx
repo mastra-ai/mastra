@@ -359,12 +359,15 @@ describe('Knowledge sequence explorer through the SDK', () => {
   });
   describe('when a linked page is renamed after it loads', () => {
     it('shows the new name and opens that page', async () => {
-      setup({ respond: () => sequenceResponse([item('o1', '2026-11-03T09:00:00.000Z', 'Ask [[ops]]')], null) });
+      setup({
+        respond: () => sequenceResponse([item('o1', '2026-11-03T09:00:00.000Z', 'Ask [[scope:docs#ops]]')], null),
+      });
       let name = 'Ops';
       server.use(
-        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/ops`, () =>
-          HttpResponse.json({ ...pageResponse('plain'), page: { ...plain, id: 'ops', name } }),
-        ),
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/:ref`, ({ params }) => {
+          if (params.ref !== 'scope:docs#ops') return;
+          return HttpResponse.json({ ...pageResponse('plain'), page: { ...plain, id: 'ops', name } });
+        }),
       );
       const onSelect = vi.fn();
       const { queryClient } = await renderPage('general', onSelect);

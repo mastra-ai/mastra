@@ -1,3 +1,4 @@
+import { FOCUS_LINK_CAP } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type { KnowledgeExplorerSequenceViewProps } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import { KnowledgeSequenceItems } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeSequenceItems';
 import type { KnowledgeSequenceTypeFilter } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeSequenceItems';
@@ -71,8 +72,16 @@ export function KnowledgeSequenceView({
   while (loaded < results.length && results[loaded]?.data) loaded++;
   const items = results.slice(0, loaded).flatMap(result => result.data?.items ?? []);
   const failed = loaded > 0 && results[loaded]?.isError ? results[loaded] : undefined;
-  const itemRefs = [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body) : [])))];
-  const refKeys = [...new Set(itemRefs.map(ref => ref.trim()))];
+  const refKeys = onPageClick
+    ? [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body).map(ref => ref.trim()) : [])))]
+        .filter(
+          ref =>
+            ref.includes(':') ||
+            /^[0-9A-Z]{26}$/.test(ref) ||
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(ref),
+        )
+        .slice(0, FOCUS_LINK_CAP * 2)
+    : [];
   const linkedStates = useKnowledgeLinkedPages(knowledgeKey, refKeys);
   // Each answer's update time, so a page renamed under the same id rebuilds the index.
   const linkedSignature = refKeys.map((key, i) => `${key}=${linkedStates[i]?.dataUpdatedAt ?? 0}`).join('|');

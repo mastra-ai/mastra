@@ -18,6 +18,50 @@ function Sequence({
   );
 }
 
+describe('Studio sequence link lookups', () => {
+  describe.each([
+    {
+      condition: 'many unique refs and duplicate refs',
+      body: Array.from({ length: 60 }, (_, i) => `[[scope:docs#page-${i}]] [[scope:docs#page-${i}]]`).join(' '),
+      navigation: true,
+      expected: 40,
+    },
+    {
+      condition: 'bare names mixed with address refs',
+      body: '[[Unresolved name]] [[scope:docs#one]] [[scope:docs#one]]',
+      navigation: true,
+      expected: 1,
+    },
+    { condition: 'links without page navigation', body: '[[scope:docs#one]]', navigation: false, expected: 0 },
+  ])('when the body contains $condition', ({ body, navigation, expected }) => {
+    it('only fetches resolvable pages within the view budget', async () => {
+      const lookups: string[] = [];
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/general/sequence`, () =>
+          HttpResponse.json(sequenceResponse([sequenceItem('links', { title: 'Link budget', body })], null)),
+        ),
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/:ref`, ({ params }) => {
+          lookups.push(String(params.ref));
+          return HttpResponse.json({ error: 'Not found' }, { status: 404 });
+        }),
+      );
+      const { queryClient } = renderWithProviders(
+        <KnowledgeSequenceView
+          knowledgeKey="main"
+          live={false}
+          pageId="general"
+          info={timelineInfo}
+          onPageClick={navigation ? vi.fn() : undefined}
+        />,
+      );
+      await screen.findByText('Link budget');
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(lookups).toHaveLength(expected);
+      expect(lookups).not.toContain('Unresolved name');
+    });
+  });
+});
+
 describe('Studio sequence pagination', () => {
   describe('when the first page refreshes after loading two more pages', () => {
     it('reanchors every loaded page without dropping displaced items', async () => {
