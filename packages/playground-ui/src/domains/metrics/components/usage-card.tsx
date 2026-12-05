@@ -1,21 +1,18 @@
-import { EntityType } from '@mastra/core/observability';
-import { useTokenUsageByAgentMetrics } from '@mastra/react/hooks/metrics';
-import { keepPreviousData } from '@tanstack/react-query';
-import { useState } from 'react';
-import { useMetricsFilters } from '../hooks/use-metrics-filters';
-import { useTokenSpend } from '../hooks/use-token-spend';
+import type { ReactNode } from 'react';
 import { CHART_COLORS } from '../lib/chart-colors';
 import { formatCount, formatUsd } from '../lib/chart-format';
+import type { SpendRow } from '../lib/spend-rows';
 import { OpenInTracesButton } from './card-action-buttons';
 import { ChartArea } from './chart-area';
 import { ChartCard } from './chart-card';
-import { ChartCardError } from './chart-card-error';
+import type { ChartCardProps } from './chart-card';
 import { ShareBar } from '@/ds/components/ShareBar';
 import type { ShareBarRow } from '@/ds/components/ShareBar';
 
-type View = 'agents' | 'models' | 'threads';
+/** Who is spending: agents (`useTokenUsageByAgentMetrics`), models or threads (`useTokenSpend`). */
+export type UsageView = 'agents' | 'models' | 'threads';
 
-const TITLE: Record<View, string> = {
+const TITLE: Record<UsageView, string> = {
   agents: 'Usage by agent',
   models: 'Usage by model',
   threads: 'Usage by thread',
@@ -26,102 +23,47 @@ const VIEWS = [
   { value: 'models', label: TITLE.models },
   { value: 'threads', label: TITLE.threads },
 ] as const;
-type UsageRow = { key: string; cost: number; tokens: number; onClick?: () => void };
 
-export type UsageCardProps = {
-  /** Called from the "View in Traces" button. */
-  onViewTraces?: () => void;
-  /** Called with the agent name of the clicked row in the Agents tab. */
-  onAgentClick?: (agentName: string) => void;
-  /** Called with the model of the clicked row in the Models tab. */
-  onModelClick?: (model: string) => void;
-  /** Called with the thread ID of the clicked row in the Threads tab. */
-  onThreadClick?: (threadId: string) => void;
-};
-type ViewProps = UsageCardProps & { onViewChange: (view: View) => void };
-
-const KEEP = { placeholderData: keepPreviousData };
 const COLUMNS = [{ label: 'Tokens' }];
 
-/** Who is spending: agents, models or threads ranked by cost share, with tokens. Only the open tab loads. */
-export function UsageCard(props: UsageCardProps) {
-  const [view, setView] = useState<View>('agents');
-  if (view === 'models') return <ModelsUsage {...props} onViewChange={setView} />;
-  if (view === 'threads') return <ThreadsUsage {...props} onViewChange={setView} />;
-  return <AgentsUsage {...props} onViewChange={setView} />;
-}
+export type UsageCardProps = {
+  view: UsageView;
+  onViewChange: (view: UsageView) => void;
+  /** Called from the "View in Traces" button. */
+  onViewTraces?: () => void;
+  /** `usageTotal(rows)` once the open view's usage has loaded; `<ChartCardTotalSkeleton />` while it loads. */
+  total?: ChartCardProps['total'];
+  /** `UsageCardBody` once the open view's usage has loaded, `UsageCardBodySkeleton` while it loads, a `ChartCardError` on failure. */
+  children: ReactNode;
+};
 
-function AgentsUsage(props: ViewProps) {
-  const { onAgentClick } = props;
-  const {
-    data = [],
-    isLoading,
-    isPlaceholderData,
-    isError,
-  } = useTokenUsageByAgentMetrics({
-    ...useMetricsFilters(),
-    queryOptions: KEEP,
-  });
-  const rows = data.map(a => ({
-    key: a.name,
-    cost: a.cost ?? 0,
-    tokens: a.total,
-    onClick: onAgentClick && (() => onAgentClick(a.name)),
-  }));
+/**
+ * Agents, models or threads ranked by cost share, with tokens. The host renders this one card in every
+ * state, so its view menu and button stay put while the usage loads, and fills its body; while a new
+ * range loads over it, it wraps the card in `CardUpdating`.
+ */
+export function UsageCard({ view, onViewChange, onViewTraces, total, children }: UsageCardProps) {
   return (
-    <UsageFrame
-      view="agents"
-      {...props}
-      rows={rows}
-      isLoading={isLoading}
-      isUpdating={isPlaceholderData}
-      isError={isError}
-    />
+    <ChartCard
+      title={TITLE[view]}
+      titleMenu={{ value: view, onValueChange: onViewChange, options: VIEWS }}
+      actions={onViewTraces && <OpenInTracesButton onClick={onViewTraces} />}
+      total={total}
+    >
+      {children}
+    </ChartCard>
   );
 }
 
-function ModelsUsage(props: ViewProps) {
-  const { onModelClick } = props;
-  const { data = [], isLoading, isPlaceholderData, isError } = useTokenSpend('model');
-  const rows = data.map(m => ({ ...m, onClick: onModelClick && (() => onModelClick(m.key)) }));
-  return (
-    <UsageFrame
-      view="models"
-      {...props}
-      rows={rows}
-      isLoading={isLoading}
-      isUpdating={isPlaceholderData}
-      isError={isError}
-    />
-  );
-}
+export type UsageCardBodyProps = {
+  /** The open view's rows: `agentSpendRows` for agents, `spendRows` for models and threads. */
+  rows: SpendRow[];
+  /** Called with the clicked row's key: the agent name, model or thread ID. */
+  onRowClick?: (key: string) => void;
+};
 
-function ThreadsUsage(props: ViewProps) {
-  const { onThreadClick } = props;
-  const { data = [], isLoading, isPlaceholderData, isError } = useTokenSpend('threadId');
-  const rows = data.map(t => ({ ...t, onClick: onThreadClick && (() => onThreadClick(t.key)) }));
-  return (
-    <UsageFrame
-      view="threads"
-      {...props}
-      rows={rows}
-      isLoading={isLoading}
-      isUpdating={isPlaceholderData}
-      isError={isError}
-    />
-  );
-}
-
-/** The card itself: the view menu, the cost total and the ranked list, for whichever tab is open. */
-function UsageFrame({
-  view,
-  onViewChange,
-  onViewTraces,
-  rows,
-  isLoading,
-  isUpdating,
-  isError,
-}: ViewProps & { view: View; rows: UsageRow[]; isLoading: boolean; isUpdating: boolean; isError: boolean }) {
+/** The ranked rows once the open view's usage has loaded. */
+export function UsageCardBody({ rows, onRowClick }: UsageCardBodyProps) {
   const tokensOf = new Map(rows.map(r => [r.key, r.tokens]));
   const shareRows: ShareBarRow[] = rows.map(r => ({
     key: r.key,
@@ -129,44 +71,31 @@ function UsageFrame({
     share: r.cost,
     value: formatUsd(r.cost),
     cells: [formatCount(r.tokens)],
-    onClick: r.onClick,
+    onClick: onRowClick && (() => onRowClick(r.key)),
   }));
 
-  const layout = {
-    title: TITLE[view],
-    titleMenu: { value: view, onValueChange: onViewChange, options: VIEWS },
-    actions: onViewTraces && <OpenInTracesButton onClick={onViewTraces} />,
-  };
-
-  if (isError) {
-    return (
-      <ChartCard {...layout}>
-        <ChartCardError />
-      </ChartCard>
-    );
-  }
-
   return (
-    <ChartCard
-      {...layout}
-      total={formatUsd(rows.reduce((sum, r) => sum + r.cost, 0))}
-      isLoading={isLoading}
-      isUpdating={isUpdating}
-    >
-      <ChartArea>
-        <ShareBar
-          rows={shareRows}
-          columns={COLUMNS}
-          valueLabel="Cost"
-          color={CHART_COLORS.green}
-          other={rest => ({
-            value: formatUsd(rest.reduce((sum, r) => sum + r.share, 0)),
-            cells: [formatCount(rest.reduce((sum, r) => sum + (tokensOf.get(r.key) ?? 0), 0))],
-          })}
-          emptyState="No model usage in this range."
-          isLoading={isLoading}
-        />
-      </ChartArea>
-    </ChartCard>
+    <ChartArea>
+      <ShareBar
+        rows={shareRows}
+        columns={COLUMNS}
+        valueLabel="Cost"
+        color={CHART_COLORS.green}
+        other={rest => ({
+          value: formatUsd(rest.reduce((sum, r) => sum + r.share, 0)),
+          cells: [formatCount(rest.reduce((sum, r) => sum + (tokensOf.get(r.key) ?? 0), 0))],
+        })}
+        emptyState="No model usage in this range."
+      />
+    </ChartArea>
+  );
+}
+
+/** The ranked rows while the host loads the open view's usage. */
+export function UsageCardBodySkeleton() {
+  return (
+    <ChartArea>
+      <ShareBar rows={[]} columns={COLUMNS} valueLabel="Cost" color={CHART_COLORS.green} isLoading />
+    </ChartArea>
   );
 }

@@ -1,5 +1,79 @@
 # mastracode
 
+## 0.51.1-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`001e597`](https://github.com/mastra-ai/mastra/commit/001e5979f357e283a14c60902c1c5ea3a2f2825b), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`7eef56e`](https://github.com/mastra-ai/mastra/commit/7eef56e25b550b52d35c8e866445831e1fd7fc23), [`4a06148`](https://github.com/mastra-ai/mastra/commit/4a06148e13cd469355b9e792a9315e7234892e9d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/pg@1.40.0-alpha.2
+  - @mastra/libsql@1.33.1-alpha.2
+  - @mastra/memory@1.42.1-alpha.3
+  - @mastra/observability@1.25.0-alpha.2
+  - @mastra/code-sdk@1.23.0-alpha.4
+  - @mastra/mcp@2.13.0-alpha.0
+
+## 0.51.1-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`b3a763a`](https://github.com/mastra-ai/mastra/commit/b3a763a9a9e92fd6e3b78a961edeb5229c86fa7e), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`990db0d`](https://github.com/mastra-ai/mastra/commit/990db0d005468d803994c1f5ff999439b4fc6d65), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`3b13e72`](https://github.com/mastra-ai/mastra/commit/3b13e7299040aba7052d53deb97d9945417db942), [`2601469`](https://github.com/mastra-ai/mastra/commit/260146933860e703bf0a4ab43517dff3680144de), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/stagehand@0.4.2-alpha.0
+  - @mastra/memory@1.42.1-alpha.2
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/code-sdk@1.23.0-alpha.3
+  - @mastra/pg@1.40.0-alpha.1
+  - @mastra/libsql@1.33.1-alpha.1
+
+## 0.51.1-alpha.2
+
+### Patch Changes
+
+- Use current stable defaults for model packs and sign-in, including GPT-6.1 Sol for build and plan and GPT-6 Luna for fast mode. ([#32328](https://github.com/mastra-ai/mastra/pull/32328))
+
+- Updated dependencies [[`6cef271`](https://github.com/mastra-ai/mastra/commit/6cef271a1a68ac1ebfdf8174fdaf5140231d07dc), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/code-sdk@1.23.0-alpha.2
+  - @mastra/core@1.88.0-alpha.2
+
+## 0.51.1-alpha.1
+
+### Patch Changes
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+- Updated dependencies [[`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`071e8c9`](https://github.com/mastra-ai/mastra/commit/071e8c96a84c8e13e53aac8ca4ff3c34b21f5d4c), [`7f5453c`](https://github.com/mastra-ai/mastra/commit/7f5453cedc692acb16333ba5e665d7c058d702e1), [`4c92aed`](https://github.com/mastra-ai/mastra/commit/4c92aed7accf4797c81d07315243b6fabcfd8ebe), [`98a218d`](https://github.com/mastra-ai/mastra/commit/98a218dcfa1600d83745d7bc8b105cf132384260), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`bc01016`](https://github.com/mastra-ai/mastra/commit/bc01016f5a1b343bde2296b085358c55e9f10feb), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/code-sdk@1.23.0-alpha.1
+  - @mastra/pg@1.40.0-alpha.0
+  - @mastra/duckdb@1.19.4-alpha.0
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/libsql@1.33.1-alpha.1
+  - @mastra/memory@1.42.1-alpha.1
+  - @mastra/observability@1.25.0-alpha.1
+  - @mastra/mcp@2.13.0-alpha.0
+
+## 0.51.1-alpha.0
+
+### Patch Changes
+
+- Signing in to a subscription you already hold now says so instead of looking like a new account. "Add another account" in `/login` with the same Claude, ChatGPT or SuperGrok account renews that account's sign-in, adds nothing, and shows "work@example.com is already signed in. Its sign-in was renewed, and no account was added." ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+  "Re-authenticate…" on one account no longer replaces it when the browser signs in to a subscription another account holds. That other account is renewed and the notice shows, while the account you picked keeps its tokens and the active account stays the same.
+
+- A renamed subscription still shows whose it is. Rename a Claude account to "Work" and `/login` shows "Work" with its email beside it. An account that kept its email as its name shows it once. ([#32256](https://github.com/mastra-ai/mastra/pull/32256))
+
+  OAuth providers gain an optional `getAccountOwner(credentials)` that reads the owner from the stored credentials: the email for Claude, ChatGPT and SuperGrok, the GitHub login for GitHub Copilot. Copilot now keeps that login in its credentials at sign-in and across refreshes.
+
+  `AuthStorage.addAccount` takes `renewHeld` alongside `replaceAccountId`: when another account already holds the subscription, or the aimed account is gone, it renews that account or adds a new one instead of overwriting the aimed one.
+
+- Updated dependencies [[`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`a11a1f2`](https://github.com/mastra-ai/mastra/commit/a11a1f24fbf3b1ec61f776490c4d0024d795481e), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`fbbab49`](https://github.com/mastra-ai/mastra/commit/fbbab49cc3bfe466d032b12963253a72d4e98c4d), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`1759b69`](https://github.com/mastra-ai/mastra/commit/1759b6942b9733736018a655703ae2d504f5cc46)]:
+  - @mastra/code-sdk@1.23.0-alpha.0
+  - @mastra/observability@1.24.5-alpha.0
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/mcp@2.13.0-alpha.0
+  - @mastra/libsql@1.33.1-alpha.0
+  - @mastra/schema-compat@1.4.3-alpha.0
+  - @mastra/memory@1.42.1-alpha.0
+
 ## 0.51.0
 
 ### Minor Changes

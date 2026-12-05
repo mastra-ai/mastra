@@ -580,6 +580,41 @@ https://mastra.ai/en/docs/memory/overview`,
   }): Promise<StorageThreadType>;
 
   /**
+   * Updates a thread's metadata from its latest stored state. `update` receives the latest thread
+   * and returns the metadata patch, or `undefined` to skip the write. The patch is merged shallowly
+   * at the top level, as the storage adapters do.
+   *
+   * The default reads the thread with {@link getThreadById} and saves it whole with
+   * {@link saveThread}. It works for any memory, including one that keeps its threads behind an
+   * API, but it is not atomic: a write made between the read and the save is lost. A memory whose
+   * threads live in its storage overrides this to use the storage's `updateThreadMetadata`.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist (or belongs to another `resourceId`).
+   * @experimental
+   */
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const thread = await this.getThreadById({ threadId });
+    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+    const patch = update(thread);
+    if (!patch) return thread;
+    return this.saveThread({
+      thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+      memoryConfig,
+    });
+  }
+
+  /**
    * Saves messages to a thread
    * @param messages - Array of messages to save
    * @returns Promise resolving to the saved messages

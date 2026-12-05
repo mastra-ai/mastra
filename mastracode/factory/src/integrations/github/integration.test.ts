@@ -35,7 +35,7 @@ function pullRequestData() {
     body: 'Ready to ship',
     state: 'open',
     base: { ref: 'main' },
-    head: { ref: 'feat/intake', sha: 'abc123' },
+    head: { ref: 'feat/intake', sha: 'abc123', repo: { id: 42 } },
     draft: false,
     merged: false,
     mergeable: true,
@@ -696,7 +696,11 @@ describe('GithubIntegration capability surface', () => {
     const connection = { type: 'app-installation' as const, installationId: 7 };
     const ref = { connection, sourceId: 'acme/app', pullRequestId: '34' };
 
-    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({ id: '34', state: 'open' });
+    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({
+      id: '34',
+      state: 'open',
+      headRepositoryExternalId: '42',
+    });
     await expect(
       github.versionControl.createPullRequest({
         connection,

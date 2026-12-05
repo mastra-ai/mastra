@@ -47,6 +47,7 @@ import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 import { getTransformedSchema } from './schema';
 import { packStepMessageMirrors, unpackStepMessageMirrors } from './step-message-mirrors';
 import { dedupeStepRequests, rehydrateStepRequests } from './step-request-dedupe';
+import { ToolCallRepeats } from './tool-call-repeats';
 
 const primaryUsageCountKeys = ['inputTokens', 'outputTokens', 'totalTokens'] as const satisfies ReadonlyArray<
   keyof LanguageModelUsage
@@ -687,16 +688,14 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   };
   #bufferedFiles: LLMStepResult<OUTPUT>['files'] = [];
   /** Run-level sources, files and tool calls as of the last `step-start` that has no `step-finish` yet. */
-  #runOutputAtStepStart?: { sources: number; files: number; toolCalls: number };
+  #runOutputAtStepStart?: { sources: number; files: number };
   // Records keyed by provider-supplied tool call IDs have no prototype, so IDs like "__proto__"
   // or "constructor" are plain keys.
   #toolCallArgsDeltas: Record<string, LLMStepResult<OUTPUT>['text'][]> = Object.create(null);
   #toolCallDeltaIdNameMap: Record<string, string> = Object.create(null);
   #toolCallStreamingMeta: Record<string, ToolCallStreamingMeta> = Object.create(null);
-  /** Recorded calls whose input streams again in a retry; the retry's tool-call replaces them. */
-  #replaceableToolCallIds = new Set<string>();
-  /** Calls recorded since the last accepted step; only these can be replaced by a retry. */
-  #attemptToolCallIds = new Set<string>();
+  /** Which tool calls are shown, once per attempt; thread followers apply the same rule to produced streams. */
+  #toolCallRepeats = new ToolCallRepeats();
   /**
    * Tool calls whose input stream ended without any deltas. Their args only arrive with the
    * final `tool-call` chunk, so they wait here instead of being emitted as a synthetic `{}` call.
@@ -1149,7 +1148,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       };
       self.#toolCalls.push(synthetic);
       self.#bufferedByStep.toolCalls.push(synthetic);
-      self.#attemptToolCallIds.add(synthetic.payload.toolCallId);
+      self.#toolCallRepeats.record(synthetic.payload.toolCallId);
       self.#emitChunk(synthetic);
       controller.enqueue(synthetic);
     };
@@ -1240,14 +1239,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               if (self.#runOutputAtStepStart) {
                 self.#bufferedSources.length = self.#runOutputAtStepStart.sources;
                 self.#bufferedFiles.length = self.#runOutputAtStepStart.files;
-                for (const call of self.#toolCalls.slice(self.#runOutputAtStepStart.toolCalls)) {
-                  self.#replaceableToolCallIds.add(call.payload.toolCallId);
-                }
               }
+              self.#toolCallRepeats.stepStart();
               self.#runOutputAtStepStart = {
                 sources: self.#bufferedSources.length,
                 files: self.#bufferedFiles.length,
-                toolCalls: self.#toolCalls.length,
               };
               Object.assign(self.#bufferedByStep, { sources: [], files: [], toolCalls: [], toolResults: [] });
               if (self.#reasoningAtStepStart) {
@@ -1295,9 +1291,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // A call recorded in this step whose input streams again comes from a failed attempt being
               // retried (the failure itself may never reach this stream), so the retry's call replaces it.
               // Ids reused by a later step are separate calls.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                self.#replaceableToolCallIds.add(chunk.payload.toolCallId);
-              }
+              self.#toolCallRepeats.inputStreamingStart(chunk.payload.toolCallId);
               self.#toolCallDeltaIdNameMap[chunk.payload.toolCallId] = chunk.payload.toolName;
               self.#toolCallStreamingMeta[chunk.payload.toolCallId] = {
                 toolName: chunk.payload.toolName,
@@ -1419,30 +1413,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   chunk.payload.observability = meta.observability;
                 }
               }
+              const { show, replaces } = self.#toolCallRepeats.toolCall(chunk.payload.toolCallId);
               // The retry's real call replaces the one recorded from the failed attempt.
-              if (self.#replaceableToolCallIds.delete(chunk.payload.toolCallId)) {
-                self.#attemptToolCallIds.delete(chunk.payload.toolCallId);
+              if (replaces) {
                 for (const calls of [self.#toolCalls, self.#bufferedByStep.toolCalls]) {
                   const index = calls.findLastIndex(tc => tc.payload.toolCallId === chunk.payload.toolCallId);
-                  if (index === -1) continue;
-                  calls.splice(index, 1);
-                  // Keep the step-start boundary on the same call, so a later retry can still replace this one.
-                  if (
-                    calls === self.#toolCalls &&
-                    self.#runOutputAtStepStart &&
-                    index < self.#runOutputAtStepStart.toolCalls
-                  ) {
-                    self.#runOutputAtStepStart.toolCalls--;
-                  }
+                  if (index !== -1) calls.splice(index, 1);
                 }
               }
               // A call already recorded under this id in this step (a repeated tool-call) is not emitted twice.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                return;
-              }
+              if (!show) return;
               self.#toolCalls.push(chunk);
               self.#bufferedByStep.toolCalls.push(chunk);
-              self.#attemptToolCallIds.add(chunk.payload.toolCallId);
               const toolCallPayload = chunk.payload;
               // @ts-expect-error TODO: What does this mean??? Why is there a nested output, what is the type supposed to be
               if (toolCallPayload?.output?.from === 'AGENT' && toolCallPayload?.output?.type === 'finish') {
@@ -1465,10 +1447,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               const stepReason = chunk.payload.stepResult.reason as string;
               const attemptFailed = stepReason === 'retry' || stepReason === 'error';
               flushPendingToolCalls(controller, { onlyStreamed: attemptFailed });
-              if (!attemptFailed) {
-                self.#attemptToolCallIds.clear();
-                self.#replaceableToolCallIds.clear();
-              }
+              self.#toolCallRepeats.stepFinish(stepReason);
               self.updateUsageCount(chunk.payload.output.usage);
               // A resumed suspended step reaches its step-finish here; its usage is now in #usageCount.
               self.#suspendedStepUsage = undefined;
@@ -3244,8 +3223,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.create(null);
     this.#toolCallStreamingMeta = Object.create(null);
     this.#pendingToolCalls = Object.create(null);
-    this.#replaceableToolCallIds.clear();
-    this.#attemptToolCallIds.clear();
+    this.#toolCallRepeats.reset();
   }
 
   #createEventedStream() {
@@ -3373,8 +3351,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       toolCallDeltaIdNameMap: this.#toolCallDeltaIdNameMap,
       toolCallStreamingMeta: this.#toolCallStreamingMeta,
       pendingToolCalls: this.#pendingToolCalls,
-      replaceableToolCallIds: [...this.#replaceableToolCallIds],
-      attemptToolCallIds: [...this.#attemptToolCallIds],
+      ...this.#toolCallRepeats.serialize(),
       toolCalls: this.#toolCalls,
       toolResults: this.#toolResults,
       warnings: this.#warnings,
@@ -3407,8 +3384,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.assign(Object.create(null), state.toolCallDeltaIdNameMap);
     this.#toolCallStreamingMeta = Object.assign(Object.create(null), state.toolCallStreamingMeta);
     this.#pendingToolCalls = Object.assign(Object.create(null), state.pendingToolCalls);
-    this.#replaceableToolCallIds = new Set(state.replaceableToolCallIds ?? []);
-    this.#attemptToolCallIds = new Set(state.attemptToolCallIds ?? []);
+    this.#toolCallRepeats.restore(state);
     this.#toolCalls = state.toolCalls;
     this.#toolResults = state.toolResults;
     this.#warnings = state.warnings;

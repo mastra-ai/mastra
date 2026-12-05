@@ -15,8 +15,10 @@ import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
 import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { Button } from '@/ds/components/Button';
+import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
+import { Txt } from '@/ds/components/Txt';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconGanttChart } from '@/ds/icons/central/IconGanttChart';
@@ -228,30 +230,60 @@ export function TracePanelSpansSkeleton() {
 export interface TracePanelSpansErrorProps {
   /** The error the host's request for the trace's spans failed with. */
   error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
 /** The span tree's place when the host's request for the trace's spans failed. */
-export function TracePanelSpansError({ error }: TracePanelSpansErrorProps) {
+export function TracePanelSpansError({ error, sessionExpired }: TracePanelSpansErrorProps) {
   return (
     <div className="flex min-h-32 items-center justify-center p-4">
-      <TracesErrorContent error={error} resource="trace" errorTitle="Failed to load trace" />
+      <TracesErrorContent
+        error={error}
+        resource="trace"
+        errorTitle="Failed to load trace"
+        sessionExpired={sessionExpired}
+      />
     </div>
   );
 }
 
-/** Why the trace failed, from its root span, with a way to open that span. Renders nothing for a trace that succeeded. */
+/**
+ * Why the trace failed or was stopped, from its root span, with a way to open that span. A stopped run
+ * (blocked by a guardrail, cut at a limit…) ends without an error, so its recorded outcome and stop reason
+ * say why. Renders nothing for a trace that ended normally.
+ */
 export function TracePanelRootError() {
   const { rootSpan, selectSpan } = useTracePanel();
-  const rootError = getSpanError(rootSpan?.error);
-  if (!rootSpan || !rootError) return null;
+  if (!rootSpan) return null;
+  const action = <Notice.Button onClick={() => selectSpan(rootSpan.spanId)}>View details</Notice.Button>;
+
+  const rootError = getSpanError(rootSpan.error);
+  if (rootError) {
+    return (
+      <Notice variant="destructive" title={rootError.name ?? 'Error'} action={action} className="mb-4">
+        <Notice.Message className="line-clamp-3">{rootError.message}</Notice.Message>
+      </Notice>
+    );
+  }
+
+  const stopped = getStoppedOutcome(rootSpan.outcome);
+  if (!stopped) return null;
+  const facts = getStopReasonFacts(rootSpan.stopReasonContext);
   return (
-    <Notice
-      variant="destructive"
-      title={rootError.name ?? 'Error'}
-      action={<Notice.Button onClick={() => selectSpan(rootSpan.spanId)}>View details</Notice.Button>}
-      className="mb-4"
-    >
-      <Notice.Message className="line-clamp-3">{rootError.message}</Notice.Message>
+    <Notice variant="warning" title={`The run ${stopped}`} action={action} className="mb-4">
+      {rootSpan.stopReason && (
+        <Notice.Message className="flex flex-wrap gap-x-2">
+          <Txt as="span" variant="body-sm" font="mono">
+            {rootSpan.stopReason}
+          </Txt>
+          {facts.map(fact => (
+            <Txt key={fact} as="span" variant="body-sm" tone="muted">
+              {fact}
+            </Txt>
+          ))}
+        </Notice.Message>
+      )}
     </Notice>
   );
 }

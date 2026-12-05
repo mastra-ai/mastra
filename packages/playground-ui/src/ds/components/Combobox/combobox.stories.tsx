@@ -11,7 +11,7 @@ import { IconScript } from '@/ds/icons/central/IconScript';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 
 const meta: Meta<typeof Combobox> = {
-  title: 'Composite/Combobox',
+  title: 'Design System/Composite/Combobox',
   component: Combobox,
   parameters: {
     layout: 'centered',

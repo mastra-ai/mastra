@@ -1,6 +1,6 @@
 import type { SessionOwnershipLock } from '@internal/factory-contract';
-import { useRouteSessionId, useSessionHost } from '../context/SessionHostContext';
-import { useChatModelScope } from '../context/useChatModelScope';
+import { useSessionHost } from '../context/SessionHostContext';
+import { useChatModelCatalog } from '../context/useChatModelCatalog';
 
 import { isFactoryOwnedSession } from '../services/sessionPresentation';
 import { TakeOwnershipDialog } from './TakeOwnershipDialog';
@@ -22,16 +22,13 @@ function lockReason(lock: SessionOwnershipLock, organizationKeys: boolean): stri
 
 export function TeammateSessionLine() {
   const { factoryProjectId: factoryId, data } = useSessionHost();
-  const session = data.useUserSession(useRouteSessionId()).data;
-  const viewerUserId = data.useViewer().data?.user?.userId;
-  // The host's data hooks are fixed for its lifetime, so this optional hook runs on every render or none.
-  const takeOwnership = data.useTakeSessionOwnership?.(factoryId);
-  const { modelScope } = useChatModelScope();
+  const { userSession: session, takeSessionOwnership } = data;
+  const viewerUserId = data.viewer?.user?.userId;
+  const modelScope = useChatModelCatalog()?.modelScope;
   if (!session || !viewerUserId || session.userId === viewerUserId) return null;
 
   const owner = session.owner;
-  const canTakeOwnership =
-    session.capabilities?.takeOwnership === true && factoryId !== undefined && takeOwnership !== undefined;
+  const canTakeOwnership = session.capabilities?.takeOwnership === true && factoryId !== undefined;
   const lock = session.capabilities?.ownershipLock;
   const steering = isFactoryOwnedSession(session)
     ? 'You’re steering the Factory’s session'
@@ -47,8 +44,8 @@ export function TeammateSessionLine() {
       <Txt as="p" variant="caption" tone="muted" className="truncate">
         {lock ? `${steering}. ${lockReason(lock, modelScope === 'factory')}.` : steering}
       </Txt>
-      {canTakeOwnership && (
-        <TakeOwnershipDialog factoryId={factoryId} session={session} takeOwnership={takeOwnership} />
+      {canTakeOwnership && takeSessionOwnership && (
+        <TakeOwnershipDialog session={session} takeOwnership={takeSessionOwnership} />
       )}
     </div>
   );

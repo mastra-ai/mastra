@@ -3,6 +3,7 @@ import { SpanDataPanel } from '@mastra/playground-ui/domains/traces/components/s
 import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
 import type { App } from '@modelcontextprotocol/ext-apps';
 import { IN_CARD } from './in-card';
+import { renderRecordedToolCall } from './recorded-tool-call';
 import { SpanPanelState } from './span-panel-state';
 import { useMcpSpan } from './use-mcp-span';
 
@@ -36,7 +37,7 @@ export function SpanPanel({
           <SpanDataPanel.Input />
         </SpanDataPanel.Tab>
         <SpanDataPanel.Tab value="output">
-          <SpanDataPanel.Output />
+          <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} />
         </SpanDataPanel.Tab>
       </TracePanel.SpanDetail>
     </DataPanel>

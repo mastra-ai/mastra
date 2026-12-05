@@ -57,11 +57,11 @@ export function AgentWorkflowDetails({ agentName, workflows }: AgentWorkflowDeta
           >
             {workflowEntries.map(([workflowKey, workflow]) => (
               <li key={workflowKey} className="grid gap-1">
-                <Txt as="span" variant="column" tone="ink" className="overflow-wrap-anywhere">
+                <Txt as="span" variant="column" tone="ink" className="wrap-anywhere">
                   {workflow.name || workflowKey}
                 </Txt>
                 {workflow.description ? (
-                  <CardDescription className="overflow-wrap-anywhere">{workflow.description}</CardDescription>
+                  <CardDescription className="wrap-anywhere">{workflow.description}</CardDescription>
                 ) : null}
               </li>
             ))}

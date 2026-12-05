@@ -21,7 +21,7 @@ const longText =
 const createdAt = '2026-09-16T10:00:00.000Z';
 
 const meta: Meta<typeof Message> = {
-  title: 'Elements/Message',
+  title: 'Design System/Elements/Message',
   component: Message,
   parameters: {
     layout: 'padded',

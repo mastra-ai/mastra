@@ -1,6 +1,6 @@
 ---
 title: "Upstash | Database"
-description: "Use Upstash Redis as serverless Mastra storage with REST credentials, namespaced keys, durable persistence, and deployment-friendly connections."
+description: "Use Upstash Redis as serverless Mastra storage with REST credentials, table-scoped keys, durable persistence, and deployment-friendly connections."
 packages:
   - "@mastra/memory"
   - "@mastra/upstash"
@@ -56,13 +56,6 @@ const storage = new UpstashStore({
     description: 'Upstash Redis authentication token',
     isOptional: false,
   },
-  {
-    name: 'prefix',
-    type: 'string',
-    description: 'Key prefix for all stored items',
-    isOptional: true,
-    defaultValue: 'mastra:',
-  },
 ]}
 />
 
@@ -70,11 +63,10 @@ const storage = new UpstashStore({
 
 ### Key structure
 
-The Upstash storage implementation uses a key-value structure:
+The Upstash storage implementation uses a key-value structure. Each key starts with the table name followed by the record's key fields:
 
-- Thread keys: `{prefix}thread:{threadId}`
-- Message keys: `{prefix}message:{messageId}`
-- Metadata keys: `{prefix}metadata:{entityId}`
+- Thread keys: `mastra_threads:id:{threadId}`
+- Message keys: `mastra_messages:threadId:{threadId}:id:{messageId}`
 
 ### Serverless benefits
 
@@ -97,7 +89,7 @@ Upstash provides:
 
 For optimal performance:
 
-- Use appropriate key prefixes to organize data
+- Use a separate Redis database for each application that must not share data. Keys have no configurable prefix, so two applications in the same database can read and write the same records
 - Monitor Redis memory usage
 - Consider data expiration policies if needed
 

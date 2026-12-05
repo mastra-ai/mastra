@@ -1,4 +1,3 @@
-import type { PlanResume } from '@mastra/client-js';
 import type { MastraErrorPart } from '@mastra/core/agent/message-list';
 import { MessageFactory } from '@mastra/react/ui';
 import type {
@@ -12,7 +11,8 @@ import type {
 import { channelOrigin, messageAuthor } from '../services/message-author';
 import { replyCredentialLabel } from '../services/reply-credential';
 import type { ThreadOwner } from '../services/reply-credential';
-import type { MessageEntry, SuspensionPrompt } from '../services/transcript';
+import { suspensionResumeSchema } from '../services/transcript';
+import type { MessageEntry, SuspensionPrompt, SuspensionResumeData } from '../services/transcript';
 import { activityPartKey, NO_ACTIVITY } from './activity/activity-plan';
 import type { EntryActivity } from './activity/activity-plan';
 import { HostedStretch } from './activity/HostedStretch';
@@ -20,6 +20,7 @@ import { messageEntryView } from './message-entry-view';
 import type { StatusMetadata } from './message-entry-view';
 import { ChannelOriginBadge, SenderAvatar } from './MessageSender';
 import { DefaultNotification, DefaultRunError, useTranscriptSlots } from './slots';
+import { SuspensionResumeForm } from './SuspensionResumeForm';
 import { ToolCard } from './tool/ToolCard';
 import { ToolFactory } from './ToolFactory';
 
@@ -89,7 +90,7 @@ export function MessageBubble({
   suspensions: ReadonlyMap<string, SuspensionPrompt>;
   reply?: string;
   isSubmitting: boolean;
-  onRespond: (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => void;
+  onRespond: (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => void;
   viewerId?: string;
   owner?: ThreadOwner;
   /** The stretches of tool work this entry hosts, and the parts an earlier entry's stretch draws instead. */
@@ -240,20 +241,33 @@ export function MessageBubble({
       const runtime = entry.runtimeTools?.[toolCallId];
       const tool = toolFromInvocationPart(part, runtime, entry.message.createdAt);
       const suspension = suspensions.get(tool.toolCallId);
+      const resumeSchema = suspension && suspensionResumeSchema(suspension);
+      // A suspension answered through a resume schema is answered by the host's suspension card, or,
+      // without one, by the form under this row. The row itself only asks plain questions.
+      const answeredHere = suspension && !resumeSchema ? suspension : undefined;
+      const formHere = suspension && resumeSchema && !slots.Suspension ? suspension : undefined;
       return (
         <Arriving>
           <ToolFactory
             toolName={tool.toolName}
             toolCallId={tool.toolCallId}
-            input={suspension?.suspendPayload ?? tool.args}
+            input={answeredHere?.suspendPayload ?? tool.args}
             argsText={tool.argsText}
             replyFooter={replyFooter}
             output={tool.result}
             status={suspension ? 'running' : tool.status}
             isSubmitting={isSubmitting}
-            onRespond={suspension ? response => onRespond(tool.toolCallId, response, suspension.id) : undefined}
+            onRespond={answeredHere ? response => onRespond(tool.toolCallId, response, answeredHere.id) : undefined}
             fallback={() => <ToolCard tool={tool} />}
           />
+          {formHere && resumeSchema && (
+            <SuspensionResumeForm
+              prompt={formHere}
+              schema={resumeSchema}
+              isSubmitting={isSubmitting}
+              onRespond={onRespond}
+            />
+          )}
         </Arriving>
       );
     },
