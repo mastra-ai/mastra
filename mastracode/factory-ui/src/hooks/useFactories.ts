@@ -10,6 +10,7 @@ import {
   linkRepository,
   listFactoryProjects,
   unlinkRepository,
+  updateFactoryProject,
 } from '../ui/domains/workspaces/services/github';
 import type {
   FactoryProject,
@@ -124,6 +125,22 @@ export function useUnlinkRepositoryMutation() {
       projectRepositoryId: string;
     }) => unlinkRepository(baseUrl, factoryProjectId, projectRepositoryId),
     onSuccess: (_data, { factoryProjectId }) => invalidateFactoryRepositories(queryClient, factoryProjectId),
+  });
+}
+
+export function useRenameFactoryMutation() {
+  const { baseUrl } = useApiConfig();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ factoryProjectId, name }: { factoryProjectId: string; name: string }) =>
+      updateFactoryProject(baseUrl, factoryProjectId, { name }),
+    onSuccess: (updated, { factoryProjectId }) => {
+      queryClient.setQueryData<FactoryProject[]>(queryKeys.factories(), current =>
+        current?.map(factory => (factory.id === factoryProjectId ? { ...factory, name: updated.name } : factory)),
+      );
+      invalidateFactories(queryClient);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(factoryProjectId) });
+    },
   });
 }
 

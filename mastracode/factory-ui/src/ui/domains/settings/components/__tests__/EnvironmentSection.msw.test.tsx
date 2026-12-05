@@ -58,7 +58,7 @@ describe('Environment settings', () => {
     // The loading state already titles its card Environment, so wait for the loaded fields.
     await screen.findByRole('textbox', { name: 'Working directory' });
     const headings = screen.getAllByRole('heading').map(heading => heading.textContent);
-    expect(headings).toEqual(['Environment', 'Environment variables', 'Builds', 'Danger zone']);
+    expect(headings).toEqual(['General', 'Environment', 'Environment variables', 'Builds', 'Danger zone']);
     const workdir = screen.getByRole('textbox', { name: 'Working directory' });
     const command = screen.getByRole('textbox', { name: 'Setup command' });
     expect(workdir.closest('section')).toBe(command.closest('section'));
@@ -439,5 +439,61 @@ describe('Environment settings', () => {
 
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toEqual({ workspaceSetupCommand: 'pnpm install' });
+  });
+
+  it('renames the factory and updates the cached project name', async () => {
+    let factoryName = 'Acme';
+    const renameBodies: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({ projects: [{ id: FACTORY_ID, name: factoryName, repositories: [] }] }),
+      ),
+      http.patch(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, async ({ request }) => {
+        const body = (await request.json()) as { name?: string };
+        renameBodies.push(body);
+        factoryName = body.name ?? factoryName;
+        return HttpResponse.json({ project: { id: FACTORY_ID, name: factoryName, repositories: [] } });
+      }),
+    );
+    useEnvironment(environmentPayload());
+    const user = userEvent.setup();
+
+    renderEnvironmentSettings();
+
+    const nameInput = await screen.findByRole('textbox', { name: 'Factory name' });
+    expect(nameInput).toHaveValue('Acme');
+    const saveButton = screen.getByRole('button', { name: 'Save' });
+    expect(saveButton).toBeDisabled();
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Platform Core');
+    expect(saveButton).toBeEnabled();
+    await user.click(saveButton);
+
+    await waitFor(() => expect(renameBodies).toEqual([{ name: 'Platform Core' }]));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Platform Core'));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(await screen.findByText('Factory renamed')).toBeInTheDocument();
+  });
+
+  it('shows an error when renaming the factory fails', async () => {
+    useFactory();
+    useEnvironment(environmentPayload());
+    server.use(
+      http.patch(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, () =>
+        HttpResponse.json({ error: 'Name already taken' }, { status: 400 }),
+      ),
+    );
+    const user = userEvent.setup();
+
+    renderEnvironmentSettings();
+
+    const nameInput = await screen.findByRole('textbox', { name: 'Factory name' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Duplicate Name');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Failed to update Factory (400)')).toBeInTheDocument();
+    expect(nameInput).toHaveValue('Duplicate Name');
   });
 });
