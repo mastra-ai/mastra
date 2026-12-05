@@ -13,7 +13,13 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { MessageList } from '@mastra/core/agent';
 import type { MastraDBMessage, MastraMessageContentV2 } from '@mastra/core/agent';
-import { getThreadOMMetadata, setThreadOMMetadata } from '@mastra/core/memory';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+  getThreadOMMetadata,
+  setThreadOMMetadata,
+} from '@mastra/core/memory';
 import { createObservabilityContext } from '@mastra/core/observability';
 import { InMemoryMemory, InMemoryDB } from '@mastra/core/storage';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -3690,6 +3696,44 @@ describe('resource-scoped observation with more threads than one storage page', 
     await om.loadUnobservedMessages({ threadId: 'thread-0', resourceId });
 
     expect(reads.unboundedThreadLists()).toBe(0);
+  });
+
+  it('still loads the current thread when a branched resource has more threads than one page', async () => {
+    await storage.saveThread({
+      thread: {
+        id: 'branch-1',
+        resourceId,
+        title: 'Branch',
+        metadata: {
+          [MASTRA_THREAD_BRANCH_METADATA_KEY]: {
+            parentThreadId: 'thread-149',
+            branchPointMessageId: 'fork-point',
+            branchPointCreatedAt: '2026-01-02T00:00:00.000Z',
+            branchCreatedAt: '2026-01-02T00:00:01.000Z',
+            state: 'ready',
+          },
+          [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'thread-149',
+          [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+        },
+        createdAt: new Date('2026-01-02T00:00:01.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:01.000Z'),
+      },
+    });
+    await storage.saveMessages({
+      messages: [
+        {
+          ...createTestMessage('Oldest thread message', 'user', 'thread-0-new', new Date('2026-01-03T00:00:00.000Z')),
+          threadId: 'thread-0',
+          resourceId,
+        },
+      ],
+    });
+    const om = createOM(storage, { scope: 'resource' });
+    await om.getOrCreateRecord('thread-0', resourceId);
+
+    const messages = await om.loadUnobservedMessages({ threadId: 'thread-0', resourceId });
+
+    expect(messages.map(message => message.id)).toContain('thread-0-new');
   });
 });
 
