@@ -38,7 +38,7 @@ export function SessionThinkingSettings({ modelId, switchingModel }: SessionThin
         options={options}
         value={state.effective.level}
         label="Thinking"
-        unsetLabel={UNSET_THINKING_LEVEL_LABEL}
+        unsetLabel={`${UNSET_THINKING_LEVEL_LABEL} (${state.source})`}
         onChange={setLevel}
         reset={state.resettable ? { label: 'Use default', onClick: resetLevel } : undefined}
       />

@@ -945,7 +945,8 @@ describe('ManagedAgentSessionProvider', () => {
         await thread.ready();
 
         await user.click(await screen.findByRole('button', { name: 'Session model' }));
-        expect(await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' })).toBeTruthy();
+        const thinking = await screen.findByRole('group', { name: 'Thinking: Default (Agent default)' });
+        expect(within(thinking).getByText('Default (Agent default)')).toBeTruthy();
         await user.keyboard('{Escape}');
         const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole(
           'textbox',
