@@ -67,7 +67,9 @@ Anthropic accepts at most four cache marks per request. The processor places the
 
 Marks on tools, request-level automatic caching and marks already on the prompt count toward the four. The processor leaves out any mark that would make a fifth, starting from the end of the list. A mark already on a message is kept as it is.
 
-Observational memory tells the processor where its context starts and where its last chunk is, with hints on the messages it adds: `providerOptions.mastra.cacheBoundary: true` with `boundaryName: 'before-observations'` on the message before its context, and `boundaryName: 'after-observations'` on its last chunk. A hint without a name, from an older `@mastra/memory`, marks the last chunk. The hints are never sent to the provider. Without them, the processor finds memory's context by the system messages memory tagged in the message list, and the last chunk by its text.
+Anthropic rejects a request that places a 1-hour mark after a 5-minute mark, in the order tools, system messages, other messages, then request-level caching. A mark without a TTL counts as 5 minutes. So the processor writes a mark that follows an existing 5-minute mark with a 5-minute TTL, and leaves out a 5-minute mark that an existing 1-hour mark follows.
+
+Observational memory tells the processor where its context starts and where its last chunk is, with hints: `providerOptions.mastra.cacheBoundary: true` with `boundaryName: 'before-observations'` on the system message right before its context (usually the agent's instructions), and `boundaryName: 'after-observations'` on its last chunk. A hint without a name, from an older `@mastra/memory`, marks the last chunk. The hints are never sent to the provider. Without them, the processor finds memory's context by the system messages memory tagged in the message list, and the last chunk by its text.
 
 On Chat Completions routes (provider ids ending in `.chat`, such as OpenRouter), core merges the leading system messages into one, so only the last system message and the latest message are marked.
 

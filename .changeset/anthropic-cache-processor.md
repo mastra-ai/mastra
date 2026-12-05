@@ -10,10 +10,11 @@ import { AnthropicCacheProcessor } from '@mastra/core/processors';
 
 const agent = new Agent({
   id: 'support',
+  name: 'Support agent',
   instructions: 'You help customers.',
   model: 'anthropic/claude-sonnet-5-5',
   inputProcessors: [new AnthropicCacheProcessor({ ttl: '1h' })],
 });
 ```
 
-It marks the last system message, the latest message, the system message before observational memory's context, and the last observation chunk, in that order, while the request has fewer than four marks (Anthropic's limit), counting the tools' own marks, request-level caching and marks already on the prompt. It places the memory marks where observational memory hints them (`providerOptions.mastra.cacheBoundary` with `boundaryName`), and otherwise finds memory's context by the messages memory tagged. `ttl` is `'5m'` or `'1h'` (default `'1h'`). The marks apply to one model call only and are never stored. Requests to other providers are unchanged.
+It marks the last system message, the latest message, the system message before observational memory's context, and the last observation chunk, in that order, while the request has fewer than four marks (Anthropic's limit), counting the tools' own marks, request-level caching and marks already on the prompt. It places the memory marks where observational memory hints them (`providerOptions.mastra.cacheBoundary` with `boundaryName`), and otherwise finds memory's context by the messages memory tagged. `ttl` is `'5m'` or `'1h'` (default `'1h'`); a mark that follows an existing 5-minute mark is written with 5 minutes, because Anthropic rejects a 1-hour mark after a 5-minute one. The marks apply to one model call only and are never stored. Requests to other providers are unchanged.
