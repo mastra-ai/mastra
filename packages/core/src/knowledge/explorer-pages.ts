@@ -91,7 +91,7 @@ export type KnowledgeExplorerStore = KnowledgePageStore & {
   readonly sequences?: Partial<Pick<KnowledgeSequencesStorage, 'listSequenceSummaries'>>;
 };
 
-/** Set on a page that is a sequence: how it orders its items and how many it holds (deleted ones left out). */
+/** Set on a sequence page: its item order and count of non-deleted items readable by the caller. */
 export interface KnowledgeExplorerSequence {
   orderBy: KnowledgeSequenceOrderBy;
   itemCount: number;

@@ -64,7 +64,7 @@ export interface KnowledgeSequenceRecord {
 export interface KnowledgeSequenceSummary {
   pageId: string;
   orderBy: KnowledgeSequenceOrderBy;
-  /** Items not deleted, page items included. */
+  /** Non-deleted items readable by the caller, page items included. */
   itemCount: number;
 }
 

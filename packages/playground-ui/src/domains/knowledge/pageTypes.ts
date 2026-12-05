@@ -153,7 +153,7 @@ export interface KnowledgeExplorerPropertySchema {
  */
 export interface KnowledgeExplorerSequenceInfo {
   orderBy: 'timeline' | 'position';
-  /** Items not deleted, child-page and nested items included. Tree and graph pages only. */
+  /** Non-deleted items readable by the caller, child-page and nested items included. Tree and graph pages only. */
   itemCount?: number;
   /**
    * The schema the sequence names, resolved from Knowledge config. `resolved` is null and `schemaMissing`
