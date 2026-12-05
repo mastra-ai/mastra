@@ -3590,6 +3590,104 @@ describe('Observer Agent Helpers', () => {
       },
     );
 
+    const createReasoningOm = (observeReasoning: boolean | undefined) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'resource',
+        observation: {
+          messageTokens: 1000,
+          bufferTokens: false,
+          model: 'test-model',
+          ...(observeReasoning === undefined ? {} : { observeReasoning }),
+        },
+        reflection: { observationTokens: 1000 },
+      });
+
+    const createReasoningReply = (threadId: string) => {
+      const assistant = createTestMessage('ignored', 'assistant', `${threadId}-reply`);
+      assistant.threadId = threadId;
+      assistant.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: `Private plan for ${threadId}: check the revision block.` },
+          { type: 'text', text: `Reply for ${threadId}: Revision C is current.` },
+        ],
+      };
+      return assistant;
+    };
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the multi-thread Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+        const om = createReasoningOm(observeReasoning);
+
+        // Capture the request, then stop: only the prompt matters here.
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            throw new Error('prompt captured');
+          },
+        });
+
+        await expect(
+          om.observer.callMultiThread(
+            undefined,
+            new Map([
+              ['thread-1', [createReasoningReply('thread-1')]],
+              ['thread-2', [createReasoningReply('thread-2')]],
+            ]),
+            ['thread-1', 'thread-2'],
+          ),
+        ).rejects.toThrow('prompt captured');
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Reply for thread-1: Revision C is current.');
+        expect(promptText).toContain('Reply for thread-2: Revision C is current.');
+        if (sent) {
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-1: check the revision block\./m);
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-2: check the revision block\./m);
+        } else {
+          expect(promptText).not.toContain('Private plan');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning puts sibling-thread reasoning in actor context: $sent',
+      async ({ observeReasoning, sent }) => {
+        const om = createReasoningOm(observeReasoning);
+
+        const context: string = await (om as any).formatUnobservedContextBlocks(
+          new Map([
+            ['current-thread', [createReasoningReply('current-thread')]],
+            ['sibling-thread', [createReasoningReply('sibling-thread')]],
+          ]),
+          'current-thread',
+          undefined,
+        );
+
+        expect(context).toContain('<other-conversation');
+        expect(context).toContain('Reply for sibling-thread: Revision C is current.');
+        expect(context).not.toContain('current-thread');
+        if (sent) {
+          expect(context).toMatch(/^Reasoning\b.*Private plan for sibling-thread: check the revision block\./m);
+        } else {
+          expect(context).not.toContain('Private plan');
+          expect(context).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
     it('auto mode resolves function-based observer model and drops attachments for text-only models', async () => {
       let capturedPrompt: any;
 
