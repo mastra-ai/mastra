@@ -69,7 +69,9 @@ const metricNames = new Set<string>([
 
 function releaseDimensions(values: Record<string, unknown> = {}): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(values).filter(([key, value]) => typeof value === 'string' && dimensions[key]?.includes(value)),
+    Object.entries(values).filter(
+      ([key, value]) => typeof value === 'string' && Object.hasOwn(dimensions, key) && dimensions[key].includes(value),
+    ),
   ) as Record<string, string>;
 }
 

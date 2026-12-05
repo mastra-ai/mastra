@@ -307,7 +307,7 @@ async function supportServices(
 
 test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, async t => {
   let flags = stableFlags as Partial<Record<FlagKey, boolean | string>>;
-  const { evaluations, requests, env } = await supportServices(t, () => flags);
+  const { evaluations, requests, env, metrics } = await supportServices(t, () => flags, {});
   for (const [key, value] of Object.entries(env)) {
     const previous = process.env[key];
     process.env[key] = value;
@@ -393,7 +393,16 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
   assert.match(refused.error.message, /trusted support subject/);
   assert.deepEqual(evaluations, ['alice', 'alice', 'alice', 'alice']);
   assert.equal(requests.length, 6);
+  const sampleDuration = 12_345;
+  mastra.observability.getDefaultInstance()?.getMetricsContext?.().emit('support_release_duration_ms', sampleDuration, {
+    release_outcome: 'success',
+    constructor: 'private-fixture-label',
+  });
   await mastra.observability.flush();
+  assert.deepEqual(
+    metrics.find(metric => metric.name === 'support_release_duration_ms' && metric.value === sampleDuration)?.labels,
+    { release_outcome: 'success' },
+  );
 });
 
 test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000 }, async t => {
