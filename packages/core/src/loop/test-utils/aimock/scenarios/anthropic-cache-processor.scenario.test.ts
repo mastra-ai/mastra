@@ -122,4 +122,39 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
       { type: 'ephemeral', ttl: '5m' },
     ]);
   });
+
+  it('leaves the last block to automatic caching, so its 5m TTL never meets a 1h mark there', async () => {
+    const llm = getMock();
+    const sentBodies: Array<WireBody & { cache_control?: unknown }> = [];
+    const model = createAnthropicV7({
+      apiKey: 'test',
+      baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+      fetch: async (url, init) => {
+        sentBodies.push(JSON.parse(init!.body as string));
+        return fetch(url, init);
+      },
+    })(SCENARIO_MODEL_ID);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm,
+      model,
+      prompt: 'Hello',
+      instructions: ['AGENT_RULE: you are a helpful assistant.'],
+      inputProcessors: [new AnthropicCacheProcessor()],
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Hi there.' });
+      },
+    });
+
+    expect(await output.text).toContain('Hi there.');
+    const [body] = sentBodies;
+    expect(body!.cache_control).toEqual({ type: 'ephemeral' });
+    // Anthropic returns 400 when the last block carries a mark whose TTL differs from automatic caching's.
+    const latest = body!.messages.at(-1)!.content as WireBlock[];
+    expect(latest.at(-1)!.cache_control).toBeUndefined();
+    expect(body!.system?.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(countMarks(body!)).toBe(2);
+  });
 });

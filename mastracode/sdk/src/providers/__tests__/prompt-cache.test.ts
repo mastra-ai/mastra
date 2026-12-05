@@ -201,9 +201,11 @@ describe('createPromptCacheMiddleware after the cache processor', () => {
       expect([1, 4].map(i => ttlAt(out[i]))).toEqual(['5m', '5m']);
     });
 
-    it('keeps 1h marks before request-level 5m caching', async () => {
+    it('keeps 1h marks before request-level 5m caching and leaves the last block to it', async () => {
       const out = await transform({ prompt: conversationPrompt(), providerOptions: fiveMinuteCache });
-      expect([1, 4].map(i => ttlAt(out[i]))).toEqual(['1h', '1h']);
+      // Request-level caching marks the last block itself; a 1h mark there is a TTL conflict Anthropic rejects.
+      expect(cachedIndexes(out)).toEqual([1]);
+      expect(ttlAt(out[1])).toBe('1h');
     });
 
     it('leaves out a 5m system mark before a caller 1h mark', async () => {
@@ -437,6 +439,62 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     });
     expect(JSON.stringify(body).match(/"cache_control"/g)).toHaveLength(4);
     expect((result.warnings ?? []).filter((w: any) => JSON.stringify(w).includes('breakpoint'))).toEqual([]);
+  });
+
+  // Anthropic returns 400 when the last block carries a mark whose TTL differs from request-level (automatic) caching.
+  async function sendWithAutomaticCaching(runProcessor: boolean) {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+    const gateway = new MastraCodeGateway({
+      mastraGatewayBaseUrl: 'https://gateway.example.com',
+      routeThroughMastraGateway: route.routeThroughMastraGateway,
+      credentialStore: fakeStore({ anthropic: route.credential }),
+    });
+    const model = gateway.resolveLanguageModel({ providerId: 'anthropic', modelId: 'claude-haiku-4-5', apiKey: 'test' });
+    const automatic = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+    const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
+    list.addSystem('Instructions');
+    list.add({ role: 'user', content: 'Next question' }, 'input');
+    let prompt: any[] = list.get.all.aiV5.prompt();
+    if (runProcessor) {
+      const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+      const state: Record<string, unknown> = {};
+      processor.processInputStep({ tools: {}, providerOptions: automatic, state } as any);
+      prompt =
+        processor.processLLMRequest({ prompt, model, apiProviderId: model.provider, messageList: list, state } as any)
+          ?.prompt ?? prompt;
+    }
+    await (model as any).doGenerate({ prompt, providerOptions: automatic });
+    return bodies[0];
+  }
+
+  it.each([
+    ['the processor and the middleware', true],
+    ['the middleware alone', false],
+  ])('leaves the last block to automatic caching with %s', async (_paths, runProcessor) => {
+    const body = await sendWithAutomaticCaching(runProcessor);
+
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    expect(body.messages.at(-1).content.at(-1).cache_control).toBeUndefined();
+    expect(body.system.at(-1).cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
   });
 
   it('sends two 1h breakpoints by default', async () => {

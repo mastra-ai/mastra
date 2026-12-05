@@ -218,7 +218,8 @@ describe('AnthropicCacheProcessor', () => {
       messageList: automatic.messageList,
       state: automaticState,
     });
-    expect(markedIndexes(automaticOut)).toEqual([1, 5, 8]);
+    // Request-level caching takes one slot and the last block (8), so the chunk mark (4) fits.
+    expect(markedIndexes(automaticOut)).toEqual([1, 4, 5]);
   });
 
   it('counts tool marks only for the tools the step sends', async () => {
@@ -368,13 +369,24 @@ describe('AnthropicCacheProcessor', () => {
       expect(promptTtls(out)).toEqual(['5m', '5m']);
     });
 
-    it('keeps 1h marks before 5m request-level caching, which Anthropic places at the end', async () => {
+    it('keeps 1h marks before 5m request-level caching and leaves the last block to it', async () => {
       const processor = new AnthropicCacheProcessor();
       const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral' } } });
 
       const out = await run(processor, plainPrompt(), { state });
 
-      expect(promptTtls(out)).toEqual(['1h', '1h']);
+      // Request-level caching marks the last block itself; a 1h mark there is a TTL conflict Anthropic rejects.
+      expect(markedIndexes(out)).toEqual([1]);
+      expect(promptTtls(out)).toEqual(['1h']);
+    });
+
+    it('leaves the last block to request-level caching with the same TTL too', async () => {
+      const processor = new AnthropicCacheProcessor();
+      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
+
+      const out = await run(processor, plainPrompt(), { state });
+
+      expect(markedIndexes(out)).toEqual([1]);
     });
 
     it('leaves out 5m marks that would come before 1h request-level caching', async () => {
