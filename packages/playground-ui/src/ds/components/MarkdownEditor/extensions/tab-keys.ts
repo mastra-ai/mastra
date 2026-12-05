@@ -10,17 +10,22 @@ const listItemPattern = /^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]/;
 const closingFence = /^\s*(?:```|~~~)/;
 const indentOf = (text: string) => text.length - text.trimStart().length;
 
-function listItemAt(doc: Text, number: number): ListItem | null {
-  const match = listItemPattern.exec(doc.line(number).text);
-  return match ? { indent: match[1]?.length ?? 0, content: match[0].length } : null;
+/** The list item on line `number`, if the parser reads its mark as one: in code or raw HTML a `- ` is only text. */
+function listItemAt(state: EditorState, number: number): ListItem | null {
+  const line = state.doc.line(number);
+  const match = listItemPattern.exec(line.text);
+  if (!match) return null;
+  const indent = match[1]?.length ?? 0;
+  if (syntaxTree(state).resolveInner(line.from + indent, 1).name !== 'ListMark') return null;
+  return { indent, content: match[0].length };
 }
 
 /** The nearest earlier item `accept` takes, looking only within the same list: true takes it, null stops. */
-function earlierItem(doc: Text, number: number, accept: (item: ListItem) => boolean | null): ListItem | null {
+function earlierItem(state: EditorState, number: number, accept: (item: ListItem) => boolean | null): ListItem | null {
   for (let previous = number - 1; previous >= 1; previous--) {
-    const text = doc.line(previous).text;
+    const text = state.doc.line(previous).text;
     if (text.trim() === '') continue;
-    const item = listItemAt(doc, previous);
+    const item = listItemAt(state, previous);
     if (!item) {
       if (indentOf(text) === 0) return null;
       continue;
@@ -78,15 +83,15 @@ function shiftListItem(direction: 1 | -1): StateCommand {
   return ({ state, dispatch }) => {
     const { doc } = state;
     const number = doc.lineAt(state.selection.main.head).number;
-    const item = listItemAt(doc, number);
+    const item = listItemAt(state, number);
     if (!item) return false;
     if (selectedLines(state).some(line => inLiteralBlock(state, line.from + indentOf(line.text)))) return false;
     const target =
       direction > 0
-        ? earlierItem(doc, number, candidate =>
+        ? earlierItem(state, number, candidate =>
             candidate.indent < item.indent ? null : candidate.indent === item.indent,
           )?.content
-        : earlierItem(doc, number, candidate => candidate.indent < item.indent)?.indent;
+        : earlierItem(state, number, candidate => candidate.indent < item.indent)?.indent;
     if (target === undefined) return false;
     const changes = shiftLines(doc, number, lastNestedLine(doc, number, item.indent), target - item.indent);
     dispatch(

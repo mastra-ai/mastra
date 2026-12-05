@@ -818,6 +818,7 @@ describe('MarkdownEditor — Tab', () => {
     ['a list-like line in an indented code block', 'Intro\n\n    - a\n    - b', '    - b', '    - b'],
     ['a selection from a list item into a fence', '- a\n- b\n```\n- c\n```', '- b', '- c'],
     ['a list-like line in a raw HTML block', 'Intro\n\n<div>\n- a\n- b\n</div>', '- b', '- b'],
+    ['an item whose only earlier item is raw HTML', '<div>\n- literal\n\n- real', '- real', '- real'],
   ])('leaves %s alone', async (_where, initial, start, end) => {
     const { view, saved } = open(initial);
     const user = userEvent.setup();
@@ -826,6 +827,7 @@ describe('MarkdownEditor — Tab', () => {
     await user.keyboard('{Tab}');
 
     expect(saved()).toBeUndefined();
+    expect(view.hasFocus).toBe(false);
   });
 
   it('never indents a read-only document', () => {
