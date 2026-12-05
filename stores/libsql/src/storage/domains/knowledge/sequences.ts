@@ -21,7 +21,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable, readableScopes } from './pages';
+import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable, readableScopes, stampReadable } from './pages';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -121,14 +121,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
  * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
  * same scope rules as pages.
  */
-function stampReadable(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
-  if (read === 'all') return { sql: 'TRUE', args: [] };
-  const scopes = readableScopes(read);
-  return {
-    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st WHERE st.value IN (${scopes.sql})))`,
-    args: scopes.args,
-  };
-}
 
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
   pageId: String(row.pageId),
@@ -941,15 +933,24 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     checkKnowledgeSequenceReadLimit(input.limit);
     const target = pageReadable('tp', input.read);
     const source = pageReadable('p', input.read);
+    const stamped = stampReadable('i', input.read);
     const { rows } = await this.#read.execute({
       sql: `SELECT i.* FROM "${T.items}" i
         JOIN "${PAGES}" p ON p.id = i.sequenceId AND p.deletedAt IS NULL AND ${source.sql}
-        WHERE i.deletedAt IS NULL AND i.sequenceId <> ?
+        WHERE i.deletedAt IS NULL AND i.sequenceId <> ? AND ${stamped.sql}
           AND EXISTS (SELECT 1 FROM "${T.itemLinks}" il WHERE il.sequenceId = i.sequenceId AND il.itemId = i.id AND il.toPageId = ?)
           AND EXISTS (SELECT 1 FROM "${PAGES}" tp WHERE tp.id = ? AND tp.deletedAt IS NULL AND ${target.sql})
         ORDER BY i.occurredAt IS NULL, i.occurredAt DESC, i.position IS NULL, i.position, i.id
         LIMIT ?`,
-      args: [...source.args, input.toPageId, input.toPageId, input.toPageId, ...target.args, input.limit],
+      args: [
+        ...source.args,
+        input.toPageId,
+        ...stamped.args,
+        input.toPageId,
+        input.toPageId,
+        ...target.args,
+        input.limit,
+      ],
     });
     return rows.map(toItem);
   }

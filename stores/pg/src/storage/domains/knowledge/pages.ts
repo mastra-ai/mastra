@@ -2057,6 +2057,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  /** Same rule as the sequences store: unstamped, or one stamp scope is readable. */
+  #itemStampReadable(alias: string, filter: ReadFilter): string {
+    const readable = filter.readable('sp');
+    if (readable === 'TRUE') return 'TRUE';
+    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#pages} sp ON sp."id" = st."id" AND sp."isScope" WHERE ${readable}))`;
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -2080,7 +2087,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (wanted.has('body')) {
       // One link per live item and target page, whatever its ref count, summed with the page body's.
       const itemRows = this.#itemLinks
-        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL`
+        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
         : '';
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
         FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')}${itemRows}) l

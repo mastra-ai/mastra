@@ -1031,7 +1031,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const limit = params.add(input.limit);
     const rows = await this.#client.any(
       `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${readable}
-        WHERE e."deletedAt" IS NULL AND e."sequenceId" <> ${target}
+        WHERE e."deletedAt" IS NULL AND e."sequenceId" <> ${target} AND ${this.#stampReadable('e', filter)}
           AND EXISTS (SELECT 1 FROM ${this.#t.itemLinks} il WHERE il."sequenceId" = e."sequenceId" AND il."itemId" = e."id" AND il."toPageId" = ${target})
           AND EXISTS (SELECT 1 FROM ${this.#t.pages} tp JOIN ${this.#t.pages} ts ON ts."id" = tp."scopeId" WHERE tp."id" = ${target} AND tp."deletedAt" IS NULL AND ${filter.readable('ts')})
         ORDER BY e."occurredAt" DESC NULLS LAST, e."position" ASC NULLS LAST, e."id"

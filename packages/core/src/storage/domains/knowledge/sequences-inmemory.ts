@@ -538,21 +538,25 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return sources;
   }
 
-  /** Live items with their resolved body links, by item id. */
-  #linkingItems(): Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> {
+  /** Live items `read` may see, with their resolved body links. */
+  #linkingItems(
+    read: KnowledgeReadScope,
+  ): Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> {
     const byId = new Map<string, KnowledgeSequenceItemRecord>();
     for (const item of this.#s.items.values()) byId.set(keyOf(item.sequenceId, item.id), item);
     const found: Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> = [];
     for (const [key, links] of this.#s.itemLinks) {
       const item = byId.get(key);
-      if (item && !item.deletedAt && this.#s.sequences.has(item.sequenceId)) found.push({ item, links });
+      if (item && !item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        found.push({ item, links });
+      }
     }
     return found;
   }
 
-  itemLinkEdges(): Array<{ fromPageId: string; toPageId: string; count: number }> {
+  itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
     // One edge per linking item and target, whatever the ref's count: an item links a page or doesn't.
-    return this.#linkingItems().flatMap(({ item, links }) =>
+    return this.#linkingItems(read).flatMap(({ item, links }) =>
       [...new Set(links.flatMap(link => (link.toPageId === null ? [] : [link.toPageId])))].map(toPageId => ({
         fromPageId: item.sequenceId,
         toPageId,
@@ -582,7 +586,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       (b.occurredAt?.getTime() ?? 0) - (a.occurredAt?.getTime() ?? 0) ||
       byPosition(a.position, b.position) ||
       byCode(a.id, b.id);
-    return this.#linkingItems()
+    return this.#linkingItems(input.read)
       .filter(
         ({ item, links }) =>
           item.sequenceId !== input.toPageId &&

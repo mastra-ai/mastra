@@ -471,6 +471,16 @@ function prefixRange(column: string, prefix: string): Fragment {
  * lookup (address equality, address range for a prefix, `(declaration, parentId)` for children),
  * unioned, so the cost follows the caller's reach rather than the number of scopes in the store.
  */
+/** An item is readable when unstamped, or when `read` reads one of its stamp scopes. */
+export function stampReadable(alias: string, read: KnowledgeReadScope): Fragment {
+  if (read === 'all') return { sql: 'TRUE', args: [] };
+  const scopes = readableScopes(read);
+  return {
+    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st WHERE st.value IN (${scopes.sql})))`,
+    args: scopes.args,
+  };
+}
+
 export function readableScopes(read: KnowledgeReadScope): Fragment {
   if (read === 'all') return { sql: `SELECT id FROM "${T.pages}" WHERE isScope = 1`, args: [] };
   const parts: string[] = [];
@@ -1936,10 +1946,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (this.#itemLinks) {
         // One link per live item and target page, whatever its ref count.
         const itemNear = touches('il.sequenceId', 'il.toPageId');
+        const stamped = stampReadable('i', read);
         sources.push(
-          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${this.#itemLinks.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql}) il JOIN "${this.#itemLinks.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL`,
+          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${this.#itemLinks.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql}) il JOIN "${this.#itemLinks.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL WHERE ${stamped.sql}`,
         );
-        args.push(...itemNear.args);
+        args.push(...itemNear.args, ...stamped.args);
       }
     }
     if (wanted.has('note')) {

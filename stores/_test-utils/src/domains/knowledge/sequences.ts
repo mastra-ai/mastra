@@ -2319,6 +2319,36 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await edge('all')).toEqual([]);
       });
 
+      it("counts a stamped item's links only for readers who can read one of its stamp scopes", async () => {
+        const { store, sequences, page, item, target } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        await item('open', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        const hidden = await item('eng', 2, { stampScopeIds: [eng.id], bodyLinks: [link(target.id, 'runbook')] });
+        const edge = async (read: typeof acme) =>
+          (await store.listPageLinks({ pageIds: [target.id], read, direction: 'in' })).map(found => found.count);
+        const linking = async (read: typeof acme) =>
+          (await sequences.listLinkingItems({ toPageId: target.id, read, limit: 10 })).map(found => found.id);
+
+        expect(await edge(acme)).toEqual([1]);
+        expect(await edge(engReader)).toEqual([2]);
+        expect(await linking(acme)).not.toContain(hidden.item.id);
+        expect(await linking(engReader)).toContain(hidden.item.id);
+
+        // With only the stamped item left, a reader without its stamp sees no edge and no count.
+        await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'open', writtenBy: importer }] });
+        expect(await edge(acme)).toEqual([]);
+        expect(await store.countPageLinks({ pageIds: [target.id], read: acme })).toEqual({
+          [target.id]: { in: 0, out: 0 },
+        });
+        expect(await edge(engReader)).toEqual([1]);
+      });
+
       it('purging a deleted sequence clears its item link rows', async () => {
         const { store, sequences, page, item, target } = await linked();
         await item('a', 1, { bodyLinks: [link(target.id, 'runbook')] });
