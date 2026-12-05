@@ -7,6 +7,8 @@ export interface OutgoingMessage {
   text: string;
   /** Base64-encoded attachments (e.g. pasted images). */
   files?: Array<{ data: string; mediaType: string; filename?: string }>;
+  /** The id `localUser` showed this message under, so its bubble stays the same element once it is sent. */
+  shownMessageId?: string;
 }
 
 export interface ChatGoalActions {

@@ -282,6 +282,8 @@ export type StreamArgs = SharedArgs & {
   /**
    * Client-generated correlation id stamped on the optimistic pending bubble
    * and the outgoing message metadata so the server echo can reconcile them.
+   * `sendMessage` mints one on the thread-signals path; pass your own to keep
+   * the id a message you already show is keyed by.
    */
   clientMessageId?: string;
   /** Custom user-message metadata sent alongside the thread signal. */
@@ -1752,7 +1754,9 @@ export const useChat = ({
         ? `client-set-${uuid()}`
         : undefined;
     const signalId = clientSetId;
-    const clientMessageId = clientSetId;
+    // A caller that already shows the message under its own id passes it here, so the echo keeps that key.
+    const requestedClientMessageId = 'clientMessageId' in args ? args.clientMessageId : undefined;
+    const clientMessageId = clientSetId && (requestedClientMessageId ?? clientSetId);
 
     if (signalId) {
       // Signal path: append the user turn optimistically as `pending` with a
