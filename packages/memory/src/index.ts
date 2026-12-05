@@ -92,6 +92,7 @@ import {
   listChildThreads,
   parseThreadBranchMetadata,
   resolveThreadLineage,
+  validateThreadLineage,
   resourceHasBranch,
   sanitizeThread,
   serializeThreadBranchMetadata,
@@ -2208,10 +2209,10 @@ export class Memory extends MastraMemory {
 
   public override async getParentThread(input: GetThreadBranchInput): Promise<StorageThreadType | null> {
     const memoryStore = await this.getMemoryStore();
-    const lineage = await resolveThreadLineage(memoryStore, input.threadId);
-    const selected = lineage.entries.at(-1)!;
+    const entries = await validateThreadLineage(memoryStore, input.threadId);
+    const selected = entries.at(-1)!;
     if (!selected.branch) return null;
-    return sanitizeThread(lineage.entries.at(-2)!.thread);
+    return sanitizeThread(entries.at(-2)!.thread);
   }
 
   public override async listBranches(input: ListThreadBranchesInput): Promise<ListThreadBranchesOutput> {
@@ -2226,10 +2227,9 @@ export class Memory extends MastraMemory {
     }
 
     const memoryStore = await this.getMemoryStore();
-    const parentLineage = await resolveThreadLineage(memoryStore, input.threadId);
-    const parent = parentLineage.entries.at(-1)!.thread;
+    const parent = (await validateThreadLineage(memoryStore, input.threadId)).at(-1)!.thread;
     const toBranch = async (thread: StorageThreadType): Promise<BranchThreadOutput> => {
-      await resolveThreadLineage(memoryStore, thread.id);
+      await validateThreadLineage(memoryStore, thread.id);
       return {
         thread: sanitizeThread(thread),
         branch: toPublicThreadBranchMetadata(parseThreadBranchMetadata(thread)!),
@@ -2249,9 +2249,9 @@ export class Memory extends MastraMemory {
 
   public override async getBranchHistory(input: GetThreadBranchInput): Promise<ThreadBranchHistoryOutput> {
     const memoryStore = await this.getMemoryStore();
-    const lineage = await resolveThreadLineage(memoryStore, input.threadId);
+    const entries = await validateThreadLineage(memoryStore, input.threadId);
     return {
-      history: lineage.entries.map(entry => ({
+      history: entries.map(entry => ({
         thread: sanitizeThread(entry.thread),
         branch: entry.branch ? toPublicThreadBranchMetadata(entry.branch) : null,
       })),

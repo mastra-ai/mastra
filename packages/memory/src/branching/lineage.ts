@@ -221,6 +221,88 @@ export async function resolveThreadLineageEntries(
   return reverseEntries.reverse();
 }
 
+/**
+ * Checks a branch's earliest physical rows against its fork bound: only rows at or before the
+ * fork instant are read, plus every row sharing that millisecond when the earliest one does.
+ */
+async function assertBranchSegmentStartsAfterFork(
+  memoryStore: MemoryStorage,
+  thread: StorageThreadType,
+  cutoff: MessageTuple,
+): Promise<void> {
+  const base = {
+    threadId: thread.id,
+    resourceId: thread.resourceId,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  } as const;
+  const { messages: earliest } = await memoryStore.listMessages({
+    ...base,
+    perPage: 1,
+    page: 0,
+    filter: { dateRange: { end: cutoff.createdAt } },
+  });
+  const first = earliest[0];
+  if (!first) return;
+  let candidates = [first];
+  if (first.createdAt.getTime() === cutoff.createdAt.getTime()) {
+    candidates = (
+      await memoryStore.listMessages({
+        ...base,
+        perPage: false,
+        filter: { dateRange: { start: cutoff.createdAt, end: cutoff.createdAt } },
+      })
+    ).messages;
+  }
+  if (candidates.some(message => compareMessageTuples(message, cutoff) <= 0)) {
+    throw createThreadBranchError(
+      'BRANCH_LINEAGE_CORRUPT',
+      `Thread "${thread.id}" contains a message outside its branch segment.`,
+    );
+  }
+}
+
+/**
+ * The same lineage checks as `resolveThreadLineage`, read with targeted lookups: each fork point is
+ * fetched by id and each branch segment is checked at its lower bound, so validating a lineage never
+ * loads the message histories along it.
+ */
+export async function validateThreadLineage(
+  memoryStore: MemoryStorage,
+  threadId: string,
+  options: { includePending?: boolean } = {},
+): Promise<ResolvedThreadLineageEntry[]> {
+  const entries = await resolveThreadLineageEntries(memoryStore, threadId, options);
+  for (const [index, entry] of entries.entries()) {
+    if (!entry.branch) continue;
+    const cutoff = { createdAt: entry.branch.branchPointCreatedAt, id: entry.branch.branchPointMessageId };
+    const { messages } = await memoryStore.listMessagesById({ messageIds: [cutoff.id] });
+    const branchPoint = messages.find(message => message.id === cutoff.id);
+    const ownerIndex = branchPoint ? entries.findIndex(candidate => candidate.thread.id === branchPoint.threadId) : -1;
+    // A fork point is reachable when it belongs to an earlier thread in the lineage and every
+    // branch between that thread and this one forked at or after it.
+    const reachable =
+      branchPoint !== undefined &&
+      ownerIndex >= 0 &&
+      ownerIndex < index &&
+      branchPoint.createdAt.getTime() === cutoff.createdAt.getTime() &&
+      branchPoint.resourceId === entry.thread.resourceId &&
+      entries.slice(ownerIndex + 1, index).every(between => {
+        const bound = between.branch!;
+        return (
+          compareMessageTuples(branchPoint, {
+            createdAt: bound.branchPointCreatedAt,
+            id: bound.branchPointMessageId,
+          }) <= 0
+        );
+      });
+    if (!reachable) {
+      throw createThreadBranchError('BRANCH_LINEAGE_CORRUPT', 'Stored thread branch point is not reachable.');
+    }
+    await assertBranchSegmentStartsAfterFork(memoryStore, entry.thread, cutoff);
+  }
+  return entries;
+}
+
 export async function resolveThreadLineage(
   memoryStore: MemoryStorage,
   threadId: string,
