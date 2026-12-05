@@ -1,6 +1,6 @@
 import type { InstalledBoardInfo, WorkItemStageEntry } from '@mastra/client-js';
 
-import { movesGraph as layoutMovesGraph, phaseOf, phaseLabel, boardPhaseIconKind } from '..';
+import { movesGraph as layoutMovesGraph, phaseOf, phaseLabel } from '..';
 import type { MovesGraphPhase } from '..';
 
 /**
@@ -17,11 +17,13 @@ export function movesGraphPhases(
     ...new Set(history.map(entry => entry.stage).filter(stage => !onBoard.has(stage))),
   ];
   return stages.map(stage => {
-    const kind = phaseOf(board, stage)?.kind;
+    const phase = phaseOf(board, stage);
+    const kind = phase?.kind;
     return {
       id: stage,
       name: phaseLabel(board, stage),
-      kind: boardPhaseIconKind(board, stage),
+      kind,
+      icon: phase?.icon,
       working: kind === 'working',
       terminal: kind === 'terminal',
     };

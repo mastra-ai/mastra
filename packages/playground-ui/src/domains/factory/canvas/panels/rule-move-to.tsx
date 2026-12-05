@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import { CellRow, FLOW_CELL, StaticPill } from '../flow-parts';
 import type { RuleTargetBoard } from './types';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger } from '@/ds/components/Select';
@@ -13,7 +13,7 @@ function PhasePill({ board, phaseKey }: { board: RuleTargetBoard | undefined; ph
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       {board && phase ? (
-        <BoardStageIcon stage={phase.id} kind={phaseIconKind(board.id, phase.kind)} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
       ) : (
         <IconCircleDashed className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
       )}

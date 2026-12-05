@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import type { BoardPhaseKind } from '../../board/board-icons';
 import { InlineText } from '../inline-text';
 import type { PanelPhase } from './types';
@@ -23,7 +23,6 @@ const KIND_ORDER: readonly BoardPhaseKind[] = ['resting', 'working', 'terminal']
 /** The phase's icon, name, kind and card count, its description below, and the panel's close button. */
 export function PhaseHeader({
   phase,
-  boardId,
   total,
   readOnly,
   kindLocked,
@@ -33,7 +32,6 @@ export function PhaseHeader({
   onClose,
 }: {
   phase: PanelPhase;
-  boardId: string;
   total: number | undefined;
   readOnly: boolean;
   kindLocked: boolean;
@@ -50,7 +48,7 @@ export function PhaseHeader({
       {/* The icon sits in the steps' column, so the title, the description and each step's settings share one edge. */}
       <div className="flex min-h-7 min-w-0 items-center gap-2 pl-1">
         <span className="grid size-icon-md shrink-0 place-items-center">
-          <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+          <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         </span>
         <Txt as="h2" variant="card-title-strong" className="min-w-0 truncate">
           <InlineText

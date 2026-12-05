@@ -75,7 +75,6 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   defaultSession: string;
   /** The Factory tools a phase can grant. */
   phaseTools: readonly PhaseToolOption<Tool>[];
-  boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
   total: number | undefined;
@@ -130,7 +129,6 @@ export function PhaseSettingsPanel<Tool extends string>({
   outcomes,
   defaultSession,
   phaseTools,
-  boardId,
   disabled,
   total,
   autoStartConditions,
@@ -167,7 +165,6 @@ export function PhaseSettingsPanel<Tool extends string>({
         <PhaseRunsPanel
           phase={phase}
           phases={phases}
-          boardId={boardId}
           defaultSession={defaultSession}
           phaseTools={phaseTools}
           disabled={disabled}
@@ -203,7 +200,6 @@ export function PhaseSettingsPanel<Tool extends string>({
     <SidePanel label={phase.name}>
       <PhaseHeader
         phase={phase}
-        boardId={boardId}
         total={total}
         readOnly={disabled}
         kindLocked={kindLocked}
@@ -347,7 +343,6 @@ export function PhaseSettingsPanel<Tool extends string>({
           phases={phases}
           next={nextPhases}
           required={requiredNextPhases}
-          boardId={boardId}
           disabled={disabled}
           onChange={onNextPhases}
         />

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { DragPayload } from './board-drag';
-import { BoardStageIcon, stageHeaderTintClass } from './board-icons';
-import type { BoardPhaseKind, BoardStageId } from './board-icons';
+import { PhaseIcon, laneHeaderTintClass, phaseAppearance } from './board-icons';
+import type { BoardStageId, PhaseLook } from './board-icons';
 import { BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS } from './board-layout';
 import { useBoardDropZone } from './use-board-drop-zone';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
@@ -32,7 +32,7 @@ export function BoardList({ children }: { children: ReactNode }) {
 export function BoardListGroup({
   stage,
   label,
-  phaseKind,
+  phase,
   count,
   countLabel,
   action,
@@ -44,7 +44,8 @@ export function BoardListGroup({
 }: {
   stage: BoardStageId;
   label: string;
-  phaseKind?: BoardPhaseKind;
+  /** What the phase's icon and header tint are drawn from: its stored icon and its kind. */
+  phase?: PhaseLook;
   /** Beside the label: the group's card count, or a skeleton while the cards load. */
   count: ReactNode;
   /** The count as the group's toggle announces it, once it is known. */
@@ -72,7 +73,7 @@ export function BoardListGroup({
         className={cn(
           'col-span-full transition-colors motion-reduce:transition-none',
           BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS,
-          dropZone.isDragOver ? 'bg-fill-hover' : stageHeaderTintClass(stage, phaseKind),
+          dropZone.isDragOver ? 'bg-fill-hover' : laneHeaderTintClass(phaseAppearance(phase ?? {})),
         )}
       >
         <h2 className="m-0 min-w-0 flex-1">
@@ -81,7 +82,7 @@ export function BoardListGroup({
             className="flex w-full items-center gap-2 text-left"
           >
             <DisclosureChevron direction="right" className="size-3.5" />
-            <BoardStageIcon stage={stage} kind={phaseKind} decorative />
+            <PhaseIcon kind={phase?.kind} icon={phase?.icon} decorative />
             <Txt as="span" variant="label" tone="ink" className="truncate font-semibold">
               {label}
             </Txt>

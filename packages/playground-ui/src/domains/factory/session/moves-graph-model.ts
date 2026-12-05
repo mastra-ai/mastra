@@ -1,6 +1,6 @@
 import { addDays, differenceInCalendarDays, startOfDay } from 'date-fns';
 
-import type { BoardPhaseKind } from '../board/board-icons';
+import type { PhaseLook } from '../board/board-icons';
 import { formatClock, formatShortDate } from '@/utils/date-format';
 
 export interface MovesGraphEntry {
@@ -9,11 +9,10 @@ export interface MovesGraphEntry {
   exitedAt?: string | null;
 }
 
-export interface MovesGraphPhase {
+/** A lane of the graph, drawn with the phase's icon and color. */
+export interface MovesGraphPhase extends PhaseLook {
   id: string;
   name: string;
-  /** Icon kind; leave unset where the board draws its own stage art. */
-  kind?: BoardPhaseKind;
   /** Stays in a working phase draw solid; others draw hatched: the card waits there, no agent runs. */
   working?: boolean;
   /** An end state: a card resting there marks a moment, not a stretch of time. */
