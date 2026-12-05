@@ -83,7 +83,7 @@ describe("A phase's icon", () => {
 
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     const body = saved.mock.calls[0][0];
-    expect(body.phases.find(phase => phase.key === 'planning')?.icon).toBeNull();
+    expect(body.phases.find(phase => phase.key === 'planning')).not.toHaveProperty('icon');
     expect(body.phases.filter(phase => phase.key !== 'planning')).toEqual(
       storedWorkBoard().board.phases.filter(phase => phase.key !== 'planning'),
     );

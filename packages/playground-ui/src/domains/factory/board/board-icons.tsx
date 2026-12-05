@@ -35,7 +35,7 @@ const KIND_APPEARANCES = {
  */
 // eslint-disable-next-line react-refresh/only-export-components -- helper intentionally co-located with the components that use it
 export function phaseAppearance({ kind, icon }: PhaseLook): IconAppearance {
-  return parseIconAppearance(icon) ?? KIND_APPEARANCES[kind ?? 'resting'];
+  return parseIconAppearance(icon) ?? KIND_APPEARANCES[kind ?? 'resting'] ?? KIND_APPEARANCES.resting;
 }
 
 // Classes are written out in full so Tailwind can find them.

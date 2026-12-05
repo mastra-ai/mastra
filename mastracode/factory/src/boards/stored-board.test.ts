@@ -126,6 +126,29 @@ describe('boards authored through the API', () => {
     expect(board.initialPhase).toBe('inbox');
   });
 
+  it('keep their icons, and still load when a row edited by hand holds a malformed one', () => {
+    const rocket = { name: 'rocket', color: 'orange' };
+    const kept = compileStoredBoard({
+      key: 'bugs',
+      name: 'Bugs',
+      icon: rocket,
+      phases: [{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: rocket }, ...phases().slice(1)],
+    });
+    expect(kept.icon).toEqual(rocket);
+    expect(kept.phases.inbox!.icon).toEqual(rocket);
+
+    const malformed = { name: 'Rocket Ship', color: '#ff8800' };
+    const board = compileStoredBoard({
+      key: 'bugs',
+      name: 'Bugs',
+      icon: malformed,
+      phases: [{ key: 'inbox', name: 'Inbox', kind: 'resting', icon: malformed }, ...phases().slice(1)],
+    });
+    expect(board.icon).toBeUndefined();
+    expect(board.phases.inbox!.icon).toBeUndefined();
+    expect(board.initialPhase).toBe('inbox');
+  });
+
   it('keep the agent a phase names through save and reload, and leave code-agent phases unchanged', () => {
     const agentId = '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f';
     const stored = (runner: StoredPhaseInput['runner']) =>

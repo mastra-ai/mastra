@@ -20,6 +20,7 @@ import {
   LeaveDialog,
   TestInput,
   usePhoneLayout,
+  draftBody,
   draftChanged,
   movePhase,
   phaseHasProblem,
@@ -256,16 +257,7 @@ function BoardCanvasRoot({
                 stale={stale}
                 error={save.refusal?.reasons}
                 saving={save.running}
-                onSave={() =>
-                  save.send({
-                    name: draft.name,
-                    description: draft.description,
-                    // A replace clears an icon it leaves out, and a server from before icons refuses the key.
-                    ...(draft.icon && { icon: draft.icon }),
-                    phases: draft.phases,
-                    expectedRevision: board.revision ?? 0,
-                  })
-                }
+                onSave={() => save.send({ ...draftBody(draft), expectedRevision: board.revision ?? 0 })}
                 onDiscard={discardEdits}
                 onReload={onReload}
               />

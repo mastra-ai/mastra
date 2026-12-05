@@ -38,6 +38,10 @@ describe('phaseAppearance', () => {
 
   it('draws a phase of unknown kind as resting', () => {
     expect(phaseAppearance({})).toEqual({ name: 'circle-dashed', color: 'neutral' });
+    // A kind a newer server added reaches the UI untyped, as it does over the wire.
+    const newerKind: BoardPhaseKind = JSON.parse('"archived"');
+    expect(phaseAppearance({ kind: newerKind })).toEqual({ name: 'circle-dashed', color: 'neutral' });
+    expect(laneTintClass(phaseAppearance({ kind: newerKind }))).toBe('bg-fill-subtle');
   });
 
   it('falls back to the kind default for an icon name this build does not know', () => {
