@@ -150,10 +150,12 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     this.#ttl = ttl;
   }
 
-  processInputStep({ tools, providerOptions, state }: ProcessInputStepArgs) {
+  processInputStep({ tools, activeTools, providerOptions, state }: ProcessInputStepArgs) {
     if (!state) return;
-    const toolMarks = Object.values(tools ?? {})
-      .map(tool => (tool as { providerOptions?: unknown } | undefined)?.providerOptions)
+    // Only tools the step sends carry marks to Anthropic; an inactive tool's mark takes no slot.
+    const toolMarks = Object.entries(tools ?? {})
+      .filter(([name]) => !activeTools || activeTools.includes(name))
+      .map(([, tool]) => (tool as { providerOptions?: unknown } | undefined)?.providerOptions)
       .filter(hasCacheMark)
       .map((options): CacheMark => ({ message: -1, part: 0, ttl: ttlOf(options) }));
     const requestMark: CacheMark[] = hasCacheMark(providerOptions)
