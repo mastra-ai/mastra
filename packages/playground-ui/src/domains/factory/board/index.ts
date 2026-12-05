@@ -13,7 +13,6 @@ export * from './board-stage-cards';
 export * from './board-view-controls-layout';
 export * from './board-virtual-scroll';
 export * from './inline-work-item-composer';
-export * from './intake-icon';
 export * from './load-more-sentinel';
 export * from './properties-menu';
 export * from './skeleton-rows';

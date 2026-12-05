@@ -7,9 +7,10 @@ import type { CSSProperties } from 'react';
 import type { BoardInfo, TrackLayout, TrackPin, TrackSpan, TrackStage } from '@mastra/playground-ui/domains/factory';
 import {
   phaseLabel,
-  boardPhaseIconKind,
-  stageStrongTintClass,
-  stageTintClass,
+  laneStrongTintClass,
+  laneTintClass,
+  phaseAppearance,
+  phaseLookOf,
   unfocusedStageClass,
   elapsedLabel,
   trackMomentLabel,
@@ -147,8 +148,8 @@ export function SessionTrack({
             className={cn(
               'pointer-events-none absolute inset-y-0 rounded-[3px]',
               focus?.key === stageKey(stage)
-                ? stageStrongTintClass(stage.stage, boardPhaseIconKind(board, stage.stage))
-                : stageTintClass(stage.stage, boardPhaseIconKind(board, stage.stage)),
+                ? laneStrongTintClass(phaseAppearance(phaseLookOf(board, stage.stage)))
+                : laneTintClass(phaseAppearance(phaseLookOf(board, stage.stage))),
               fadedUnlessFocused(stageKey(stage)),
             )}
             style={{ left: `${stage.left}%`, width: `max(calc(${stage.width}% - 2px), 2px)` }}

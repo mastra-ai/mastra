@@ -1,5 +1,6 @@
+import type { IconName } from '@internal/icons';
 import type { ComponentType } from 'react';
-import type { IconName } from './lib/icon-appearance';
+import { BurstIcon } from '@/ds/icons/BurstIcon';
 import type { CentralIconProps } from '@/ds/icons/central/create-central-icon';
 import { IconAgents } from '@/ds/icons/central/IconAgents';
 import { IconArchive } from '@/ds/icons/central/IconArchive';
@@ -21,6 +22,9 @@ import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
 import { IconChatBubbles } from '@/ds/icons/central/IconChatBubbles';
 import { IconChecklist } from '@/ds/icons/central/IconChecklist';
 import { IconChip } from '@/ds/icons/central/IconChip';
+import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
+import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
+import { IconCircleX } from '@/ds/icons/central/IconCircleX';
 import { IconClock } from '@/ds/icons/central/IconClock';
 import { IconCloud } from '@/ds/icons/central/IconCloud';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
@@ -116,6 +120,9 @@ import { IconVideoClip } from '@/ds/icons/central/IconVideoClip';
 import { IconWallet3 } from '@/ds/icons/central/IconWallet3';
 import { IconWebhooks } from '@/ds/icons/central/IconWebhooks';
 import { IconZap } from '@/ds/icons/central/IconZap';
+import { CircleArrowIcon } from '@/ds/icons/CircleArrowIcon';
+import { MergeRequestIcon } from '@/ds/icons/MergeRequestIcon';
+import { ProgressHalfIcon, ProgressQuarterIcon } from '@/ds/icons/ProgressPieIcon';
 
 export interface IconCatalogEntry {
   label: string;
@@ -241,4 +248,36 @@ export const ICON_CATALOG = {
   tools: { label: 'Tools', keywords: ['maintenance', 'wrench', 'fix', 'repair'], Glyph: IconMaintenance },
   train: { label: 'Train', keywords: ['release', 'transport', 'schedule'], Glyph: IconTrainFrontView },
   video: { label: 'Video', keywords: ['clip', 'movie', 'recording'], Glyph: IconVideoClip },
+  burst: { label: 'Burst', keywords: ['triage', 'sort', 'rays', 'spark'], Glyph: BurstIcon },
+  'circle-arrow': {
+    label: 'Arrow in circle',
+    keywords: ['intake', 'incoming', 'arrive', 'enter'],
+    Glyph: CircleArrowIcon,
+  },
+  'circle-check': {
+    label: 'Check in circle',
+    keywords: ['done', 'complete', 'success', 'finished'],
+    Glyph: IconCircleCheck,
+  },
+  'circle-dashed': {
+    label: 'Dashed circle',
+    keywords: ['waiting', 'idle', 'pending', 'empty'],
+    Glyph: IconCircleDashed,
+  },
+  'circle-x': { label: 'X in circle', keywords: ['canceled', 'closed', 'failed', 'stop'], Glyph: IconCircleX },
+  'merge-request': {
+    label: 'Merge request',
+    keywords: ['review', 'git', 'pull request', 'change'],
+    Glyph: MergeRequestIcon,
+  },
+  'progress-half': {
+    label: 'Half done',
+    keywords: ['progress', 'working', 'building', 'pie'],
+    Glyph: ProgressHalfIcon,
+  },
+  'progress-quarter': {
+    label: 'Quarter done',
+    keywords: ['progress', 'planning', 'started', 'pie'],
+    Glyph: ProgressQuarterIcon,
+  },
 } satisfies Record<IconName, IconCatalogEntry>;

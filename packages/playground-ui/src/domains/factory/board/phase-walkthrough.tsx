@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
 
-import { BoardStageIcon, phaseIconKind } from './board-icons';
-import type { BoardPhaseKind } from './board-icons';
+import { PhaseIcon } from './board-icons';
+import type { BoardPhaseKind, PhaseLook } from './board-icons';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowInbox } from '@/ds/icons/central/IconArrowInbox';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
@@ -48,20 +48,18 @@ export function Muted({ children }: { children: ReactNode }) {
 
 /** The phases a card can move to from here, each with its icon, or that it stays put. */
 export function NextPhases({
-  boardId,
   next,
   phases,
 }: {
-  boardId: string;
   next: readonly string[];
-  phases: readonly { key: string; name: string; kind: BoardPhaseKind }[];
+  phases: readonly (PhaseLook & { key: string; name: string })[];
 }) {
   if (next.length === 0) return <Muted>Stays here</Muted>;
   return next.map(key => {
     const target = phases.find(candidate => candidate.key === key);
     return (
       <span key={key} className="flex min-w-0 items-center gap-1.5">
-        {target && <BoardStageIcon stage={key} kind={phaseIconKind(boardId, target.kind)} decorative />}
+        {target && <PhaseIcon kind={target.kind} icon={target.icon} decorative />}
         <span className="truncate">{target?.name ?? key}</span>
       </span>
     );
@@ -77,7 +75,7 @@ export function unattended(kind: BoardPhaseKind) {
 }
 
 /** What the walkthrough reads from a phase; the host words tool labels and approval. */
-export interface PhaseOutline {
+export interface PhaseOutline extends PhaseLook {
   key: string;
   name: string;
   kind: BoardPhaseKind;
@@ -93,14 +91,12 @@ export interface PhaseOutline {
  * where the card can go next.
  */
 export function PhaseWalkthrough({
-  boardId,
   phase,
   phases,
   arrivals,
   starts,
   agent,
 }: {
-  boardId: string;
   phase: PhaseOutline;
   phases: readonly PhaseOutline[];
   arrivals: ReactNode;
@@ -139,7 +135,7 @@ export function PhaseWalkthrough({
         </Step>
       )}
       <Step label="Next" icon={IconArrowRight}>
-        <NextPhases boardId={boardId} next={phase.nextPhases ?? []} phases={phases} />
+        <NextPhases next={phase.nextPhases ?? []} phases={phases} />
       </Step>
     </ol>
   );
@@ -147,7 +143,6 @@ export function PhaseWalkthrough({
 
 /** A phase's setup read top to bottom, with the host's header actions beside its name. */
 export function PhaseSetupCard({
-  boardId,
   phase,
   phases,
   label,
@@ -156,7 +151,6 @@ export function PhaseSetupCard({
   starts,
   agent,
 }: {
-  boardId: string;
   phase: PhaseOutline;
   phases: readonly PhaseOutline[];
   label: string;
@@ -168,20 +162,13 @@ export function PhaseSetupCard({
   return (
     <>
       <div className="flex items-center gap-2">
-        <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         <Txt as="span" variant="label" tone="ink" className="min-w-0 flex-1 truncate">
           {label}
         </Txt>
         {actions && <div className="-mr-1.5 flex items-center">{actions}</div>}
       </div>
-      <PhaseWalkthrough
-        boardId={boardId}
-        phase={phase}
-        phases={phases}
-        arrivals={arrivals}
-        starts={starts}
-        agent={agent}
-      />
+      <PhaseWalkthrough phase={phase} phases={phases} arrivals={arrivals} starts={starts} agent={agent} />
     </>
   );
 }

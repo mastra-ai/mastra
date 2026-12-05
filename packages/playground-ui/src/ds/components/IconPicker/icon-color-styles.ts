@@ -1,4 +1,4 @@
-import type { IconColor } from './lib/icon-appearance';
+import type { IconColor } from '@internal/icons';
 
 export interface IconColorStyle {
   label: string;

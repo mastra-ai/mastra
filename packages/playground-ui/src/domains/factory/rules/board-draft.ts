@@ -33,15 +33,38 @@ export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen
 export interface BoardDraft {
   name: string;
   description: string | null;
+  icon: NonNullable<StoredBoardInfo['icon']> | null;
   phases: StoredPhaseInfo[];
 }
 
-export function draftOf(board: Pick<StoredBoardInfo, 'name' | 'description' | 'phases'>): BoardDraft {
-  return { name: board.name, description: board.description ?? null, phases: board.phases };
+/** The stored fields a draft edits. */
+type DraftedBoard = Pick<StoredBoardInfo, 'name' | 'description' | 'icon' | 'phases'>;
+
+export function draftOf(board: DraftedBoard): BoardDraft {
+  return {
+    name: board.name,
+    description: board.description ?? null,
+    icon: board.icon ?? null,
+    // A server from before icons sends phases without the key; unset reads the same either way.
+    phases: board.phases.map(phase => ({ ...phase, icon: phase.icon ?? null })),
+  };
 }
 
-export function draftChanged(draft: BoardDraft, board: StoredBoardInfo): boolean {
+export function draftChanged(draft: BoardDraft, board: DraftedBoard): boolean {
   return JSON.stringify(draft) !== JSON.stringify(draftOf(board));
+}
+
+/**
+ * The replace body that saves a draft. Unset icons stay out of it: a replace clears what it leaves out, and a
+ * server from before icons refuses the key.
+ */
+export function draftBody({ name, description, icon, phases }: BoardDraft) {
+  return {
+    name,
+    description,
+    ...(icon && { icon }),
+    phases: phases.map(({ icon: phaseIcon, ...phase }) => ({ ...phase, ...(phaseIcon && { icon: phaseIcon }) })),
+  };
 }
 
 /** Every other phase when `nextPhases` is unset, none from a terminal phase, as the server reads it. */
@@ -222,6 +245,7 @@ export function starterBoard(): BoardDraft {
   return {
     name: '',
     description: null,
+    icon: null,
     phases: [
       { key: 'backlog', name: 'Backlog', kind: 'resting', nextPhases: ['doing'] },
       { key: 'doing', name: 'Doing', kind: 'working', runner: { context: 'work' }, nextPhases: ['done'] },

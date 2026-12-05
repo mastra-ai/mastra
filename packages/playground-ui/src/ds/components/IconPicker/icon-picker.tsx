@@ -2,6 +2,8 @@
 
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
+import { ICON_COLORS, ICON_NAMES } from '@internal/icons';
+import type { IconAppearance, IconColor, IconName } from '@internal/icons';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
@@ -9,8 +11,6 @@ import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { IconTile } from './icon-tile';
 import { cellForKey, diagonalFromTopLeft, isGridKey } from './lib/grid-navigation';
-import { ICON_COLORS, ICON_NAMES } from './lib/icon-appearance';
-import type { IconAppearance, IconColor, IconName } from './lib/icon-appearance';
 import { searchIcons } from './lib/icon-search';
 import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
@@ -359,6 +359,13 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
   );
 }
 
+/** Whether glyphs can pulse: the reader allows motion and the browser has Web Animations (jsdom has none). */
+function canPulse() {
+  return (
+    typeof Element.prototype.animate === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export interface IconPickerGridProps {
   label?: string;
   /** Names the first cell, the host's `fallback`, which removes the icon. */
@@ -393,7 +400,7 @@ export function IconPickerGrid({
     shownColor.current = color;
     for (const pulse of pulses.current) pulse.cancel();
     pulses.current = [];
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!canPulse()) return;
     // The default cell keeps its neutral color, so it stays still.
     for (let index = withDefault ? 1 : 0; index < count; index += 1) {
       // The glyph, not the cell, so the selected tile and the focus ring hold still.

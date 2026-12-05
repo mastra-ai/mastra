@@ -1,3 +1,4 @@
+import type { IconAppearance } from '@internal/icons';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import {
@@ -9,7 +10,6 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
-import type { IconAppearance } from './lib/icon-appearance';
 import { Field, FieldLabel } from '@/ds/components/Field';
 import { Input } from '@/ds/components/Input';
 import { Txt } from '@/ds/components/Txt';

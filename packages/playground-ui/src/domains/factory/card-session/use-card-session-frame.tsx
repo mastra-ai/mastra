@@ -3,7 +3,7 @@ import type { CardContextSession, WorkItem, WorkItemSessionRef } from '@internal
 import type { InstalledBoardInfo, PullRequestSubscription } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
-import { boardPhaseIconKind } from '../card/board-flow';
+import { phaseLookOf } from '../card/board-flow';
 import { currentItemStage, phaseLabel } from '../card/board-stages';
 import type { CardControls } from '../card-panel/card-controls';
 import type { CardWorkspaceSlot } from '../card-panel/card-panel-host';
@@ -135,7 +135,7 @@ export function useCardSessionFrame({
         />
       ) : stage !== undefined && note ? (
         <CardStageSummary
-          phase={{ id: stage, name: phaseLabel(board, stage), kind: boardPhaseIconKind(board, stage) }}
+          phase={{ id: stage, name: phaseLabel(board, stage), ...phaseLookOf(board, stage) }}
           note={note}
         />
       ) : undefined,

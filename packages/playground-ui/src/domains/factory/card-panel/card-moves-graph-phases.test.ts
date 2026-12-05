@@ -17,20 +17,30 @@ const work: InstalledBoardInfo = {
   name: 'Work',
   title: 'Work',
   initialPhase: 'intake',
-  phases: [phase('intake', 'resting'), phase('execute', 'working'), phase('done', 'terminal')],
+  phases: [
+    phase('intake', 'resting'),
+    { ...phase('execute', 'working'), icon: { name: 'progress-half', color: 'blue' } },
+    phase('done', 'terminal'),
+  ],
 };
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 4, 12, minute)).toISOString();
 
 describe('movesGraphPhases', () => {
-  it('reads working and end states from the board even where the board draws its own stage art', () => {
+  it("reads each lane's icon, kind and end state from the board, and leaves a phase the board dropped bare", () => {
     const phases = movesGraphPhases([{ stage: 'qa-old', enteredAt: at(0) }], work);
 
-    expect(phases.map(({ id, kind, working, terminal }) => ({ id, kind, working, terminal }))).toEqual([
-      { id: 'intake', kind: undefined, working: false, terminal: false },
-      { id: 'execute', kind: undefined, working: true, terminal: false },
-      { id: 'done', kind: undefined, working: false, terminal: true },
-      { id: 'qa-old', kind: undefined, working: false, terminal: false },
+    expect(phases.map(({ id, kind, icon, working, terminal }) => ({ id, kind, icon, working, terminal }))).toEqual([
+      { id: 'intake', kind: 'resting', icon: undefined, working: false, terminal: false },
+      {
+        id: 'execute',
+        kind: 'working',
+        icon: { name: 'progress-half', color: 'blue' },
+        working: true,
+        terminal: false,
+      },
+      { id: 'done', kind: 'terminal', icon: undefined, working: false, terminal: true },
+      { id: 'qa-old', kind: undefined, icon: undefined, working: false, terminal: false },
     ]);
   });
 

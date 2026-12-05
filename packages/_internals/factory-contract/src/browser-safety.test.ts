@@ -6,12 +6,13 @@ import ts from 'typescript-classic';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Guards the package's one promise: everything reachable from index.ts loads in a browser.
-// Runtime imports may reach only relative files, zod and core's browser-safe entries; type-only imports may also reach
+// Runtime imports may reach only relative files, zod, @internal/icons and core's browser-safe entries; type-only imports may also reach
 // @mastra/core, which the build erases.
 
 const SRC = dirname(fileURLToPath(import.meta.url));
-// Core entries whose own build guard (browserSafeEntries) proves them browser-safe.
-const RUNTIME_PACKAGES = new Set(['zod', '@mastra/core/error', '@mastra/core/llm/reasoning']);
+// Core entries whose own build guard (browserSafeEntries) proves them browser-safe, and the icon
+// vocabulary, which imports only zod.
+const RUNTIME_PACKAGES = new Set(['zod', '@mastra/core/error', '@mastra/core/llm/reasoning', '@internal/icons']);
 const TYPE_PACKAGE_PREFIX = '@mastra/core/';
 
 interface Import {
