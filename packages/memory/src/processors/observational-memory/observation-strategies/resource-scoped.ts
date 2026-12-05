@@ -109,10 +109,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const currentThread = await this.storage.getThreadById({ threadId: currentThreadId });
       allThreads = currentThread?.resourceId === this.resourceId ? [currentThread] : [];
     } else {
-      const { threads: resourceThreads } = await this.storage.listThreads({
-        filter: { resourceId: this.resourceId },
-        perPage: false,
-      });
+      const { threads: resourceThreads } = await this.storage.listThreads({ filter: { resourceId: this.resourceId } });
       allThreads = resourceThreads.filter(thread => !parseThreadBranchMetadata(thread));
     }
     const threadMetadataMap = new Map<string, { lastObservedAt?: string }>();

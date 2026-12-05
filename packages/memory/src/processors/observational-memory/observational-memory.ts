@@ -26,7 +26,7 @@ import {
   persistGeneratedMessages,
   persistMessagesWithThreadCreation,
 } from '../../branching/core-compat';
-import { compareMessageTuples, parseThreadBranchMetadata } from '../../branching/lineage';
+import { compareMessageTuples, parseThreadBranchMetadata, resourceHasBranch } from '../../branching/lineage';
 import { getThreadBranchParticipation } from '../../branching/query';
 import { WORKING_MEMORY_STATE_ID } from '../working-memory-state/processor';
 import { getMarkerActivationTTL, resolveActivationTTL } from './activation-ttl';
@@ -2381,9 +2381,10 @@ export class ObservationalMemory {
       });
       messages = result.messages;
     } else if (this.scope === 'resource' && resourceId) {
-      const { threads } = await this.storage.listThreads({ filter: { resourceId }, perPage: false });
-      const safeThreads = threads.filter(thread => !thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY]);
-      if (safeThreads.length === threads.length) {
+      const hasBranch =
+        (await resourceHasBranch(this.storage, resourceId, 'ready')) ||
+        (await resourceHasBranch(this.storage, resourceId, 'pending'));
+      if (!hasBranch) {
         const result = await this.storage.listMessagesByResourceId({
           resourceId,
           perPage: false,
@@ -2393,6 +2394,8 @@ export class ObservationalMemory {
         });
         messages = result.messages;
       } else {
+        const { threads } = await this.storage.listThreads({ filter: { resourceId } });
+        const safeThreads = threads.filter(thread => !thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY]);
         const results = await Promise.all(
           safeThreads.map(thread =>
             this.storage.listMessages({
@@ -3301,7 +3304,7 @@ ${formattedMessages}
     const currentThread = await this.storage.getThreadById({ threadId: currentThreadId, resourceId });
     if (currentThread && parseThreadBranchMetadata(currentThread)) return undefined;
 
-    const { threads: allThreads } = await this.storage.listThreads({ filter: { resourceId }, perPage: false });
+    const { threads: allThreads } = await this.storage.listThreads({ filter: { resourceId } });
     const messagesByThread = new Map<string, MastraDBMessage[]>();
 
     // Fetch the OM record once so we can fall back to its lastObservedAt
