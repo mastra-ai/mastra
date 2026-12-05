@@ -79,7 +79,8 @@ function previewDecorations(view: EditorView): DecorationSet {
     if (!touches(selection, scope)) decorations.push(hiddenMark.range(span.from, span.to));
   };
 
-  // Block marks stay hidden while the caret is in the line, so its text doesn't jump sideways.
+  // Block marks stay hidden while the caret is in the line, so its text doesn't jump sideways, unless the editor
+  // reveals the markup of the lines being edited.
   const hideBlockMark = (span: Span, line: Line, decoration = hiddenMark) => {
     const end = blockMarksEnd(state, line);
     if (end === undefined || !blockMarksShown(state, line, end, selection)) {

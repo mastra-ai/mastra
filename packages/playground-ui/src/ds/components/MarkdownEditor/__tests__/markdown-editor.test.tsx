@@ -9,11 +9,20 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MarkdownEditor } from '../markdown-editor';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
-const open = (initial: string, { editable = true, files }: { editable?: boolean; files?: string[] } = {}) => {
+type OpenOptions = { editable?: boolean; files?: string[]; revealMarkupOnActiveLine?: boolean };
+
+const open = (initial: string, { editable = true, files, revealMarkupOnActiveLine }: OpenOptions = {}) => {
   const onChange = vi.fn<(value: string) => void>();
   render(
     <TooltipProvider>
-      <MarkdownEditor aria-label="Instructions" value={initial} onChange={onChange} editable={editable} files={files} />
+      <MarkdownEditor
+        aria-label="Instructions"
+        value={initial}
+        onChange={onChange}
+        editable={editable}
+        files={files}
+        revealMarkupOnActiveLine={revealMarkupOnActiveLine}
+      />
     </TooltipProvider>,
   );
   const textbox = screen.getByRole('textbox', { name: 'Instructions' });
@@ -74,14 +83,44 @@ describe('MarkdownEditor — what it shows', () => {
     ]);
   });
 
-  it('keeps headings, quotes and bullets in place while the caret is in them', () => {
+  it('shows the markdown of the line holding the caret, and keeps the other lines rendered', () => {
     const { textbox, view } = open('# Review\n> careful\n- one\n- two');
+
+    placeCaret(view, view.state.doc.line(1).to);
+    expect(shownLines(textbox)).toEqual(['# Review', 'careful', '• one', '• two']);
+
+    placeCaret(view, view.state.doc.line(3).to);
+    expect(shownLines(textbox)).toEqual(['Review', 'careful', '- one', '• two']);
+  });
+
+  it('shows the markdown of every line the selection touches', () => {
+    const { textbox, view } = open('# Review\n> careful\n- one\n- two');
+
+    select(view, 'careful\n- o');
+
+    expect(shownLines(textbox)).toEqual(['Review', '> careful', '- one', '• two']);
+  });
+
+  it('keeps headings, quotes and bullets rendered while the caret is in them when the markup stays hidden', () => {
+    const { textbox, view } = open('# Review\n> careful\n- one\n- two', { revealMarkupOnActiveLine: false });
     const before = shownLines(textbox);
 
     for (let number = 1; number <= view.state.doc.lines; number++) {
       placeCaret(view, view.state.doc.line(number).to);
       expect(shownLines(textbox)).toEqual(before);
     }
+  });
+
+  // jsdom applies no layered CSS, so the sizes and face these classes share with the renderer's h1–h3 are checked
+  // in a browser; this holds each level to its class.
+  it('marks each heading level with the class the renderer’s heading scale and title face apply to', () => {
+    const { textbox } = open('# Review\n## Steps\n### Notes\n#### Aside');
+    const marked = (className: string) => [...textbox.querySelectorAll(`.${className}`)].map(node => node.textContent);
+
+    expect(marked('cm-md-h1')).toEqual(['Review']);
+    expect(marked('cm-md-h2')).toEqual(['Steps']);
+    expect(marked('cm-md-h3')).toEqual(['Notes']);
+    expect(marked('cm-md-heading')).toEqual(['Review', 'Steps', 'Notes', 'Aside']);
   });
 
   it('shows the markup of an empty block while it is being written', () => {
@@ -110,8 +149,10 @@ describe('MarkdownEditor — what it shows', () => {
 });
 
 describe('MarkdownEditor — editing around hidden block marks', () => {
+  const openRendered = (initial: string) => open(initial, { revealMarkupOnActiveLine: false });
+
   it('types at the start of the heading text when the caret lands before its hidden marks', async () => {
-    const { view, saved } = open('Intro\n## Steps');
+    const { view, saved } = openRendered('Intro\n## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -125,7 +166,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     ['quote', '> Careful', 'Careful'],
     ['bullet', '- One', 'One'],
   ] as const)('turns a %s back into text with one Backspace at its start', async (_block, initial, expected) => {
-    const { view, saved } = open(`Intro\n${initial}`);
+    const { view, saved } = openRendered(`Intro\n${initial}`);
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -135,7 +176,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
   });
 
   it('moves left from the start of a heading to the end of the line above', async () => {
-    const { view } = open('Intro\n## Steps');
+    const { view } = openRendered('Intro\n## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -148,7 +189,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     ['a heading keeps its type and opens a text line', 'Intro\n## Steps', 'Intro\n\n## Steps'],
     ['a bullet opens an empty bullet', '- one\n- two', '- one\n-\n- two'],
   ] as const)('on Enter at its start, %s above', async (_title, initial, expected) => {
-    const { view, saved } = open(initial);
+    const { view, saved } = openRendered(initial);
     const user = userEvent.setup();
 
     placeCaret(view, view.state.doc.line(2).from);
@@ -158,7 +199,7 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
   });
 
   it('turns a heading into another block from a slash typed at its start', async () => {
-    const { view, saved } = open('## Steps');
+    const { view, saved } = openRendered('## Steps');
     const user = userEvent.setup();
 
     placeCaret(view, 0);
@@ -166,6 +207,18 @@ describe('MarkdownEditor — editing around hidden block marks', () => {
     await user.click(await firstOption());
 
     expect(saved()).toBe('### Steps');
+  });
+});
+
+describe('MarkdownEditor — editing next to shown block marks', () => {
+  it('keeps a heading and opens a text line above on Enter at the start of its text', async () => {
+    const { view, saved } = open('Intro\n## Steps');
+    const user = userEvent.setup();
+
+    placeCaret(view, 'Intro\n## '.length);
+    await user.keyboard('{Enter}');
+
+    expect(saved()).toBe('Intro\n\n## Steps');
   });
 });
 
@@ -576,7 +629,7 @@ describe('MarkdownEditor — slash menu', () => {
     const { view, saved } = open('- First step');
     const user = userEvent.setup();
 
-    placeCaret(view, 0);
+    placeCaret(view, '- '.length);
     await user.keyboard('/h2');
     const option = await firstOption();
     expect(screen.getAllByRole('option')).toHaveLength(1);

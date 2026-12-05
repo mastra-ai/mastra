@@ -98,11 +98,12 @@ const completionMenu = autocompletion({
   icons: false,
   tooltipClass: () =>
     cn(overlaySurfaceStyle, 'overflow-hidden rounded-xl p-1 font-body text-menu text-muted-foreground'),
-  // CodeMirror marks the highlighted row with `aria-selected`, where Base UI menus use `data-highlighted`.
+  // CodeMirror marks the highlighted row with `aria-selected`, where Base UI menus use `data-highlighted`. Only the
+  // keyboard moves it, so it is the one sign of what Enter or Tab will pick and takes the strong fill rung.
   optionClass: () =>
     cn(
       menuItemClass,
-      'aria-selected:bg-fill aria-selected:text-foreground aria-selected:[--control-icon:var(--control-icon-hover)]',
+      'aria-selected:bg-fill-strong aria-selected:text-foreground aria-selected:[--control-icon:var(--control-icon-hover)]',
     ),
 });
 
