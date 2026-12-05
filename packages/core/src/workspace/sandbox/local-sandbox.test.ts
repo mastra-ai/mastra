@@ -974,6 +974,24 @@ describe('LocalSandbox', () => {
         }
       });
 
+      it('adds --unshare-user --disable-userns only when disableUserNamespaces is set (#31617)', () => {
+        const workspacePath = '/path/to/workspace';
+        const { args: off } = buildBwrapCommand('echo 1', workspacePath, {});
+        expect(off).not.toContain('--disable-userns');
+
+        const { args: on } = buildBwrapCommand('echo 1', workspacePath, { disableUserNamespaces: true });
+        const i = on.indexOf('--unshare-user');
+        expect(i).toBeGreaterThanOrEqual(0);
+        expect(on[i + 1]).toBe('--disable-userns');
+        expect(i).toBeLessThan(on.indexOf('--'));
+
+        const { args: custom } = buildBwrapCommand('echo 1', workspacePath, {
+          bwrapArgs: ['--ro-bind', '/', '/'],
+          disableUserNamespaces: true,
+        });
+        expect(custom).not.toContain('--disable-userns');
+      });
+
       it('should generate a bwrap command with --bind when readOnly is false or undefined', () => {
         const workspacePath = '/path/to/workspace';
 

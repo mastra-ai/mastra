@@ -74,6 +74,15 @@ export interface NativeSandboxConfig {
   bwrapArgs?: string[];
 
   /**
+   * Stop sandboxed commands from creating their own user namespaces (Linux only).
+   * Adds `--unshare-user --disable-userns` to the generated bwrap arguments, so
+   * commands like `unshare -U` fail inside the sandbox. Requires bubblewrap 0.8.0+.
+   * Ignored when custom `bwrapArgs` are provided.
+   * @default false
+   */
+  disableUserNamespaces?: boolean;
+
+  /**
    * Restrict the sandbox's working directory to read-only access.
    * Spawned processes can read but not write files in the working directory.
    * Enforced at the OS level (seatbelt profile / bwrap --ro-bind); ignored when isolation is 'none'.

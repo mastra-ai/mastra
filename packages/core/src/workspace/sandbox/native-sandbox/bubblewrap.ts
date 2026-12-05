@@ -59,6 +59,11 @@ export function buildBwrapCommand(
   bwrapArgs.push('--unshare-ipc'); // IPC namespace
   bwrapArgs.push('--unshare-uts'); // UTS namespace (separate hostname)
 
+  // Block nested user namespaces (bubblewrap 0.8.0+)
+  if (config.disableUserNamespaces) {
+    bwrapArgs.push('--unshare-user', '--disable-userns');
+  }
+
   // Network isolation (unless explicitly allowed)
   if (!config.allowNetwork) {
     bwrapArgs.push('--unshare-net');
