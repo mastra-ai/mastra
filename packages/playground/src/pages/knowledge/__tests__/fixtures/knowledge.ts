@@ -27,6 +27,8 @@ export const knowledgeInstances: { instances: KnowledgeInstanceSummary[] } = {
   instances: [{ key: 'main', id: 'kb' }],
 };
 
+export const noKnowledgeInstances: { instances: KnowledgeInstanceSummary[] } = { instances: [] };
+
 export const orgScope = page({
   id: 'scope-acme',
   scopeId: 'scope-acme',

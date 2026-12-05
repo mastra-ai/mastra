@@ -1,4 +1,4 @@
-import { TriangleAlert, UserX } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 import type { ComponentType, ReactElement } from 'react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
@@ -45,7 +45,6 @@ export interface FlowRuleLine {
   conditions: readonly string[];
   /** Items it filed in the last 30 days; only rules that file new items count them. */
   filed: number | undefined;
-  skipsOutsiders: boolean;
   /** It only moves cards on its trigger, filing no new item. */
   movesCardsOnly: boolean;
   /** What is worth knowing about it, worst first. */
@@ -116,7 +115,6 @@ export function RuleChip({ line, LinkComponent: Link }: { line: FlowRuleLine; Li
         {line.filed !== undefined && (
           <span className="shrink-0 text-caption text-muted-foreground tabular-nums">{line.filed}</span>
         )}
-        {line.skipsOutsiders && <UserX className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />}
         {warned && <TriangleAlert className="size-icon-xs shrink-0 text-warning-indicator" aria-hidden />}
         {emphasis === 'elsewhere' && (
           <IconArrowUpRight className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />

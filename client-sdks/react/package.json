@@ -1,6 +1,6 @@
 {
   "name": "@mastra/react",
-  "version": "1.17.0",
+  "version": "1.18.0-alpha.4",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mastra-ai/mastra.git",
@@ -97,8 +97,8 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@storybook/react-vite": "^9.1.21",
-    "@tailwindcss/cli": "^4.3.3",
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/cli": "^4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.104.5",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.0",
@@ -111,7 +111,7 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "storybook": "^9.1.21",
-    "tailwindcss": "^4.3.3",
+    "tailwindcss": "^4.3.5",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vite": "^8.3.7",

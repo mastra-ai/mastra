@@ -1,2 +1,10 @@
 export { DatasetCompareVersionToolbar } from './dataset-compare-version-toolbar';
+export { DatasetCompareVersionToolbarError } from './dataset-compare-version-toolbar-error';
+export { DatasetCompareVersionToolbarSkeleton } from './dataset-compare-version-toolbar-skeleton';
+export type { DatasetCompareVersionToolbarErrorProps } from './dataset-compare-version-toolbar-error';
+export type { DatasetCompareVersionToolbarProps } from './dataset-compare-version-toolbar';
 export { DatasetCompareVersionsList } from './dataset-compare-versions-list';
+export { DatasetCompareVersionsListSkeleton } from './dataset-compare-versions-list-skeleton';
+export type { DatasetCompareVersionsListProps } from './dataset-compare-versions-list';
+export { DatasetVersionsPageLayout } from './dataset-versions-page-layout';
+export type { DatasetVersionsHeaderProps, DatasetVersionsPageLayoutProps } from './dataset-versions-page-layout';

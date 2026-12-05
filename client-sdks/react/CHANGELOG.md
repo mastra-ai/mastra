@@ -1,5 +1,476 @@
 # @mastra/react
 
+## 1.18.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/client-js@1.64.0-alpha.4
+
+## 1.18.0-alpha.3
+
+### Minor Changes
+
+- Added the Factory board settings and routing reads that `@mastra/playground-ui` used to make, so your app loads them and passes the results to the components. ([#32440](https://github.com/mastra-ai/mastra/pull/32440))
+
+  **New in `@mastra/react/hooks/factory`**
+
+  - Query options for each read, used by the hooks and by route loaders: `reroutePreviewQueryOptions`, `intakeOrderQueryOptions`, `notRoutedQueryOptions`, `skippedRulesQueryOptions`, `intakeDryRunQueryOptions`, `intakeTestQueryOptions` and `factorySkillsQueryOptions`
+  - Screen hooks that return the `status`, `data` and `actions` a screen takes, so every app composes a screen the same way: `useBoardSettingsScreen` (`BoardCanvas`), `useBoardRoutingScreen` (`RoutingPage` and its Not routed card), `useIntakeRuleFocus` (`RulePanel`), `useIntakeTestFocus` (`TestPanel`) and `useBoardPhaseRunners` (`PhasePanel`'s `runners`)
+  - `useUnsavedEdits` tracks an editor's unsaved edits, asks before the tab reloads or closes, and answers your router's navigation blocker with `blocksLeave(fromPage, toPage)`
+  - `useBoardSettingsScreen` reports a board the project hasn't installed as `status: 'missing'`
+  - The new query options keep their answer fresh for 15 to 60 seconds (`staleTime`), so a page doesn't refetch what its route loader just read, and their reads don't take the query's abort signal, so a loader's read outlives the page that started it
+  - `useIntakeRouteWriter` sends a rule's writes and answers with the rules as they read after them, for `RulePanel`'s `onWrite`. A failed write rejects; a failed read after writes that went through answers without `rules`, so they aren't sent twice
+  - `prefetchBoardSettings` and `prefetchBoardRouting` start every read of a board's settings or routing page on your `QueryClient`
+
+  ```tsx
+  const screen = useBoardSettingsScreen(factoryId, { boardId, phases, phaseKey, focus, onDeleted });
+  if (screen.status === 'success') return <BoardCanvas {...screen.data} {...screen.actions} {...rest} />;
+  ```
+
+  ```ts
+  import { prefetchBoardSettings } from '@mastra/react/hooks/factory';
+  import { boardCanvasPhasesRequest } from '@mastra/playground-ui/domains/factory';
+
+  prefetchBoardSettings(queryClient, client.getFactory(factoryId), {
+    board: boardId,
+    phases: boardCanvasPhasesRequest(boardId),
+    test,
+  });
+  ```
+
+- Factory board components no longer fetch. A host reads the board with `useBoardContent` from `@mastra/react` and passes values, promise callbacks and slots to `BoardContent`. ([#32439](https://github.com/mastra-ai/mastra/pull/32439))
+
+  Before:
+
+  ```tsx
+  import { BoardContent, prefetchBoardContent, useNewBoard } from '@mastra/playground-ui/domains/factory';
+
+  <BoardContent factoryProjectId={id} kind={board.id} definition={board} host={host} />;
+  prefetchBoardContent(queryClient, factory, { board, searchParams });
+  ```
+
+  After:
+
+  ```tsx
+  import {
+    BoardContent,
+    BoardPhaseSetupPanel,
+    boardPhasesRequestFromSearch,
+    useBoardRequest,
+  } from '@mastra/playground-ui/domains/factory';
+  import { prefetchBoardContent, useBoardContent, useNewBoard, usePhaseSetup } from '@mastra/react/hooks/factory';
+
+  const request = useBoardRequest({ factoryProjectId: id, definition: board, viewer: host.viewer });
+  const { phases, chrome, data, actions } = useBoardContent(id, board.id, request, host.viewer?.userId);
+  const setup = usePhaseSetup(id, board.id);
+  const phaseSetup = (phase: InstalledPhaseInfo) => {
+    const values = setup.forPhase(phase);
+    if (setup.intakeRoutes.isPending)
+      return <BoardPhaseSetupPanel.Skeleton definition={board} phase={phase} values={values} />;
+    if (setup.intakeRoutes.isError)
+      return <BoardPhaseSetupPanel.Error definition={board} phase={phase} values={values} />;
+    return (
+      <BoardPhaseSetupPanel
+        definition={board}
+        phase={phase}
+        values={values}
+        intakeRoutes={setup.intakeRoutes.data.intakeRoutes}
+      />
+    );
+  };
+  if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
+  if (!data) {
+    return (
+      <BoardContent.Skeleton
+        factoryProjectId={id}
+        definition={board}
+        request={request}
+        host={host}
+        data={chrome}
+        phaseSetup={phaseSetup}
+      />
+    );
+  }
+  return (
+    <BoardContent
+      factoryProjectId={id}
+      definition={board}
+      request={request}
+      host={host}
+      data={data}
+      actions={actions}
+      phaseSetup={phaseSetup}
+    />
+  );
+
+  prefetchBoardContent(queryClient, factory, { board, view: boardPhasesRequestFromSearch(board, searchParams) });
+  ```
+
+  **`@mastra/react/hooks/factory`**
+
+  - New hooks:
+    - `useBoardContent` returns the board's `phases` query, the `chrome` the skeleton shows, the `data` and the `actions`;
+    - `usePhaseSetup(factoryProjectId, board)` returns the project's `intakeRoutes` query and `forPhase(phase)`, the values `BoardPhaseSetupPanel` shows. Its auto-start switch saves the board at once.
+  - Moved from playground-ui: `prefetchBoardContent`, `boardDecisionsQueryOptions`, `useBoardDecisions`, `useItemDecisions`, `useAttentionReasons`, `boardActivityQueryOptions`, `useBoardActivity`, `useNewBoard`.
+  - `useNewBoard`'s `access` is now the intake routes query result: read `access.data?.canEdit`.
+  - `prefetchBoardContent` takes `view` instead of `searchParams`.
+  - The board's reads (catalog, stored board, intake routes, board view, filter options, run state, session activity, card and session reads, decisions) no longer pass the abort signal, and each has a `staleTime`. A read a route loader started finishes even when a loading state unmounts, and the page reuses it instead of sending it again.
+
+  **`@mastra/playground-ui`**
+
+  - `BoardContent`:
+    - takes `request`, `data`, `actions` and `phaseSetup`, plus an optional `intakePlaceholder` slot;
+    - no longer takes `kind`;
+    - gains `BoardContent.Skeleton`, which shows the real toolbar and phase setups while the cards load and stays mounted when they land, and `BoardContent.Error`.
+  - `BoardHost.intake` is `{ fed, unrouted }`. Show pending or failed intake through `intakePlaceholder`.
+  - `useBoardComposer(definition, { createItem, updateItem, transition })` replaces `useBoardComposer(factoryProjectId, definition)`.
+  - `useCardMoves({ boards, kind, items, transition, onFailure? })` replaces `useBoardItems({ factoryProjectId, kind, items })`.
+  - `BoardPhaseSetup` takes `arriving` (a count) and `agents` instead of `factoryId` and `phases`.
+  - New `BoardPhaseSetupPanel` (with `.Skeleton` and `.Error`) composes a phase's setup card from `usePhaseSetup` values. Pass it as `BoardContent`'s `phaseSetup` slot.
+  - `BoardPhaseSetupCard` takes `rules` and `starts` slots, for a host composing its own card.
+  - `StartsToggle` drops `pending` and `failed`. Its `onChange` returns a promise, and the toggle shows saving and failure itself.
+  - `LoadMoreSentinel.onLoadMore` returns a promise and shows the page loading until it settles. It keeps loading page after page while the end of the list stays in view.
+  - `RunQueueIndicator` takes `boards`, and its `queue` prop is required.
+  - `WorkItemCard` and `WorkItemMenuItems` take `boards`; `WorkItemCardRows` and `WorkItemListRow` take `board`.
+  - `BoardColumnHeader` takes a `badge` slot.
+  - `BoardListGroup`'s `count` is a `ReactNode`, with a new `countLabel`.
+  - `BoardStageCards` takes a `placeholder` slot instead of loading and failure props.
+  - New exports: `BoardStageCardsError`, `BoardToolbarSkeleton`, `BoardColumnTaskBadge`, `PhaseArrivalRules`, `phaseArrivals`, `useBoardRequest`, `boardPhasesRequestFromSearch`.
+  - Removed:
+    - `AutoStartSwitch`: use `BoardPhaseSetupPanel` with `usePhaseSetup`;
+    - `BoardPhaseSetupHoverCard`;
+    - `usePhaseArrivals`: use `phaseArrivals`;
+    - `useBoardItems`: use `useCardMoves`;
+    - `boardLoadingStages`.
+
+- Added `useCardControls(factoryProjectId, viewerId, { runQueue })` to `@mastra/react/hooks/factory`. It reads who holds a project's cards, their decisions and, with `runQueue`, the run queue, and returns the moves and decisions a card's stage bar and draft actions make. Pass the result as `controls` to playground-ui's `CardDraftView`, `CardPanelStageBar` and `CardDraftEmptyState`. Pass an undefined project to read nothing while no card shows. ([#32446](https://github.com/mastra-ai/mastra/pull/32446))
+
+  ```tsx
+  import { useCardControls } from '@mastra/react/hooks/factory';
+
+  const controls = useCardControls(item ? factoryProjectId : undefined, viewerId, { runQueue: true });
+
+  <CardDraftView item={item} board={board} start={start} controls={controls} />;
+  ```
+
+  The types are `CardControlReads`, `CardControlValues`, `CardControlWrites` and `CardControlOptions`. A route loader can start its reads with `boardCatalogQueryOptions`, `boardDecisionsQueryOptions`, `sessionActivityQueryOptions` and `runQueueQueryOptions`.
+
+  Added `useCardSessionPanel(factoryProjectId, options)` to `@mastra/react/hooks/factory`. It reads a card's session page at once: the card a draft starts a session for, or the card holding the open thread, the card's moves, and whether each part of the panel is still read or failed. Pass the result as `panel` to playground-ui's `CardSessionFrame`, which picks each part's skeleton, error or data.
+
+  ```tsx
+  import { useCardSessionPanel } from '@mastra/react/hooks/factory';
+
+  const panel = useCardSessionPanel(factoryProjectId, {
+    workItemId, // the card a draft route starts a session for
+    sessionId,
+    threadId,
+    viewerId,
+    session, // optional: the open session's { title, userThread, loading }
+    subscriptions, // optional: useSessionSubscriptions(sessionId, threadId, repository)
+  });
+
+  <CardSessionFrame panel={panel} workspacePath={workspacePath} />;
+  ```
+
+  `session` and `subscriptions` are optional host values: hosts without these routes omit the value. The types are `CardSessionPanel`, `CardSessionPanelOptions`, `CardSessionPanelPart`, `CardSessionPanelOverview`, `CardSessionDraft` and `OpenSessionRead`. A route loader can prefetch the page with `workItemQueryOptions`, `sessionWorkItemsQueryOptions`, `boardCatalogQueryOptions`, `boardDecisionsQueryOptions` and `sessionActivityQueryOptions`.
+
+- Added a shared start for a Factory card's draft, so a host no longer writes its own `CardDraftStart`. `useCardDraftStart(item, { ready, createSession, bindSession? })` from `@mastra/playground-ui/domains/factory/card-session` shows the first prompt at once, calls the host's `createSession`, records the session on the card with the card's branch, and opens the session's thread in place with the prompt handed off to it. A failed start takes the prompt back off the transcript and throws why; the draft keeps owning a session its failed start created. Someone who left the draft while its session started stays where they went. ([#32450](https://github.com/mastra-ai/mastra/pull/32450))
+
+  `useBindCardSession(factoryProjectId)` from `@mastra/react/hooks/factory` records a session on a card as its chat session. Pass it as `bindSession`. Hosts whose `createSession` already records the session on the card omit the value.
+
+  Before:
+
+  ```tsx
+  const bind = useUpdateWorkItemMutation(factoryProjectId);
+  const start: CardDraftStart = {
+    ready: !opening && !bind.isPending,
+    start: async ({ prompt, files }) => {
+      const session = await createSession();
+      await bind.mutateAsync({
+        id: item.id,
+        patch: {
+          sessions: {
+            chat: { sessionId: session.threadId, threadId: session.threadId, branch: itemSessionSpec(item).branch },
+          },
+        },
+      });
+      stashHandoffFiles(session.threadId, files);
+      navigate(threadHref(session.threadId), {
+        replace: true,
+        state: startPromptHandoff(session.threadId, prompt, { modelSelection }),
+      });
+    },
+    ownsSession: sessionId => sessionId === draftId,
+  };
+  ```
+
+  After:
+
+  ```tsx
+  const start = useCardDraftStart(item, {
+    ready: !opening,
+    createSession: async () => {
+      const session = await createSession();
+      return { sessionId: session.threadId, threadId: session.threadId };
+    },
+    bindSession: useBindCardSession(factoryProjectId),
+  });
+
+  <CardDraftView item={item} board={board} start={start} controls={controls} emptyThreadState={<EmptyThreadState />} />;
+  ```
+
+  `createSession(item, created)` gets a `created(session)` callback: call it once the session has an id, before anything that could record it on the card, so a start that fails after that still owns the session. The new types are `CardDraftStartOptions`, `CardDraftSession` and `CardSessionBinding`.
+
+- The Factory model components no longer fetch data, and none of them takes a loading, pending or error prop. Your app loads the providers, custom endpoints, gateway credits and model packs and passes them in. The component that calls the data hook picks what shows: the part's `.Skeleton` while it loads, its `.Error` when it failed, then the part with the data. Writes (sign in, save or remove a key, connect Mastra Gateway, save a custom endpoint, save model packs, change the routing) are callbacks that return a promise: the component shows its own pending and failure state. ([#32441](https://github.com/mastra-ai/mastra/pull/32441))
+
+  **Providers**
+
+  - `ProviderList` takes `providers`, `access` and `actions`. `useProviderList()` from `@mastra/react/hooks/factory` returns the providers, `orgKeyAdmin` and the `actions`. Build `access` with `credentialAccess(scope, { authEnabled, orgKeyAdmin })`. Render `ProviderList.Skeleton` while the providers load and `ProviderList.Error` (with `onRetry`) when they fail. `credentialScope` and `auth` are gone.
+  - `gatewayIncluded` is gone. Leave Mastra Gateway out of `providers` and pass `<IncludedGatewayRow />` in the new `includedRows` slot instead. Mastra Gateway's credits warning and billing line are now slots too: `gatewayNotice` (e.g. `<MastraGatewayCreditsNotice credits={credits} />`) and `gatewayBilling` (e.g. `<MastraGatewayBilling credits={credits} />`). Without them the list shows neither the warning nor the balance.
+  - `useCredentialAccess` is replaced by `credentialAccess`, a plain function. `ProviderAuthState` is gone, and `CredentialAccess` has no `actionsDisabled` (use `readOnly`).
+  - `ProviderListWithCustomEndpoints` takes `customProviders` and `customProviderActions`, as well as everything `ProviderList` takes. `useProviderListWithCustomEndpoints()` returns all of them.
+  - `ConnectedProviderRow`, `AddProviderDrawer`, `CustomProviderRow`, `CustomProviderDialog` and `CustomProviderForm` take an `actions` object. `AddApiKeyDialog` takes `onSave` and `orgKeyAdmin`. `CustomProviderForm` reports `onSavingChange(saving)`, so a dialog holding it can refuse to close mid-save. `MastraGatewayCreditsNotice` takes `credits`. `MastraGatewayBilling` takes an optional `credits`.
+
+  ```tsx
+  // Before
+  <ProviderList
+    credentialScope="user"
+    auth={{ authEnabled: true, pending: false }}
+    gatewayIncluded
+    customEndpoints={customEndpoints}
+  />;
+
+  // After
+  import { useProviderList } from '@mastra/react/hooks/factory';
+  import { IncludedGatewayRow, ProviderList, credentialAccess } from '@mastra/playground-ui/domains/factory';
+
+  const list = useProviderList();
+
+  if (list.isPending) return <ProviderList.Skeleton />;
+  if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retry} />;
+
+  <ProviderList
+    providers={list.data.providers.filter(provider => !provider.connectWithMastraAccount)}
+    access={credentialAccess('user', { authEnabled: true, orgKeyAdmin: list.data.orgKeyAdmin })}
+    actions={list.actions}
+    includedRows={<IncludedGatewayRow />}
+    customEndpoints={customEndpoints}
+  />;
+  ```
+
+  **Model packs and routing**
+
+  - `ModelPackList` no longer takes `saving` or `error`. It shows its own saving state while `onSave` runs, and the message of the error `onSave` rejects with. To word a failure differently, reject with your own `Error`.
+  - `ModelRoutingView` takes the saved `scope` and `onChangeScope(scope) => Promise`, plus a `confirmChange` slot to ask before saving. `loading`, `pending`, `error`, `onPickScope`, `providersSkeleton` and `children` are gone. Render `ModelRoutingView.Skeleton` (with a `providers` slot) while the routing loads, and `ModelRoutingView.Error` when it failed. `ModelRoutingSwitch` no longer takes `pending`.
+  - In the settings host, `models.routing` is now a `ReactNode` slot instead of the view's props object: wrap what you passed in `<ModelRoutingView scope="user" personal={…} factory={…} />`.
+
+  ```tsx
+  // Before
+  <FactorySettingsModels routing={{ personal, factory }} voice={voice} />;
+
+  // After
+  <FactorySettingsModels
+    routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />}
+    voice={voice}
+  />;
+  ```
+
+  ```tsx
+  // Before
+  <ModelPackList
+    packSet={packSet}
+    models={models}
+    readOnly={false}
+    saving={save.isPending}
+    error={save.error?.message}
+    onSave={next => save.mutateAsync(next)}
+  />;
+
+  // After
+  <ModelPackList packSet={packSet} models={models} readOnly={false} onSave={save.mutateAsync} />;
+  ```
+
+  **Data hooks (`@mastra/react`)**
+
+  - New `queryOptions` factories: `customProvidersQueryOptions(web)` and `mastraGatewayCreditsQueryOptions(web)`, beside `providersQueryOptions(web)`. These reads no longer pass the query's abort signal, so a route loader's prefetch is never cancelled under the page that reuses it.
+  - `prefetchProviderSettings(queryClient, web)` prefetches the providers and the custom endpoints together.
+  - `useProviderList()` and `useProviderListWithCustomEndpoints()` return what a provider list shows and does: `isPending`, `error`, `retry` (reads again what failed), `data` (`providers`, `orgKeyAdmin`, and `customProviders` for the second) and the write `actions`.
+  - `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above. Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
+  - `useCustomProviderSavePending` is removed. Track a custom endpoint save with `CustomProviderForm`'s `onSavingChange`.
+
+- Added composite Factory session hooks to `@mastra/react/hooks/factory`, so any app hosting a Factory session can read the same values without copying Factory's code: ([#32443](https://github.com/mastra-ai/mastra/pull/32443))
+
+  - `useChatModelCatalogRead(chat, project)` reads the model catalog a chat offers, along with its scope and catalog target. `newChatCatalogTarget` names the catalog a new chat reads.
+  - `useSessionVoice(factoryProjectId)` returns the composer's voice input once the project's voice settings are read.
+  - `usePlanFileReader(workspacePath)` reads a `submit_plan` call's plan file. `useSubmittedPlanFile` reads it for a card that shows it.
+  - `useWorkspaceRefresh()` marks a workspace's changes and files stale after a run or a file-changing tool call. `refreshWorkspaceAfterRun` and `refreshWorkspaceFiles` do the same with a given `QueryClient`.
+  - `useSessionSubscriptions(sessionId, threadId, session)` returns the open session's repository and the pull requests its thread follows, for the host to pass to the card panel. `useThreadSubscriptions` reads one thread's, and `FactoryWeb.pullRequestSubscriptions` in `@mastra/client-js` is the read behind them.
+  - `pullRequestSubscriptionsQueryOptions`, `planFileQueryOptions` and `voiceSettingsQueryOptions` let a route loader start these reads.
+
+  ```tsx
+  import { usePlanFileReader, useSessionVoice, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+
+  const voice = useSessionVoice(factoryProjectId);
+  const readPlanFile = usePlanFileReader(workspacePath);
+  const { onWorkspaceRunCompleted, onWorkspaceFilesChanged } = useWorkspaceRefresh();
+  ```
+
+- Added the hooks behind the Metrics cards and dashboards, so any app can load the data and render the `@mastra/playground-ui` parts itself. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **`@mastra/react/hooks/metrics`**
+
+  - `useMetricsActivity`, `useMetricsLatency`, `useMetricsScores`, `useTokenSpend` and `useMetricsUsageTotals` load the series behind the Metrics cards.
+  - `useMetricsBreakdownSpans`, `useMetricsBreakdownTraces`, `useMetricsBreakdownModels` and `useMetricsDistinctIds` load the breakdown table and the distinct ids chart.
+  - `useMetricsTraceAggregate` and `useMetricsSpanAggregate` run trace and span aggregates. They need an `AggregateLimiterProvider` above them, which keeps at most three of a page's aggregates in flight. `MetricsProvider` from `@mastra/playground-ui` already includes one.
+
+  ```tsx
+  import { AggregateLimiterProvider, useMetricsActivity } from '@mastra/react/hooks/metrics';
+
+  <AggregateLimiterProvider>
+    <MetricsPage />
+  </AggregateLimiterProvider>;
+
+  const activity = useMetricsActivity(filters);
+  // activity.data: completed and failed runs, tokens and cost per bucket
+  ```
+
+  **`@mastra/react/hooks/dashboards`**
+
+  `useDashboardResults` sends a dashboard widget's requests and returns their answers, with `retry` to send the failed ones again. Requests that several widgets share go out once. Like the aggregate hooks, it needs an `AggregateLimiterProvider` (or `MetricsProvider`) above it.
+
+  ```tsx
+  import { useDashboardResults } from '@mastra/react/hooks/dashboards';
+  import { AggregateLimiterProvider } from '@mastra/react/hooks/metrics';
+
+  <AggregateLimiterProvider>
+    <Dashboard />
+  </AggregateLimiterProvider>;
+
+  // In each widget
+  const { results, retry } = useDashboardResults(plan.requests);
+  ```
+
+- Added `useThreadsListSource` and `threadRowId` to `@mastra/react/hooks/traces`. The hook loads the threads list page by page and, while the time range ends now, polls for threads that started or got a new trace since the list loaded, as `useTracesListSource` and `useSpansListSource` do for their lists. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  ```tsx
+  import { useThreadsListSource } from '@mastra/react/hooks/traces';
+
+  const list = useThreadsListSource({ query, rolling: true });
+  // list.threads, list.hasNextPage, list.fetchNextPage, ...
+  ```
+
+- Added Factory hooks for a card's session: `useDraftCard` loads the card a draft starts a session for, `useSessionCard` loads the card holding a session's thread, and `useWorkItemSessionRepositoryQuery` loads the repository the card's session works in. A route loader can prefetch that repository with `workItemSessionRepositoryQueryOptions`, once the card has loaded. ([#32425](https://github.com/mastra-ai/mastra/pull/32425))
+
+  ```tsx
+  import {
+    useDraftCard,
+    useSessionCard,
+    useWorkItemSessionRepositoryQuery,
+    workItemQueryOptions,
+    workItemSessionRepositoryQueryOptions,
+  } from '@mastra/react/hooks/factory';
+
+  const draft = useDraftCard(factoryProjectId, workItemId);
+  const repository = useWorkItemSessionRepositoryQuery(factoryProjectId, draft.item);
+  const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+
+  // In a route loader
+  const item = await queryClient.query(workItemQueryOptions(factory, workItemId));
+  if (item) await queryClient.query(workItemSessionRepositoryQueryOptions(factory, item));
+  ```
+
+### Patch Changes
+
+- `useLogs` now types `fetchNextPage` as returning a promise, as it already did at runtime, so you can pass it straight to `LogView.List`'s `onFetchNextPage`. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`1b9b690`](https://github.com/mastra-ai/mastra/commit/1b9b690ce6f5ee865e3a8d64d35926d6f12049bd), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/client-js@1.64.0-alpha.3
+
+## 1.18.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/client-js@1.64.0-alpha.2
+
+## 1.18.0-alpha.1
+
+### Minor Changes
+
+- Added `useAllDatasetVersions`, `useAllDatasets` and `useAllExperiments` to `@mastra/react/hooks/datasets`. Each loads every page of its list, for pickers, filters and summaries that need them all: a dataset's versions, every dataset, every experiment. The list is complete once `hasNextPage` is false. Each stops at a page that fails and keeps the records already loaded, so the caller can keep them usable, show an error and call `refetch` to try again. `useAllDatasets({ enabled: false })` only reads the cache and never loads another page. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  ```tsx
+  import { useAllDatasets } from '@mastra/react/hooks/datasets';
+
+  const datasets = useAllDatasets();
+
+  if (datasets.isPending) return <DatasetPickerSkeleton />;
+  if (datasets.error && !datasets.data) return <DatasetPickerError onRetry={() => void datasets.refetch()} />;
+  return (
+    <>
+      <DatasetPicker datasets={datasets.data ?? []} value={datasetId} onValueChange={setDatasetId} />
+      {datasets.error && <DatasetPickerIncomplete onRetry={() => void datasets.refetch()} />}
+    </>
+  );
+  ```
+
+- Added the observability data hooks that `@mastra/playground-ui` used to define. Your app now loads traces, spans and saved views with `@mastra/react` and passes the results to the `@mastra/playground-ui` components, which no longer fetch. ([#32381](https://github.com/mastra-ai/mastra/pull/32381))
+
+  **New in `@mastra/react/hooks/traces`**
+
+  - Lists and charts: `useTracesListSource`, `useSpansListSource`, `useTracesHistogram` and `useSpansHistogram`
+  - Filters and columns: `useTraceFilterSuggestions`, `useSpanFilterSuggestions`, `useTracesCapabilities` and `useTraceColumnsSupport`
+  - Trace details: `useOpenTraceUsage`, `useThreadTraceSpans` and `useTraceAsItemData`
+
+  **New `@mastra/react/hooks/observability` entry**
+
+  - `useSavedViewRecords` lists and writes one page's saved views through your `SavedViewsSource`
+  - `useObservabilityViews`, `useListHeadPoll` and `useListAnchor` keep a live list up to date
+  - The list polling helpers (`mergeHeadRows`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants) and the saved view types (`SavedViewsSource`, `SavedViewRecord`, `SavedViewNameTakenError`)
+
+  ```tsx
+  import { useSavedViewRecords } from '@mastra/react/hooks/observability';
+  import { useTracesListSource } from '@mastra/react/hooks/traces';
+  import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+
+  const list = useTracesListSource(useTracesListRequest({ filters, sort, columns, capabilities }));
+  const store = useSavedViewRecords({ source, page: 'traces', queryKeyScope: ['project', projectId] });
+  ```
+
+### Patch Changes
+
+- The Factory board can now load its data before the board list answers. Call `prefetchBoardContent(queryClient, factory, { board, searchParams })` from `@mastra/playground-ui/domains/factory` as soon as the board id is known from the URL: it starts the board's cards, decisions, run queue, session activity, intake routes and filter options under the keys `BoardContent` reads, and loads the board's activity as soon as the filter options answer. `@mastra/react` exports `recentAuditEventsQueryOptions`, the read behind `useRecentAuditEvents`. ([#32348](https://github.com/mastra-ai/mastra/pull/32348))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/client-js@1.64.0-alpha.1
+
+## 1.18.0-alpha.0
+
+### Minor Changes
+
+- Added `useRemoveProviderAccount` to sign out one subscription of a provider and keep its other ones, and `useRenameProviderAccount` to name one. `useStartProviderOAuth` now accepts `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected. ([#32257](https://github.com/mastra-ai/mastra/pull/32257))
+
+  ```tsx
+  const startSignIn = useStartProviderOAuth();
+  const removeAccount = useRemoveProviderAccount();
+
+  startSignIn.mutate({ provider: 'anthropic', addAccount: true });
+  removeAccount.mutate({ provider: 'anthropic', accountId: account.id });
+  ```
+
+### Patch Changes
+
+- `useTraceQuery`, `useQuerySpans` and `useQueryThreads` now return `isFetchNextPageError`. It is true when the last next-page request failed, while the pages loaded before it stay in the data. Use it to keep the loaded rows on screen and offer a retry for the failed page, instead of replacing the list with an error. ([#32272](https://github.com/mastra-ai/mastra/pull/32272))
+
+- Updated dependencies [[`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a)]:
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/client-js@1.64.0-alpha.0
+
 ## 1.17.0
 
 ### Minor Changes

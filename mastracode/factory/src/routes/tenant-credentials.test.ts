@@ -17,12 +17,8 @@ const { refreshToken, getApiKeyFromCreds } = vi.hoisted(() => ({
   refreshToken: vi.fn(),
   getApiKeyFromCreds: vi.fn(),
 }));
-vi.mock('@mastra/code-sdk/auth/storage', () => ({
-  PROVIDER_DEFAULT_MODELS: {
-    anthropic: 'anthropic/claude-fable-5',
-    'openai-codex': 'openai/gpt-5.6-sol',
-    xai: 'xai/grok-4.5',
-  },
+vi.mock('@mastra/code-sdk/auth/storage', async importOriginal => ({
+  ...(await importOriginal<typeof import('@mastra/code-sdk/auth/storage')>()),
   getOAuthProvider: (id: string) =>
     id === 'anthropic' || id === 'xai'
       ? {
@@ -496,9 +492,43 @@ describe('resolveTenantProviderDefaultModel', () => {
     await seed.credentials.setCredential(USER_TENANT, 'openai-codex', FRESH_OAUTH);
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'openai/gpt-5.6-sol',
+      'openai/gpt-6.1-sol',
     );
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-5.6-sol');
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('openai/gpt-6.1-sol');
+  });
+
+  it.each([
+    ['google', 'google/gemini-4-neon'],
+    ['deepseek', 'deepseek/deepseek-v4-pro'],
+  ])('falls back to the build model for a tenant connected only to %s', async (provider, modelId) => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, provider, { type: 'api_key', key: 'user-key' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-6.1-sol')).resolves.toBe(modelId);
+  });
+
+  it('keeps a usable stored Google model for a Google-only tenant', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'google/gemini-3.8-flash')).resolves.toBeUndefined();
+  });
+
+  it('prefers a Google build model over Gateway when both are connected', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'mastra-gateway', { type: 'api_key', key: 'user-gateway' });
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe('google/gemini-4-neon');
+  });
+
+  it('falls back to the Gateway build model for a tenant connected only to the Gateway', async () => {
+    registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'mastra-gateway', { type: 'api_key', key: 'user-gateway' });
+
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'openai/gpt-5.4')).resolves.toBe(
+      'mastra/anthropic/claude-opus-5.5',
+    );
   });
 
   it('keeps a current model the tenant can already call', async () => {
@@ -515,18 +545,21 @@ describe('resolveTenantProviderDefaultModel', () => {
 
     await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'anthropic/claude-opus-5')).resolves.toBeUndefined();
     await expect(resolveTenantProviderDefaultModel(FACTORY_SCOPE, 'anthropic/claude-opus-5')).resolves.toBe(
-      'xai/grok-4.5',
+      'xai/grok-4.7',
     );
   });
 
-  it('prefers providers in subscription-default order', async () => {
+  it.each([
+    [true, 'anthropic/claude-fable-5-2'],
+    [false, 'xai/grok-4.7'],
+  ])('keeps subscription-provider precedence with Anthropic connected: %s', async (hasAnthropic, modelId) => {
     registerTenantCredentialResolver(seed.credentials);
+    await seed.credentials.setCredential(USER_TENANT, 'google', { type: 'api_key', key: 'user-google' });
+    await seed.credentials.setCredential(USER_TENANT, 'deepseek', { type: 'api_key', key: 'user-deepseek' });
     await seed.credentials.setCredential(USER_TENANT, 'xai', { type: 'api_key', key: 'user-xai' });
-    await seed.credentials.setCredential(USER_TENANT, 'anthropic', FRESH_OAUTH);
+    if (hasAnthropic) await seed.credentials.setCredential(USER_TENANT, 'anthropic', FRESH_OAUTH);
 
-    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, 'google/gemini')).resolves.toBe(
-      'anthropic/claude-fable-5',
-    );
+    await expect(resolveTenantProviderDefaultModel(USER_SCOPE, undefined)).resolves.toBe(modelId);
   });
 
   it('changes nothing before the tenant resolver is registered', async () => {

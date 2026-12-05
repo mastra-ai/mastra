@@ -1,21 +1,23 @@
-import { useIntakeOrderQuery, useSaveIntakeOrder } from '@mastra/react/hooks/factory';
+import type { IntakeOrderResponse } from '@mastra/client-js';
 import { useState } from 'react';
 
 import { toast } from '@/ds/components/Toaster';
+import { usePendingAction } from '@/hooks/use-pending-action';
 
 /**
- * The project's intake order with any unsaved reordering on top, and saving it. A board added or removed meanwhile
- * makes the draft stale: the saved order shows again.
+ * The project's intake order with any unsaved reordering on top, and saving it through the host's `onSave`. A board
+ * added or removed meanwhile makes the draft stale: the saved order shows again.
  */
-export function useOrderDraft(factoryId: string) {
-  const query = useIntakeOrderQuery(factoryId);
-  const save = useSaveIntakeOrder(factoryId);
+export function useOrderDraft(order: IntakeOrderResponse, onSave: (boardKeys: string[]) => Promise<unknown>) {
   const [kept, setDraft] = useState<string[]>();
+  const save = usePendingAction(onSave, {
+    onError: error => toast.error(error instanceof Error ? error.message : 'The intake order didn’t save.'),
+  });
 
-  const saved = query.data?.boards.map(board => board.boardKey) ?? [];
+  const saved = order.boards.map(board => board.boardKey);
   const draft = kept && sameBoards(kept, saved) ? kept : undefined;
   const shown = draft ?? saved;
-  const sortable = (query.data?.canEdit ?? false) && shown.length > 1;
+  const sortable = order.canEdit && shown.length > 1;
 
   const move = (from: number, to: number) => {
     const next = [...shown];
@@ -24,17 +26,14 @@ export function useOrderDraft(factoryId: string) {
     next.splice(to, 0, key);
     setDraft(next);
   };
-  const onSave = () =>
-    save.mutate(shown, {
-      onSuccess: () => {
-        setDraft(undefined);
-        toast.success('Intake order saved.');
-      },
-      onError: error => toast.error(error.message),
-    });
+  const onSaveOrder = async () => {
+    if (await save.run(shown)) {
+      setDraft(undefined);
+      toast.success('Intake order saved.');
+    }
+  };
 
   return {
-    query,
     saved,
     /** The order on screen: the draft, else the saved one. */
     shown,
@@ -42,10 +41,10 @@ export function useOrderDraft(factoryId: string) {
     /** The caller may change the order and there is more than one board. */
     sortable,
     /** Sortable and not mid-save. */
-    movable: sortable && !save.isPending,
-    saving: save.isPending,
+    movable: sortable && !save.isRunning,
+    saving: save.isRunning,
     move,
-    save: onSave,
+    save: () => void onSaveOrder(),
     discard: () => setDraft(undefined),
   };
 }

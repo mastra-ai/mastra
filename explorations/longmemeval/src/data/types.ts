@@ -71,12 +71,11 @@ export interface EvaluationResult {
 
 export type DatasetType = 'longmemeval_s' | 'longmemeval_m' | 'longmemeval_oracle';
 
-// MemoryConfigType is derived from MEMORY_CONFIGS keys in config.ts
-// This is a placeholder that gets properly typed via the config module
-export type MemoryConfigType = string;
+import type { MemoryConfigType } from '../config';
+export type { MemoryConfigType };
 
 export interface MemoryConfigOptions {
-  type: MemoryConfigType;
+  type: string;
   options: MemoryConfig;
 }
 

@@ -9,6 +9,12 @@ import { useLinearStatusQuery } from '../../../../hooks/useLinearData';
 import type { LinkedRepositoryPayload } from '../../workspaces/services/github';
 import type { InstalledBoardInfo } from '../../../../api/types';
 
+/** What the board shows of its intake, with how far the reads behind it got: the host picks the placeholder. */
+export interface BoardIntakeState extends BoardIntakeSetup {
+  isPending: boolean;
+  failure?: { message: string; retry: () => void };
+}
+
 /**
  * Whether anything files new cards onto a board, so its initial phase can ask for the setup it
  * misses: a connected source, or an intake route that sends cards here.
@@ -25,7 +31,7 @@ export function useBoardIntakeSetup({
   /** Every linked repository; the first decides between GitHub and GitLab. */
   repositories: readonly LinkedRepositoryPayload[];
   definition: InstalledBoardInfo;
-}): BoardIntakeSetup {
+}): BoardIntakeState {
   const kind = definition.id;
   const defaultBoard = kind === DEFAULT_BOARD_ID;
   const gitlabRepository = repositories[0]?.provider === 'gitlab';

@@ -397,8 +397,10 @@ async function validateDurableToolCallAccess({
     const aborted = !!workflowRun && snapshot?.status === 'canceled';
 
     if (ready || aborted || Date.now() >= deadline || abortSignal?.aborted) {
+      // A finished run's row is deleted, so a repeat approval cannot tell it apart from a
+      // run that never existed. Neither is an ownership problem.
       if (!workflowRun) {
-        throw new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' });
+        throw new HTTPException(404, { message: 'Durable run not found or no longer suspended' });
       }
 
       const persistedThreadId = input?.state?.threadId ?? input?.messageListState?.memoryInfo?.threadId;

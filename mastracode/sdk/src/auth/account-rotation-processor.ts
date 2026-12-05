@@ -35,6 +35,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { resolveCredentialStore } from '../agents/credential-resolver.js';
 import {
   advanceHostModelRoute,
+  hostModelRouteEntryIds,
   requestModelRoute,
   requestRouteEntry,
   resolveModel,
@@ -844,16 +845,26 @@ export class AccountRotationProcessor implements Processor {
       kind: isProviderAuthRequiredError(args.error) ? 'auth' : classifyProviderError(args.error),
     };
     const threadId = typeof controller?.threadId === 'string' ? controller.threadId : undefined;
+    const routeEntryIds = hostModelRouteEntryIds(args.requestContext);
     const pending = {
       fromEntryId: from.id,
       toEntryId: to.id,
       toModelId: to.modelId,
       ...(threadId ? { threadId } : {}),
+      ...(routeEntryIds ? { routeEntryIds } : {}),
       reason,
       at,
     } satisfies PendingModelFallback;
-    const sticky = !requestModelRoute(args.requestContext, getRoutingController(args)).host;
-    if (sticky) await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: pending });
+    // A host route is read back from the thread on the next request. A session route is read
+    // from session state, where the person who sees the notice clears it.
+    const sessionRoute = !routeEntryIds;
+    // On a host route the record only spares the next run a failed call: losing it must not stop this hop.
+    const recordFallback = async (value: PendingModelFallback | undefined) => {
+      const write = controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value });
+      if (sessionRoute) return write;
+      return write?.catch(error => console.warn('[mastracode] Could not save the model fallback on the thread', error));
+    };
+    await recordFallback(pending);
     const data: ModelFallbackPartData = {
       from: { entryId: from.id, label: from.label },
       to: { entryId: to.id, label: to.label },
@@ -864,19 +875,19 @@ export class AccountRotationProcessor implements Processor {
     try {
       await args.writer?.custom({ type: MODEL_FALLBACK_PART_TYPE, data });
     } catch (error) {
-      if (sticky) await controller?.setThreadSetting?.({ key: MODEL_FALLBACK_STATE_KEY, value: undefined });
+      await recordFallback(undefined);
       throw error;
     }
-    if (sticky) await controller?.setState?.({ [MODEL_FALLBACK_STATE_KEY]: pending });
+    if (sessionRoute) await controller?.setState?.({ [MODEL_FALLBACK_STATE_KEY]: pending });
     args.state.startNoticeEmitted = false;
     const targetRoute = resolveAccountRoute(args, to);
     if (targetRoute) {
       const store = resolveCredentialStore(args.requestContext) ?? this.options.credentialStore;
       await applyPreferredAccountRoute(args, store, targetRoute).catch(() => undefined);
     }
-    if (sticky) controller?.emitEvent?.({ type: 'info', message: modelFallbackNoticeText(data) });
+    if (sessionRoute) controller?.emitEvent?.({ type: 'info', message: modelFallbackNoticeText(data) });
     cascade.position++;
-    if (!sticky && args.requestContext) advanceHostModelRoute(args.requestContext);
+    if (!sessionRoute && args.requestContext) advanceHostModelRoute(args.requestContext);
   }
 
   /**
