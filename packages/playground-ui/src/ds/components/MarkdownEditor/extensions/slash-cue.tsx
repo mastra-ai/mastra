@@ -1,9 +1,9 @@
 import { startCompletion } from '@codemirror/autocomplete';
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
+import { Slash } from 'lucide-react';
 import { lineHoldsBlocks } from './blocks';
 import { renderOnce } from './static-markup';
-import { Kbd } from '@/ds/components/Kbd/kbd';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -15,15 +15,19 @@ function openSlashMenu(view: EditorView) {
 
 let cueText: HTMLElement | undefined;
 
-// The `/` drops the key's raised rim for a flat fill: it names a key to type, not a control to press. The fill
-// steps up with the cue's hover so it doesn't sink into it.
+// The `/` is drawn: a typed slash hangs below the baseline and sat low and off-centre in its chip. The icon is a
+// capital's height, under the icon scale's smallest rung, and the chip's baseline is the icon's foot, so lowering it
+// by half the icon less half a capital centres the icon on the text's capitals. A flat fill, not the key's raised
+// rim, since it names a key to type rather than a control to press; the fill steps up with the cue's hover so it
+// doesn't sink into it. The hidden `/` keeps it in the button's name.
 const renderCueText = () =>
   renderOnce(
     <>
       Type{' '}
-      <Kbd size="xs" className="bg-fill shadow-none group-hover/cue:bg-fill-hover">
-        /
-      </Kbd>{' '}
+      <kbd className="inline-flex size-4 items-center justify-center rounded bg-fill align-[calc(0.5cap-0.375rem)] group-hover/cue:bg-fill-hover [&>svg]:size-3">
+        <Slash aria-hidden />
+        <span className="sr-only">/</span>
+      </kbd>{' '}
       for blocks
     </>,
   );
@@ -36,8 +40,8 @@ class SlashCue extends WidgetType {
   }
 
   toDOM(view: EditorView) {
-    // A button for the pointer only: Tab indents in the editor, and the cue lives only while the caret is on its
-    // line, so a tab stop could never be reached. The keyboard's way in is the `/` the cue names.
+    // A button for the pointer only: the cue lives only while the caret is on its line, so focus leaving the editor
+    // for it would take the cue away. The keyboard's way in is the `/` the cue names.
     const cue = document.createElement('button');
     cue.type = 'button';
     cue.tabIndex = -1;
@@ -45,10 +49,9 @@ class SlashCue extends WidgetType {
       'cm-md-slash-cue group/cue -mx-1 cursor-pointer rounded-md px-1 text-placeholder hover:bg-fill-subtle hover:text-muted-foreground',
       controlStateColorTransition,
     );
-    cue.addEventListener('mousedown', event => {
-      event.preventDefault();
-      openSlashMenu(view);
-    });
+    // Pressing it leaves the caret on its line; the menu opens on click, so any activation of the button counts.
+    cue.addEventListener('mousedown', event => event.preventDefault());
+    cue.addEventListener('click', () => openSlashMenu(view));
     if (cueText) cue.append(...cloneChildren(cueText));
     // A controlled value change can create the first cue inside a React effect, where React can't render the
     // template, so the first one renders a microtask later.

@@ -21,7 +21,8 @@ function reveal(viewport: HTMLElement, row: Element) {
  * CodeMirror scrolls its suggestion list natively, inside the popup's padding, so scrolled rows were cut flat
  * against the rounded edge. This moves each list CodeMirror draws into a `MenuScrollArea`, the scrolling body of
  * DropdownMenu: the padding scrolls with the rows, and the scrollbar and edge fades match every other menu. The list
- * no longer scrolls itself, so the keyboard-highlighted row is brought into view here.
+ * no longer scrolls itself, so the keyboard-highlighted row is brought into view here, and a scroll of the viewport
+ * is passed on as the list's, which CodeMirror answers by placing or hiding the highlighted row's description.
  */
 class CompletionScrollArea {
   private popup: HTMLElement | null = null;
@@ -42,6 +43,8 @@ class CompletionScrollArea {
   destroy() {
     this.unmount();
   }
+
+  private readonly forwardScroll = () => this.body?.firstElementChild?.dispatchEvent(new Event('scroll'));
 
   private sync() {
     const popup = this.view.dom.querySelector<HTMLElement>(':scope > .cm-tooltip-autocomplete');
@@ -69,6 +72,7 @@ class CompletionScrollArea {
         <MenuScrollArea
           viewportRef={viewport => {
             this.viewport = viewport;
+            viewport?.addEventListener('scroll', this.forwardScroll, { passive: true });
           }}
         >
           <div

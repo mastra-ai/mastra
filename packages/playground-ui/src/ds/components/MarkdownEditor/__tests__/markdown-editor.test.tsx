@@ -89,6 +89,21 @@ describe('MarkdownEditor — what it shows', () => {
     ]);
   });
 
+  it('draws an indented code block as a code block, its indentation hidden until the caret is on the line', () => {
+    const { textbox, view } = open('Intro\n\n    const a = 1;\n    ---\n\nOutro');
+    const lines = () => [...textbox.querySelectorAll('.cm-line')];
+
+    expect(shownLines(textbox)).toEqual(['Intro', '', 'const a = 1;', '---', '', 'Outro']);
+    const [, , first, second] = lines();
+    expect(first?.classList).toContain('cm-md-fence-start');
+    expect(second?.classList).toContain('cm-md-fence-end');
+    expect(lines().filter(line => line.classList.contains('cm-md-fence-line'))).toEqual([first, second]);
+    expect(textbox.querySelector('.cm-md-rule-line')).toBeNull();
+
+    placeCaret(view, view.state.doc.line(4).to);
+    expect(shownLines(textbox).slice(2, 4)).toEqual(['const a = 1;', '    ---']);
+  });
+
   it('shows the markdown of the line holding the caret, and keeps the other lines rendered', () => {
     const { textbox, view } = open('# Review\n> careful\n- one\n- two');
 
@@ -680,16 +695,6 @@ describe('MarkdownEditor — slash menu', () => {
     expect(saved()).toBe('- ');
   });
 
-  it('still indents with Tab when no menu is open', async () => {
-    const { view, saved } = open('- one\n- ');
-    const user = userEvent.setup();
-
-    placeCaret(view, view.state.doc.length);
-    await user.keyboard('{Tab}');
-
-    expect(saved()).toBe('- one\n  - ');
-  });
-
   it('stays closed after Escape so a path that starts with a slash can be typed', async () => {
     const { view, saved } = open('');
     const user = userEvent.setup();
@@ -704,29 +709,80 @@ describe('MarkdownEditor — slash menu', () => {
     await user.keyboard('ome');
     expect(saved()).toBe('/home');
   });
+});
 
-  it('scrolls the highlighted block into view as the arrows move past the rows that fit', async () => {
-    // jsdom has no layout: lay the rows out 30px apart in a 150px scroll viewport, five rows tall.
-    const rowHeight = 30;
-    const viewportHeight = 150;
-    const scrollerOf = (list: Element) => {
-      for (let node = list.parentElement; node; node = node.parentElement) {
-        if (node.style.overflowY === 'scroll') return node;
-      }
-      return null;
-    };
+describe('MarkdownEditor — Tab', () => {
+  it('nests a list item under the one above, and Shift-Tab brings it back out', async () => {
+    const { view, saved } = open('1. one\n2. two\n   - child');
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(2).to);
+    await user.keyboard('{Tab}');
+    expect(saved()).toBe('1. one\n   2. two\n      - child');
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(saved()).toBe('1. one\n2. two\n   - child');
+  });
+
+  it('indents fenced code at the caret, and Shift-Tab takes it back', async () => {
+    const { view, saved } = open('```\nreturn a;\n```');
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(2).from);
+    await user.keyboard('{Tab}{Tab}');
+    expect(saved()).toBe('```\n    return a;\n```');
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(saved()).toBe('```\n  return a;\n```');
+  });
+
+  it.each([
+    ['a paragraph', 'Some text'],
+    ['a heading', '# Title'],
+    ['a quote', '> Quoted'],
+    ['a list item with nothing above to nest under', '- only'],
+    ['a code fence line', '```\nreturn a;\n```'],
+  ])('moves focus on from %s without indenting it', async (_where, initial) => {
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    placeCaret(view, view.state.doc.line(1).to);
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+    expect(view.state.doc.toString()).toBe(initial);
+    expect(view.hasFocus).toBe(false);
+  });
+});
+
+describe('MarkdownEditor — slash menu, scrolled', () => {
+  // jsdom has no layout: lay the rows out 30px apart in a popup that shows the first five.
+  const rowHeight = 30;
+  const viewportHeight = 150;
+  const scrollerOf = (list: Element) => {
+    for (let node = list.parentElement; node; node = node.parentElement) {
+      if (node.style.overflowY === 'scroll') return node;
+    }
+    return null;
+  };
+  const layOutRows = () => {
     const layout = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       const list = this.closest('[role="listbox"]');
-      const scroller = list && scrollerOf(list);
-      if (scroller && this.getAttribute('role') === 'option') {
+      if (list && this.getAttribute('role') === 'option') {
         const index = [...list.children].indexOf(this);
-        return new DOMRect(0, index * rowHeight - scroller.scrollTop, 200, rowHeight);
+        return new DOMRect(0, index * rowHeight - (scrollerOf(list)?.scrollTop ?? 0), 200, rowHeight);
       }
       const listInside = this.querySelector('[role="listbox"]');
-      if (listInside && scrollerOf(listInside) === this) return new DOMRect(0, 0, 200, viewportHeight);
+      if (listInside && (scrollerOf(listInside) === this || this.classList.contains('cm-tooltip-autocomplete'))) {
+        return new DOMRect(0, 0, 200, viewportHeight);
+      }
       return new DOMRect();
     });
     onTestFinished(() => layout.mockRestore());
+  };
+
+  it('scrolls the highlighted block into view as the arrows move past the rows that fit', async () => {
+    layOutRows();
     const { view } = open('');
     const user = userEvent.setup();
     const highlighted = () => {
@@ -751,6 +807,45 @@ describe('MarkdownEditor — slash menu', () => {
     await waitFor(() => expect(highlighted().box.top).toBeGreaterThanOrEqual(0));
     expect(highlighted().name).toMatch(/^Text/);
   });
+
+  it("hides a variable's description once its row scrolls out of the menu", async () => {
+    layOutRows();
+    const properties = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [`var${index}`, { type: 'string', description: `About var${index}` }]),
+    );
+    render(
+      <TooltipProvider>
+        <MarkdownEditor aria-label="Prompt" value="" variables={{ type: 'object', properties }} />
+      </TooltipProvider>,
+    );
+    const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Prompt' }));
+    if (!view) throw new Error('No editor view');
+    const user = userEvent.setup();
+    const description = () => document.querySelector<HTMLElement>('.cm-completionInfo');
+    // CodeMirror gives a placed description a max width, and parks a hidden one off-screen without one.
+    const shown = () => Boolean(description()?.style.maxWidth);
+    // jsdom's page has no size, so CodeMirror would find no room to place the description in.
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024);
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+    onTestFinished(() => {
+      width.mockRestore();
+      height.mockRestore();
+    });
+
+    placeCaret(view, 0);
+    await user.keyboard('{{{{var');
+    const list = await screen.findByRole('listbox');
+    await waitFor(() => expect(scrollerOf(list)).not.toBeNull());
+    await waitFor(() => expect(description()?.textContent).toBe('About var0'));
+    await waitFor(() => expect(shown()).toBe(true));
+
+    const scroller = scrollerOf(list);
+    if (!scroller) throw new Error('No scroller');
+    scroller.scrollTop = 3 * rowHeight;
+    fireEvent.scroll(scroller);
+
+    await waitFor(() => expect(shown()).toBe(false));
+  });
 });
 
 describe('MarkdownEditor — slash cue', () => {
@@ -772,6 +867,15 @@ describe('MarkdownEditor — slash cue', () => {
     expect(saved()).toBe('Intro\n/\nOutro\n');
     placeCaret(view, 0);
     expect(cues()).toHaveLength(0);
+  });
+
+  it('opens the menu when the cue is activated without a pointer, as assistive technology does', async () => {
+    const { view } = open('Intro\n\nOutro\n');
+
+    placeCaret(view, view.state.doc.line(2).from);
+    fireEvent.click(screen.getByRole('button', { name: 'Type / for blocks' }));
+
+    expect(await screen.findByRole('listbox')).not.toBeNull();
   });
 
   it.each([
