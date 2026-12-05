@@ -20,6 +20,7 @@ export const sequenceItem = (id: string, extra: Partial<Item> = {}): Item => ({
   placementIdentity: null,
   version: 1,
   writtenBy: 'importer:slack',
+  stampScopeIds: null,
   ...extra,
 });
 

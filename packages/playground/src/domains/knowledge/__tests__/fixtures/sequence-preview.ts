@@ -27,6 +27,7 @@ function step(id: string, extra: Partial<Item> = {}): Item {
     version: 1,
     placementIdentity: null,
     writtenBy: 'agent',
+    stampScopeIds: null,
     ...extra,
   };
 }
@@ -67,7 +68,7 @@ export const previewGraph: KnowledgeGraphResponse = {
 const children: Record<string, KnowledgeTreeResponse['pages']> = { org: [runbook, log, plain], runbook: [approve] };
 
 export function treeResponse(parentId: string | null): KnowledgeTreeResponse {
-  return { pages: parentId === null ? [org] : (children[parentId] ?? []), nextCursor: null };
+  return { pages: parentId === null ? [org] : (children[parentId] ?? []), truncated: false };
 }
 
 /** Like the server's page read: the sequence comes beside the page, not on it. */

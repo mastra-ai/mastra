@@ -1,5 +1,5 @@
-import type { KnowledgeGraphResponse, KnowledgePageResponse, KnowledgeSequenceResponse } from '@mastra/client-js';
-type Page = KnowledgeGraphResponse['pages'][number];
+import type { KnowledgeTreeResponse, KnowledgePageResponse, KnowledgeSequenceResponse } from '@mastra/client-js';
+type Page = KnowledgeTreeResponse['pages'][number];
 type Item = KnowledgeSequenceResponse['items'][number];
 type Info = NonNullable<KnowledgePageResponse['sequence']>;
 export function page(id: string, parentId: string | null, extra: Partial<Page> = {}): Page {
@@ -38,6 +38,7 @@ export function item(id: string, occurredAt: string, body: string, extra: Partia
     version: 1,
     placementIdentity: null,
     writtenBy: 'importer:slack',
+    stampScopeIds: null,
     ...extra,
   };
 }
