@@ -46,14 +46,14 @@ function propertyText(value: unknown, type: string | undefined): string {
   return JSON.stringify(value);
 }
 
-/**
- * A title that repeats the body adds nothing on the card: either the whole body, or its start cut with an
- * ellipsis. Any other title is the author's and shows, even when the body starts with it.
- */
 // Without the host's page index, `[[links]]` show as unresolved text and the Markdown still renders.
 const NO_PAGES = knowledgePageRefIndex([]);
 const ignorePageClick = () => {};
 
+/**
+ * A title that repeats the body adds nothing on the card: either the whole body, or its start cut with an
+ * ellipsis. Any other title is the author's and shows, even when the body starts with it.
+ */
 function titleRepeatsBody(title: string, body: string | null | undefined): boolean {
   if (!body) return false;
   // A `[[ref]]` counts as its whole address, so links to different pages never read as the same text.
