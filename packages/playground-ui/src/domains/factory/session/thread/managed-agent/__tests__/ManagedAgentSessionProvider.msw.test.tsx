@@ -810,9 +810,10 @@ describe('ManagedAgentSessionProvider', () => {
     });
 
     it.each([
-      { order: 'the server shows it before the queue answers', answerFirst: false },
-      { order: 'the queue answers before the server shows it', answerFirst: true },
-    ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst }) => {
+      { order: 'the server shows it before the queue answers, and its run starts', answerFirst: false, end: 'starts' },
+      { order: 'the queue answers before the server shows it, and its run starts', answerFirst: true, end: 'starts' },
+      { order: 'the queue answers, then the server cancels it', answerFirst: true, end: 'cancelled' },
+    ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst, end }) => {
       const answer = Promise.withResolvers<void>();
       let queued: unknown;
       server.use(
@@ -868,6 +869,25 @@ describe('ManagedAgentSessionProvider', () => {
       });
       expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
       if (!answerFirst) await answerQueue();
+
+      if (end === 'cancelled') {
+        await thread.emit({
+          type: 'data-user-message-cancelled',
+          runId: 'run-1',
+          from: 'AGENT',
+          data: { id: 'signal-2' },
+        });
+        await waitFor(() => expect(screen.queryByText('And after lunch?')).toBeNull());
+        return;
+      }
+      // Its run starts: the server's delivered copy names only the signal id.
+      await thread.emit({
+        type: 'data-user-message',
+        runId: 'run-2',
+        from: 'AGENT',
+        data: { id: 'signal-2', type: 'user', contents: 'And after lunch?' },
+      });
+      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
     });
   });
 

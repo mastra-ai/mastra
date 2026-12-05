@@ -1368,7 +1368,11 @@ export const useChat = ({
               type: 'user-message',
               contents: messageContents,
               ...(attributes ? { attributes } : {}),
-              ...(metadata ? { metadata } : {}),
+              ...(clientMessageId || metadata
+                ? {
+                    metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
+                  }
+                : {}),
             },
             resourceId: resourceId || agentId,
             threadId,

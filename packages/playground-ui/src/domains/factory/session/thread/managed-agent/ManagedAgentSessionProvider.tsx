@@ -484,13 +484,15 @@ export function ManagedAgentSessionProvider({
     setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
     return id;
   }, []);
+  // useChat's copy of a prompt carries the prompt's id as its client key. Once it has one, the prompt is useChat's, so
+  // a copy the server later cancels doesn't bring the prompt back.
+  const takenPrompts = shownPrompts.filter(prompt =>
+    chat.messages.some(message => getClientMessageKey(message) === prompt.id),
+  );
+  if (takenPrompts.length) setShownPrompts(prev => prev.filter(prompt => !takenPrompts.includes(prompt)));
   const transcript = useMemo<ChatTranscriptApi>(() => {
-    // useChat's copy of a prompt carries the prompt's id as its client key; once it has one, it shows that.
-    const promptsOnlyShownHere = shownPrompts.filter(
-      prompt => !chat.messages.some(message => getClientMessageKey(message) === prompt.id),
-    );
     const state = managedAgentTranscript({
-      messages: promptsOnlyShownHere.length ? [...chat.messages, ...promptsOnlyShownHere] : chat.messages,
+      messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
       threadId: routedThreadId,
       running,
       notices,
