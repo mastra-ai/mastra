@@ -189,7 +189,7 @@ The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking 
 
 `parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
 
-Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
+The names and colors live in `packages/_internals/icons`, without React, so a server can type and check icons with the same lists. Add a name there and its glyph in `icon-catalog.ts`: a name without a glyph is a type error. Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
 
 ### Tool icons
 

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
+import { ICON_COLORS, ICON_NAMES, parseIconAppearance } from '@internal/icons';
+import type { IconColor } from '@internal/icons';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IconTile } from './icon-tile';
-import { ICON_COLORS, ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
-import type { IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
 

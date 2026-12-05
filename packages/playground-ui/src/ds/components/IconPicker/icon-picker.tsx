@@ -2,6 +2,8 @@
 
 import { Radio as RadioPrimitive } from '@base-ui/react/radio';
 import { Toolbar as ToolbarPrimitive } from '@base-ui/react/toolbar';
+import { ICON_COLORS, ICON_NAMES } from '@internal/icons';
+import type { IconAppearance, IconColor, IconName } from '@internal/icons';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { flushSync } from 'react-dom';
@@ -9,8 +11,6 @@ import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { IconTile } from './icon-tile';
 import { cellForKey, diagonalFromTopLeft, isGridKey } from './lib/grid-navigation';
-import { ICON_COLORS, ICON_NAMES } from './lib/icon-appearance';
-import type { IconAppearance, IconColor, IconName } from './lib/icon-appearance';
 import { searchIcons } from './lib/icon-search';
 import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';

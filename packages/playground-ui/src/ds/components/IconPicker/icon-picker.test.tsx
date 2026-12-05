@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { ICON_NAMES, parseIconAppearance } from '@internal/icons';
+import type { IconAppearance, IconColor } from '@internal/icons';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -13,8 +15,6 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
-import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
-import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
 
