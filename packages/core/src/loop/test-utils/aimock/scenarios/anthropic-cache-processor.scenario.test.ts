@@ -208,4 +208,89 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
     expect(latest.at(-1)!.cache_control).toEqual(mark);
     expect(countMarks(body!)).toBe(2);
   });
+
+  it('leaves the last block to automatic caching that prepareStep turns on', async () => {
+    const llm = getMock();
+    const sentBodies: Array<WireBody & { cache_control?: unknown }> = [];
+    const model = createAnthropicV7({
+      apiKey: 'test',
+      baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+      fetch: async (url, init) => {
+        sentBodies.push(JSON.parse(init!.body as string));
+        return fetch(url, init);
+      },
+    })(SCENARIO_MODEL_ID);
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm,
+      model,
+      prompt: 'Hello',
+      instructions: ['AGENT_RULE: you are a helpful assistant.'],
+      inputProcessors: [new AnthropicCacheProcessor()],
+      // prepareStep runs after the input processors, so only the request the step sends shows this.
+      prepareStep: () => ({ providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } }),
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Hi there.' });
+      },
+    });
+
+    expect(await output.text).toContain('Hi there.');
+    const [body] = sentBodies;
+    expect(body!.cache_control).toEqual({ type: 'ephemeral' });
+    const latest = body!.messages.at(-1)!.content as WireBlock[];
+    expect(latest.at(-1)!.cache_control).toBeUndefined();
+    expect(body!.system?.at(-1)?.cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
+    expect(countMarks(body!)).toBe(2);
+  });
+
+  it('still marks the prompt when prepareStep leaves four marked tools out of the step', async () => {
+    const llm = getMock();
+    const sentBodies: WireBody[] = [];
+    const model = createAnthropicV7({
+      apiKey: 'test',
+      baseURL: `${llm.url.replace(/\/+$/, '')}/v1`,
+      fetch: async (url, init) => {
+        sentBodies.push(JSON.parse(init!.body as string));
+        return fetch(url, init);
+      },
+    })(SCENARIO_MODEL_ID);
+    const makeTool = (id: string, marked: boolean) =>
+      createTool({
+        id,
+        description: `Tool ${id}`,
+        inputSchema: z.object({ key: z.string() }),
+        ...(marked ? { providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } } } : {}),
+        execute: async () => ({ value: 42 }),
+      });
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm,
+      model,
+      prompt: 'Hello',
+      instructions: ['AGENT_RULE: you are a helpful assistant.'],
+      inputProcessors: [new AnthropicCacheProcessor()],
+      tools: {
+        marked1: makeTool('marked1', true),
+        marked2: makeTool('marked2', true),
+        marked3: makeTool('marked3', true),
+        marked4: makeTool('marked4', true),
+        plain: makeTool('plain', false),
+      },
+      prepareStep: () => ({ activeTools: ['plain'] }),
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat' }, { content: 'Hi there.' });
+      },
+    });
+
+    expect(await output.text).toContain('Hi there.');
+    const [body] = sentBodies;
+    expect(body!.tools?.map(tool => tool.name)).toEqual(['plain']);
+    const mark = { type: 'ephemeral', ttl: '1h' };
+    expect(body!.system?.at(-1)?.cache_control).toEqual(mark);
+    const latest = body!.messages.at(-1)!.content as WireBlock[];
+    expect(latest.at(-1)!.cache_control).toEqual(mark);
+    expect(countMarks(body!)).toBe(2);
+  });
 });
