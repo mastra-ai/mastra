@@ -1643,7 +1643,7 @@ export class MastraFactory {
       await reportSessionRunEnd({
         sessionId,
         threadId,
-        since: new Date(),
+        run: { startedAt: new Date() },
         outcome: { status: 'failed', reason: message, failureCode: 'wake-owner-unresolved' },
       }).catch(error => console.warn('[factory] Unable to report a failed wake.', error));
       throw new Error(message);
@@ -2907,12 +2907,12 @@ export class MastraFactory {
       // A run that waits for a person's yes or no leaves its card waiting on that answer.
       const answersItself = (toolCallId: string) => this.#dispatcher?.autoApproves(toolCallId) ?? false;
       const waits = reportsTellingOfWaits({
-        reportRunEnd: (outcome, since) =>
+        reportRunEnd: (outcome, run) =>
           reportSessionRunEnd({
             sessionId: session.identity.getId(),
             threadId: session.thread.getId(),
             outcome,
-            since,
+            run,
           }),
         notifyApproval: request =>
           notifyApprovalRequested({

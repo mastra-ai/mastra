@@ -9,8 +9,8 @@ import {
   createEnvironmentBuildNotifier,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
-  hasFinalReport,
   reportNotification,
+  reportsOfRun,
   sendRunEndReport,
 } from './reports.js';
 import type { FactoryReporting, FactoryRunOutcome } from './reports.js';
@@ -38,13 +38,22 @@ function reporting() {
       return { notificationId: record.id, delivered: 'woken' as const };
     }),
   };
-  const agentReport = (status: 'done' | 'failed' | 'blocked' | 'progress', sender = SENDER, to = PARENT) =>
-    notifications.createNotification({
-      ...reportNotification({ sender, status, message: `agent ${status}` }),
+  /** A report the agent made itself, during run `run`. */
+  const agentReport = (
+    status: 'done' | 'failed' | 'blocked' | 'progress',
+    sender = SENDER,
+    to = PARENT,
+    run = 'run-agent',
+  ) => {
+    const report = reportNotification({ sender, status, message: `agent ${status}` });
+    return notifications.createNotification({
+      ...report,
+      attributes: { ...report.attributes, run },
       source: 'factory-session',
       threadId: to.threadId,
       resourceId: to.sessionId,
     });
+  };
   return { notifications, deliveries, reporting: value, agentReport };
 }
 
@@ -74,10 +83,10 @@ describe('reportNotification', () => {
   });
 });
 
-describe('hasFinalReport', () => {
-  it('counts a reply that carries a final status', async () => {
+describe('reportsOfRun', () => {
+  it("finds this sender's reports to this recipient made during that run, replies included", async () => {
     const env = reporting();
-    const since = new Date(Date.now() - 1000);
+    await env.agentReport('done', SENDER, PARENT, 'run-1');
     await env.notifications.createNotification({
       source: 'factory-session',
       kind: 'reply',
@@ -85,58 +94,29 @@ describe('hasFinalReport', () => {
       summary: 'answered and done',
       threadId: PARENT.threadId,
       resourceId: PARENT.sessionId,
-      attributes: { 'from-session': SENDER.sessionId, status: 'done' },
+      attributes: { 'from-session': SENDER.sessionId, status: 'done', run: 'run-1' },
     });
-    await expect(
-      hasFinalReport(env.notifications, {
-        senderSessionId: SENDER.sessionId,
-        recipientThreadId: PARENT.threadId,
-        since,
-        kinds: ['done', 'failed'],
-      }),
-    ).resolves.toBe(true);
-  });
+    // Another run, another sender, another recipient.
+    await env.agentReport('done', SENDER, PARENT, 'run-2');
+    await env.agentReport('done', { ...SENDER, sessionId: 'session-other' }, PARENT, 'run-1');
+    await env.agentReport('done', SENDER, { sessionId: 'session-2', threadId: 'thread-session-2' }, 'run-1');
 
-  it('finds a final report this sender made since the run started', async () => {
-    const env = reporting();
-    const since = new Date(Date.now() - 1000);
-    await env.agentReport('done');
-    await expect(
-      hasFinalReport(env.notifications, {
-        senderSessionId: SENDER.sessionId,
-        recipientThreadId: PARENT.threadId,
-        since,
-        kinds: ['done', 'failed'],
-      }),
-    ).resolves.toBe(true);
-  });
-
-  it('ignores reports from an earlier run, from other senders, and of other kinds', async () => {
-    const env = reporting();
-    await env.agentReport('done');
-    await env.agentReport('done', { ...SENDER, sessionId: 'session-other' });
-    await env.agentReport('progress');
-    const laterRun = new Date(Date.now() + 1000);
-    const check = (since: Date, kinds: string[]) =>
-      hasFinalReport(env.notifications, {
-        senderSessionId: SENDER.sessionId,
-        recipientThreadId: PARENT.threadId,
-        since,
-        kinds,
-      });
-    await expect(check(laterRun, ['done', 'failed'])).resolves.toBe(false);
-    await expect(check(new Date(0), ['failed'])).resolves.toBe(false);
+    const found = await reportsOfRun(env.notifications, {
+      senderSessionId: SENDER.sessionId,
+      recipientThreadId: PARENT.threadId,
+      runId: 'run-1',
+    });
+    expect(found.map(record => record.kind).sort()).toEqual(['done', 'reply']);
   });
 });
 
 describe('sendRunEndReport', () => {
   it('sends exactly one final report when the agent never reported', async () => {
     const env = reporting();
-    const since = new Date(Date.now() - 1000);
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'done' },
       subject: 'The side session "x"',
     });
@@ -146,21 +126,20 @@ describe('sendRunEndReport', () => {
       kind: 'done',
       priority: 'high',
       summary: 'The side session "x" finished.',
-      attributes: { backstop: 'true', 'from-session': SENDER.sessionId },
+      attributes: { backstop: 'true', 'from-session': SENDER.sessionId, run: 'run-1' },
     });
     expect(records[0]!.coalesceKey).toBeUndefined();
-    expect(records[0]!.dedupeKey).toBeUndefined();
+    expect(records[0]!.dedupeKey).toBe('factory-run-end:session-w:run-1:done');
   });
 
   it('skips a recipient that already has the agent’s own final report, and reaches the rest', async () => {
     const env = reporting();
-    const since = new Date(Date.now() - 1000);
     const other = { sessionId: 'session-2', threadId: 'thread-session-2' };
-    await env.agentReport('failed');
+    await env.agentReport('failed', SENDER, PARENT, 'run-1');
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT, other],
-      since,
+      runId: 'run-1',
       outcome: { status: 'done' },
       subject: 'The work session for #7',
     });
@@ -170,12 +149,11 @@ describe('sendRunEndReport', () => {
 
   it('treats the agent’s own blocked report as final for blocked and done, but not for failed', async () => {
     const env = reporting();
-    const since = new Date(Date.now() - 1000);
-    await env.agentReport('blocked');
+    await env.agentReport('blocked', SENDER, PARENT, 'run-1');
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'blocked', toolName: 'ask_user' },
       subject: 'The side session "x"',
     });
@@ -183,7 +161,7 @@ describe('sendRunEndReport', () => {
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'done' },
       subject: 'The side session "x"',
     });
@@ -191,9 +169,41 @@ describe('sendRunEndReport', () => {
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'failed', reason: 'boom' },
       subject: 'The side session "x"',
+    });
+    expect(env.deliveries.map(entry => entry.notification.kind)).toEqual(['failed']);
+  });
+
+  // Two processes watching the run, or a run recovered after a restart, end it twice.
+  it('reports a run once however many times its end is seen, but each parked tool call and the end after it', async () => {
+    const env = reporting();
+    const runEnds = (outcome: FactoryRunOutcome) =>
+      sendRunEndReport(env.reporting, {
+        sender: SENDER,
+        recipients: [PARENT],
+        runId: 'run-1',
+        outcome,
+        subject: 'The work session for #7',
+      });
+    await runEnds({ status: 'blocked', toolName: 'ask_user', toolCallId: 'call-1' });
+    await runEnds({ status: 'blocked', toolName: 'ask_user', toolCallId: 'call-1' });
+    await runEnds({ status: 'blocked', toolName: 'ask_user', toolCallId: 'call-2' });
+    await runEnds({ status: 'done' });
+    await runEnds({ status: 'done' });
+    expect(env.deliveries.map(entry => entry.notification.kind)).toEqual(['blocked', 'blocked', 'done']);
+  });
+
+  it("does not count the agent's report from another run as this run's", async () => {
+    const env = reporting();
+    await env.agentReport('done', SENDER, PARENT, 'run-1');
+    await sendRunEndReport(env.reporting, {
+      sender: SENDER,
+      recipients: [PARENT],
+      runId: 'run-2',
+      outcome: { status: 'failed', reason: 'boom' },
+      subject: 'The work session for #7',
     });
     expect(env.deliveries.map(entry => entry.notification.kind)).toEqual(['failed']);
   });
@@ -209,7 +219,7 @@ describe('sendRunEndReport', () => {
       return sendRunEndReport(env.reporting, {
         sender: SENDER,
         recipients: [PARENT],
-        since: new Date(),
+        runId: `run-${Date.now()}`,
         outcome: { status: 'failed', reason },
         subject: 'The work session for #7',
       });
@@ -236,7 +246,7 @@ describe('sendRunEndReport', () => {
       return sendRunEndReport(env.reporting, {
         sender: SENDER,
         recipients: [PARENT],
-        since: new Date(),
+        runId: `run-${Date.now()}`,
         outcome,
         subject: 'The work session for #7',
       });
@@ -271,7 +281,7 @@ describe('sendRunEndReport', () => {
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since: new Date(),
+      runId: `run-${Date.now()}`,
       outcome: { status: 'done' },
       subject: 'The work session for #7',
     });
@@ -288,7 +298,7 @@ describe('sendRunEndReport', () => {
       return sendRunEndReport(env.reporting, {
         sender: SENDER,
         recipients: [PARENT],
-        since: new Date(),
+        runId: `run-${Date.now()}`,
         outcome: { status: 'failed', reason: 'no authenticated user' },
         subject: 'The work session for #7',
       });
@@ -311,7 +321,7 @@ describe('sendRunEndReport', () => {
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since: new Date(Date.now() - 1000),
+      runId: 'run-1',
       outcome: { status: 'blocked', toolName: 'sign_off', toolCallId: 'call-9', decision: true },
       subject: 'The work session for #7',
     });
@@ -336,7 +346,7 @@ describe('sendRunEndReport', () => {
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since: new Date(Date.now() - 1000),
+      runId: 'run-1',
       outcome: { status: 'blocked', toolName: 'ask_user', toolCallId: 'call-9' },
       subject: 'The work session for #7',
     });
@@ -348,18 +358,17 @@ describe('sendRunEndReport', () => {
 
   it('names the failure code and the parked tool', async () => {
     const env = reporting();
-    const since = new Date(Date.now() - 1000);
     await sendRunEndReport(env.reporting, {
       sender: SENDER,
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'failed', failureCode: 'run_overdue', reason: 'took too long' },
       subject: 'The work session for #7',
     });
     await sendRunEndReport(env.reporting, {
       sender: { ...SENDER, sessionId: 'session-v' },
       recipients: [PARENT],
-      since,
+      runId: 'run-1',
       outcome: { status: 'blocked', toolName: 'ask_user' },
       subject: 'The plan session for #7',
     });
@@ -395,6 +404,7 @@ describe('createWorkItemRunEndReporter', () => {
           metadata: {},
         }) as never,
     ),
+    listDeferredDecisions: vi.fn(async () => []),
   });
 
   it('reports to every subscriber but the sender, labelled with the item and role', async () => {
@@ -409,7 +419,7 @@ describe('createWorkItemRunEndReporter', () => {
       workItemId: 'item-7',
       role: 'work',
       sender: SENDER,
-      since: new Date(Date.now() - 1000),
+      runId: 'run-1',
       outcome: { status: 'done' },
     });
     expect(env.deliveries.map(entry => entry.target.sessionId)).toEqual(['session-1']);
@@ -434,12 +444,175 @@ describe('createWorkItemRunEndReporter', () => {
       workItemId: 'item-7',
       role: 'work',
       sender: SENDER,
-      since: new Date(),
+      runId: 'run-1',
       outcome: { status: 'failed', reason: 'sandbox crashed' },
     } as const;
     await report(input);
     expect(onRunEnd).toHaveBeenCalledWith(input);
     expect(order).toEqual(['hook', 'reporting']);
+  });
+
+  it('still reports a run end when what started the run cannot be read', async () => {
+    const env = reporting();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const report = createWorkItemRunEndReporter({
+      workItems: {
+        ...workItems([subscriber('item-7', 'session-1')]),
+        listDeferredDecisions: vi.fn(async () => {
+          throw new Error('storage unavailable');
+        }),
+      },
+      reporting: async () => env.reporting,
+    });
+    await report({
+      orgId: 'org-1',
+      factoryProjectId: 'project-1',
+      workItemId: 'item-7',
+      role: 'review',
+      sender: SENDER,
+      runId: 'run-1',
+      outcome: { status: 'failed', reason: 'the run ended in error.' },
+    });
+    expect(env.deliveries.map(entry => entry.notification.summary)).toEqual([
+      'The review session for #7 failed: the run ended in error.',
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      '[Factory reports] Unable to read what started this run; reporting without it.',
+      expect.any(Error),
+    );
+  });
+
+  it('reports a repeat failure again when a person starts the stage again, not for retries or automatic starts', async () => {
+    // The guard compares creation times; keep each report in its own millisecond.
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    onTestFinished(() => void vi.useRealTimers());
+    const env = reporting();
+    const decisions: Array<{
+      id: string;
+      approvedBy: string | null;
+      approvedAt: Date | null;
+      decision: Record<string, unknown>;
+    }> = [];
+    const kickoff = (id: string, approvedBy: string | null) =>
+      decisions.push({
+        id,
+        approvedBy,
+        approvedAt: approvedBy ? new Date() : null,
+        decision: { type: 'invokeSkill', role: 'review' },
+      });
+    const report = createWorkItemRunEndReporter({
+      workItems: {
+        ...workItems([subscriber('item-7', 'session-1')]),
+        listDeferredDecisions: vi.fn(async () => [
+          ...decisions,
+          // A later decision for another role or of another type is not the run's kickoff.
+          {
+            id: 'move',
+            approvedBy: 'user-1',
+            approvedAt: new Date(0),
+            decision: { type: 'transition', stage: 'pr-review' },
+          },
+          {
+            id: 'work',
+            approvedBy: 'user-1',
+            approvedAt: new Date(0),
+            decision: { type: 'invokeSkill', role: 'work' },
+          },
+        ]) as never,
+      },
+      reporting: async () => env.reporting,
+    });
+    const fail = () => {
+      vi.setSystemTime(Date.now() + 1000);
+      return report({
+        orgId: 'org-1',
+        factoryProjectId: 'project-1',
+        workItemId: 'item-7',
+        role: 'review',
+        sender: SENDER,
+        runId: `run-${Date.now()}`,
+        outcome: { status: 'failed', reason: 'the run ended in error: Anthropic sign-in expired.' },
+      });
+    };
+    kickoff('first-start', 'user-1');
+    await fail();
+    await fail();
+    await fail();
+    expect(env.deliveries).toHaveLength(1);
+    // Someone reruns the review; its runs fail the same way.
+    kickoff('rerun', 'user-1');
+    await fail();
+    await fail();
+    expect(env.deliveries).toHaveLength(2);
+    expect(env.deliveries[1]!.notification).toMatchObject({
+      summary: 'The review session for #7 failed: the run ended in error: Anthropic sign-in expired.',
+      attributes: { kickoff: 'rerun' },
+    });
+    // A rule starts the review again on a push: the same failure isn't news.
+    kickoff('on-push', null);
+    await fail();
+    expect(env.deliveries).toHaveLength(2);
+  });
+
+  it('says a review finished again when a person reruns it, but not when its PR wakes it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    onTestFinished(() => void vi.useRealTimers());
+    const tick = () => vi.setSystemTime(Date.now() + 1000);
+    const env = reporting();
+    const decisions: Array<{ id: string; approvedBy: string | null; approvedAt: Date | null; decision: object }> = [];
+    const kickoff = (id: string, approvedBy: string | null) => {
+      tick();
+      decisions.push({
+        id,
+        approvedBy,
+        approvedAt: approvedBy ? new Date() : null,
+        decision: { type: 'invokeSkill', role: 'review' },
+      });
+    };
+    const report = createWorkItemRunEndReporter({
+      workItems: {
+        ...workItems([subscriber('item-7', 'session-1')]),
+        listDeferredDecisions: vi.fn(async () => decisions) as never,
+      },
+      reporting: async () => env.reporting,
+    });
+    const finish = () => {
+      tick();
+      return report({
+        orgId: 'org-1',
+        factoryProjectId: 'project-1',
+        workItemId: 'item-7',
+        role: 'review',
+        sender: SENDER,
+        runId: `run-${Date.now()}`,
+        outcome: { status: 'done' },
+      });
+    };
+    kickoff('first-review', 'user-1');
+    await finish();
+    // Comments and CI results on the PR wake the session; nothing new to say.
+    await finish();
+    expect(env.deliveries).toHaveLength(1);
+    // The person asks for the review again, twice.
+    kickoff('once-again', 'user-1');
+    await finish();
+    await finish();
+    kickoff('one-more-time', 'user-1');
+    await finish();
+    expect(env.deliveries.map(entry => entry.notification.summary)).toEqual([
+      'The review session for #7 finished.',
+      'The review session for #7 finished.',
+      'The review session for #7 finished.',
+    ]);
+    // The agent posts its own verdict, then a wake ends with nothing new.
+    tick();
+    await env.agentReport('done', SENDER, { sessionId: 'session-1', threadId: 'thread-session-1' });
+    await finish();
+    // A rule restarts the review on a push: that is not a person asking.
+    kickoff('on-push', null);
+    await finish();
+    expect(env.deliveries).toHaveLength(3);
   });
 
   it('never throws when delivery fails', async () => {
@@ -456,7 +629,7 @@ describe('createWorkItemRunEndReporter', () => {
         workItemId: 'item-7',
         role: 'work',
         sender: SENDER,
-        since: new Date(),
+        runId: `run-${Date.now()}`,
         outcome: { status: 'done' },
       }),
     ).resolves.toEqual({ waiting: false });
