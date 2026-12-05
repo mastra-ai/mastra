@@ -62,6 +62,36 @@ export function buildPdf({
     );
   }
 
-  chunks.push(imageObject, Buffer.from('trailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'));
+  chunks.push(imageObject, Buffer.from('trailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF\n', 'latin1'));
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Appends an incremental update, as a PDF editor does when it saves changes: the new versions
+ * of `objects` (object number to dictionary), a cross-reference section for them and a
+ * trailer that points back at the previous revision. Earlier revisions stay in the bytes.
+ */
+export function appendRevision(pdf: Buffer, objects: Record<number, string>, root = '1 0 R'): Buffer {
+  const text = pdf.toString('latin1');
+  const previousXref = text.lastIndexOf('startxref');
+  const prev = previousXref === -1 ? undefined : Number(/startxref\s+(\d+)/.exec(text.slice(previousXref))?.[1]);
+  const chunks: Buffer[] = [pdf];
+  let offset = pdf.length;
+  const entries: string[] = [];
+  for (const [id, dict] of Object.entries(objects)) {
+    const body = Buffer.from(`${id} 0 obj\n${dict}\nendobj\n`, 'latin1');
+    entries.push(`${id} 1\n${String(offset).padStart(10, '0')} 00000 n \n`);
+    chunks.push(body);
+    offset += body.length;
+  }
+  const previousSize = [...text.matchAll(/\/Size\s+(\d+)/g)].at(-1);
+  const size = Math.max(Number(previousSize?.[1] ?? 0), ...Object.keys(objects).map(id => Number(id) + 1));
+  const prevEntry = prev === undefined ? '' : ` /Prev ${prev}`;
+  chunks.push(
+    Buffer.from(
+      `xref\n${entries.join('')}trailer\n<< /Size ${size} /Root ${root}${prevEntry} >>\nstartxref\n${offset}\n%%EOF\n`,
+      'latin1',
+    ),
+  );
   return Buffer.concat(chunks);
 }

@@ -3,10 +3,14 @@ import { inflateSync } from 'node:zlib';
 /**
  * Cheap, best-effort page count for an in-memory PDF.
  *
- * Reads the page tree's `/Count` (the largest one, which is the root) and falls back to counting
- * leaf `/Type /Page` objects. Modern PDFs often keep those objects inside compressed object
- * streams, so when the plain bytes hold neither, the FlateDecode object streams are inflated
- * (within a fixed output budget) and searched the same way.
+ * Follows the newest trailer's `/Root` to the catalog and its page tree, and reads that tree's
+ * `/Count`. A PDF saved with incremental updates keeps every earlier revision in its bytes, so
+ * only the newest definition of each object counts. Modern PDFs often keep these objects inside
+ * compressed object streams, which are inflated within a fixed output budget.
+ *
+ * When the page tree can't be resolved, a PDF with a single revision falls back to the largest
+ * page tree `/Count`, then to counting leaf `/Type /Page` objects. A PDF with incremental
+ * updates returns `undefined` instead, since its older page trees may hold deleted pages.
  *
  * PDF bytes reaching agent memory are untrusted: every scan is linear, dictionary lookups are
  * bounded to a window around each match, and inflation is capped, so a hostile file can't make
@@ -22,11 +26,18 @@ export function countPdfPages(buffer: Uint8Array): number | undefined {
     return undefined;
   }
 
+  let streams: ObjectStream[] | undefined;
+  const objectStreams = () => (streams ??= inflateObjectStreams(text, bytes));
+
+  const active = countActivePageTree(text, objectStreams);
+  if (active !== undefined) return active;
+  if (hasIncrementalUpdates(text)) return undefined;
+
   const direct = countPagesInText(text);
   if (direct !== undefined) return direct;
 
-  const inflated = inflateObjectStreams(text, bytes);
-  return inflated ? countPagesInText(inflated) : undefined;
+  const inflated = objectStreams();
+  return inflated.length > 0 ? countPagesInText(inflated.map(stream => stream.text).join('\n')) : undefined;
 }
 
 const MAX_PAGE_COUNT = 100_000;
@@ -34,6 +45,84 @@ const DICT_WINDOW = 4096;
 const MAX_PAGE_TREE_NODES = 1024;
 const MAX_OBJECT_STREAMS = 256;
 const MAX_INFLATED_BYTES = 16 * 1024 * 1024;
+const MAX_OBJECT_CHARS = 4 * 1024 * 1024;
+
+type ObjectStream = { text: string; position: number; first: number };
+
+/**
+ * Each saved revision ends with its own `startxref` and points back at the one before with
+ * `/Prev`. A linearized PDF has two of each in a single revision.
+ */
+function hasIncrementalUpdates(text: string): boolean {
+  const linearized = /\/Linearized(?![A-Za-z0-9])/.test(text.slice(0, DICT_WINDOW));
+  let revisions = 0;
+  for (const _ of text.matchAll(/startxref(?![A-Za-z0-9])/g)) {
+    if (++revisions > 2) return true;
+  }
+  if (linearized) return false;
+  return revisions > 1 || /\/Prev\s+\d/.test(text);
+}
+
+function countActivePageTree(text: string, objectStreams: () => ObjectStream[]): number | undefined {
+  const root = lastMatch(text, /\/Root\s+(\d{1,10})\s+(\d{1,5})\s+R(?![A-Za-z0-9])/g);
+  if (!root) return undefined;
+
+  const catalog = findNewestObject(text, Number(root[1]), Number(root[2]), objectStreams);
+  const pagesRef = catalog?.match(/\/Pages\s+(\d{1,10})\s+(\d{1,5})\s+R(?![A-Za-z0-9])/);
+  if (!pagesRef) return undefined;
+
+  const pages = findNewestObject(text, Number(pagesRef[1]), Number(pagesRef[2]), objectStreams);
+  const count = pages?.match(/\/Count\s+(\d{1,7})(?![\d.])/);
+  const value = count ? Number(count[1]) : 0;
+  return value > 0 && value <= MAX_PAGE_COUNT ? value : undefined;
+}
+
+function lastMatch(text: string, pattern: RegExp): RegExpExecArray | undefined {
+  let last: RegExpExecArray | undefined;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) last = match;
+  return last;
+}
+
+/**
+ * The newest definition of object `id gen`: the last `id gen obj` in the plain bytes, or a later
+ * object stream that holds it, since an incremental update appends its objects after the old ones.
+ */
+function findNewestObject(
+  text: string,
+  id: number,
+  gen: number,
+  objectStreams: () => ObjectStream[],
+): string | undefined {
+  const plain = lastMatch(text, new RegExp(`(?<![0-9])${id}\\s+${gen}\\s+obj(?![A-Za-z0-9])`, 'g'));
+  let found: { text: string; position: number } | undefined;
+  if (plain) {
+    const end = text.indexOf('endobj', plain.index);
+    const limit = plain.index + MAX_OBJECT_CHARS;
+    found = { text: text.slice(plain.index, end === -1 ? limit : Math.min(end, limit)), position: plain.index };
+  }
+
+  // Objects in object streams always have generation 0.
+  if (gen !== 0) return found?.text;
+  for (const stream of objectStreams()) {
+    if (found && stream.position < found.position) continue;
+    const object = objectInStream(stream, id);
+    if (object !== undefined) found = { text: object, position: stream.position };
+  }
+  return found?.text;
+}
+
+/** Reads object `id` from an object stream's header of `id offset` pairs. */
+function objectInStream(stream: ObjectStream, id: number): string | undefined {
+  const numbers = stream.text.slice(0, stream.first).match(/\d+/g) ?? [];
+  for (let i = 0; i + 1 < numbers.length; i += 2) {
+    if (Number(numbers[i]) !== id) continue;
+    const start = stream.first + Number(numbers[i + 1]);
+    const next = numbers[i + 3];
+    const end = next === undefined ? stream.text.length : stream.first + Number(next);
+    return start < end ? stream.text.slice(start, Math.min(end, start + MAX_OBJECT_CHARS)) : undefined;
+  }
+  return undefined;
+}
 
 function countPagesInText(text: string): number | undefined {
   let treeCount = 0;
@@ -77,8 +166,8 @@ function enclosingDict(text: string, index: number): { start: number; end: numbe
   return undefined;
 }
 
-function inflateObjectStreams(text: string, bytes: Buffer): string | undefined {
-  const parts: string[] = [];
+function inflateObjectStreams(text: string, bytes: Buffer): ObjectStream[] {
+  const parts: ObjectStream[] = [];
   let budget = MAX_INFLATED_BYTES;
   let streams = 0;
   let nextEndstream = -1;
@@ -105,11 +194,12 @@ function inflateObjectStreams(text: string, bytes: Buffer): string | undefined {
     try {
       const inflated = inflateSync(bytes.subarray(dataStart, dataEnd), { maxOutputLength: budget });
       budget -= inflated.length;
-      parts.push(inflated.toString('latin1'));
+      const first = dictText.match(/\/First\s+(\d{1,10})(?![\d.])/);
+      parts.push({ text: inflated.toString('latin1'), position: match.index, first: first ? Number(first[1]) : 0 });
     } catch {
       // Corrupt, truncated or over-budget stream: skip it and keep looking.
     }
   }
 
-  return parts.length > 0 ? parts.join('\n') : undefined;
+  return parts;
 }

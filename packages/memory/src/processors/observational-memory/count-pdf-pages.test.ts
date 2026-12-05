@@ -1,6 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
+import { appendRevision, buildPdf } from './__tests__/pdf-fixture';
 import { countPdfPages } from './count-pdf-pages';
 
 const pdf = (body: string) => Buffer.from(`%PDF-1.7\n${body}\n%%EOF\n`, 'latin1');
@@ -49,6 +50,53 @@ describe('countPdfPages', () => {
     ]);
 
     expect(countPdfPages(buffer)).toBe(9);
+  });
+
+  it('counts the current page tree after pages are deleted in an incremental update', () => {
+    const thirty = buildPdf({ pages: 30, sizeBytes: 50_000 });
+    const onePage = appendRevision(thirty, { 2: '<< /Type /Pages /Kids [4 0 R] /Count 1 >>' });
+
+    expect(countPdfPages(thirty)).toBe(30);
+    expect(countPdfPages(onePage)).toBe(1);
+  });
+
+  it('follows a catalog that an incremental update points at a new page tree', () => {
+    const thirty = buildPdf({ pages: 30, sizeBytes: 50_000 });
+    const twoPages = appendRevision(thirty, {
+      1: '<< /Type /Catalog /Pages 90 0 R >>',
+      90: '<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>',
+    });
+
+    expect(countPdfPages(twoPages)).toBe(2);
+  });
+
+  it('counts the current page tree when the update keeps it in an object stream', () => {
+    const thirty = buildPdf({ pages: 30, sizeBytes: 50_000, objectStreams: true });
+    const objects = '<< /Type /Pages /Kids [4 0 R] /Count 1 >>';
+    const header = '2 0 ';
+    const data = deflateSync(Buffer.from(header + objects, 'latin1'));
+    const onePage = Buffer.concat([
+      thirty,
+      Buffer.from(
+        `80 0 obj\n<< /Type /ObjStm /N 1 /First ${header.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`,
+        'latin1',
+      ),
+      data,
+      Buffer.from(
+        '\nendstream\nendobj\n81 0 obj\n<< /Type /XRef /Root 1 0 R /Size 82 >>\nstream\n\nendstream\nendobj\nstartxref\n0\n%%EOF\n',
+        'latin1',
+      ),
+    ]);
+
+    expect(countPdfPages(thirty)).toBe(30);
+    expect(countPdfPages(onePage)).toBe(1);
+  });
+
+  it('returns undefined when an updated PDF has no page tree it can resolve', () => {
+    const thirty = buildPdf({ pages: 30, sizeBytes: 50_000 });
+    const unresolved = appendRevision(thirty, { 2: '<< /Type /Pages /Kids [4 0 R] /Count 1 >>' }, '70 0 R');
+
+    expect(countPdfPages(unresolved)).toBeUndefined();
   });
 
   it('returns undefined when no page tree or page can be found', () => {
