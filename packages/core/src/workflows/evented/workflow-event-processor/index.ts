@@ -346,16 +346,21 @@ export class WorkflowEventProcessor extends EventProcessor {
     'paused',
   ]);
 
+  private readonly onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
+
   constructor({
     mastra,
     stepExecutionStrategy,
     topicCleanupDelayMs,
+    onWorkflowTerminal,
   }: {
     mastra: Mastra;
     stepExecutionStrategy?: StepExecutionStrategy;
     topicCleanupDelayMs?: number;
+    onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
   }) {
     super({ mastra });
+    this.onWorkflowTerminal = onWorkflowTerminal;
     this.stepExecutor = new StepExecutor({ mastra });
     this.stepExecutionStrategy = stepExecutionStrategy;
     this.topicCleanupDelayMs = topicCleanupDelayMs ?? WorkflowEventProcessor.DEFAULT_TOPIC_CLEANUP_DELAY_MS;
@@ -1669,6 +1674,7 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>) {
+    if (event.type === 'workflow.end' || event.type === 'workflow.fail') await this.onWorkflowTerminal?.(event);
     for (;;) {
       try {
         await this.#pubsub.publish('workflows-finish', event);

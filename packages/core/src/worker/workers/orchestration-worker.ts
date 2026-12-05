@@ -25,6 +25,8 @@ export interface OrchestrationWorkerConfig {
    * A rejection redelivers it. Without this, every event runs on the worker's own Mastra.
    */
   resolveMastra?: (event: Event) => Promise<ResolvedMastra | undefined>;
+  /** Awaited before a terminal result is published and its snapshot is deleted. Must be idempotent. */
+  onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
 }
 
 interface ResolvedProcessor {
@@ -107,7 +109,11 @@ export class OrchestrationWorker extends MastraWorker {
   #processorFor(mastra: Mastra): WorkflowEventProcessor {
     let processor = this.#processors.get(mastra);
     if (!processor) {
-      processor = new WorkflowEventProcessor({ mastra, stepExecutionStrategy: this.#strategy });
+      processor = new WorkflowEventProcessor({
+        mastra,
+        stepExecutionStrategy: this.#strategy,
+        onWorkflowTerminal: this.#config.onWorkflowTerminal,
+      });
       this.#processors.set(mastra, processor);
     }
     return processor;
