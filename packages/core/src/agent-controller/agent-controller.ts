@@ -1403,7 +1403,10 @@ export class AgentController<TState = {}> {
           } catch (error) {
             if (!isBranchingUnsupportedError(error)) throw error;
             thread = await readFromMemory();
-            if (!thread) throw error;
+            // The controller row still owns the thread: a caller memory on another
+            // store must not substitute a row that claims a different resource.
+            const controllerRow = await (await this.getMemoryStorage()).getThreadById({ threadId });
+            if (!thread || controllerRow?.resourceId !== thread.resourceId) throw error;
           }
         } else {
           thread = await readFromMemory();

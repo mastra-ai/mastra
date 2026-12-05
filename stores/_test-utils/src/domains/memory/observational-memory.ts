@@ -1082,7 +1082,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
             metadata: storedOnly,
           });
         } catch (error) {
-          if (String(error).includes('is not implemented by this storage adapter')) return;
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
           throw error;
         }
         const current = await memoryStorage.getObservationalMemory(input.threadId, input.resourceId);
