@@ -27,6 +27,19 @@ function isEphemeralTopic(topic: string): boolean {
   return DISCOVERY_REPLY_TOPIC.test(topic) || IDLE_ACCEPTANCE_REPLY_TOPIC.test(topic);
 }
 
+const RUN_TOPIC = /^agent\.(?:stream|control)\.[^.]+(?:\.ack)?$/;
+
+/**
+ * A run's stream, control and abort-ack topics (`agent.stream.<runId>`,
+ * `agent.control.<runId>`, `agent.control.<runId>.ack`) are used for the
+ * whole run and cleared by the run's publisher once it ends.
+ */
+function isRunTopic(topic: string): boolean {
+  return RUN_TOPIC.test(topic);
+}
+
+const CONTROL_TOPIC = /^agent\.control\.[^.]+$/;
+
 export type SignalsPubSubOptions = {
   /**
    * Also list this process's threads to, and find threads in, other projects on
@@ -192,6 +205,8 @@ class SignalsPubSub extends PubSub {
   readonly #refs = new Map<string, number>();
   readonly #liveSubscriptions = new Map<string, Set<EventCallback>>();
   readonly #clearGenerations = new Map<string, number>();
+  /** Run topics in use: each holds one reference until the run clears it. */
+  readonly #runHolds = new Set<string>();
   readonly #closing = new Map<string, Promise<void>>();
   readonly #leaseProvider: LeaseProvider;
   readonly #sharedPeerDiscovery: boolean;
@@ -250,11 +265,18 @@ class SignalsPubSub extends PubSub {
 
   /**
    * Drops a one-shot reply topic: its remaining subscriptions release their
-   * references and the socket closes once no operation still uses it. Other
-   * topics (workflow events, thread streams) have subscribers in other
-   * processes that need the broker, so clearing them is a no-op.
+   * references and the socket closes once no operation still uses it. A run
+   * topic drops the run's own reference, so its socket closes once local
+   * subscribers have unsubscribed; peers that still read it elect a new
+   * broker. Other topics (workflow events, thread streams) have subscribers
+   * in other processes that need the broker, so clearing them is a no-op.
    */
   override async clearTopic(topic: string): Promise<void> {
+    if (isRunTopic(topic)) {
+      const key = socketKey(this.#dirFor(topic), topic);
+      if (this.#runHolds.delete(key)) this.#release(key);
+      return;
+    }
     if (!isEphemeralTopic(topic)) return;
     const key = socketKey(this.#dirFor(topic), topic);
     if (!this.#refs.has(key)) return;
@@ -281,6 +303,7 @@ class SignalsPubSub extends PubSub {
     this.#refs.clear();
     this.#liveSubscriptions.clear();
     this.#clearGenerations.clear();
+    this.#runHolds.clear();
   }
 
   /** Get the underlying socket for a topic (for testing/inspection). */
@@ -301,7 +324,7 @@ class SignalsPubSub extends PubSub {
    * topics routed to another resource; without it, they behave as before.
    */
   #isRefCounted(topic: string): boolean {
-    if (isEphemeralTopic(topic)) return true;
+    if (isEphemeralTopic(topic) || isRunTopic(topic)) return true;
     if (!this.#sharedPeerDiscovery) return false;
     const decoded = decodeThreadTopic(topic);
     if (decoded === undefined) return false;
@@ -321,6 +344,7 @@ class SignalsPubSub extends PubSub {
       return;
     }
     const key = socketKey(dir, topic);
+    this.#holdRun(topic, key);
     // Retain synchronously so a concurrent release cannot close the socket
     // this publish is about to use.
     this.#retain(key);
@@ -398,6 +422,19 @@ class SignalsPubSub extends PubSub {
     return this.#resourceId;
   }
 
+  /**
+   * The first publish on a run's stream or ack topic keeps its socket open
+   * until the run clears it. Subscribing takes no hold: an observer never calls
+   * clearTopic, so its own subscription is the only thing keeping the socket.
+   * Neither does publishing an abort on the control topic: the requester is
+   * usually another process, which never clears the run's topics.
+   */
+  #holdRun(topic: string, key: string): void {
+    if (!isRunTopic(topic) || CONTROL_TOPIC.test(topic) || this.#runHolds.has(key)) return;
+    this.#runHolds.add(key);
+    this.#retain(key);
+  }
+
   #retain(key: string): void {
     this.#refs.set(key, (this.#refs.get(key) ?? 0) + 1);
   }
@@ -411,6 +448,7 @@ class SignalsPubSub extends PubSub {
     this.#refs.delete(key);
     this.#clearGenerations.delete(key);
     this.#liveSubscriptions.delete(key);
+    this.#runHolds.delete(key);
     const socket = this.#sockets.get(key);
     if (!socket) return;
     this.#sockets.delete(key);

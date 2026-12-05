@@ -505,6 +505,65 @@ describe('SignalsPubSub', () => {
     });
   });
 
+  describe('run topics', () => {
+    // A run's stream, control and abort-ack topics are cleared by the run's
+    // publisher once the run ends. Until they were closed here, a long-lived
+    // process kept one broker socket and socket file per topic per run.
+    const resourceId = 'res-a';
+    const runId = '44444444-4444-4444-8444-444444444444';
+    const streamTopic = `agent.stream.${runId}`;
+    const controlTopic = `agent.control.${runId}`;
+    const ackTopic = `agent.control.${runId}.ack`;
+
+    it("closes a run's stream, control and ack sockets once the run clears them", async () => {
+      const { createSignalsPubSub } = await import('../signals-pubsub.js');
+      const pubsub = createSignalsPubSub(resourceId);
+      const abortListener = vi.fn();
+
+      await pubsub.subscribe(controlTopic, abortListener);
+      await pubsub.publish(streamTopic, event);
+      await pubsub.publish(ackTopic, event);
+      await pubsub.unsubscribe(controlTopic, abortListener);
+      for (const topic of [streamTopic, controlTopic, ackTopic]) await pubsub.clearTopic(topic);
+
+      for (const topic of [streamTopic, controlTopic, ackTopic]) expect(pubsub.getSocket(topic)).toBeUndefined();
+      for (const name of [`agent_stream_${runId}`, `agent_control_${runId}`, `agent_control_${runId}_ack`]) {
+        expect(findSocket(`/tmp/mc/${resourceId}/${name}.sock`)?.closed).toBe(true);
+      }
+    });
+
+    it("keeps one open socket for a run's stream across publishes until the run clears it", async () => {
+      const { createSignalsPubSub } = await import('../signals-pubsub.js');
+      const pubsub = createSignalsPubSub(resourceId);
+
+      await pubsub.publish(streamTopic, event);
+      await pubsub.publish(streamTopic, event);
+
+      const socket = findSocket(`/tmp/mc/${resourceId}/agent_stream_${runId}.sock`)!;
+      expect(mocks.instances.filter(instance => instance.socketPath === socket.socketPath)).toHaveLength(1);
+      expect(socket.published).toHaveLength(2);
+      expect(socket.closed).toBe(false);
+
+      await pubsub.clearTopic(streamTopic);
+      expect(socket.closed).toBe(true);
+    });
+
+    it('keeps a cleared run topic open for a local subscriber until it unsubscribes', async () => {
+      const { createSignalsPubSub } = await import('../signals-pubsub.js');
+      const pubsub = createSignalsPubSub(resourceId);
+      const reader = vi.fn();
+
+      await pubsub.subscribe(streamTopic, reader);
+      await pubsub.clearTopic(streamTopic);
+      const socket = findSocket(`/tmp/mc/${resourceId}/agent_stream_${runId}.sock`)!;
+      expect(socket.closed).toBe(false);
+
+      await pubsub.unsubscribe(streamTopic, reader);
+      expect(socket.closed).toBe(true);
+      expect(pubsub.getSocket(streamTopic)).toBeUndefined();
+    });
+  });
+
   describe('shared agent discovery', () => {
     const resourceId = 'res-a';
     const foreignResourceId = 'res-b';
