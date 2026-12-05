@@ -392,10 +392,23 @@ function isValidCacheEntry(
 // creation. A per-instance ALS therefore degrades CPU linearly when Memory/OM is constructed per request.
 const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, TokenCounterModelContext | undefined>>();
 
+// Gateways whose model IDs carry the real provider as the next segment, e.g. mastra/openai/gpt-5.
+const PROVIDER_PREFIXED_GATEWAYS = new Set(['mastra', 'openrouter']);
+
+function unwrapGatewayProvider(context: TokenCounterModelContext): TokenCounterModelContext {
+  const { provider, modelId } = context;
+  if (!provider || !modelId || !PROVIDER_PREFIXED_GATEWAYS.has(provider.toLowerCase())) return context;
+  const slashIndex = modelId.indexOf('/');
+  if (slashIndex <= 0 || slashIndex === modelId.length - 1) return context;
+  return { provider: modelId.slice(0, slashIndex), modelId: modelId.slice(slashIndex + 1) };
+}
+
 function parseModelContext(model?: string | TokenCounterModelContext): TokenCounterModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
-    return model.provider || model.modelId ? { provider: model.provider, modelId: model.modelId } : undefined;
+    return model.provider || model.modelId
+      ? unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId })
+      : undefined;
   }
 
   const slashIndex = model.indexOf('/');
@@ -403,10 +416,10 @@ function parseModelContext(model?: string | TokenCounterModelContext): TokenCoun
     return { modelId: model };
   }
 
-  return {
+  return unwrapGatewayProvider({
     provider: model.slice(0, slashIndex),
     modelId: model.slice(slashIndex + 1),
-  };
+  });
 }
 
 function normalizeImageDetail(detail: unknown): ImageTokenDetail {

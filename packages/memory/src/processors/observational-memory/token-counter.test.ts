@@ -538,6 +538,41 @@ describe('TokenCounter', () => {
         expect(google).toBeLessThan(5_600 + 100);
       });
 
+      it('uses the real provider behind mastra/ and openrouter/ model IDs', () => {
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const count = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model }).countMessage(pdfMessage(pdf));
+
+        const google = count('google/gemini-2.5-flash');
+        const anthropic = count('anthropic/claude-sonnet-4-5');
+
+        // String IDs, as passed in OM config.
+        expect(count('mastra/google/gemini-2.5-flash')).toBe(google);
+        expect(count('openrouter/google/gemini-2.5-flash')).toBe(google);
+        expect(count('openrouter/anthropic/claude-sonnet-4.5')).toBe(anthropic);
+        // The model router reports OpenRouter models as provider 'openrouter', model 'anthropic/...'.
+        expect(count({ provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' })).toBe(anthropic);
+        expect(count({ provider: 'mastra', modelId: 'google/gemini-2.5-flash' })).toBe(google);
+      });
+
+      it('reads the provider and model after a mastra/ or openrouter/ prefix', () => {
+        const contextOf = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model })['getModelContext']();
+
+        expect(contextOf('mastra/openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5' });
+        expect(contextOf('openrouter/anthropic/claude-sonnet-4.5')).toEqual({
+          provider: 'anthropic',
+          modelId: 'claude-sonnet-4.5',
+        });
+        expect(contextOf({ provider: 'openrouter', modelId: 'google/gemini-2.5-flash' })).toEqual({
+          provider: 'google',
+          modelId: 'gemini-2.5-flash',
+        });
+        // Without a second segment there is no provider to read, so the gateway name stays.
+        expect(contextOf('openrouter/auto')).toEqual({ provider: 'openrouter', modelId: 'auto' });
+        expect(contextOf('openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5' });
+      });
+
       it('falls back to a bounded size-based page guess when the PDF cannot be read', () => {
         const unreadable = createMessage({
           format: 2,
