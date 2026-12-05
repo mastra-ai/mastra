@@ -34,34 +34,16 @@
     "morph-qwen4-35b-a3b"
   ],
   "reasoning": {
-    "morph-qwen4-35b-a3b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
-      }
-    ],
-    "morph-ergo": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "morph-kimik31": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "morph-kimik3-fast": [
+    "morph-qwen4-35b-a3b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high"]
-      }
-    ],
-    "morph-glm53flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "high", "xhigh"]
       }
     ],
     "morph-glm53-744b": [
@@ -70,10 +52,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "morph-glm52-744b": [
+    "morph-kimik3": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "morph-dsv41flash": [
@@ -82,22 +64,40 @@
         "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
-    "morph-kimik3": [
+    "morph-glm52-744b": [
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
+    "morph-glm53flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "morph-dsv4flash": [
+    "morph-kimik3-fast": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "high"]
+      }
+    ],
+    "morph-ergo": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
     "morph-dsv41flash-1017": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh", "max"]
+      }
+    ],
+    "morph-dsv4flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ]
   }

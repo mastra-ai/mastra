@@ -7,7 +7,7 @@ description: "Browse Kilo Gateway model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/kilo.svg" alt="Kilo Gateway logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kilo Gateway
 
-Access 462 Kilo Gateway models through Mastra's model router. Authentication is handled automatically using the `KILO_API_KEY` environment variable.
+Access 463 Kilo Gateway models through Mastra's model router. Authentication is handled automatically using the `KILO_API_KEY` environment variable.
 
 Learn more in the [Kilo Gateway documentation](https://kilo.ai).
 
@@ -414,8 +414,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048568,
     "maxOutput": 131072,
-    "inputCost": 0.85,
-    "outputCost": 2.65
+    "inputCost": 0.8,
+    "outputCost": 2.5
   },
   {
     "model": "kilo/amazon/nova-2-lite-v1",
@@ -1038,8 +1038,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 393216,
-    "inputCost": 0.59502,
-    "outputCost": 1.5216
+    "inputCost": 0.43278,
+    "outputCost": 1.5356
   },
   {
     "model": "kilo/deepseek/deepseek-v4-pro-0813",
@@ -1530,8 +1530,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 235929,
-    "inputCost": 0.047,
-    "outputCost": 0.169
+    "inputCost": 0.04704,
+    "outputCost": 0.16954
   },
   {
     "model": "kilo/google/gemma-4-31b-it",
@@ -2118,8 +2118,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.15,
-    "outputCost": 0.6
+    "inputCost": 0.135,
+    "outputCost": 0.54
   },
   {
     "model": "kilo/minimax/minimax-m4",
@@ -4770,6 +4770,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 256000,
     "maxOutput": 256000,
+    "inputCost": null,
+    "outputCost": null
+  },
+  {
+    "model": "kilo/stealth/tinsel-alpha",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 943718,
     "inputCost": null,
     "outputCost": null
   },
