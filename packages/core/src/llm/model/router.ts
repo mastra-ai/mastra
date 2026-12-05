@@ -343,6 +343,23 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
     return gatewayServesObservationalMemory(auth.apiKey);
   }
 
+  /**
+   * The API key this model sends to its provider, so provider-side token counting can use the
+   * same key. Returns undefined for a custom endpoint (`url`) or a model served by a gateway
+   * other than the direct provider: that key does not belong to the provider's own API. A key that
+   * cannot be resolved also returns undefined.
+   * @internal
+   */
+  async _resolveProviderApiKey(): Promise<string | undefined> {
+    if (this.config.url || this.gatewayId !== 'models.dev') return undefined;
+    try {
+      const auth = await this.resolveAuth(this.provider, this.modelId);
+      return auth.apiKey || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** @internal */
   _getStreamTransport(): StreamTransport | undefined {
     return this.#lastStreamTransport;

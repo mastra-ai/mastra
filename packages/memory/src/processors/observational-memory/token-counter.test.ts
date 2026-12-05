@@ -476,6 +476,59 @@ describe('TokenCounter', () => {
         expect(tokens).toBeGreaterThan(0);
       });
 
+      it("counts with the main model's key when no key is configured", async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 4321 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const model = new ModelRouterLanguageModel({ id: 'openai/gpt-5', apiKey: 'main-model-key' });
+        const counter = new TokenCounter();
+        const tokens = await counter.runWithModelContext(
+          { provider: model.provider, modelId: model.modelId, model } as any,
+          () => counter.countMessageAsync(remotePdfMessage()),
+        );
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect((fetchMock.mock.calls[0]![1].headers as Record<string, string>).Authorization).toBe(
+          'Bearer main-model-key',
+        );
+        expect(tokens).toBeGreaterThan(4321);
+      });
+
+      it("prefers a configured key over the main model's key", async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 10 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const model = new ModelRouterLanguageModel({ id: 'openai/gpt-5', apiKey: 'main-model-key' });
+        const counter = new TokenCounter({ apiKeys: { openai: 'configured-openai' } });
+        await counter.runWithModelContext({ provider: model.provider, modelId: model.modelId, model } as any, () =>
+          counter.countMessageAsync(remotePdfMessage()),
+        );
+
+        expect((fetchMock.mock.calls[0]![1].headers as Record<string, string>).Authorization).toBe(
+          'Bearer configured-openai',
+        );
+      });
+
+      it("never sends a custom endpoint's key to the provider count endpoint", async () => {
+        vi.stubEnv('OPENAI_API_KEY', '');
+        const fetchMock = vi.fn();
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const model = new ModelRouterLanguageModel({
+          id: 'openai/gpt-5',
+          url: 'http://localhost:9999/v1',
+          apiKey: 'custom-endpoint-key',
+        });
+        const counter = new TokenCounter();
+        await counter.runWithModelContext({ provider: model.provider, modelId: model.modelId, model } as any, () =>
+          counter.countMessageAsync(remotePdfMessage()),
+        );
+
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
       it('never sends a configured key for mastra/ or openrouter/ models', async () => {
         vi.stubEnv('OPENAI_API_KEY', '');
         const fetchMock = vi.fn();

@@ -722,14 +722,15 @@ export interface ObservationalMemoryObservationConfig {
   /**
    * Token counting for attachments (images and PDFs).
    *
-   * By default, attachments are estimated locally. When a provider's API key is set
-   * (in `apiKeys` or in the provider's env var), attachments for that provider's models are
-   * counted with its token-count endpoint: OpenAI `input_tokens`, Anthropic `count_tokens`,
-   * Gemini `countTokens`. If the call fails or times out, the local estimate is used.
-   * Models behind `mastra/` and `openrouter/` always use the local estimate.
+   * Attachments for OpenAI, Anthropic and Google models are counted with the provider's
+   * token-count endpoint (OpenAI `input_tokens`, Anthropic `count_tokens`, Gemini `countTokens`)
+   * when a key is available. The key comes from `apiKeys`, else the key the main model calls its
+   * provider with (models given as a Mastra model ID such as `'openai/gpt-5'`), else the
+   * provider's env var. Without a key, or if the call fails or times out, attachments are
+   * estimated locally. Models behind `mastra/` and `openrouter/` always use the local estimate.
    */
   tokenCounting?: {
-    /** API keys for provider token-count endpoints. A key set here is used instead of the env var. */
+    /** API keys for provider token-count endpoints. A key set here is used instead of the main model's key. */
     apiKeys?: {
       openai?: string;
       anthropic?: string;

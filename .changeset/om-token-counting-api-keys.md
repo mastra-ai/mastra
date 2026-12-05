@@ -3,7 +3,9 @@
 '@mastra/core': minor
 ---
 
-Added `observation.tokenCounting.apiKeys` to Observational Memory. When you set a key for OpenAI, Anthropic or Google, Observational Memory counts that provider's image and PDF attachments with the provider's token-count endpoint instead of estimating them locally. A key set here takes precedence over the provider's environment variable. If the call fails or times out, Observational Memory uses the local estimate.
+Observational Memory now counts image and PDF attachments with the provider's token-count endpoint using the key your main model already uses. This works for OpenAI, Anthropic and Google models given as a Mastra model ID (for example `'openai/gpt-5'`). Before, the endpoint ran only when the provider's environment variable was set, so keys passed in code always fell back to the local estimate.
+
+To count with a different key, set `observation.tokenCounting.apiKeys`:
 
 ```ts
 new Memory({
@@ -16,3 +18,5 @@ new Memory({
   },
 });
 ```
+
+If a count call fails or times out, Observational Memory uses the local estimate. Models behind `mastra/` and `openrouter/` always use the local estimate.
