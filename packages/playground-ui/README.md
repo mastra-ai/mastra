@@ -197,6 +197,8 @@ The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking 
 
 The names and colors live in `packages/_internals/icons`, without React, so a server can type and check icons with the same lists. Add a name there and its glyph in `icon-catalog.ts`: a name without a glyph is a type error. Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
 
+Factory is the first host. Boards and phases store `icon: { name, color } | null`, and `@mastra/factory` checks only its shape. `phaseAppearance({ kind, icon })` in `@mastra/playground-ui/domains/factory` resolves what a phase draws: its icon, or the default for its `kind`. `PhaseIcon`, `laneHeaderTintClass` and `phaseColorClass` draw from that result, so a lane's glyph and tint always agree. Pass `board.icon` to `FactoryBoardsNav` items to show board icons in the nav.
+
 ### Tool icons
 
 `presentTool` from `@mastra/playground-ui/components/ai/tool-call` gives a tool call its label,
