@@ -1,5 +1,5 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
-import type { KnowledgeStorage, KnowledgeSequencesStorage } from '@mastra/core/storage';
+import type { KnowledgeStorage, KnowledgeSequencesStorage, KnowledgeReadScope } from '@mastra/core/storage';
 import {
   KnowledgeNotFoundError,
   KnowledgeSchemaRequiredError,
@@ -112,7 +112,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
     it('marks a live page a sequence once, and refuses a deleted one', async () => {
       const { store, scope, page, sequences } = await setup();
       expect(await sequences.markSequence({ pageId: page.id })).toEqual({ status: 'unchanged' });
-      expect(await sequences.listSequenceSummaries({ pageIds: [page.id, scope.id] })).toEqual([
+      expect(await sequences.listSequenceSummaries({ read: 'all', pageIds: [page.id, scope.id] })).toEqual([
         { pageId: page.id, orderBy: 'timeline', itemCount: 0 },
       ]);
 
@@ -135,13 +135,13 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const plain = await store.createPage({ parentId: scope.id, key: 'plain', name: 'Plain', provenance: host });
 
       // Deleted items aren't counted; nested items and page items are. Input order is kept.
-      expect(await sequences.listSequenceSummaries({ pageIds: [steps.id, plain.id, page.id, 'no-such-page'] })).toEqual(
-        [
-          { pageId: steps.id, orderBy: 'position', itemCount: 0 },
-          { pageId: page.id, orderBy: 'timeline', itemCount: 4 },
-        ],
-      );
-      expect(await sequences.listSequenceSummaries({ pageIds: [] })).toEqual([]);
+      expect(
+        await sequences.listSequenceSummaries({ read: 'all', pageIds: [steps.id, plain.id, page.id, 'no-such-page'] }),
+      ).toEqual([
+        { pageId: steps.id, orderBy: 'position', itemCount: 0 },
+        { pageId: page.id, orderBy: 'timeline', itemCount: 4 },
+      ]);
+      expect(await sequences.listSequenceSummaries({ read: 'all', pageIds: [] })).toEqual([]);
     });
 
     it('refuses items for a page that is not a sequence', async () => {
@@ -426,7 +426,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const before = new Date(Date.now() - 60_000);
       await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
       // Deleting hides the items; the mark stays until the purge drops it.
-      expect((await sequences.listSequenceSummaries({ pageIds: [page.id] })).map(s => s.pageId)).toEqual([page.id]);
+      expect((await sequences.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).map(s => s.pageId)).toEqual([
+        page.id,
+      ]);
       expect(await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 })).toEqual({
         items: [],
         nextCursor: null,
@@ -447,7 +449,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(++calls).toBeLessThan(10);
       }
       expect(new Set(purged).size).toBe(5);
-      expect(await sequences.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
+      expect(await sequences.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
       expect(await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, includeDeleted: true })).toEqual({
         items: [],
         nextCursor: null,
@@ -1848,7 +1850,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(sequences.markSequence({ pageId: list.id })).rejects.toBeInstanceOf(
           KnowledgeSequenceTooManyChildrenError,
         );
-        expect(await sequences.listSequenceSummaries({ pageIds: [list.id] })).toEqual([]);
+        expect(await sequences.listSequenceSummaries({ read: 'all', pageIds: [list.id] })).toEqual([]);
       });
     });
 
@@ -2026,7 +2028,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           ).rejects.toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
         }
         expect(await sequences.getSequence({ pageId: page.id })).toBeNull();
-        expect(await sequences.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
+        expect(await sequences.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
       });
 
       it('marks with a schema name config does not declare: storage checks the name only', async () => {
@@ -2163,6 +2165,44 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
       const otherReader = { addresses: ['org:acme', 'org:other'], prefixes: [], children: [] };
       const ids = (items: { externalId: string }[]) => items.map(item => item.externalId);
+
+      it('counts only readable items in sequence summaries', async () => {
+        const { store, scope, sequences, page, eng, item } = await stamped();
+        await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          parentId: scope.id,
+          provenance: host,
+        });
+        await item('plain', 1);
+        await item('private', 2, { stampScopeIds: [eng.id] });
+        const count = async (read: KnowledgeReadScope) =>
+          (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]?.itemCount;
+        expect(await count(acme)).toBe(1);
+        expect(await count(engReader)).toBe(2);
+        expect(
+          await count({ addresses: [], prefixes: [{ declaration: 'team:$teamId', prefix: 'team:' }], children: [] }),
+        ).toBeUndefined();
+        expect(
+          await count({
+            addresses: ['org:acme'],
+            prefixes: [{ declaration: 'team:$teamId', prefix: 'team:' }],
+            children: [],
+          }),
+        ).toBe(2);
+        expect(await count('all')).toBe(2);
+        expect(await count({ addresses: [], prefixes: [], children: [] })).toBeUndefined();
+        expect(
+          await count({
+            addresses: ['org:acme'],
+            prefixes: [],
+            children: [{ declaration: 'team:$teamId', parentId: scope.id }],
+          }),
+        ).toBe(2);
+        await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+        expect(await count(engReader)).toBeUndefined();
+      });
 
       it('hides a stamped item from readers who hold none of its stamp scopes, on every read', async () => {
         const { page, sequences, item, eng, other } = await stamped();

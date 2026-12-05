@@ -107,6 +107,7 @@ export type KnowledgeExplorerPage = KnowledgePage & { sequence?: KnowledgeExplor
 async function withSequences<T extends KnowledgePage>(
   store: KnowledgeExplorerStore,
   pages: T[],
+  read: KnowledgeReadScope,
 ): Promise<Array<T & { sequence?: KnowledgeExplorerSequence }>> {
   const sequences = store.sequences;
   if (typeof sequences?.listSequenceSummaries !== 'function') return pages;
@@ -115,7 +116,7 @@ async function withSequences<T extends KnowledgePage>(
   try {
     for (let start = 0; start < ids.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
       const batch = ids.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-      for (const { pageId, orderBy, itemCount } of await sequences.listSequenceSummaries({ pageIds: batch })) {
+      for (const { pageId, orderBy, itemCount } of await sequences.listSequenceSummaries({ pageIds: batch, read })) {
         found.set(pageId, { orderBy, itemCount });
       }
     }
@@ -176,7 +177,7 @@ export async function listKnowledgeTreeChildren(
   const children = await store.listChildPages({ parentId, read, cursor, limit });
   const counted = await withChildCounts(store, [...scopes.scopes, ...children.pages], read);
   return {
-    pages: await withSequences(store, counted.pages),
+    pages: await withSequences(store, counted.pages, read),
     ...(children.nextCursor ? { nextCursor: children.nextCursor } : {}),
     truncated: scopes.truncated || counted.truncated,
   };
@@ -524,7 +525,7 @@ export async function readKnowledgePageGraph(
     } while (cursor);
   }
 
-  return { pages: await withSequences(store, pages), outsideIds, edges, pinnedIds, truncated };
+  return { pages: await withSequences(store, pages, read), outsideIds, edges, pinnedIds, truncated };
 }
 
 export const DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT = 20;

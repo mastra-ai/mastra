@@ -112,7 +112,7 @@ function stampReadable(alias: string, read: KnowledgeReadScope): { sql: string; 
   if (read === 'all') return { sql: 'TRUE', args: [] };
   const scopes = readableScopes(read);
   return {
-    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st WHERE st.value IN (${scopes.sql})))`,
+    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${PAGES}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`,
     args: scopes.args,
   };
 }
@@ -504,16 +504,24 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return rows[0] ? toSequence(rows[0]) : null;
   }
 
-  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
+  async listSequenceSummaries({
+    pageIds,
+    read,
+  }: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
+    const stamped = stampReadable('i', read);
+    const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
     const rows = await withoutSequenceTables(
       async () =>
         (
           await this.#read.execute({
             sql: `SELECT s.pageId, s.orderBy,
-        (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.deletedAt IS NULL) AS itemCount
-      FROM "${T.sequences}" s WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-            args: [JSON.stringify(pageIds)],
+        (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
+      FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
+            args: [...stamped.args, ...readable.args, JSON.stringify(pageIds)],
           })
         ).rows,
       [],

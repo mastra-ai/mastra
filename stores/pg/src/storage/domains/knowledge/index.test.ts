@@ -103,7 +103,9 @@ describe('KnowledgePG storage isolation', () => {
       expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
       // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
       expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
-      expect(await knowledge.sequences!.listSequenceSummaries({ pageIds: [parent.id, other.id] })).toEqual([]);
+      expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
+        [],
+      );
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -529,4 +531,50 @@ createKnowledgeImporterExportDDLTests(async () => {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     },
   };
+});
+
+describe('KnowledgePG stamp scope lifecycle', () => {
+  it('counts only items stamped to live scopes', async () => {
+    const schemaName = 'knowledge_summary_stamp_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    try {
+      const storage = new PostgresStore({ id: 'summary-stamp', pool, schemaName });
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:summary',
+        declaration: 'org:$orgId',
+        name: 'Summary',
+        provenance,
+      });
+      const { scope: stamp } = await knowledge.materializeScope({
+        address: 'team:summary',
+        declaration: 'team:$teamId',
+        name: 'Team',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'one',
+        title: 'Stamped item',
+        occurredAt: new Date(0),
+        stampScopeIds: [stamp.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
+      const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
+      expect(await count()).toBe(1);
+      // Model a tombstoned scope retained by the host.
+      await pool.query(`UPDATE "${schemaName}".mastra_knowledge_pages SET "deletedAt" = NOW() WHERE id = $1`, [
+        stamp.id,
+      ]);
+      expect(await count()).toBe(0);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
 });

@@ -537,6 +537,33 @@ describe('sequence summaries on tree and graph pages', () => {
     expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
   });
 
+  it.each(['tree', 'graph'] as const)('counts only readable items in %s summaries', async surface => {
+    const { store, acme, log } = await seedSequences();
+    const { scope: privateScope } = await store.materializeScope({
+      address: 'team:private',
+      declaration: 'team:$teamId',
+      name: 'Private',
+      provenance: host,
+    });
+    await store.sequences.upsertItem({
+      sequenceId: log.id,
+      externalId: 'hidden',
+      occurredAt: new Date(),
+      title: 'Hidden',
+      stampScopeIds: [privateScope.id],
+      writtenBy: 'importer:test',
+      resolvedSchema: null,
+    });
+    const read = { addresses: ['org:acme'], prefixes: [], children: [] };
+    const result =
+      surface === 'tree'
+        ? await listKnowledgeTreeChildren(store, { parentId: acme.id, read })
+        : await readKnowledgePageGraph(store, { read });
+    expect(result!.pages.find(page => page.id === log.id)?.sequence?.itemCount).toBe(2);
+    const full = await readKnowledgePageGraph(store, { read: 'all' });
+    expect(full!.pages.find(page => page.id === log.id)?.sequence?.itemCount).toBe(3);
+  });
+
   it('shows plain pages when the store has no summaries or refuses them', async () => {
     const { store, acme } = await seedSequences();
     const tree = () => listKnowledgeTreeChildren(store, { parentId: acme.id, read: 'all' });

@@ -557,15 +557,25 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
+  async listSequenceSummaries({
+    pageIds,
+    read,
+  }: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
+    const params = new Params();
+    const ids = params.add(pageIds);
+    const stamped = this.#stampReadable('i', new ReadFilter(read, params, this.#t.pages));
+    const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
     const rows = await withoutSequenceTables(
       () =>
         this.#client.any(
-          `SELECT s."pageId", s."orderBy",
-        (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = s."pageId" AND i."deletedAt" IS NULL) AS "itemCount"
-      FROM ${this.#t.sequences} s WHERE s."pageId" = ANY($1::text[])`,
-          [pageIds],
+          `SELECT t."pageId", t."orderBy",
+        (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
+      FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ANY(${ids}::text[])`,
+          params.values,
         ),
       [],
     );
@@ -835,7 +845,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
-    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" WHERE ${readable}))`;
+    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
   async getItem(input: {

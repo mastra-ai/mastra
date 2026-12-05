@@ -388,7 +388,7 @@ describe('KnowledgeLibSQL before sequence tables', () => {
     try {
       const knowledge = (await storage.getStore('knowledge'))!;
       expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
-      expect(await knowledge.sequences!.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
+      expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
@@ -431,6 +431,52 @@ describe('KnowledgeLibSQL clear-all', () => {
       client.close();
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('KnowledgeLibSQL stamp scope lifecycle', () => {
+  it('counts only items stamped to live scopes', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const knowledge = new KnowledgeLibSQL({ client });
+      await knowledge.init();
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:summary',
+        declaration: 'org:$orgId',
+        name: 'Summary',
+        provenance,
+      });
+      const { scope: stamp } = await knowledge.materializeScope({
+        address: 'team:summary',
+        declaration: 'team:$teamId',
+        name: 'Team',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'one',
+        title: 'Stamped item',
+        occurredAt: new Date(0),
+        stampScopeIds: [stamp.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
+      const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
+      expect(await count()).toBe(1);
+      // Model a tombstoned scope retained by the host.
+      await client.execute({
+        sql: 'UPDATE mastra_knowledge_pages SET deletedAt = ? WHERE id = ?',
+        args: [new Date().toISOString(), stamp.id],
+      });
+      expect(await count()).toBe(0);
+    } finally {
+      client.close();
     }
   });
 });

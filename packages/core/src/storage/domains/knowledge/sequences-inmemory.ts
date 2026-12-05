@@ -280,7 +280,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     if (read === 'all' || item.stampScopeIds === null) return true;
     return item.stampScopeIds.some(id => {
       const found = this.lookup(id, read);
-      return !!found?.readable && found.page.isScope;
+      return !!found?.readable && found.page.isScope && !found.page.deletedAt;
     });
   }
 
@@ -290,16 +290,29 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       .sort(compare);
   }
 
-  async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
-    const counts = new Map(pageIds.filter(id => this.#s.sequences.has(id)).map(id => [id, 0]));
+  async listSequenceSummaries({
+    pageIds,
+    read,
+  }: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]> {
+    const counts = new Map(
+      pageIds
+        .filter(id => this.#s.sequences.has(id) && (read === 'all' || this.lookup(id, read)?.readable))
+        .map(id => [id, 0]),
+    );
     if (counts.size === 0) return [];
     for (const item of this.#s.items.values()) {
       const count = counts.get(item.sequenceId);
-      if (count !== undefined && !item.deletedAt) counts.set(item.sequenceId, count + 1);
+      if (count !== undefined && !item.deletedAt && this.#stampVisible(item, read))
+        counts.set(item.sequenceId, count + 1);
     }
     return pageIds.flatMap(pageId => {
       const sequence = this.#s.sequences.get(pageId);
-      return sequence ? [{ pageId, orderBy: sequence.orderBy, itemCount: counts.get(pageId) ?? 0 }] : [];
+      return sequence && counts.has(pageId)
+        ? [{ pageId, orderBy: sequence.orderBy, itemCount: counts.get(pageId)! }]
+        : [];
     });
   }
 
