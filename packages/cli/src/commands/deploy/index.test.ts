@@ -1371,3 +1371,28 @@ describe('pollEnvironmentDeploy', () => {
     expect(statusResponses).toHaveLength(1);
   });
 });
+
+describe('headlessDeployIdsError', () => {
+  it('names only the missing project ID and says where to find it', async () => {
+    const { headlessDeployIdsError } = await import('./index.js');
+    const message = headlessDeployIdsError({ MASTRA_ORG_ID: 'org_1' });
+    expect(message).toContain('MASTRA_PROJECT_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).not.toContain('MASTRA_ORG_ID');
+    expect(message).toContain('.mastra-project.json');
+    expect(message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
+  });
+
+  it('names only the missing org ID and says where to find it', async () => {
+    const { headlessDeployIdsError } = await import('./index.js');
+    const message = headlessDeployIdsError({ MASTRA_PROJECT_ID: 'proj_1' });
+    expect(message).toContain('MASTRA_ORG_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).toContain('mastra auth orgs');
+    expect(message).not.toContain('MASTRA_PROJECT_ID');
+  });
+
+  it('names both when both are missing and returns undefined when both are set', async () => {
+    const { headlessDeployIdsError } = await import('./index.js');
+    expect(headlessDeployIdsError({})).toContain('MASTRA_ORG_ID and MASTRA_PROJECT_ID are required');
+    expect(headlessDeployIdsError({ MASTRA_ORG_ID: 'org_1', MASTRA_PROJECT_ID: 'proj_1' })).toBeUndefined();
+  });
+});

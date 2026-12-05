@@ -1533,14 +1533,31 @@ export async function unifiedDeployAction(dir: string | undefined, opts: DeployO
   });
 }
 
+const HEADLESS_ID_HINTS = {
+  MASTRA_ORG_ID: 'Get the org ID from `mastra auth orgs` or the dashboard.',
+  MASTRA_PROJECT_ID: 'Get the project ID from `.mastra-project.json` (written by a previous deploy) or the dashboard.',
+} as const;
+
+/** Error text for a headless deploy missing MASTRA_ORG_ID and/or MASTRA_PROJECT_ID, or undefined when both are set. */
+export function headlessDeployIdsError(env: NodeJS.ProcessEnv): string | undefined {
+  const missing = (Object.keys(HEADLESS_ID_HINTS) as (keyof typeof HEADLESS_ID_HINTS)[]).filter(name => !env[name]);
+  if (missing.length === 0) return undefined;
+  return [
+    `${missing.join(' and ')} ${missing.length === 1 ? 'is' : 'are'} required when MASTRA_API_TOKEN is set.`,
+    ...missing.map(name => HEADLESS_ID_HINTS[name]),
+    'See https://mastra.ai/reference/cli/mastra#cicd-usage',
+  ].join('\n');
+}
+
 async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const targetDir = resolve(dir || process.cwd());
   await assertDeployDir(dir, targetDir);
   loadDeployEnvFromDotenv(targetDir);
 
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
-  if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
-    throw new Error('MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set');
+  if (isHeadless) {
+    const missingIdsError = headlessDeployIdsError(process.env);
+    if (missingIdsError) throw new Error(missingIdsError);
   }
 
   const autoAccept = opts.yes ?? isHeadless;
