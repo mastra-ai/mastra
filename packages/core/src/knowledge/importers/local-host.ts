@@ -8,6 +8,7 @@ import type {
 } from '../../storage/domains/knowledge/importers';
 import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
+import { mergeKnowledgeItemLinkTargets } from '../links';
 import { KnowledgeImporterHostError } from './define';
 import {
   KnowledgeImporterHostConflictError,
@@ -24,7 +25,6 @@ import type {
   KnowledgeImporterStartRunOptions,
   NormalizedKnowledgeImporterFinish,
 } from './host';
-import { mergeKnowledgeItemLinkTargets } from '../links';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
