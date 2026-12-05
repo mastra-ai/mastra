@@ -3301,14 +3301,17 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       if (record.workItemId) {
         // The person who releases the run is who it is for, unless someone already asked for it.
         const requestedBy = isHumanActorId(approvedBy) ? approvedBy : undefined;
-        await this.#cards(ops, { transaction: true }).updateAtomic({ org_id: orgId, id: record.workItemId }, current => {
-          const request = requestedBy !== undefined && !current.requested_by;
-          if (current.autonomy_armed_at && !request) return null;
-          return {
-            ...(current.autonomy_armed_at ? {} : { autonomy_armed_at: now }),
-            ...(request ? { requested_by: requestedBy } : {}),
-          };
-        });
+        await this.#cards(ops, { transaction: true }).updateAtomic(
+          { org_id: orgId, id: record.workItemId },
+          current => {
+            const request = requestedBy !== undefined && !current.requested_by;
+            if (current.autonomy_armed_at && !request) return null;
+            return {
+              ...(current.autonomy_armed_at ? {} : { autonomy_armed_at: now }),
+              ...(request ? { requested_by: requestedBy } : {}),
+            };
+          },
+        );
       }
       return record;
     });

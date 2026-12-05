@@ -238,7 +238,11 @@ describe('createSourceControlTools', () => {
       const tools = await createSourceControlTools({
         requestContext: context,
         providers: [
-          { id: 'github', storage: setup.storage, versionControl: { ...setup.versionControl, getPullRequestAssigneeLogins: linkedLogins } },
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, getPullRequestAssigneeLogins: linkedLogins },
+          },
         ],
         audit: setup.audit,
         workItems,
