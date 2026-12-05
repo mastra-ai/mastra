@@ -68,7 +68,7 @@ export function getCredentialProviderId(providerId: string): string {
   return providerId;
 }
 
-export type CodexServiceTier = 'fast';
+export type CodexServiceTier = 'fast' | 'ultrafast';
 
 /**
  * OpenAI models with a Fast tier on Codex sign-in, per OpenAI's Codex speed docs
@@ -85,39 +85,45 @@ const CODEX_FAST_MODELS = new Set([
   'gpt-6-luna',
   'gpt-5.6',
   'gpt-5.6-sol',
-  'gpt-5.5',
-  'gpt-5.4',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
 ]);
 
-/** `:fast` is reserved on native OpenAI selections, not a catalog model suffix. */
+/**
+ * `:fast` and `:ultrafast` are reserved on native OpenAI selections, not catalog model suffixes. Fast is kept only on the
+ * models in the list above. Ultrafast has no list: the account's catalog decides, and the request drops it where the
+ * catalog does not advertise it.
+ */
 export function parseCodexModelSelection(modelId: string): { modelId: string; codexServiceTier?: CodexServiceTier } {
   const selection = stripMastraGatewayPrefix(modelId);
-  if (!/^openai\/[^/:]+:fast$/.test(selection)) return { modelId };
-  const canonicalModelId = modelId.slice(0, -':fast'.length);
+  const suffix = /^openai\/[^/:]+:(fast|ultrafast)$/.exec(selection)?.[1];
+  if (!suffix) return { modelId };
+  const canonicalModelId = modelId.slice(0, -(suffix.length + 1));
+  if (suffix === 'ultrafast') return { modelId: canonicalModelId, codexServiceTier: 'ultrafast' };
   const supportsFast = CODEX_FAST_MODELS.has(selection.slice(OPENAI_PREFIX.length, -':fast'.length));
   return supportsFast ? { modelId: canonicalModelId, codexServiceTier: 'fast' } : { modelId: canonicalModelId };
 }
 
 /**
- * Adds a `<model>:fast` entry right after each connected OpenAI model that has
- * a Fast tier, when OpenAI is signed in with Codex (Fast has no effect with an
- * API key). Fast entries already in the list are replaced.
+ * Adds a `<model>:fast` entry right after each connected OpenAI model that has a Fast tier, and a
+ * `<model>:ultrafast` entry after that for each model in `ultrafastModels` (the models the signed-in account's catalog
+ * advertises Ultrafast for), when OpenAI is signed in with Codex (neither tier has an effect with an API key).
+ * Fast and Ultrafast entries already in the list are replaced.
  */
 export function withCodexFastModels<T extends { id: string; modelName: string; hasApiKey: boolean }>(
   models: T[],
-  { codexOAuth }: { codexOAuth: boolean },
+  { codexOAuth, ultrafastModels }: { codexOAuth: boolean; ultrafastModels?: ReadonlySet<string> },
 ): T[] {
   const listed: T[] = [];
   for (const model of models) {
     if (parseCodexModelSelection(model.id).modelId !== model.id) continue;
     listed.push(model);
-    if (
-      codexOAuth &&
-      model.hasApiKey &&
-      model.id.startsWith(OPENAI_PREFIX) &&
-      parseCodexModelSelection(`${model.id}:fast`).codexServiceTier
-    ) {
+    if (!codexOAuth || !model.hasApiKey || !model.id.startsWith(OPENAI_PREFIX)) continue;
+    if (parseCodexModelSelection(`${model.id}:fast`).codexServiceTier) {
       listed.push({ ...model, id: `${model.id}:fast`, modelName: `${model.modelName}:fast` });
+    }
+    if (ultrafastModels?.has(model.id.slice(OPENAI_PREFIX.length))) {
+      listed.push({ ...model, id: `${model.id}:ultrafast`, modelName: `${model.modelName}:ultrafast` });
     }
   }
   return listed;
