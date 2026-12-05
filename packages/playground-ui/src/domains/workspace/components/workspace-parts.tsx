@@ -41,10 +41,10 @@ function WorkspaceRootBody({ children }: { children: ReactNode }) {
         titleSlot="This workspace is empty"
         descriptionSlot="Files written by your agents will show up here."
         actionSlot={
-          <div className="flex flex-wrap items-center justify-center gap-2">
+          <>
             <WorkspaceCreateDirectory labeled />
             <WorkspaceAddSkill labeled />
-          </div>
+          </>
         }
       />
     );
