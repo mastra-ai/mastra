@@ -385,7 +385,7 @@ describe('ManagedAgentSessionProvider', () => {
       expect(screen.getByText('Plan the launch')).toBe(bubble);
 
       await thread.emit(echo('Plan the launch', sentClientMessageId(thread.requests)));
-      expect(screen.getAllByText('Plan the launch')).toEqual([bubble]);
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
     });
 
     it('reads nothing for the thread and does not subscribe to it until it exists', async () => {
@@ -431,7 +431,7 @@ describe('ManagedAgentSessionProvider', () => {
       await user.click(screen.getByRole('button', { name: 'Send prompt' }));
       await waitFor(() => expect(streamed).toBe(true));
 
-      expect(screen.getAllByText('Plan the launch')).toEqual([bubble]);
+      expect(screen.getByText('Plan the launch')).toBe(bubble);
     });
   });
 
@@ -853,7 +853,7 @@ describe('ManagedAgentSessionProvider', () => {
           answer.resolve();
           await queuedFollowUp.promise;
         });
-        expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
       };
 
       if (answerFirst) await answerQueue();
@@ -865,7 +865,7 @@ describe('ManagedAgentSessionProvider', () => {
           from: 'AGENT',
           data: { id: 'signal-2', type: 'user', contents: 'And after lunch?', metadata: { clientMessageId } },
         });
-        expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+        expect(screen.getByText('And after lunch?')).toBe(bubble);
         return;
       }
       await thread.emit({
@@ -879,7 +879,7 @@ describe('ManagedAgentSessionProvider', () => {
           metadata: { status: 'queued', clientMessageId },
         },
       });
-      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
       if (!answerFirst) await answerQueue();
 
       if (end === 'cancelled') {
@@ -899,7 +899,7 @@ describe('ManagedAgentSessionProvider', () => {
         from: 'AGENT',
         data: { id: 'signal-2', type: 'user', contents: 'And after lunch?' },
       });
-      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+      expect(screen.getByText('And after lunch?')).toBe(bubble);
     });
   });
 
