@@ -19,7 +19,15 @@ import type {
   WorkspaceFile,
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
-import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  queryOptions,
+  skipToken,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 import { useFactoryWeb } from './context';
@@ -185,6 +193,9 @@ export function useAvailableModelsQuery(target?: AvailableModelsTarget) {
     queryKey,
     queryFn: ({ signal }) => (session ? sessionModels(web, session, signal) : settingsModels(web, target, signal)),
     enabled: target?.enabled !== false,
+    // A chat that gains its session switches to the session's catalog, which a host can take seconds to answer;
+    // its picker keeps the models it showed until then.
+    placeholderData: keepPreviousData,
     select: catalog => catalog.models,
   });
 }
