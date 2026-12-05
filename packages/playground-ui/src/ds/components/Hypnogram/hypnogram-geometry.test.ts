@@ -146,6 +146,72 @@ describe('a band next to a container side', () => {
   });
 });
 
+describe('every band', () => {
+  it('stays inside both containers it joins, and fills nothing beside them, for any night at any width', () => {
+    const four = [...lanes, { id: 'rem' }];
+    let seed = 7;
+    const random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    for (let night = 0; night < 40; night++) {
+      const shares = Array.from({ length: 4 + Math.floor(random() * 14) }, () => 0.005 + random() ** 2);
+      const total = shares.reduce((sum, share) => sum + share, 0);
+      let start = 0;
+      let last = '';
+      const segments = shares.map((share, index) => {
+        const lane = four.filter(({ id }) => id !== last)[Math.floor(random() * 3)]?.id ?? 'awake';
+        last = lane;
+        const made = segment(
+          String(index),
+          lane,
+          start,
+          start + share / total,
+          index === shares.length - 1 && night % 3 === 0 ? { shape: 'point' as const, start: 1 } : {},
+        );
+        start = made.end;
+        return made;
+      });
+      for (let width = 60; width <= 500; width += 11) {
+        const { shells, joins } = hypnogramGeometry(four, segments, width);
+        const rects = (path: string) =>
+          [...path.matchAll(/M([\d.-]+) ([\d.-]+)H([\d.-]+)V([\d.-]+)H[\d.-]+Z/g)].map(match => {
+            const [x0, y0, x1, y1] = match.slice(1).map(Number) as [number, number, number, number];
+            return { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0: Math.min(y0, y1), y1: Math.max(y0, y1) };
+          });
+        const bands = joins.flatMap(join => rects(join.path).slice(0, 1));
+        const covered = (x: number, y: number) =>
+          shells.some(
+            ({ rect }) => x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height,
+          ) ||
+          bands.some(band => x >= band.x0 && x <= band.x1 && y >= band.y0 && y <= band.y1) ||
+          // the slit between two bands that run side by side, too close for a curve between them
+          bands.some(p =>
+            bands.some(
+              q =>
+                p.x1 <= x && x <= q.x0 && q.x0 - p.x1 <= 4.01 && y >= Math.max(p.y0, q.y0) && y <= Math.min(p.y1, q.y1),
+            ),
+          );
+        for (const join of joins) {
+          // Whatever else a join draws to fill between bands sits over a container or a band, never beside them.
+          for (const piece of rects(join.path).slice(1)) {
+            for (const fx of [0.1, 0.5, 0.9])
+              for (const fy of [0.05, 0.5, 0.95]) {
+                const [x, y] = [piece.x0 + (piece.x1 - piece.x0) * fx, piece.y0 + (piece.y1 - piece.y0) * fy];
+                expect(covered(x, y), `night ${night}, width ${width}, fill at ${x},${y}`).toBe(true);
+              }
+          }
+          const [xl = NaN, xr = NaN] = (join.path.match(/^M([\d.-]+) [\d.-]+H([\d.-]+)/) ?? []).slice(1).map(Number);
+          for (const id of [join.from.id, join.to.id]) {
+            const rect = shells.find(shell => shell.ids.includes(id))?.rect;
+            if (!rect) throw new Error(`no container for ${id}`);
+            const where = `night ${night}, width ${width}, band ${join.from.id}→${join.to.id}`;
+            expect(xl, where).toBeGreaterThanOrEqual(rect.x - 0.01);
+            expect(xr, where).toBeLessThanOrEqual(rect.x + rect.width + 0.01);
+          }
+        }
+      }
+    }
+  });
+});
+
 describe('hypnogramFraction', () => {
   it('maps a pointer back onto the scale segments use', () => {
     expect(hypnogramFraction(2, 204)).toBe(0);

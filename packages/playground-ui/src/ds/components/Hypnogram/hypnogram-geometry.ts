@@ -133,25 +133,40 @@ type Placed = {
 };
 
 function place(a: HypnogramBox, aShell: HypnogramShell, b: HypnogramBox, bShell: HypnogramShell): Placed {
-  const left = Math.min(aShell.rect.x, bShell.rect.x);
-  const right = Math.max(aShell.rect.x + aShell.rect.width, bShell.rect.x + bShell.rect.width);
+  // A band only ever runs where both containers are, so it can never poke out past either one. When
+  // they overlap by less than a band, the containers grow toward each other until it fits (a point's
+  // round container stays put; the bar beside it grows instead).
+  const span = (rect: HypnogramRect) => [rect.x, rect.x + rect.width] as const;
+  const isRound = (shell: HypnogramShell) => shell.rect.radius >= shell.rect.height / 2;
+  let lo = Math.max(span(aShell.rect)[0], span(bShell.rect)[0]);
+  let hi = Math.min(span(aShell.rect)[1], span(bShell.rect)[1]);
+  if (hi - lo < 2 * PAD) {
+    const need = 2 * PAD - (hi - lo);
+    const [first, second] = span(aShell.rect)[1] === hi ? [aShell, bShell] : [bShell, aShell];
+    const grow = isRound(first) ? [0, need] : isRound(second) ? [need, 0] : [need / 2, need / 2];
+    first.rect.width += grow[0] ?? 0;
+    second.rect.x -= grow[1] ?? 0;
+    second.rect.width += grow[1] ?? 0;
+    lo = Math.max(span(aShell.rect)[0], span(bShell.rect)[0]);
+    hi = Math.min(span(aShell.rect)[1], span(bShell.rect)[1]);
+  }
   // Into a point the band runs straight down its middle; otherwise it starts where the next segment does.
   const anchor = (a.segment.shape === 'point' && b.segment.shape !== 'point' ? a : b).x0 - PAD;
-  let xl = clamp(anchor, left, right - 2 * PAD);
+  let xl = clamp(anchor, lo, hi - 2 * PAD);
   let xr = xl + 2 * PAD;
   // A band a hair away from a container's side would leave a ledge there too small to round: widen
-  // the band to run flush along that side instead, as long as it stays inside both containers.
-  const lo = Math.max(aShell.rect.x, bShell.rect.x);
-  const hi = Math.min(aShell.rect.x + aShell.rect.width, bShell.rect.x + bShell.rect.width);
-  for (const { rect } of [aShell, bShell]) {
-    if (rect.radius >= rect.height / 2) continue;
-    const [side0, side1] = [rect.x, rect.x + rect.width];
+  // the band to run flush along that side instead, still inside both containers.
+  for (const shell of [aShell, bShell]) {
+    if (isRound(shell)) continue;
+    const [side0, side1] = span(shell.rect);
     if (side0 < xl && xl - side0 < SNAP && side0 >= lo) xl = side0;
     if (side1 > xr && side1 - xr < SNAP && side1 <= hi) xr = side1;
   }
   const [upper, lower] = a.cy < b.cy ? [aShell, bShell] : [bShell, aShell];
   return { a, b, upper, lower, xl, xr };
 }
+
+const middle = ({ rect }: HypnogramShell) => rect.y + rect.height / 2;
 
 function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): HypnogramJoin {
   const top = upper.rect.y + upper.rect.height;
@@ -166,16 +181,20 @@ function join({ a, b, upper, lower, xl, xr }: Placed, all: readonly Placed[]): H
     const x = dir < 0 ? xl : xr;
     const neighbours = all
       .filter(other => (dy > 0 ? other.upper : other.lower) === shell && other.xl !== xl)
-      .map(other => (dir < 0 ? xl - other.xr : other.xl - xr))
-      .filter(gap => gap >= 0);
-    if (neighbours.length > 0) {
-      const gap = Math.min(...neighbours);
+      .map(other => ({ other, gap: dir < 0 ? xl - other.xr : other.xl - xr }))
+      .filter(({ gap }) => gap >= 0)
+      .sort((p, q) => p.gap - q.gap);
+    const [nearest] = neighbours;
+    if (nearest) {
+      const { other, gap } = nearest;
       // Too close for a curve between them: fill the gap, so the two bands read as one instead of a slit.
       if (gap <= 0.5) return '';
       if (gap < FILLET) {
         const [x0, x1] = dir < 0 ? [xl - gap, xl] : [xr, xr + gap];
-        const y0 = upper.rect.y + upper.rect.height / 2;
-        const y1 = lower.rect.y + lower.rect.height / 2;
+        // Only as far as both bands run: past the shorter one there is no slit, only open space.
+        const y0 = Math.max(middle(upper), middle(other.upper));
+        const y1 = Math.min(middle(lower), middle(other.lower));
+        if (y1 <= y0) return '';
         return `M${round(x0)} ${round(y0)}H${round(x1)}V${round(y1)}H${round(x0)}Z`;
       }
       return fillet(x, edge, dir, dy, Math.min(FILLET, gap / 2));
