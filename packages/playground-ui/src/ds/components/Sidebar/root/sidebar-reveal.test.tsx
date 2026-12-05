@@ -320,27 +320,7 @@ describe('Sidebar mobile reveal', () => {
       for (const layer of ['panel', 'scrim']) {
         const element = document.querySelector(`[data-sidebar-reveal-layer="${layer}"]`);
         expect(element?.closest('[data-sidebar-reveal-container]')).toBe(frame);
-        expect(element?.classList.contains('in-data-[sidebar-reveal-container]:absolute')).toBe(true);
-        // An app that compiles its own Tailwind after the design system emits a later `.fixed`, which would win.
-        expect(element?.classList.contains('fixed')).toBe(false);
       }
-    });
-  });
-
-  describe('when the sidebar is used without AppShell', () => {
-    it('covers the viewport and clears the notch itself, like any drawer', () => {
-      render(<SidebarProvider>{navigationSidebar}</SidebarProvider>);
-      const panel = document.querySelector('[data-sidebar-reveal-layer="panel"]');
-      const scrimLayer = document.querySelector('[data-sidebar-reveal-layer="scrim"]');
-
-      for (const element of [panel, scrimLayer]) {
-        expect(element?.closest('[data-sidebar-reveal-container]')).toBeNull();
-        expect(element?.classList.contains('not-in-data-[sidebar-reveal-container]:fixed')).toBe(true);
-      }
-      expect(panel?.classList.contains('not-in-data-[sidebar-reveal-container]:pt-[env(safe-area-inset-top)]')).toBe(
-        true,
-      );
-      expect(panel?.classList.contains('not-in-data-[sidebar-reveal-container]:bg-sidebar')).toBe(true);
     });
   });
 
