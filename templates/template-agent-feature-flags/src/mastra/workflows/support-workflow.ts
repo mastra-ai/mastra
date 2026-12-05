@@ -4,20 +4,28 @@ import { z } from 'zod';
 import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
 import {
   supportAgentIdSchema,
-  supportResultSchema,
+  supportRequestResultSchema,
   supportRouteSchema,
   supportRouter,
 } from '../../configs/support-routing.ts';
 import { agentMessageSchema } from '../agent-router.ts';
 import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
-import { fallbackReasons, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
-import { startReleaseTelemetry } from '../observability.ts';
+import { criticalReasons, type CriticalAdmission } from '../feature-flags/critical-control.ts';
+import {
+  checkProtectedAction,
+  createProtectedActionContext,
+  protectedStopFor,
+  stoppedBy,
+  supportWorkflowIds,
+  supportWorkflowIdSchema,
+} from '../feature-flags/protected-actions.ts';
+import { fallbackReasons, type FlagExecution, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
+import { recordProtectedAction, startReleaseTelemetry } from '../observability.ts';
 
 export const supportInputSchema = z.strictObject({
   message: agentMessageSchema,
   pauseBeforeResponse: z.boolean().optional(),
 });
-
 const decisionSchema = z.discriminatedUnion('source', [
   z.strictObject({
     source: z.literal('provider'),
@@ -30,45 +38,60 @@ const decisionSchema = z.discriminatedUnion('source', [
     reason: z.enum(fallbackReasons),
   }),
 ]);
-
 const snapshotSchema = z.strictObject({
   evaluatedAt: z.iso.datetime(),
   decisions: z.record(z.string(), decisionSchema),
 });
-
-const checkpointSchema = z.strictObject({
+const legacyCheckpointSchema = z.strictObject({
   version: z.literal(1),
   userId: z.string().min(1),
   organizationId: z.string().min(1).optional(),
   agentId: supportAgentIdSchema,
   snapshot: snapshotSchema,
 });
+const checkpointSchema = legacyCheckpointSchema.extend({ version: z.literal(2), workflowId: supportWorkflowIdSchema });
+const auditSchema = z.strictObject({
+  workflowId: supportWorkflowIdSchema,
+  checkpoint: z.enum(['workflow-response', 'document-analysis']),
+  action: z.enum(['completed', 'blocked']),
+  reason: z.enum(criticalReasons),
+});
+const stateSchema = z.strictObject({
+  checkpoint: z.union([legacyCheckpointSchema, checkpointSchema]).optional(),
+  audit: auditSchema.optional(),
+});
+const assignmentSchema = z.strictObject({ message: agentMessageSchema, workflowId: supportWorkflowIdSchema });
+export const supportWorkflowResultSchema = supportRequestResultSchema;
+const implementationResultSchema = z.strictObject({ result: supportWorkflowResultSchema, audit: auditSchema });
+type Checkpoint = z.infer<typeof checkpointSchema>;
 
-const stateSchema = z.strictObject({ checkpoint: checkpointSchema.optional() });
-
-// The runtime context carries an opaque reference. A serialized copy cannot supply a subject.
-const subjects = new WeakMap<object, FlagSubject>();
-
+// A serialized context cannot supply a subject or mint an implementation dispatch.
+const subjects = new WeakMap<object, { subject: FlagSubject; dispatch?: Checkpoint; execution?: FlagExecution }>();
 export function createSupportWorkflowContext(subject: FlagSubject, context = new RequestContext<unknown>()) {
   const reference = {};
-  subjects.set(reference, subject);
+  subjects.set(reference, {
+    subject: Object.freeze({
+      ...subject,
+      personProperties: subject.personProperties ? Object.freeze({ ...subject.personProperties }) : undefined,
+      organizationProperties: subject.organizationProperties
+        ? Object.freeze({ ...subject.organizationProperties })
+        : undefined,
+    }),
+  });
   context.set('supportSubject', reference);
   return context;
 }
-
-function requireSubject(context: RequestContext): FlagSubject {
+function requireAuthority(context: RequestContext) {
   const reference = context.get('supportSubject');
-  const subject = typeof reference === 'object' && reference !== null ? subjects.get(reference) : undefined;
-  if (!subject) throw new Error('A trusted support subject is required.');
-  return subject;
+  const authority = typeof reference === 'object' && reference !== null ? subjects.get(reference) : undefined;
+  if (!authority) throw new Error('A trusted support subject is required.');
+  return authority;
 }
-
 function isSupportSnapshot(
   snapshot: z.infer<typeof snapshotSchema>,
 ): snapshot is z.infer<typeof snapshotSchema> & FlagSnapshot {
   const keys = Object.values(supportFlags);
   if (Object.keys(snapshot.decisions).length !== keys.length) return false;
-
   return keys.every(key => {
     const flag: FlagDefinition = flagCatalog[key];
     const decision = snapshot.decisions[key];
@@ -77,74 +100,201 @@ function isSupportSnapshot(
     return !Object.hasOwn(decision, 'payload') || flag.parsePayload?.(decision.payload) !== undefined;
   });
 }
-
-function restoreAssignment(state: unknown, subject: FlagSubject): FlagSnapshot {
-  const parsed = stateSchema.safeParse(state);
-  const checkpoint = parsed.data?.checkpoint;
+function selectedWorkflow(snapshot: FlagSnapshot) {
+  return supportWorkflowIds[supportRouter.select(snapshot).decisions.workflowVariant];
+}
+function restoreAssignment(state: unknown, subject: FlagSubject): Checkpoint {
+  const checkpoint = stateSchema.safeParse(state).data?.checkpoint;
   if (
     !checkpoint ||
     checkpoint.userId !== subject.userId ||
     checkpoint.organizationId !== subject.organizationId ||
     !isSupportSnapshot(checkpoint.snapshot) ||
-    supportRouter.select(checkpoint.snapshot).agentId !== checkpoint.agentId
-  ) {
+    supportRouter.select(checkpoint.snapshot).agentId !== checkpoint.agentId ||
+    (checkpoint.version === 2 && selectedWorkflow(checkpoint.snapshot) !== checkpoint.workflowId)
+  )
     throw new Error('The stored support assignment is invalid for this run.');
-  }
-  return checkpoint.snapshot;
+  return checkpoint.version === 2
+    ? checkpoint
+    : checkpointSchema.parse({ ...checkpoint, version: 2, workflowId: selectedWorkflow(checkpoint.snapshot) });
 }
 
-function workflowPrompt(message: string, snapshot: FlagSnapshot): string {
-  if (supportRouter.select(snapshot).decisions.workflowVariant === 'beta') {
-    return `Support request:\n${message}\n\nIdentify the most likely cause and give a way to verify it.`;
-  }
-  return message;
-}
-
+// Preserve this ID, index, input, resume and suspend contracts for native version-1 runs.
 const respond = createStep({
   id: 'respond-to-support-request',
   inputSchema: supportInputSchema,
-  outputSchema: supportResultSchema,
+  outputSchema: assignmentSchema,
   stateSchema,
   resumeSchema: z.strictObject({ proceed: z.literal(true) }),
   suspendSchema: supportRouteSchema,
+  retries: 0,
   execute: async ({ mastra, inputData, requestContext, resume, getState, setState, suspend, tracingContext }) => {
-    const subject = requireSubject(requestContext);
-    const { message, pauseBeforeResponse } = inputData;
-
+    const authority = requireAuthority(requestContext);
+    const { subject } = authority;
+    const stored = await getState();
+    let checkpoint: Checkpoint;
     if (resume) {
-      const snapshot = restoreAssignment(await getState(), subject);
-      return supportRouter.generate(mastra, workflowPrompt(message, snapshot), snapshot, tracingContext);
-    }
-
-    const execution = await supportRouter.evaluate(subject);
-    const { snapshot } = execution;
-    const route = supportRouter.select(snapshot);
-    await setState({
-      checkpoint: checkpointSchema.parse({
-        version: 1,
+      authority.execution = undefined;
+      checkpoint = restoreAssignment(stored, subject);
+      if (stored.audit) throw new Error('This workflow action has already reached an outcome.');
+    } else {
+      if (Object.keys(stored).length) throw new Error('Initial support state must be empty.');
+      const execution = await supportRouter.evaluate(subject);
+      authority.execution = execution;
+      const { snapshot } = execution;
+      const route = supportRouter.select(snapshot);
+      checkpoint = checkpointSchema.parse({
+        version: 2,
         userId: subject.userId,
         organizationId: subject.organizationId,
         agentId: route.agentId,
+        workflowId: selectedWorkflow(snapshot),
         snapshot,
-      }),
-    });
-
-    if (pauseBeforeResponse) {
-      // The pause shows the model assignment while its original evaluation can still report exposure.
-      execution.consume(supportFlags.experimentalModel);
-      startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
-      return suspend(route);
+      });
+      await setState({ checkpoint });
+      if (inputData.pauseBeforeResponse) {
+        execution.consume(supportFlags.experimentalModel);
+        startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
+        return suspend(route);
+      }
     }
-
-    return supportRouter.generate(mastra, workflowPrompt(message, snapshot), execution, tracingContext);
+    // The native transition persists this state before entering either implementation.
+    await setState({ checkpoint });
+    authority.dispatch = checkpoint;
+    return { message: inputData.message, workflowId: checkpoint.workflowId };
   },
 });
 
-// Keep checkpoint validation on the step so Studio builds the run form from support input.
+function implementation(variant: 'stable' | 'beta') {
+  const id = supportWorkflowIds[variant];
+  const action = createStep({
+    id: `${id}-response`,
+    inputSchema: assignmentSchema,
+    outputSchema: implementationResultSchema,
+    retries: 0,
+    execute: async ({ mastra, inputData, requestContext, abortSignal, tracingContext }) => {
+      const authority = requireAuthority(requestContext);
+      // The checkpoint stays in persisted state and this one-use server authority.
+      // Native step data carries only the message and bounded implementation ID.
+      const checkpoint = restoreAssignment({ checkpoint: authority.dispatch }, authority.subject);
+      if (checkpoint.workflowId !== id || inputData.workflowId !== id) {
+        throw new Error('A protected workflow dispatch is required.');
+      }
+      authority.dispatch = undefined;
+      const execution = authority.execution;
+      authority.execution = undefined;
+      const snapshot = execution?.snapshot ?? (checkpoint.snapshot as FlagSnapshot);
+      const route = supportRouter.select(snapshot);
+      const audit: z.infer<typeof auditSchema> = {
+        workflowId: id,
+        checkpoint: 'workflow-response',
+        action: 'completed',
+        reason: variant === 'beta' ? ('permit' as const) : ('not-required' as const),
+      };
+      let admission: CriticalAdmission | undefined;
+      if (variant === 'beta') {
+        admission = await checkProtectedAction(authority.subject, abortSignal);
+        if (admission.outcome !== 'allowed') {
+          recordProtectedAction(mastra, admission, 'workflow-response', id, tracingContext);
+          return {
+            result: { ...route, stop: stoppedBy(admission) },
+            audit: {
+              workflowId: id,
+              checkpoint: 'workflow-response' as const,
+              action: 'blocked' as const,
+              reason: admission.reason,
+            },
+          };
+        }
+      }
+      const message =
+        variant === 'beta'
+          ? `Support request:\n${inputData.message}\n\nIdentify the most likely cause and give a way to verify it.`
+          : inputData.message;
+      const generationContext = createProtectedActionContext(snapshot, authority.subject, id);
+      try {
+        abortSignal.throwIfAborted();
+        const result = await supportRouter.generate(mastra, message, execution ?? snapshot, tracingContext, {
+          subject: authority.subject,
+          abortSignal,
+          requestContext: generationContext,
+        });
+        const stop = protectedStopFor(generationContext);
+        if (stop)
+          return {
+            result: { ...route, stop },
+            audit: {
+              ...audit,
+              checkpoint: 'document-analysis' as const,
+              action: 'blocked' as const,
+              reason: stop.reason,
+            },
+          };
+        recordProtectedAction(
+          mastra,
+          admission ?? {
+            outcome: 'skipped',
+            reason: 'not-required',
+            mode: 'skipped',
+            boundary: 'checkpoint',
+            durationMs: 0,
+          },
+          'workflow-response',
+          id,
+          tracingContext,
+        );
+        return { result, audit };
+      } catch (error) {
+        if (!abortSignal.aborted) throw error;
+        const cancelled = {
+          outcome: 'uncertain' as const,
+          reason: 'cancelled' as const,
+          mode: admission?.mode ?? ('skipped' as const),
+          boundary: 'checkpoint' as const,
+          durationMs: admission?.durationMs ?? 0,
+        };
+        recordProtectedAction(mastra, cancelled, 'workflow-response', id, tracingContext);
+        return {
+          result: { ...route, stop: stoppedBy(cancelled) },
+          audit: { ...audit, action: 'blocked' as const, reason: 'cancelled' as const },
+        };
+      }
+    },
+  });
+  return createWorkflow({ id, inputSchema: assignmentSchema, outputSchema: implementationResultSchema })
+    .then(action)
+    .commit();
+}
+export const supportWorkflowStable = implementation('stable');
+export const supportWorkflowBeta = implementation('beta');
+
+const retainOutcome = createStep({
+  id: 'retain-support-outcome',
+  inputSchema: z.record(z.string(), implementationResultSchema.optional()),
+  outputSchema: supportWorkflowResultSchema,
+  stateSchema,
+  retries: 0,
+  execute: async ({ inputData, getState, setState, requestContext }) => {
+    const state = await getState();
+    const checkpoint = restoreAssignment(state, requireAuthority(requestContext).subject);
+    const outcome = inputData[checkpoint.workflowId];
+    if (!outcome || outcome.audit.workflowId !== checkpoint.workflowId)
+      throw new Error('A workflow outcome is required.');
+    await setState({ ...state, audit: outcome.audit });
+    return outcome.result;
+  },
+});
+
+// Keep state validation on steps so Studio only asks for the public workflow input.
 export const supportWorkflow = createWorkflow({
   id: 'support-workflow',
   inputSchema: supportInputSchema,
-  outputSchema: supportResultSchema,
+  outputSchema: supportWorkflowResultSchema,
 })
   .then(respond)
+  .branch([
+    [async ({ inputData }) => inputData.workflowId === supportWorkflowIds.stable, supportWorkflowStable],
+    [async ({ inputData }) => inputData.workflowId === supportWorkflowIds.beta, supportWorkflowBeta],
+  ])
+  .then(retainOutcome)
   .commit();

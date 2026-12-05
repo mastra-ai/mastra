@@ -93,7 +93,11 @@ const supportRoute = createRoute({
     if (!user || !/^Bearer [^\s]+$/i.test(request?.headers.get('Authorization') ?? '')) {
       throw new HTTPException(401, { message: 'A valid bearer token is required.' });
     }
-    return supportRouter.route(mastra, message, user);
+    const result = await supportRouter.route(mastra, message, user);
+    if ('stop' in result) {
+      throw new HTTPException(409, { res: Response.json(result, { status: 409 }) });
+    }
+    return result;
   },
 });
 

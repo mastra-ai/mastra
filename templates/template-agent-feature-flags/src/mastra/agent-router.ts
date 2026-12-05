@@ -1,16 +1,22 @@
 import type { Mastra } from '@mastra/core';
 import type { TracingContext } from '@mastra/core/observability';
+import type { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
+import { protectedStopSchema } from './feature-flags/critical-control.ts';
 import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './feature-flags/resolver.ts';
 
 export const agentMessageSchema = z.string().trim().min(1).max(16_000);
 
-export const agentRouteResultSchema = z.object({
+const agentRouteSuccessSchema = z.object({
   agentId: z.string().min(1),
   answer: z.string(),
   variant: z.string().optional(),
 });
+export const agentRouteResultSchema = z.union([
+  agentRouteSuccessSchema,
+  agentRouteSuccessSchema.omit({ answer: true }).extend({ stop: protectedStopSchema }),
+]);
 
 export type AgentRouteHandler = (
   mastra: Mastra,
@@ -23,6 +29,7 @@ interface AgentRouterOptions<Route> {
   evaluate: (subject: FlagSubject) => Promise<FlagExecution>;
   select: (snapshot: FlagSnapshot) => Route;
   generation?: (snapshot: FlagSnapshot) => { maxSteps?: number; expose?: readonly FlagKey[] };
+  createRequestContext?: (snapshot: FlagSnapshot, subject?: FlagSubject) => RequestContext<any>;
   startTelemetry?: (
     mastra: Mastra,
     snapshot: FlagSnapshot,
@@ -42,6 +49,7 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
     message: string,
     assignment: FlagSnapshot | FlagExecution,
     tracingContext?: TracingContext,
+    runtime?: { subject: FlagSubject; abortSignal?: AbortSignal; requestContext?: RequestContext<any> },
   ): Promise<Route & { answer: string }> {
     const execution = 'snapshot' in assignment ? assignment : undefined;
     const snapshot = 'snapshot' in assignment ? assignment.snapshot : assignment;
@@ -55,7 +63,11 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
     const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext);
     try {
       const result = await agent.generate(message, {
-        requestContext: createFlagRequestContext(snapshot),
+        requestContext:
+          runtime?.requestContext ??
+          options.createRequestContext?.(snapshot, runtime?.subject) ??
+          createFlagRequestContext(snapshot),
+        abortSignal: runtime?.abortSignal,
         ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
         tracingContext: telemetry?.tracingContext ?? tracingContext,
       });
@@ -73,7 +85,7 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
 
   async function route(mastra: Mastra, message: string, subject: FlagSubject, tracingContext?: TracingContext) {
     const prompt = agentMessageSchema.parse(message);
-    return generate(mastra, prompt, await evaluate(subject), tracingContext);
+    return generate(mastra, prompt, await evaluate(subject), tracingContext, { subject });
   }
 
   return { evaluate, select, generate, route };

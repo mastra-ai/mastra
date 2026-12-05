@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,7 +71,8 @@ async function supportServices(
   t: TestContext,
   flags: (userId: string) => Partial<Record<FlagKey, boolean | string>>,
   telemetry?: { reject?: 'posthog' | 'platform'; experiment?: boolean },
-  critical?: (userId: string, response: ServerResponse) => void,
+  critical?: (userId: string, response: ServerResponse) => void | Promise<void>,
+  retryStoppedDocument = false,
 ) {
   const evaluations: string[] = [];
   const criticalEvaluations: { userId: string; keys: string[] }[] = [];
@@ -83,6 +84,7 @@ async function supportServices(
   const metrics: ExportedMetric[] = [];
   const rejected: string[] = [];
   const exposureWaiters: { count: number; resolve: () => void }[] = [];
+  const criticalWaiters: { count: number; resolve: () => void }[] = [];
 
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -92,7 +94,8 @@ async function supportServices(
       const { distinct_id, groups, flag_keys_to_evaluate } = JSON.parse(Buffer.concat(chunks).toString());
       if (flag_keys_to_evaluate?.includes(criticalFlags.betaRuntimeEnabled)) {
         criticalEvaluations.push({ userId: distinct_id, keys: flag_keys_to_evaluate });
-        if (critical) critical(distinct_id, response);
+        for (const waiter of criticalWaiters) if (criticalEvaluations.length >= waiter.count) waiter.resolve();
+        if (critical) await critical(distinct_id, response);
         else
           response.writeHead(200, { 'content-type': 'application/json' }).end(
             JSON.stringify({
@@ -175,6 +178,14 @@ async function supportServices(
       return;
     }
 
+    if (request.url?.startsWith('/wait-for-critical')) {
+      const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count'));
+      if (criticalEvaluations.length < count)
+        await new Promise<void>(resolve => criticalWaiters.push({ count, resolve }));
+      response.writeHead(204).end();
+      return;
+    }
+
     if (request.url?.startsWith('/wait-for-exposure')) {
       const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count') ?? 1);
       if (exposures.length < count) await new Promise<void>(resolve => exposureWaiters.push({ count, resolve }));
@@ -196,6 +207,12 @@ async function supportServices(
       return;
     }
     let toolCall: { name: string; input: object } | undefined;
+    const toolOutputs = body.input.filter(
+      item => typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output',
+    );
+    if (retryStoppedDocument && toolOutputs.length === 1 && content.includes('stopped')) {
+      toolCall = { name: 'analyzeDocument', input: { document } };
+    }
     if (!content.includes('function_call_output')) {
       if (
         content.includes('Analyze the supplied document') &&
@@ -216,9 +233,9 @@ async function supportServices(
     const item = toolCall
       ? {
           type: 'function_call',
-          id: 'fc_support',
+          id: `fc_support_${toolOutputs.length}`,
           name: toolCall.name,
-          call_id: 'call_support',
+          call_id: `call_support_${toolOutputs.length}`,
           arguments: JSON.stringify(toolCall.input),
         }
       : {
@@ -1064,7 +1081,8 @@ test('exports_correlated_release_metrics_and_private_traces', { timeout: 40_000 
     '"globex"',
     '"acme"',
     '"featureFlags"',
-    '"checkpoint"',
+    '"checkpoint":{',
+    '"snapshot":{',
   ]) {
     assert.ok(!exported.includes(privateValue), 'A private value crossed a release telemetry boundary');
   }
@@ -1154,6 +1172,404 @@ test('isolates_telemetry_failures_and_labels_fallback', { timeout: 45_000 }, asy
 
 type SupportEntry = 'studio' | 'http' | 'workflow';
 
+async function checkpointProcess(env: NodeJS.ProcessEnv, operation: string, args: object = {}) {
+  const fixture = fileURLToPath(new URL('./fixtures/support-checkpoints.ts', import.meta.url));
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['--experimental-strip-types', fixture, operation, JSON.stringify(args)],
+    { env: { ...process.env, ...env }, timeout: 20_000, maxBuffer: 2_000_000 },
+  );
+  return JSON.parse(stdout.trimEnd().split('\n').at(-1)!);
+}
+
+test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', { timeout: 180_000 }, async t => {
+  let flags: Partial<Record<FlagKey, boolean | string>> = betaFlags;
+  const services = await supportServices(t, () => flags);
+  const run = (operation: string, args = {}) => checkpointProcess(services.env, operation, args);
+  const beta = await run('start');
+  const assignment = beta.snapshot.value.checkpoint;
+  assert.equal(beta.result.status, 'suspended');
+  assert.equal(assignment.workflowId, 'support-workflow-beta');
+  assert.equal(services.requests.length, 0, 'The choice is on disk before any protected action');
+  assert.equal(assignment.version, 2);
+  flags = stableFlags;
+  const resumed = await run('resume', { runId: beta.runId });
+  assert.equal(resumed.result.status, 'success');
+  assert.deepEqual(resumed.result.result.decisions, betaDecision);
+  assert.deepEqual(resumed.snapshot.value.checkpoint, assignment);
+  assert.deepEqual(resumed.snapshot.value.audit, {
+    workflowId: 'support-workflow-beta',
+    checkpoint: 'workflow-response',
+    action: 'completed',
+    reason: 'permit',
+  });
+  assert.match(JSON.stringify(services.requests.at(-1)?.input), /most likely cause/);
+  assert.deepEqual(services.evaluations, ['alice'], 'Resume never reevaluates the ordinary assignment');
+  const stable = await run('start', { pause: false });
+  assert.equal(stable.result.status, 'success');
+  assert.equal(stable.snapshot.value.checkpoint.workflowId, 'support-workflow-stable');
+  assert.deepEqual(stable.result.result.decisions, stableDecision);
+  assert.equal(stable.snapshot.value.audit.workflowId, 'support-workflow-stable');
+  assert.doesNotMatch(JSON.stringify(services.requests.at(-1)?.input), /most likely cause/);
+  assert.deepEqual(services.evaluations, ['alice', 'alice']);
+
+  // Optional release evidence against the original on-disk F8 database, never modified in place.
+  // The JSON fixtures below keep the same migration proof portable in the normal suite.
+  if (process.env.F9_BASELINE_DB) {
+    const baselineCopy = `${fileURLToPath(services.env.MASTRA_STORAGE_URL)}.baseline.db`;
+    await copyFile(process.env.F9_BASELINE_DB, baselineCopy);
+    for (const variant of ['stable', 'beta']) {
+      const snapshot = JSON.parse(
+        await readFile(new URL(`./fixtures/support-v1-${variant}.json`, import.meta.url), 'utf8'),
+      );
+      const restored = await checkpointProcess(
+        { ...services.env, MASTRA_STORAGE_URL: pathToFileURL(baselineCopy).href },
+        'resume',
+        { runId: snapshot.runId },
+      );
+      assert.equal(
+        restored.result.status,
+        'success',
+        'The untouched native database must resume across process and code versions',
+      );
+      assert.equal(restored.snapshot.value.audit.workflowId, `support-workflow-${variant}`);
+      assert.equal(services.evaluations.length, 2);
+      assert.equal(JSON.stringify(services.requests.at(-1)?.input).includes('most likely cause'), variant === 'beta');
+    }
+  }
+
+  for (const variant of ['stable', 'beta']) {
+    const legacy = await run('import', { variant });
+    assert.equal(legacy.snapshot.value.checkpoint.version, 1);
+    const before = services.evaluations.length;
+    const restored = await run('resume', { runId: legacy.runId });
+    assert.equal(restored.result.status, 'success', JSON.stringify(restored.result));
+    const expected = variant === 'beta' ? { ...betaDecision, documentAnalysis: false } : stableDecision;
+    assert.deepEqual(restored.result.result.decisions, expected);
+    assert.equal(restored.snapshot.value.checkpoint.workflowId, `support-workflow-${variant}`);
+    assert.equal(restored.snapshot.value.audit.workflowId, `support-workflow-${variant}`);
+    assert.equal(services.evaluations.length, before);
+    assert.equal(JSON.stringify(services.requests.at(-1)?.input).includes('most likely cause'), variant === 'beta');
+  }
+
+  flags = betaFlags;
+  for (const kind of ['invalid', 'mismatch', 'missing', 'foreign']) {
+    const saved = await run('start');
+    await run('corrupt', { runId: saved.runId, kind });
+    const before: number[] = [
+      services.requests.length,
+      services.criticalEvaluations.length,
+      services.evaluations.length,
+    ];
+    const denied = await run('resume', { runId: saved.runId });
+    assert.equal(denied.result.status, 'failed');
+    assert.match(denied.result.error.message, /stored support assignment is invalid/);
+    assert.deepEqual(
+      [services.requests.length, services.criticalEvaluations.length, services.evaluations.length],
+      before,
+    );
+  }
+  const owned = await run('start');
+  const before = services.requests.length;
+  const denied = await run('resume', { runId: owned.runId, subject: { userId: 'bob', organizationId: 'globex' } });
+  assert.equal(denied.result.status, 'failed');
+  assert.equal(services.requests.length, before);
+
+  const server = await startSupportServer(t, services.env, 'studio');
+  const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+  const listed = JSON.parse(await requireStatus(await server.request('/api/workflows', studio), 200));
+  assert.ok(listed.supportWorkflow);
+  for (const id of ['supportWorkflowStable', 'supportWorkflowBeta']) {
+    for (const suffix of ['/create-run', '/start', '/resume', '/stream', '/resume-stream']) {
+      const response = await server.request(`/api/workflows/${id}${suffix}`, studio, { runId: owned.runId });
+      assert.ok([401, 403, 404].includes(response.status), `${id}${suffix}: ${response.status}`);
+      await response.text();
+    }
+  }
+  assert.equal(services.requests.length, before);
+  const { runId: studioRunId } = JSON.parse(
+    await requireStatus(await server.request(workflowPath + '/create-run', studio, {}), 200),
+  );
+  const nativeStream = await requireStatus(
+    await server.request(`${workflowPath}/stream?runId=${studioRunId}`, studio, {
+      inputData: { message: supportMessage },
+      requestContext: { exampleProfile: 'alice' },
+    }),
+    200,
+  );
+  const nativeRun = JSON.parse(
+    await requireStatus(await server.request(`${workflowPath}/runs/${studioRunId}`, studio), 200),
+  );
+  assert.equal(nativeRun.status, 'success');
+  await t.test('keeps persisted targeting out of native Studio step outputs', () => {
+    assert.equal(
+      nativeRun.steps['respond-to-support-request'].output?.checkpoint,
+      undefined,
+      'Native run step output exposes the complete persisted assignment',
+    );
+    assert.ok(!nativeStream.includes('"snapshot":{'), 'Native Studio stream exposes the saved flag snapshot');
+  });
+});
+
+test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { timeout: 180_000 }, async t => {
+  let flags: Partial<Record<FlagKey, boolean | string>> = betaFlags;
+  let mode: 'permit' | 'active' | 'unavailable' | 'cancel' = 'permit';
+  let observe: (() => Promise<void>) | undefined;
+  const services = await supportServices(
+    t,
+    () => flags,
+    {},
+    async (_userId, response) => {
+      await observe?.();
+      if (mode === 'cancel') return;
+      if (mode === 'unavailable') response.writeHead(503).end();
+      else
+        response.writeHead(200, { 'content-type': 'application/json' }).end(
+          JSON.stringify({
+            featureFlags: { [criticalFlags.betaRuntimeEnabled]: mode === 'permit' },
+            errorsWhileComputingFlags: false,
+          }),
+        );
+    },
+    true,
+  );
+  const run = (operation: string, args = {}) => checkpointProcess(services.env, operation, args);
+  const stopFor = (reason: string) => ({
+    status: 'stopped',
+    code: reason === 'kill-switch-active' ? reason : 'kill-switch-unavailable',
+    reason,
+  });
+
+  for (const failure of ['active', 'unavailable'] as const) {
+    mode = 'permit';
+    const saved = await run('start');
+    mode = failure;
+    const before = [services.requests.length, services.evaluations.length];
+    const stopped = await run('resume', { runId: saved.runId });
+    const reason = failure === 'active' ? 'kill-switch-active' : 'provider-error';
+    assert.equal(stopped.result.status, 'success');
+    assert.deepEqual(stopped.result.result, {
+      agentId: 'support-agent-v2',
+      decisions: betaDecision,
+      stop: stopFor(reason),
+    });
+    assert.deepEqual(stopped.snapshot.value.checkpoint, saved.snapshot.value.checkpoint);
+    assert.deepEqual(stopped.snapshot.value.audit, {
+      workflowId: 'support-workflow-beta',
+      checkpoint: 'workflow-response',
+      action: 'blocked',
+      reason,
+    });
+    assert.deepEqual(
+      [services.requests.length, services.evaluations.length],
+      before,
+      'Stopped workflow never invokes its model or reevaluates ordinary flags',
+    );
+    mode = 'permit';
+    const terminal = await run('inspect', { runId: saved.runId });
+    assert.deepEqual(terminal.value, stopped.snapshot.value, 'Assignment and audit survive a fresh process');
+    const criticalBefore = services.criticalEvaluations.length;
+    await Promise.all([run('resume', { runId: saved.runId }), run('resume', { runId: saved.runId })]);
+    assert.deepEqual((await run('inspect', { runId: saved.runId })).value, stopped.snapshot.value);
+    assert.deepEqual([services.requests.length, services.evaluations.length], before);
+    assert.equal(services.criticalEvaluations.length, criticalBefore, 'Terminal resume cannot reopen the action');
+  }
+
+  for (const failure of ['active', 'unavailable'] as const) {
+    mode = 'permit';
+    const saved = await run('start', { message: `Analyze the supplied document:\n${document}` });
+    let checks = 0;
+    observe = async () => {
+      checks++;
+      mode = checks === 1 ? 'permit' : failure;
+      const persisted = await run('inspect', { runId: saved.runId });
+      assert.deepEqual(persisted.value.checkpoint, saved.snapshot.value.checkpoint);
+    };
+    const modelBefore = services.requests.length;
+    const ordinaryBefore = services.evaluations.length;
+    const stopped = await run('resume', { runId: saved.runId });
+    observe = undefined;
+    const reason = failure === 'active' ? 'kill-switch-active' : 'provider-error';
+    assert.equal(stopped.result.status, 'success');
+    assert.deepEqual(stopped.result.result.stop, stopFor(reason));
+    assert.deepEqual(stopped.snapshot.value.checkpoint, saved.snapshot.value.checkpoint);
+    assert.deepEqual(stopped.snapshot.value.audit, {
+      workflowId: 'support-workflow-beta',
+      checkpoint: 'document-analysis',
+      action: 'blocked',
+      reason,
+    });
+    const calls = services.requests.slice(modelBefore);
+    const outputs = calls.at(-1)!.input.filter((item: any) => item.type === 'function_call_output') as {
+      output: string;
+    }[];
+    assert.equal(outputs.length, 2, 'The model actually attempts the stopped tool a second time');
+    assert.deepEqual(
+      outputs.map(item => JSON.parse(item.output)),
+      [stopFor(reason), stopFor(reason)],
+    );
+    assert.equal(checks, 2, 'A saved entry permit cannot authorize the tool; a tool retry cannot clear its stop');
+    assert.equal(services.evaluations.length, ordinaryBefore);
+    mode = 'permit';
+    await run('resume', { runId: saved.runId });
+    assert.equal(services.requests.length, modelBefore + calls.length);
+    assert.deepEqual((await run('inspect', { runId: saved.runId })).value, stopped.snapshot.value);
+  }
+
+  const nativeServer = await startSupportServer(t, services.env, 'studio');
+  for (const entry of ['http', 'studio'] as const) {
+    for (const failure of ['active', 'unavailable'] as const) {
+      let checks = 0;
+      observe = async () => {
+        checks++;
+        mode = checks === 1 ? 'permit' : failure;
+      };
+      const modelBefore = services.requests.length;
+      const ordinaryBefore = services.evaluations.length;
+      const reason = failure === 'active' ? 'kill-switch-active' : 'provider-error';
+      const stop = stopFor(reason);
+      const message = `Analyze the supplied document:\n${document}`;
+      if (entry === 'http') {
+        const response = await nativeServer.request('/demo/support', bearer(demoTokens.DEMO_BOB_TOKEN), { message });
+        assert.deepEqual(
+          JSON.parse(await requireStatus(response, 409)),
+          {
+            agentId: 'support-agent-v2',
+            decisions: betaDecision,
+            stop,
+          },
+          'HTTP must preserve the verified tool stop without an answer',
+        );
+      } else {
+        const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+        const chunks = studioStreamChunks(
+          await requireStatus(await nativeServer.request(routerPath, studio, studioAgentTurn('bob', message)), 200),
+        );
+        assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+        assert.ok(!chunks.some(chunk => chunk.type === 'error' || chunk.type === 'tripwire'));
+        const text = chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload?.text)
+          .join('');
+        assert.equal(
+          text,
+          `Stopped: \`${stop.code}\` · Reason: \`${reason}\`\n\nAgent: \`support-agent-v2\` · Variant: \`beta\``,
+        );
+        assert.ok(
+          !text.includes('Check the sync queue.'),
+          'Studio must not expose the buffered model answer after a stop',
+        );
+      }
+      observe = undefined;
+      assert.equal(checks, 2, 'The entry permit and document checkpoint are separate live observations');
+      assert.deepEqual(services.evaluations.slice(ordinaryBefore), ['bob']);
+      const calls = services.requests.slice(modelBefore);
+      assert.equal(calls.length, 3, 'The real model loop attempts the stopped tool twice before answering');
+      const outputs = calls.at(-1)!.input.filter((item: any) => item.type === 'function_call_output') as {
+        output: string;
+      }[];
+      assert.deepEqual(
+        outputs.map(item => JSON.parse(item.output)),
+        [stop, stop],
+        'The external result must match the actual native tool stop and contain no parsed document',
+      );
+    }
+  }
+  mode = 'permit';
+  await executeSupportEntry(nativeServer, services, 'http', 'bob', betaDecision, 'support-agent-v2');
+  mode = 'permit';
+  const allowed = await run('start', { message: `Analyze the supplied document:\n${document}` });
+  const modelBefore = services.requests.length;
+  const completed = await run('resume', { runId: allowed.runId });
+  assert.equal(completed.result.status, 'success');
+  assert.deepEqual(completed.result.result.decisions, betaDecision);
+  assert.equal(completed.snapshot.value.audit.action, 'completed');
+  const calls = services.requests.slice(modelBefore);
+  const outputs = calls.at(-1)!.input.filter((item: any) => item.type === 'function_call_output') as {
+    output: string;
+  }[];
+  assert.deepEqual(
+    outputs.map(item => JSON.parse(item.output)),
+    [expectedAnalysis],
+  );
+  await run('resume', { runId: allowed.runId });
+  assert.equal(services.requests.length, modelBefore + calls.length, 'Allowed action only executes once');
+
+  const cancelled = await run('start');
+  await run('cancel', { runId: cancelled.runId });
+  const beforeCancel = [services.requests.length, services.criticalEvaluations.length];
+  await run('resume', { runId: cancelled.runId });
+  const cancelledSnapshot = await run('inspect', { runId: cancelled.runId });
+  assert.equal(cancelledSnapshot.status, 'canceled');
+  assert.deepEqual(cancelledSnapshot.value.checkpoint, cancelled.snapshot.value.checkpoint);
+  assert.deepEqual([services.requests.length, services.criticalEvaluations.length], beforeCancel);
+
+  mode = 'permit';
+  const activeCancellation = await run('start');
+  mode = 'cancel';
+  const beforeActiveCancel = services.requests.length;
+  const cancelledActive = await run('resume-cancel', {
+    runId: activeCancellation.runId,
+    criticalCount: services.criticalEvaluations.length + 1,
+  });
+  assert.equal(cancelledActive.result.status, 'canceled');
+  assert.equal(cancelledActive.snapshot.status, 'canceled');
+  assert.equal(
+    services.requests.length,
+    beforeActiveCancel,
+    'Cancellation while checking permission never invokes the action',
+  );
+  assert.deepEqual(cancelledActive.snapshot.value.checkpoint, activeCancellation.snapshot.value.checkpoint);
+  mode = 'permit';
+
+  flags = stableFlags;
+  const criticalBeforeStable = services.criticalEvaluations.length;
+  const stable = await run('start', { pause: false });
+  assert.equal(stable.result.status, 'success');
+  assert.deepEqual(stable.result.result.decisions, stableDecision);
+  assert.equal(
+    services.criticalEvaluations.length,
+    criticalBeforeStable,
+    'Stable execution needs no remote critical query',
+  );
+  assert.equal(stable.snapshot.value.audit.action, 'completed');
+
+  const serialized = JSON.stringify({ metrics: services.metrics, traces: services.traces });
+  for (const secret of [
+    document,
+    'Sync incident',
+    'Check the queue',
+    'fixture-token-alice',
+    'support-test-key',
+    '"snapshot":{',
+    '"checkpoint":{',
+    '"alice"',
+    '"acme"',
+  ]) {
+    assert.ok(!serialized.includes(secret), `Protected telemetry leaked ${secret}`);
+  }
+  const checkpoints = services.metrics.filter(
+    metric => metric.name === 'support_protected_actions' && metric.labels.release_boundary === 'checkpoint',
+  );
+  assert.ok(checkpoints.some(metric => metric.labels.release_critical_reason === 'kill-switch-active'));
+  assert.ok(checkpoints.some(metric => metric.labels.release_critical_reason === 'provider-error'));
+  assert.ok(
+    checkpoints.some(
+      metric => metric.labels.release_critical_reason === 'cancelled' && metric.labels.release_action === 'blocked',
+    ),
+    'Active cancellation retains its bounded classification',
+  );
+  assert.ok(
+    checkpoints.some(
+      metric =>
+        metric.labels.release_workflow === 'support-workflow-stable' &&
+        metric.labels.release_action === 'completed' &&
+        metric.labels.release_critical_reason === 'not-required',
+    ),
+    'A completed stable action must not be labeled blocked',
+  );
+});
+
 async function executeSupportEntry(
   server: Awaited<ReturnType<typeof startSupportServer>>,
   services: Awaited<ReturnType<typeof supportServices>>,
@@ -1204,7 +1620,15 @@ async function executeSupportEntry(
   assert.deepEqual(requestedFlags.at(-1), Object.values(supportFlags));
   assert.deepEqual(
     criticalEvaluations.slice(criticalBefore),
-    requiresCritical ? [{ userId: profile, keys: [criticalFlags.betaRuntimeEnabled] }] : [],
+    Array.from(
+      {
+        length:
+          Number(requiresCritical) +
+          Number(entry === 'workflow' && expected.workflowVariant === 'beta') +
+          Number(expected.documentAnalysis),
+      },
+      () => ({ userId: profile, keys: [criticalFlags.betaRuntimeEnabled] }),
+    ),
   );
   const calls = requests.slice(modelBefore);
   assert.equal(calls.length, expected.documentAnalysis ? 2 : 1);
@@ -1294,7 +1718,9 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
       ['charlie', '$feature_flag_called', 'beta'],
     ],
   );
-  const decisions = services.metrics.filter(metric => metric.name === 'support_release_critical_decisions');
+  const decisions = services.metrics.filter(
+    metric => metric.name === 'support_release_critical_decisions' && metric.labels.release_boundary === 'entry',
+  );
   assert.equal(decisions.length, 19);
   assert.equal(decisions.filter(metric => metric.labels.release_critical_outcome === 'allowed').length, 11);
   assert.equal(decisions.filter(metric => metric.labels.release_critical_outcome === 'stopped').length, 8);
@@ -1305,7 +1731,9 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
     assert.equal(metric.labels.release_effective_route, metric.labels.release_agent);
     assert.ok(['permit', 'kill-switch-active'].includes(metric.labels.release_critical_reason));
   }
-  const durations = services.metrics.filter(metric => metric.name === 'support_release_critical_duration_ms');
+  const durations = services.metrics.filter(
+    metric => metric.name === 'support_release_critical_duration_ms' && metric.labels.release_boundary === 'entry',
+  );
   assert.equal(durations.length, 19);
   assert.ok(durations.every(metric => Number.isFinite(metric.value) && metric.value >= 0 && metric.value < 1_000));
 });
@@ -1369,7 +1797,9 @@ test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 
       ['charlie', '$feature_flag_called', experimentalModel, 'stable'],
     ],
   );
-  const decisions = services.metrics.filter(metric => metric.name === 'support_release_critical_decisions');
+  const decisions = services.metrics.filter(
+    metric => metric.name === 'support_release_critical_decisions' && metric.labels.release_boundary === 'entry',
+  );
   assert.equal(decisions.length, 7);
   const uncertain = decisions.filter(metric => metric.labels.release_critical_outcome === 'uncertain');
   assert.deepEqual(uncertain.map(metric => metric.labels.release_critical_reason).toSorted(), [
@@ -1393,7 +1823,9 @@ test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 
         metric.labels.release_critical_reason === 'not-required',
     ),
   );
-  const durations = services.metrics.filter(metric => metric.name === 'support_release_critical_duration_ms');
+  const durations = services.metrics.filter(
+    metric => metric.name === 'support_release_critical_duration_ms' && metric.labels.release_boundary === 'entry',
+  );
   assert.equal(durations.length, 7);
   assert.ok(durations.every(metric => metric.value >= 0 && metric.value < 500));
   const criticalTraces = services.traces.filter(event => event.properties.$ai_span_name === 'support-release');

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
 import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './resolver.ts';
 
@@ -13,8 +14,15 @@ export const criticalReasons = [
   'missing',
   'invalid-value',
   'stale',
+  'cancelled',
 ] as const;
 export type CriticalReason = (typeof criticalReasons)[number];
+export const protectedStopSchema = z.strictObject({
+  status: z.literal('stopped'),
+  code: z.enum(['kill-switch-active', 'kill-switch-unavailable']),
+  reason: z.enum(criticalReasons).exclude(['permit', 'not-required']),
+});
+export type ProtectedStop = z.infer<typeof protectedStopSchema>;
 export type CriticalFailure = Exclude<CriticalReason, 'permit' | 'kill-switch-active' | 'not-required'>;
 const criticalFailures: readonly CriticalFailure[] = [
   'provider-unavailable',
@@ -24,6 +32,7 @@ const criticalFailures: readonly CriticalFailure[] = [
   'missing',
   'invalid-value',
   'stale',
+  'cancelled',
 ];
 
 export interface CriticalObservation {
@@ -48,7 +57,7 @@ export interface CriticalAdmission {
   readonly outcome: 'allowed' | 'stopped' | 'uncertain' | 'skipped';
   readonly reason: CriticalReason;
   readonly mode: 'remote' | 'unsupported' | 'skipped';
-  readonly boundary: 'entry';
+  readonly boundary: 'entry' | 'checkpoint';
   readonly durationMs: number;
 }
 
@@ -69,14 +78,18 @@ export async function checkCriticalAdmission(
   subject: FlagSubject,
   policy: CriticalPolicy = criticalPolicyFromEnvironment(),
   nowMs: () => number = () => performance.now(),
+  signal?: AbortSignal,
 ): Promise<CriticalAdmission> {
   const started = nowMs();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reason: CriticalReason = 'provider-unavailable';
   let mode: CriticalAdmission['mode'] = 'unsupported';
+  let cancel: (() => void) | undefined;
   try {
-    if (provider && typeof provider.evaluateCritical !== 'function') {
+    if (signal?.aborted) {
+      reason = 'cancelled';
+    } else if (provider && typeof provider.evaluateCritical !== 'function') {
       reason = 'unsupported';
     } else if (provider) {
       if (
@@ -97,9 +110,19 @@ export async function checkCriticalAdmission(
         const observation = await Promise.race([
           provider.evaluateCritical(subject, { signal: controller.signal }),
           deadline,
+          new Promise<undefined>(resolve => {
+            cancel = () => {
+              controller.abort();
+              resolve(undefined);
+            };
+            signal?.addEventListener('abort', cancel, { once: true });
+            if (signal?.aborted) cancel();
+          }),
         ]);
         const now = nowMs();
-        if (!observation || controller.signal.aborted || now - started > policy.requestTimeoutMs) {
+        if (signal?.aborted) {
+          reason = 'cancelled';
+        } else if (!observation || controller.signal.aborted || now - started > policy.requestTimeoutMs) {
           reason = 'timeout';
         } else if (observation.mode !== 'remote') {
           reason = 'unsupported';
@@ -122,8 +145,9 @@ export async function checkCriticalAdmission(
       }
     }
   } catch {
-    reason = controller.signal.aborted ? 'timeout' : 'provider-error';
+    reason = signal?.aborted ? 'cancelled' : controller.signal.aborted ? 'timeout' : 'provider-error';
   } finally {
+    if (cancel) signal?.removeEventListener('abort', cancel);
     clearTimeout(timer);
     // Also cancel transport when an adapter completes with invalid evidence.
     controller.abort();

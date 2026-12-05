@@ -1,0 +1,107 @@
+import type { Mastra } from '@mastra/core';
+import type { TracingContext } from '@mastra/core/observability';
+import type { RequestContext } from '@mastra/core/request-context';
+import { z } from 'zod';
+import { recordProtectedAction } from '../observability.ts';
+import {
+  checkCriticalAdmission,
+  protectedStopSchema,
+  type CriticalAdmission,
+  type ProtectedStop,
+} from './critical-control.ts';
+import { getPostHogCriticalProvider } from './posthog.ts';
+import { createFlagRequestContext } from './request-context.ts';
+import type { FlagSnapshot, FlagSubject } from './resolver.ts';
+
+export { protectedStopSchema, type ProtectedStop } from './critical-control.ts';
+export type ProtectedAction = 'document-analysis' | 'workflow-response';
+export const supportWorkflowIds = { stable: 'support-workflow-stable', beta: 'support-workflow-beta' } as const;
+export const supportWorkflowIdSchema = z.enum([supportWorkflowIds.stable, supportWorkflowIds.beta]);
+
+export function stoppedBy(admission: CriticalAdmission): ProtectedStop {
+  return protectedStopSchema.parse({
+    status: 'stopped',
+    code: admission.reason === 'kill-switch-active' ? 'kill-switch-active' : 'kill-switch-unavailable',
+    reason: admission.reason,
+  });
+}
+
+// Each generation owns its subject and latch. Neither JSON nor a trusted flag snapshot
+// alone can authorize an operation; a second tool attempt cannot clear a stop.
+const authorities = new WeakMap<
+  object,
+  {
+    subject: FlagSubject;
+    stopped?: ProtectedStop;
+    pending?: Promise<void>;
+    workflowId?: z.infer<typeof supportWorkflowIdSchema>;
+  }
+>();
+export function createProtectedActionContext(
+  snapshot: FlagSnapshot,
+  subject?: FlagSubject,
+  workflowId?: z.infer<typeof supportWorkflowIdSchema>,
+) {
+  const context = createFlagRequestContext(snapshot);
+  if (subject) {
+    const reference = {};
+    authorities.set(reference, {
+      workflowId,
+      subject: Object.freeze({
+        ...subject,
+        personProperties: subject.personProperties ? Object.freeze({ ...subject.personProperties }) : undefined,
+        organizationProperties: subject.organizationProperties
+          ? Object.freeze({ ...subject.organizationProperties })
+          : undefined,
+      }),
+    });
+    context.set('protectedActionAuthority', reference);
+  }
+  return context;
+}
+
+export async function checkProtectedAction(subject: FlagSubject, signal?: AbortSignal): Promise<CriticalAdmission> {
+  const result = await checkCriticalAdmission(getPostHogCriticalProvider(), subject, undefined, undefined, signal);
+  return Object.freeze({ ...result, boundary: 'checkpoint' });
+}
+
+export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): ProtectedStop | undefined {
+  const reference = context.getRaw('protectedActionAuthority');
+  return typeof reference === 'object' && reference !== null ? authorities.get(reference)?.stopped : undefined;
+}
+
+export async function runDocumentAnalysis<T>(
+  context: Pick<RequestContext, 'getRaw'>,
+  action: () => T,
+  signal?: AbortSignal,
+  mastra?: Pick<Mastra, 'observability'>,
+  tracingContext?: TracingContext,
+): Promise<ProtectedStop | T> {
+  const reference = context.getRaw('protectedActionAuthority');
+  const authority = typeof reference === 'object' && reference !== null ? authorities.get(reference) : undefined;
+  if (!authority) throw new Error('A trusted action subject is required.');
+  const previous = authority.pending;
+  let release!: () => void;
+  authority.pending = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    if (authority.stopped) return authority.stopped;
+    let admission = await checkProtectedAction(authority.subject, signal);
+    if (signal?.aborted && admission.outcome === 'allowed') {
+      admission = { ...admission, outcome: 'uncertain', reason: 'cancelled' };
+    }
+    if (admission.outcome !== 'allowed') {
+      authority.stopped = stoppedBy(admission);
+      recordProtectedAction(mastra, admission, 'document-analysis', authority.workflowId, tracingContext);
+      return authority.stopped;
+    }
+    // The controlled action is synchronous: permission is consumed without another await.
+    const result = action();
+    recordProtectedAction(mastra, admission, 'document-analysis', authority.workflowId, tracingContext);
+    return result;
+  } finally {
+    release();
+  }
+}

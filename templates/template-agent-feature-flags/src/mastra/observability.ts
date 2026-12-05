@@ -16,7 +16,8 @@ import { PosthogExporter } from '@mastra/posthog';
 import { flagCatalog, supportFlags } from '../configs/feature-flags.ts';
 import { supportAgentIds, supportSettings } from '../configs/support.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
-import { criticalAdmissionFor, criticalReasons } from './feature-flags/critical-control.ts';
+import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
+import type { ProtectedAction } from './feature-flags/protected-actions.ts';
 
 const serviceName = 'agent-feature-flags';
 const releaseSpanName = 'support-release';
@@ -27,6 +28,7 @@ const supportSpanNames = new Set([
   "workflow run: 'support-workflow' (resumed)",
   "workflow step: 'respond-to-support-request'",
   "tool: 'document-analysis'",
+  'support-protected-action',
 ]);
 const flagFields = Object.entries(supportFlags).map(([name, key]) => ({
   key,
@@ -36,7 +38,10 @@ const dimensions: Record<string, readonly string[]> = {
   release_agent: Object.values(supportAgentIds),
   release_outcome: ['success', 'error', 'suspended'],
   release_effective_route: Object.values(supportAgentIds),
-  release_boundary: ['entry'],
+  release_boundary: ['entry', 'checkpoint'],
+  release_workflow: ['support-workflow-stable', 'support-workflow-beta'],
+  release_checkpoint: ['document-analysis', 'workflow-response'],
+  release_action: ['completed', 'blocked'],
   release_critical_outcome: ['allowed', 'stopped', 'uncertain', 'skipped'],
   release_critical_reason: criticalReasons,
   release_critical_mode: ['remote', 'unsupported', 'skipped'],
@@ -60,6 +65,7 @@ const metricNames = new Set<string>([
   'support_release_duration_ms',
   'support_release_critical_decisions',
   'support_release_critical_duration_ms',
+  'support_protected_actions',
 ]);
 
 function releaseDimensions(values: Record<string, unknown> = {}): Record<string, string> {
@@ -124,7 +130,7 @@ function privateTrace(span: AnyExportedSpan): AnyExportedSpan {
     errorPreview: '',
     attributes,
     metadata:
-      span.type === SpanType.GENERIC && span.name === releaseSpanName
+      span.type === SpanType.GENERIC && [releaseSpanName, 'support-protected-action'].includes(span.name)
         ? {
             ...releaseDimensions(span.metadata),
             ...(numeric(span.metadata?.release_critical_duration_ms) === undefined
@@ -312,4 +318,38 @@ export function startReleaseTelemetry(
       }
     },
   };
+}
+
+export function recordProtectedAction(
+  mastra: Pick<Mastra, 'observability'> | undefined,
+  admission: CriticalAdmission,
+  checkpoint: ProtectedAction,
+  workflowId?: string,
+  parent?: TracingContext,
+) {
+  const labels = releaseDimensions({
+    release_boundary: 'checkpoint',
+    release_checkpoint: checkpoint,
+    release_workflow: workflowId,
+    release_action: admission.outcome === 'allowed' || admission.outcome === 'skipped' ? 'completed' : 'blocked',
+    release_critical_outcome: admission.outcome,
+    release_critical_reason: admission.reason,
+    release_critical_mode: admission.mode,
+  });
+  try {
+    const options = { name: 'support-protected-action', type: SpanType.GENERIC, metadata: labels };
+    const span = parent?.currentSpan
+      ? parent.currentSpan.createChildSpan(options)
+      : mastra?.observability.getDefaultInstance()?.startSpan(options);
+    if (!span) return;
+    try {
+      const metrics = span.observabilityInstance.getMetricsContext?.(span);
+      metrics?.emit('support_protected_actions', 1, labels);
+      metrics?.emit('support_release_critical_duration_ms', admission.durationMs, labels);
+    } finally {
+      span.end({ metadata: { ...labels, release_critical_duration_ms: admission.durationMs } });
+    }
+  } catch {
+    /* Protected operations must not depend on telemetry. */
+  }
 }

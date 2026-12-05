@@ -8,11 +8,11 @@ import { createReleaseObservability } from './observability.ts';
 import { releasePolicyScorer } from './scorers/support-policy-scorer.ts';
 import { createDemoAccess } from './server/access.ts';
 import { createDatabaseStorage } from './storage.ts';
-import { supportWorkflow } from './workflows/support-workflow.ts';
+import { supportWorkflow, supportWorkflowStable, supportWorkflowBeta } from './workflows/support-workflow.ts';
 
 export const mastra = new Mastra({
   agents: { supportAgent, supportAgentV2, agentRouter: createAgentRouterAgent(supportSettings.models.stable) },
-  workflows: { supportWorkflow },
+  workflows: { supportWorkflow, supportWorkflowStable, supportWorkflowBeta },
   storage: createDatabaseStorage(),
   observability: createReleaseObservability(),
   scorers: { releasePolicyScorer },

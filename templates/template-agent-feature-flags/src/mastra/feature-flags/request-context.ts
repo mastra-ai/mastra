@@ -2,7 +2,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 import type { FlagKey, FlagSnapshot } from './resolver.ts';
 
-export type FlagRequestContext = { featureFlags: FlagSnapshot };
+export type FlagRequestContext = { featureFlags: FlagSnapshot; protectedActionAuthority?: object };
 
 // Values submitted as JSON cannot authorize dynamic agent or tool behavior.
 const trustedSnapshots = new WeakSet<FlagSnapshot>();

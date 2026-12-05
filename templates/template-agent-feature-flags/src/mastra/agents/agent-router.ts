@@ -8,13 +8,17 @@ export const agentRouterId = 'agent-router';
 const routeStudioRequest: InputProcessor = {
   id: 'route-studio-request',
   async processLLMRequest({ requestContext, tracingContext, abort }) {
-    const result = await routeAgentRequest.execute?.({}, { requestContext, tracingContext }).catch(() => undefined);
-    const verified = agentRouteResultSchema.safeParse(result);
+    const toolResult = await routeAgentRequest.execute?.({}, { requestContext, tracingContext }).catch(() => undefined);
+    const verified = agentRouteResultSchema.safeParse(toolResult);
     if (!verified.success) return abort('Agent routing failed. Try again or use the example workflow.');
 
-    const { answer, agentId, variant } = verified.data;
+    const result = verified.data;
+    const { agentId, variant } = result;
     const variantLabel = variant === undefined ? '' : ` · Variant: \`${variant}\``;
-    const text = answer + `\n\nAgent: \`${agentId}\`${variantLabel}`;
+    const text =
+      'stop' in result
+        ? `Stopped: \`${result.stop.code}\` · Reason: \`${result.stop.reason}\`\n\nAgent: \`${agentId}\`${variantLabel}`
+        : result.answer + `\n\nAgent: \`${agentId}\`${variantLabel}`;
     // Serve the verified tool result on the native stream without another inference call.
     return {
       response: {
