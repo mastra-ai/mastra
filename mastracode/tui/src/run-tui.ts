@@ -552,6 +552,12 @@ async function main() {
     return pluginMain(process.argv.slice(3));
   }
 
+  if (process.argv[2] === 'mcp') {
+    const { runMcpCommand } = await import('./mcp-command.js');
+    process.exitCode = runMcpCommand(process.argv.slice(3));
+    return;
+  }
+
   // Storage maintenance without the TUI, so a database can still be pruned and
   // compacted when the interactive session won't start. Checked before the
   // headless branch below, which would otherwise claim `prune --help`.
@@ -723,7 +729,7 @@ export interface RunTuiOptions {
 
 /**
  * Run Mastra Code from `process.argv` exactly as the `mastracode` bin does (version, plugin,
- * prune, update, login, headless, ACP or the interactive TUI). `/factory` restarts re-execute
+ * mcp, prune, update, login, headless, ACP or the interactive TUI). `/factory` restarts re-execute
  * `process.argv[1]`, so a launcher script is started again and should call `runTui` with the same
  * options.
  */
