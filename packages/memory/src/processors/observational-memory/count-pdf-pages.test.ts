@@ -92,6 +92,30 @@ describe('countPdfPages', () => {
     expect(countPdfPages(onePage)).toBe(1);
   });
 
+  it.each([
+    ['corrupt data', '/Filter /FlateDecode', Buffer.from('not deflate data', 'latin1')],
+    ['predictor parameters', '/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 >>', undefined],
+    ['an unsupported filter', '/Filter /LZWDecode', Buffer.from('lzw bytes', 'latin1')],
+  ])('returns undefined when the update keeps the page tree in an object stream with %s', (_, filter, raw) => {
+    const thirty = buildPdf({ pages: 30, sizeBytes: 50_000, objectStreams: true });
+    const header = '2 0 ';
+    const data = raw ?? deflateSync(Buffer.from(`${header}<< /Type /Pages /Kids [4 0 R] /Count 1 >>`, 'latin1'));
+    const unreadable = Buffer.concat([
+      thirty,
+      Buffer.from(
+        `80 0 obj\n<< /Type /ObjStm /N 1 /First ${header.length} ${filter} /Length ${data.length} >>\nstream\n`,
+        'latin1',
+      ),
+      data,
+      Buffer.from(
+        '\nendstream\nendobj\n81 0 obj\n<< /Type /XRef /Root 1 0 R /Size 82 >>\nstream\n\nendstream\nendobj\nstartxref\n0\n%%EOF\n',
+        'latin1',
+      ),
+    ]);
+
+    expect(countPdfPages(unreadable)).toBeUndefined();
+  });
+
   it('returns undefined when an updated PDF has no page tree it can resolve', () => {
     const thirty = buildPdf({ pages: 30, sizeBytes: 50_000 });
     const unresolved = appendRevision(thirty, { 2: '<< /Type /Pages /Kids [4 0 R] /Count 1 >>' }, '70 0 R');
