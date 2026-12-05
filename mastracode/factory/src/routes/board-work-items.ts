@@ -403,6 +403,28 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
         },
       }),
 
+      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemRunState.path, {
+        method: FACTORY_ROUTE_CONTRACTS.workItemRunState.method,
+        requiresAuth: false,
+        handler: async c => {
+          const context = loose(c);
+          const resolved = await this.#resolve(context);
+          if ('response' in resolved) return resolved.response;
+          const parsed = FACTORY_ROUTE_CONTRACTS.workItemRunState.pathSchema.safeParse({
+            id: resolved.factoryProjectId,
+            workItemId: context.req.param('workItemId'),
+          });
+          if (!parsed.success) return c.json({ error: 'Work item not found' }, 404);
+          await this.deps.workItems.ensureReady();
+          const item = await this.deps.workItems.get({ orgId: resolved.orgId, id: parsed.data.workItemId });
+          if (!item || item.factoryProjectId !== resolved.factoryProjectId) {
+            return c.json({ error: 'Work item not found' }, 404);
+          }
+          const runState = await boardEngine?.describe?.({ workItemId: item.id });
+          return c.json(runState ? { runState } : {});
+        },
+      }),
+
       // ── Authoritative stage transition ──────────────────────────────────────
       registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemTransition.path, {
         method: FACTORY_ROUTE_CONTRACTS.workItemTransition.method,

@@ -50,6 +50,9 @@ export type {
   FactorySandboxStart,
 } from './factory.js';
 export { DispatcherBoardEngine, createDispatcherBoardEngine } from './board-engine/engine.js';
+export { createFactoryOutcomeTools } from './rules/tools.js';
+export { applyPhaseOutcome } from './rules/phase-outcome-move.js';
+export { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 export { WorkflowBoardEngine, createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 export type { WorkflowBoardEngineOptions } from './board-engine/workflow-engine.js';
 export { FACTORY_BOARD_WORKFLOW_ID, FACTORY_CARD_STEP_STATES, boardRunId } from './board-engine/board-workflow.js';
