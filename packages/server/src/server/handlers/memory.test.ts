@@ -1812,6 +1812,48 @@ describe('Memory Handlers', () => {
       expect(recall).not.toHaveBeenCalled();
     });
 
+    it.each([
+      { allowed: [root.id], refused: false },
+      { allowed: [root.id, child.id], refused: true },
+    ])(
+      'with FGA allowing $allowed, requires an explicit thread only when an accessible branch exists',
+      async ({ allowed, refused }) => {
+        enableBranching();
+        const memoryStore = (await storage.getStore('memory'))!;
+        await memoryStore.saveThread({ thread: root });
+        await memoryStore.saveThread({
+          thread: { ...child, metadata: { [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready' } },
+        });
+        const recall = vi.spyOn(mockMemory, 'recall').mockResolvedValue({ messages: [] } as any);
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent }, storage });
+        const filterAccessible = vi
+          .fn()
+          .mockImplementation(async (_user, threads: StorageThreadType[]) =>
+            threads.filter(thread => allowed.includes(thread.id)),
+          );
+        vi.spyOn(mastra, 'getServer').mockReturnValue({ fga: { filterAccessible } } as any);
+        const ctx = createTestContextWithReservedKeys({ mastra });
+        ctx.requestContext.set('user', { id: 'user-1' });
+
+        const search = SEARCH_MEMORY_ROUTE.handler({
+          ...ctx,
+          agentId: 'test-agent',
+          resourceId: 'test-resource',
+          searchQuery: 'branch content',
+          limit: 20,
+        });
+
+        if (refused) {
+          const error = (await search.catch(caught => caught)) as HTTPException;
+          expect(error).toMatchObject({ status: 400 });
+          await expect(error.res?.json()).resolves.toMatchObject({ error: { code: 'BRANCH_INVALID_REQUEST' } });
+          expect(recall).not.toHaveBeenCalled();
+        } else {
+          await expect(search).resolves.toMatchObject({ results: [] });
+        }
+      },
+    );
+
     it('searches a branched resource without reading every thread or lineage', async () => {
       enableBranching();
       const memoryStore = (await storage.getStore('memory'))!;
