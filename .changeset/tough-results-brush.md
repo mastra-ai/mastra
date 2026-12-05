@@ -8,4 +8,4 @@ Added `revealMarkupOnActiveLine` to `MarkdownEditor`. The line holding the caret
 <MarkdownEditor value={value} onChange={setValue} revealMarkupOnActiveLine={false} />
 ```
 
-Headings in `MarkdownEditor` now use the same sizes as `MarkdownRenderer`, and headings in both use a wider cut of the display font, so a heading reads as one before you look at its size. The highlighted item in editor suggestion menus (slash commands, variables, files) has a stronger fill, so the item Enter picks is easy to see in light and dark themes.
+Headings in `MarkdownEditor` now use the same sizes as `MarkdownRenderer`, and headings in both use a wider cut of the display font, so a heading reads as one before you look at its size. The `DocumentEditor` title is one step larger, so it stays above the document's own `#` headings. The highlighted item in editor suggestion menus (slash commands, variables, files) has a stronger fill, so the item Enter picks is easy to see in light and dark themes.
