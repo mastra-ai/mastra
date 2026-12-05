@@ -9310,6 +9310,27 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
+  it('settles a prepared kickoff through an external executor without opening a session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    expect(executePhaseKickoff).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        record: expect.objectContaining({ kickoffKey: 'kickoff-1' }),
+        binding: expect.objectContaining({ threadId: 'thread-1' }),
+        startedBy: 'user-1',
+      }),
+    );
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
   it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     // The first two sends land on consecutive runs that end without acting on

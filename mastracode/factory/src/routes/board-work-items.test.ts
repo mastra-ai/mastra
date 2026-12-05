@@ -92,6 +92,17 @@ describe('BoardWorkItemRoutes on a host serving some projects', () => {
     expect((await seed.workItems.get({ orgId: 'org1', id }))?.sessions.execute?.threadId).toBe('t1');
   });
 
+  it('exposes run state only for cards in the requested project', async () => {
+    const id = await file(served);
+    const foreignId = await file(other);
+    const hono = app(seed.projects);
+    const path = `/web/factory/projects/${served}/work-items`;
+    const response = await request(hono, 'GET', `${path}/${id}/run-state`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({});
+    expect((await request(hono, 'GET', `${path}/${foreignId}/run-state`)).status).toBe(404);
+  });
+
   it("refuses a card of a project it doesn't serve as missing", async () => {
     const id = await file(other);
     const hono = app(onlyServed());
