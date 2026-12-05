@@ -477,6 +477,76 @@ describe('validateConfig', () => {
   });
 });
 
+describe('validateConfig tasks', () => {
+  it('keeps tasks: true on stdio and http entries', () => {
+    const result = validateConfig({
+      mcpServers: {
+        local: { command: 'node', args: ['server.js'], tasks: true },
+        remote: { url: 'https://mcp.example.com/mcp', tasks: true },
+      },
+    });
+
+    expect(result.skippedServers).toBeUndefined();
+    expect(result.mcpServers?.local).toHaveProperty('tasks', true);
+    expect(result.mcpServers?.remote).toHaveProperty('tasks', true);
+  });
+
+  it('keeps polling options and drops unknown keys', () => {
+    const result = validateConfig({
+      mcpServers: {
+        remote: {
+          url: 'https://mcp.example.com/mcp',
+          tasks: { pollIntervalMs: 1000, maxWaitMs: 1_800_000, extra: 'ignored' },
+        },
+      },
+    });
+
+    expect(result.mcpServers?.remote).toHaveProperty('tasks', { pollIntervalMs: 1000, maxWaitMs: 1_800_000 });
+  });
+
+  it('keeps an empty tasks object, which enables tasks with defaults', () => {
+    const result = validateConfig({
+      mcpServers: { local: { command: 'node', tasks: {} } },
+    });
+
+    expect(result.mcpServers?.local).toHaveProperty('tasks', {});
+  });
+
+  it('omits tasks when it is false or missing', () => {
+    const result = validateConfig({
+      mcpServers: {
+        off: { command: 'node', tasks: false },
+        unset: { url: 'https://mcp.example.com/mcp' },
+      },
+    });
+
+    expect(result.mcpServers?.off).not.toHaveProperty('tasks');
+    expect(result.mcpServers?.unset).not.toHaveProperty('tasks');
+  });
+
+  it.each([
+    ['a string', 'yes'],
+    ['null', null],
+    ['an array', [1000]],
+    ['a zero poll interval', { pollIntervalMs: 0 }],
+    ['a fractional max wait', { maxWaitMs: 1.5 }],
+    ['a max wait above the timer limit', { maxWaitMs: 2_147_483_648 }],
+    ['a string poll interval', { pollIntervalMs: '1000' }],
+  ])('skips only the server whose tasks config is %s', (_label, tasks) => {
+    const result = validateConfig({
+      mcpServers: {
+        bad: { url: 'https://mcp.example.com/mcp', tasks },
+        good: { command: 'node' },
+      },
+    });
+
+    expect(Object.keys(result.mcpServers ?? {})).toEqual(['good']);
+    expect(result.skippedServers).toHaveLength(1);
+    expect(result.skippedServers![0]!.name).toBe('bad');
+    expect(result.skippedServers![0]!.reason).toMatch(/^Invalid tasks config/);
+  });
+});
+
 describe('expandEnvVars', () => {
   const env = { TOKEN: 'abc', API_KEY: 'secret-123', EMPTY: '' };
 
