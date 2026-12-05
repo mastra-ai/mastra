@@ -71,13 +71,24 @@ export interface BuildManifestOptions {
 
   /** Slash commands to register */
   slashCommands?: SlashCommand[];
+
+  /** Declare Slack's `agent_view` feature instead of the default `assistant_view`. */
+  agentView?: boolean;
 }
 
 /**
  * Build a Slack app manifest for an agent.
  */
 export function buildManifest(options: BuildManifestOptions): SlackAppManifest {
-  const { name, description, webhookUrl, oauthRedirectUrl, commandsUrl = webhookUrl, slashCommands = [] } = options;
+  const {
+    name,
+    description,
+    webhookUrl,
+    oauthRedirectUrl,
+    commandsUrl = webhookUrl,
+    slashCommands = [],
+    agentView = false,
+  } = options;
 
   const scopes: string[] = [...DEFAULT_BOT_SCOPES];
   const events: string[] = [...DEFAULT_BOT_EVENTS];
@@ -108,11 +119,10 @@ export function buildManifest(options: BuildManifestOptions): SlackAppManifest {
         display_name: name,
         always_online: true,
       },
-      // Required by Slack when `assistant:write` scope is present.
-      // Surfaces the app in the AI Assistant picker.
-      assistant_view: {
-        assistant_description: shortDescription,
-      },
+      // Slack rejects a manifest that declares both `assistant_view` and `agent_view`.
+      ...(agentView
+        ? { agent_view: { agent_description: shortDescription } }
+        : { assistant_view: { assistant_description: shortDescription } }),
     },
     oauth_config: {
       redirect_urls: [oauthRedirectUrl],
@@ -146,4 +156,77 @@ export function buildManifest(options: BuildManifestOptions): SlackAppManifest {
   }
 
   return manifest;
+}
+
+/**
+ * Overlay the provider-managed fields of `generated` onto the app's current
+ * manifest so connect-time customizations (extra scopes, events, App Home
+ * settings, suggested prompts) survive drift updates.
+ *
+ * Bot scopes and events are merged as a union of the live app's values and the
+ * generated ones; scopes or events the provider stops generating are never
+ * automatically removed.
+ */
+export function applyManagedManifestFields(current: SlackAppManifest, generated: SlackAppManifest): SlackAppManifest {
+  const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])];
+  // Slack rejects a manifest that declares both views.
+  const {
+    assistant_view: currentAssistantView,
+    agent_view: currentAgentView,
+    ...restFeatures
+  } = current.features ?? {};
+  const existingPrompts = currentAgentView?.suggested_prompts ?? currentAssistantView?.suggested_prompts;
+  const preservedPrompts = existingPrompts ? { suggested_prompts: existingPrompts } : {};
+
+  const viewFeature: Pick<NonNullable<SlackAppManifest['features']>, 'agent_view' | 'assistant_view'> = generated
+    .features?.agent_view
+    ? {
+        agent_view: {
+          ...preservedPrompts,
+          ...currentAgentView,
+          ...generated.features.agent_view,
+        },
+      }
+    : generated.features?.assistant_view
+      ? {
+          assistant_view: {
+            ...preservedPrompts,
+            ...currentAssistantView,
+            ...generated.features.assistant_view,
+          },
+        }
+      : {};
+
+  return {
+    ...current,
+    display_information: { ...current.display_information, ...generated.display_information },
+    features: {
+      ...restFeatures,
+      bot_user: { ...restFeatures.bot_user, ...generated.features?.bot_user } as NonNullable<
+        SlackAppManifest['features']
+      >['bot_user'],
+      ...viewFeature,
+      slash_commands: generated.features?.slash_commands,
+    },
+    oauth_config: {
+      ...current.oauth_config,
+      redirect_urls: generated.oauth_config?.redirect_urls,
+      scopes: {
+        ...current.oauth_config?.scopes,
+        bot: union(current.oauth_config?.scopes?.bot, generated.oauth_config?.scopes?.bot),
+      },
+    },
+    settings: {
+      ...current.settings,
+      event_subscriptions: {
+        ...current.settings?.event_subscriptions,
+        request_url: generated.settings?.event_subscriptions?.request_url,
+        bot_events: union(
+          current.settings?.event_subscriptions?.bot_events,
+          generated.settings?.event_subscriptions?.bot_events,
+        ),
+      },
+      interactivity: { ...current.settings?.interactivity, ...generated.settings?.interactivity },
+    },
+  };
 }
