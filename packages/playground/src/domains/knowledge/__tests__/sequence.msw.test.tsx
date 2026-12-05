@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { server } from '../../../test/msw-server';
 import { renderHookWithProviders, renderWithProviders, TEST_BASE_URL } from '../../../test/render';
 import { useKnowledgeSequence, useKnowledgeSequencePreviews } from '../use-studio-knowledge';
-import { sequenceItem, sequencePage, timelineInfo } from './fixtures/sequence';
+import { sequenceItem, sequencePage, sequenceResponse, timelineInfo } from './fixtures/sequence';
 
 function useSequence(pageId: string, requests: Parameters<typeof useKnowledgeSequence>[3]) {
   return useKnowledgeSequence('main', false, pageId, requests);
@@ -30,13 +30,13 @@ describe('Studio sequence pagination', () => {
           return HttpResponse.json(
             liveOnly
               ? sequencePage(['a', 'b', 'c', 'd', 'e'], null)
-              : {
-                  items: [
+              : sequenceResponse(
+                  [
                     sequenceItem('deleted', { deletedAt: '2026-11-02T00:00:00.000Z' }),
                     ...sequencePage(['a', 'b', 'c', 'd'], null).items,
                   ],
-                  nextCursor: 'older',
-                },
+                  'older',
+                ),
           );
         }),
       );
@@ -99,25 +99,27 @@ describe('Studio sequence pagination', () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/general/sequence`, ({ request }) => {
           queries.push(new URL(request.url).search);
-          return HttpResponse.json({
-            items: [
-              sequenceItem('s1', {
-                occurredAt: null,
-                position: 'a',
-                body: null,
-                title: 'Check the order',
-                type: 'step',
-              }),
-              sequenceItem('page:approve', {
-                occurredAt: null,
-                position: 'b',
-                body: null,
-                title: 'Approve the refund',
-                pageId: 'approve',
-              }),
-            ],
-            nextCursor: null,
-          });
+          return HttpResponse.json(
+            sequenceResponse(
+              [
+                sequenceItem('s1', {
+                  occurredAt: null,
+                  position: 'a',
+                  body: null,
+                  title: 'Check the order',
+                  type: 'step',
+                }),
+                sequenceItem('page:approve', {
+                  occurredAt: null,
+                  position: 'b',
+                  body: null,
+                  title: 'Approve the refund',
+                  pageId: 'approve',
+                }),
+              ],
+              null,
+            ),
+          );
         }),
       );
       const onOpenPage = vi.fn();

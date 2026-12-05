@@ -162,6 +162,8 @@ export interface KnowledgeExplorerQueryState<T> {
   isPending: boolean;
   isError: boolean;
   error: Error | null;
+  /** Fetches again after an error; the explorer offers a retry when the host passes it. */
+  refetch?: () => unknown;
 }
 
 export interface KnowledgeExplorerPageLinks {
@@ -807,6 +809,7 @@ function SelectedPage({
             onOpenPage={onSelect}
             useLinkedPages={source.useLinkedPages}
             onPageClick={onPageClick}
+            knownPages={known}
           />
         ) : undefined
       }

@@ -537,7 +537,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   async getSequence({ pageId }: { pageId: string }): Promise<KnowledgeSequenceRecord | null> {
-    const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.sequences} WHERE "pageId" = $1`, [pageId]);
+    const row = await withoutSequenceTables(
+      () => this.#client.oneOrNone(`SELECT * FROM ${this.#t.sequences} WHERE "pageId" = $1`, [pageId]),
+      null,
+    );
     return row ? toSequence(row) : null;
   }
 
@@ -551,11 +554,15 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
 
   async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const rows = await this.#client.any(
-      `SELECT s."pageId", s."orderBy",
+    const rows = await withoutSequenceTables(
+      () =>
+        this.#client.any(
+          `SELECT s."pageId", s."orderBy",
         (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = s."pageId" AND i."deletedAt" IS NULL) AS "itemCount"
       FROM ${this.#t.sequences} s WHERE s."pageId" = ANY($1::text[])`,
-      [pageIds],
+          [pageIds],
+        ),
+      [],
     );
     const found = new Map(rows.map(row => [String(row.pageId), row]));
     return pageIds.flatMap(pageId => {
@@ -919,5 +926,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       if (done) await tx.none(`DELETE FROM ${this.#t.sequences} WHERE "pageId" = $1`, [input.sequenceId]);
       return { purgedIds, done };
     });
+  }
+}
+
+/**
+ * A database provisioned from an export older than sequences, with init disabled, has no sequence tables
+ * (`42P01`, undefined_table). Its pages hold no sequence, so the page, tree and graph reads that ask for
+ * sequence metadata get none instead of failing. Only for reads outside a transaction: the error would abort one.
+ */
+async function withoutSequenceTables<T>(read: () => Promise<T>, none: T): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if ((error as { code?: string })?.code === '42P01') return none;
+    throw error;
   }
 }

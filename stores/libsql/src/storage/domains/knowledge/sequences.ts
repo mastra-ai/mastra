@@ -469,8 +469,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   async getSequence({ pageId }: { pageId: string }): Promise<KnowledgeSequenceRecord | null> {
-    const row = (await this.#read.execute({ sql: `SELECT * FROM "${T.sequences}" WHERE pageId = ?`, args: [pageId] }))
-      .rows[0];
+    const row = await withoutSequenceTables(
+      async () =>
+        (await this.#read.execute({ sql: `SELECT * FROM "${T.sequences}" WHERE pageId = ?`, args: [pageId] })).rows[0],
+      undefined,
+    );
     return row ? toSequence(row) : null;
   }
 
@@ -485,12 +488,18 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
 
   async listSequenceSummaries({ pageIds }: { pageIds: string[] }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const { rows } = await this.#read.execute({
-      sql: `SELECT s.pageId, s.orderBy,
+    const rows = await withoutSequenceTables(
+      async () =>
+        (
+          await this.#read.execute({
+            sql: `SELECT s.pageId, s.orderBy,
         (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.deletedAt IS NULL) AS itemCount
       FROM "${T.sequences}" s WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-      args: [JSON.stringify(pageIds)],
-    });
+            args: [JSON.stringify(pageIds)],
+          })
+        ).rows,
+      [],
+    );
     const found = new Map(rows.map(row => [String(row.pageId), row]));
     return pageIds.flatMap(pageId => {
       const row = found.get(pageId);
@@ -833,5 +842,18 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       if (done) await tx.execute({ sql: `DELETE FROM "${T.sequences}" WHERE pageId = ?`, args: [input.sequenceId] });
       return { purgedIds, done };
     });
+  }
+}
+
+/**
+ * A database provisioned before sequences, with init disabled, has no sequence tables. Its pages hold
+ * no sequence, so the page, tree and graph reads that ask for sequence metadata get none instead of failing.
+ */
+async function withoutSequenceTables<T>(read: () => Promise<T>, none: T): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (/no such table: mastra_knowledge_sequence/.test(String((error as Error)?.message))) return none;
+    throw error;
   }
 }

@@ -233,6 +233,57 @@ describe('KnowledgePageExplorer sequence', () => {
     expect(itemTexts()).toHaveLength(4);
   });
 
+  it('shows no cached later page past a reanchored page that is still loading', async () => {
+    const { source } = setup();
+    let polled = false;
+    const third = item('e9', '2026-10-30T08:00:00.000Z', 'Stale third page');
+    source.useSequence = (_pageId, requests) =>
+      requests.map(request =>
+        request.cursor === 'older'
+          ? ok({ items: [older], nextCursor: 'oldest' })
+          : request.cursor === 'oldest'
+            ? ok({ items: [third], nextCursor: null })
+            : request.cursor === 'shifted'
+              ? { isPending: true, isError: false, error: null }
+              : ok({ items: [removed, reply, root], nextCursor: polled ? 'shifted' : 'older' }),
+      );
+    const view = renderPage(source, 'general');
+    await userEvent.click(screen.getByRole('button', { name: 'Load older items' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Load older items' }));
+    expect(itemTexts()).toHaveLength(5);
+    polled = true;
+    view.rerender(
+      <KnowledgePageExplorer
+        graph={graph}
+        source={source}
+        selectedPageId="general"
+        onSelect={() => {}}
+        view="page"
+        onViewChange={() => {}}
+      />,
+    );
+    expect(itemTexts()).toHaveLength(3);
+    expect(screen.queryByText('Stale third page')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load older items' })).toBeNull();
+  });
+
+  it('keeps loaded items and offers a retry when a later page fails', async () => {
+    const { source } = setup();
+    const refetch = vi.fn();
+    source.useSequence = (_pageId, requests) =>
+      requests.map(request =>
+        request.cursor === 'older'
+          ? { isPending: false, isError: true, error: new Error('Server unavailable'), refetch }
+          : ok(respond(request)),
+      );
+    renderPage(source, 'general');
+    await userEvent.click(screen.getByRole('button', { name: 'Load older items' }));
+    expect(itemTexts()).toHaveLength(3);
+    expect(screen.getByText('Server unavailable')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it('labels ascending pagination as newer items', async () => {
     const { source } = setup();
     renderPage(source, 'general');
@@ -399,5 +450,55 @@ describe('KnowledgePageExplorer sequence item text', () => {
     expect(first).toContain('Rollback');
     expect(first).toContain('Rollback plan agreed');
     expect(second.match(/See/g)).toHaveLength(1);
+  });
+
+  it('shows a title the text only starts with, as the title on its own', () => {
+    const { source } = setup();
+    source.useSequence = (_pageId, requests) =>
+      requests.map(() =>
+        ok({
+          items: [item('t1', '2026-11-03T11:00:00.000Z', 'Deployment failed on prod', { title: 'Deploy' })],
+          nextCursor: null,
+        }),
+      );
+    renderPage(source, 'general');
+    expect(screen.getByText('Deploy', { selector: 'strong' })).toBeTruthy();
+  });
+
+  it('keeps fenced code byte for byte while plain lines keep their breaks', () => {
+    const { source } = linkSetup();
+    const body = 'Run this:\nthen check\n```\nnpm i\nnpm test\n```';
+    source.useSequence = (_pageId, requests) =>
+      requests.map(() => ok({ items: [item('c1', '2026-11-03T12:00:00.000Z', body)], nextCursor: null }));
+    renderPage(source, 'general');
+    const row = within(screen.getByRole('list', { name: 'Sequence items' })).getAllByRole('listitem')[0];
+    if (!row) throw new Error('expected an item row');
+    expect(row.querySelector('pre')?.textContent).toBe('npm i\nnpm test');
+    expect(row.querySelector('br')).not.toBeNull();
+  });
+
+  it('adds no stray backslash before a list or heading in item text', () => {
+    const { source } = linkSetup();
+    const body = 'Agenda:\n- ship\n- test\n## Notes\nall good';
+    source.useSequence = (_pageId, requests) =>
+      requests.map(() => ok({ items: [item('m1', '2026-11-03T12:00:00.000Z', body)], nextCursor: null }));
+    renderPage(source, 'general');
+    const row = within(screen.getByRole('list', { name: 'Sequence items' })).getAllByRole('listitem')[0];
+    if (!row) throw new Error('expected an item row');
+    expect(row.textContent).not.toContain('\\');
+    expect(row.querySelectorAll('li')).toHaveLength(2);
+  });
+
+  it('resolves a [[link]] to a page the explorer has loaded, without fetching it', async () => {
+    const onSelect = vi.fn();
+    const { source } = linkSetup();
+    const { useLinkedPages: _, ...withoutFetch } = source;
+    renderPage(withoutFetch, 'general', onSelect);
+    const row = within(screen.getByRole('list', { name: 'Sequence items' }))
+      .getAllByRole('listitem')
+      .at(1);
+    if (!row) throw new Error('expected a second item row');
+    await userEvent.click(within(row).getByRole('button', { name: 'Runbook' }));
+    expect(onSelect).toHaveBeenCalledWith('runbook');
   });
 });

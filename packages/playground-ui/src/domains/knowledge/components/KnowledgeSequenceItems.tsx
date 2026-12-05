@@ -60,7 +60,10 @@ function propertyText(value: unknown, type: string | undefined): string {
   return JSON.stringify(value);
 }
 
-/** A title that only repeats the start of the body (cut with an ellipsis) adds nothing on the card. */
+/**
+ * A title that repeats the body adds nothing on the card: either the whole body, or its start cut with an
+ * ellipsis. Any other title is the author's and shows, even when the body starts with it.
+ */
 function titleRepeatsBody(title: string, body: string | null | undefined): boolean {
   if (!body) return false;
   // A mention reads `@name` in the title and `[[ref]]` in the body: compare the text around them.
@@ -70,8 +73,38 @@ function titleRepeatsBody(title: string, body: string | null | undefined): boole
       .replace(/@[\w.-]+/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+  const cut = /(…|\.\.\.)$/.test(title);
   const stem = bare(title.replace(/(…|\.\.\.)$/, ''));
-  return stem.length > 0 ? bare(body).startsWith(stem) : bare(body) === '';
+  const text = bare(body);
+  if (stem.length === 0) return text === '';
+  return cut ? text.startsWith(stem) : text === stem;
+}
+
+/** A line that starts its own Markdown block, so no hard break may join it to the line before. */
+const BLOCK_START = /^ {0,3}([-*+] |\d{1,9}[.)] |#{1,6}(\s|$)|>|`{3,}|~{3,}|\|)/;
+
+/**
+ * Item text keeps its single line breaks, as a chat message does. Markdown would join them, so a hard
+ * break joins the lines of each paragraph outside fenced code; code inside a fence stays byte for byte.
+ */
+function knowledgeItemMarkdown(body: string): string {
+  let fence: string | null = null;
+  return body
+    .split('\n')
+    .map((line, index, lines) => {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (marker && (fence === null || (marker[0] === fence[0] && marker.length >= fence.length))) {
+        fence = fence === null ? marker : null;
+        return line;
+      }
+      const following = lines[index + 1];
+      // A break only joins two lines of one paragraph; before a list item, heading, quote, fence or table it would show.
+      if (fence !== null || following === undefined || !following.trim() || !line.trim()) return line;
+      if (BLOCK_START.test(following) || BLOCK_START.test(line) || line.endsWith('\\')) return line;
+      // A trailing backslash is CommonMark's hard break.
+      return `${line}\\`;
+    })
+    .join('\n');
 }
 
 function ItemRow({
@@ -130,7 +163,7 @@ function ItemRow({
             links ? (
               <div className="wrap-anywhere">
                 <KnowledgeLinkedMarkdown
-                  text={item.body.replace(/\n/g, '  \n')}
+                  text={knowledgeItemMarkdown(item.body)}
                   index={links.index}
                   onPageClick={links.onPageClick}
                 />
@@ -189,6 +222,7 @@ export function KnowledgeSequenceItems({
   onOpenPage,
   useLinkedPages,
   onPageClick,
+  knownPages,
 }: {
   pageId: string;
   /** How the sequence orders its items and its item schema, from the page read. */
@@ -200,6 +234,8 @@ export function KnowledgeSequenceItems({
   useLinkedPages?: NonNullable<KnowledgeExplorerSource['useLinkedPages']>;
   /** Opens a page a `[[link]]` in item text resolves to. */
   onPageClick?: (page: KnowledgePagePayload) => void;
+  /** Pages the host has loaded already, so `[[links]]` to them resolve without `useLinkedPages`. */
+  knownPages?: ReadonlyMap<string, KnowledgePagePayload>;
 }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -239,7 +275,11 @@ export function KnowledgeSequenceItems({
       break;
     }
   }
-  const items = results.flatMap(result => result.data?.items ?? []);
+  // Only the pages loaded without a gap show, so a cached later page never sits past a missing one.
+  let loaded = 0;
+  while (loaded < results.length && results[loaded]?.data) loaded++;
+  const items = results.slice(0, loaded).flatMap(result => result.data?.items ?? []);
+  const failed = loaded > 0 && results[loaded]?.isError ? results[loaded] : undefined;
   const itemRefs = [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body) : [])))];
   const refKeys = [...new Set(itemRefs.map(ref => ref.trim()))];
   const linkedStates = (useLinkedPages ?? noLinkedPages)(refKeys);
@@ -251,10 +291,10 @@ export function KnowledgeSequenceItems({
       const page = linkedStates[i]?.data?.page;
       if (page) byKey.set(key, page);
     });
-    return { index: knowledgePageRefIndex(byKey.values(), byKey), onPageClick };
+    return { index: knowledgePageRefIndex([...(knownPages?.values() ?? []), ...byKey.values()], byKey), onPageClick };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- states are new arrays each render; the signature names which pages arrived
-  }, [linkedSignature, onPageClick]);
-  const next = results[results.length - 1]?.data?.nextCursor;
+  }, [linkedSignature, onPageClick, knownPages]);
+  const next = loaded === results.length ? results[loaded - 1]?.data?.nextCursor : undefined;
   const itemSchema = info.itemSchema;
   const declaredTypes = Object.entries(itemSchema?.resolved?.types ?? {});
 
@@ -378,6 +418,20 @@ export function KnowledgeSequenceItems({
           ))}
         </ol>
       )}
+      {failed ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Txt variant="body-sm" tone="muted">
+            {failed.error?.message ?? 'Failed to load more items'}
+          </Txt>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => (failed.refetch ? failed.refetch() : setCursors(current => current.slice(0, loaded - 1)))}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
       {next ? (
         <Button
           variant="ghost"

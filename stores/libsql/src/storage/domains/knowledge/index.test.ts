@@ -364,6 +364,38 @@ createKnowledgeImporterExportDDLTests(async () => {
   };
 });
 
+describe('KnowledgeLibSQL before sequence tables', () => {
+  it('reads every page as a plain page when the sequence tables are missing and init is disabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const seeded = new LibSQLStore({ id: 'pre-sequence-seed', url });
+    const host = { author: 'host' };
+    const seedKnowledge = (await seeded.getStore('knowledge'))!;
+    const { scope } = await seedKnowledge.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: host,
+    });
+    const page = await seedKnowledge.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+    await seeded.close?.();
+    // A database from before sequences has no sequence tables.
+    const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
+    client.close();
+    const storage = new LibSQLStore({ id: 'pre-sequence', url, disableInit: true });
+    try {
+      const knowledge = (await storage.getStore('knowledge'))!;
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
+      expect(await knowledge.sequences!.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
+    } finally {
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('KnowledgeLibSQL clear-all', () => {
   it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'knowledge-clear-atomic-'));

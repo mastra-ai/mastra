@@ -16,9 +16,8 @@ export const sequenceItem = (id: string, extra: Partial<Item> = {}): Item => ({
   writtenAt: '2026-11-01T00:00:00.000Z',
   editedAt: null,
   deletedAt: null,
-  author: null,
-  externalParentId: null,
   pageId: null,
+  placementIdentity: null,
   version: 1,
   writtenBy: 'importer:slack',
   ...extra,
@@ -29,7 +28,13 @@ export const timelineInfo: NonNullable<KnowledgePageResponse['sequence']> = {
   itemSchema: null,
 };
 
-export const sequencePage = (ids: string[], nextCursor: string | null): KnowledgeSequenceResponse => ({
-  items: ids.map(id => sequenceItem(id)),
+export const sequenceResponse = (items: Item[], nextCursor: string | null): KnowledgeSequenceResponse => ({
+  items,
   nextCursor,
 });
+
+export const sequencePage = (ids: string[], nextCursor: string | null): KnowledgeSequenceResponse =>
+  sequenceResponse(
+    ids.map(id => sequenceItem(id)),
+    nextCursor,
+  );

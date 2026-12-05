@@ -101,6 +101,9 @@ describe('KnowledgePG storage isolation', () => {
       });
       await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
       expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+      // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
+      expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
+      expect(await knowledge.sequences!.listSequenceSummaries({ pageIds: [parent.id, other.id] })).toEqual([]);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
