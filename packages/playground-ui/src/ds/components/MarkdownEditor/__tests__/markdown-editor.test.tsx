@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { EditorSelection } from '@codemirror/state';
 import type { SelectionRange } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, runScopeHandlers } from '@codemirror/view';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -711,6 +711,51 @@ describe('MarkdownEditor — slash menu', () => {
   });
 });
 
+describe('MarkdownEditor — slash menu popover', () => {
+  it('draws the menu in a popover that leaves the caret typing in the editor', async () => {
+    const { view, saved } = open('');
+    const user = userEvent.setup();
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const listbox = await screen.findByRole('listbox');
+
+    expect(listbox.closest('[data-slot="popover-content"]')).not.toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+    await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+    await user.keyboard('{ArrowDown}{Enter}');
+
+    expect(saved()).toBe('# ');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(view.contentDOM);
+  });
+
+  it.each([
+    ['below the slash when there is room', 40, 'bottom'],
+    ['above the slash near the bottom of the window', 740, 'top'],
+  ])('opens %s', async (_where, top, side) => {
+    // jsdom has no layout: a 1024×768 window, a 200px menu, and the slash wherever the case puts it.
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024);
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+    const size = (axis: 'offsetWidth' | 'offsetHeight') =>
+      vi.spyOn(HTMLElement.prototype, axis, 'get').mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute('data-side') ? 200 : 0;
+      });
+    const menuWidth = size('offsetWidth');
+    const menuHeight = size('offsetHeight');
+    onTestFinished(() => [width, height, menuWidth, menuHeight].forEach(spy => spy.mockRestore()));
+    const { view } = open('');
+    vi.spyOn(view, 'coordsAtPos').mockReturnValue({ left: 40, right: 40, top, bottom: top + 20 });
+    const user = userEvent.setup();
+
+    placeCaret(view, 0);
+    await user.keyboard('/');
+    const listbox = await screen.findByRole('listbox');
+
+    await waitFor(() => expect(listbox.closest('[data-side]')?.getAttribute('data-side')).toBe(side));
+  });
+});
+
 describe('MarkdownEditor — Tab', () => {
   it('nests a list item under the one above, and Shift-Tab brings it back out', async () => {
     const { view, saved } = open('1. one\n2. two\n   - child');
@@ -752,6 +797,35 @@ describe('MarkdownEditor — Tab', () => {
     expect(saved()).toBeUndefined();
     expect(view.state.doc.toString()).toBe(initial);
     expect(view.hasFocus).toBe(false);
+  });
+
+  it.each([
+    ['from prose into a code fence', 'Intro', 'return'],
+    ['from a code fence into prose', 'return', 'Outro'],
+  ])('leaves a selection reaching %s alone', async (_where, start, end) => {
+    const initial = 'Intro\n```\nreturn a;\n```\nOutro';
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    setSelection(view, EditorSelection.range(initial.indexOf(start), initial.indexOf(end) + end.length));
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+    expect(view.hasFocus).toBe(false);
+  });
+
+  it('never indents a read-only document', () => {
+    const initial = '- one\n- two\n```\nreturn a;\n```';
+    const { view } = open(initial, { editable: false });
+    const press = (pos: number, shiftKey = false) => {
+      act(() => view.dispatch({ selection: EditorSelection.cursor(pos) }));
+      return runScopeHandlers(view, new KeyboardEvent('keydown', { key: 'Tab', shiftKey }), 'editor');
+    };
+
+    expect(press(view.state.doc.line(2).to)).toBe(false);
+    expect(press(view.state.doc.line(4).from)).toBe(false);
+    expect(press(view.state.doc.line(4).from, true)).toBe(false);
+    expect(view.state.doc.toString()).toBe(initial);
   });
 });
 

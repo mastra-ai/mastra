@@ -102,16 +102,20 @@ function selectedLines(state: EditorState) {
   return [...numbers].map(number => state.doc.line(number));
 }
 
-/** In fenced code, Tab indents as in a code editor: at the caret, or every selected line; Shift-Tab outdents. */
+/**
+ * In fenced code, Tab indents as in a code editor: at the caret, or every selected line; Shift-Tab outdents. A
+ * selection reaching past the fence leaves the key to the browser, so prose and the fence lines never move.
+ */
 function shiftCode(direction: 1 | -1): StateCommand {
   return ({ state, dispatch }) => {
-    if (!state.selection.ranges.every(range => insideFence(state, range.head))) return false;
+    const lines = selectedLines(state);
+    if (!lines.every(line => insideFence(state, line.from))) return false;
     const unit = state.facet(indentUnit);
     if (direction > 0 && state.selection.ranges.every(range => range.empty)) {
       dispatch(state.update(state.replaceSelection(unit), { scrollIntoView: true, userEvent: 'input' }));
       return true;
     }
-    const changes = selectedLines(state).map(line =>
+    const changes = lines.map(line =>
       direction > 0
         ? { from: line.from, insert: unit }
         : { from: line.from, to: line.from + Math.min(unit.length, indentOf(line.text)) },
@@ -121,13 +125,19 @@ function shiftCode(direction: 1 | -1): StateCommand {
   };
 }
 
+/** A read-only editor's text can't change, so Tab moves focus on there as anywhere else. */
+const unlessReadOnly =
+  (command: StateCommand): StateCommand =>
+  target =>
+    !target.state.readOnly && command(target);
+
 /**
  * Tab only indents where indentation means something: it nests list items and indents fenced code. Anywhere else it
  * moves focus on, so the editor never traps the keyboard and prose never turns into an indented code block.
  */
 export const tabKeys = Prec.high(
   keymap.of([
-    { key: 'Tab', run: shiftCode(1), shift: shiftCode(-1) },
-    { key: 'Tab', run: shiftListItem(1), shift: shiftListItem(-1) },
+    { key: 'Tab', run: unlessReadOnly(shiftCode(1)), shift: unlessReadOnly(shiftCode(-1)) },
+    { key: 'Tab', run: unlessReadOnly(shiftListItem(1)), shift: unlessReadOnly(shiftListItem(-1)) },
   ]),
 );

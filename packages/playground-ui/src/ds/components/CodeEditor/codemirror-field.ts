@@ -4,11 +4,9 @@ import type { Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useMemo } from 'react';
 import type { AriaAttributes } from 'react';
-import { completionScrollArea } from './completion-scroll-area';
+import { completionPopover } from './completion-popover';
 import { useFieldControlAria } from '@/ds/components/Field/field-control-aria';
 import { menuItemClass } from '@/ds/primitives/menu-item';
-import { menuScrollPopupClass } from '@/ds/primitives/menu-scroll-area';
-import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
 export type CodemirrorFont = 'body' | 'mono';
@@ -49,12 +47,20 @@ function buildChromeTheme(font: CodemirrorFont): Extension {
       {
         background: 'var(--info-edge) !important',
       },
-    // `revert-layer` steps CodeMirror's own popup styles aside, so the DropdownMenu classes from
-    // `completionMenu` apply: CodeMirror injects unlayered CSS, which outranks every Tailwind layer. Its list
-    // styles (`> ul`) no longer match once `completionScrollArea` moves the list into a ScrollArea.
+    // `completionPopover` lifts CodeMirror's popup into a Popover, which places it and draws the menu's surface, so
+    // the popup itself becomes a plain box in the flow: CodeMirror's fixed position, offsets and squeezed height are
+    // set inline, hence `!important`. Until it's lifted, a frame at most, it stays out of sight. CodeMirror's list
+    // styles (`> ul`) no longer match once the list is in a ScrollArea; `revert-layer` steps its row colours aside so
+    // the DropdownMenu classes from `completionMenu` apply, since CodeMirror's unlayered CSS outranks every layer.
     '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete': {
-      border: 'revert-layer',
-      backgroundColor: 'revert-layer',
+      position: 'relative !important',
+      inset: 'auto !important',
+      height: 'auto !important',
+      border: 'none',
+      backgroundColor: 'transparent',
+    },
+    '&.cm-editor > .cm-tooltip.cm-tooltip-autocomplete': {
+      visibility: 'hidden',
     },
     '&.cm-editor .cm-tooltip-autocomplete ul li[aria-selected]': {
       background: 'revert-layer',
@@ -90,12 +96,8 @@ function buildChromeTheme(font: CodemirrorFont): Extension {
 /** CodeMirror's suggestion popup drawn as a DropdownMenu: the same surface, rows, scrolling and keyboard highlight. */
 const completionMenu = autocompletion({
   icons: false,
-  tooltipClass: () =>
-    cn(
-      overlaySurfaceStyle,
-      menuScrollPopupClass,
-      'max-h-(--spacing-dropdown) rounded-xl font-body text-menu text-muted-foreground scrollbar-inset-xl',
-    ),
+  // The surface is the Popover's; this box passes its height cap and corners on to the list inside it.
+  tooltipClass: () => 'flex max-h-[inherit] min-h-0 flex-col rounded-[inherit]',
   // CodeMirror marks the highlighted row with `aria-selected`, where Base UI menus use `data-highlighted`. Only the
   // keyboard moves it, so it is the one sign of what Enter or Tab will pick and takes the strong fill rung.
   optionClass: () =>
@@ -109,8 +111,8 @@ const completionMenu = autocompletion({
 const tabAccepts = Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }]));
 
 const chromeThemes: Record<CodemirrorFont, Extension> = {
-  body: [buildChromeTheme('body'), completionMenu, completionScrollArea, tabAccepts],
-  mono: [buildChromeTheme('mono'), completionMenu, completionScrollArea, tabAccepts],
+  body: [buildChromeTheme('body'), completionMenu, completionPopover, tabAccepts],
+  mono: [buildChromeTheme('mono'), completionMenu, completionPopover, tabAccepts],
 };
 
 export const codemirrorChrome = (font: CodemirrorFont) => chromeThemes[font];

@@ -1,7 +1,6 @@
 import { startCompletion } from '@codemirror/autocomplete';
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view';
 import type { DecorationSet, EditorView, ViewUpdate } from '@codemirror/view';
-import { Slash } from 'lucide-react';
 import { lineHoldsBlocks } from './blocks';
 import { renderOnce } from './static-markup';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -15,11 +14,12 @@ function openSlashMenu(view: EditorView) {
 
 let cueText: HTMLElement | undefined;
 
-// The `/` is drawn: a typed slash hangs below the baseline and sat low and off-centre in its chip. The icon is a
-// capital's height, under the icon scale's smallest rung, and the chip's baseline is the icon's foot, so lowering it
-// by half the icon less half a capital centres the icon on the text's capitals. A flat fill, not the key's raised
-// rim, since it names a key to type rather than a control to press; the fill steps up with the cue's hover so it
-// doesn't sink into it. The hidden `/` keeps it in the button's name.
+// The `/` is drawn: a typed slash hangs below the baseline and sat low and off-centre in its chip. Lucide's `Slash`
+// runs corner to corner and reads as a strike, and the breadcrumb's `SlashIcon` is a hairline padded for a separator,
+// so this is one stroke at a typed slash's slope, in the icons' line weight. It is a capital's height, and the chip's
+// baseline is its foot, so lowering the chip by half the icon less half a capital centres it on the text's capitals.
+// A flat fill, not the key's raised rim, since it names a key to type rather than a control to press; the fill steps
+// up with the cue's hover so it doesn't sink into it. The hidden `/` keeps it in the button's name.
 const renderCueText = () =>
   renderOnce(
     <>

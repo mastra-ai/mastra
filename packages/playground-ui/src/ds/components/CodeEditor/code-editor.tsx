@@ -53,7 +53,7 @@ export const useCodemirrorTheme = (font: CodemirrorFont = 'mono'): Extension => 
 
 const codeEditorVariants = cva(
   cn(
-    'relative overflow-hidden font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
+    'relative font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
     'transition-colors duration-normal ease-out-custom',
   ),
   {
