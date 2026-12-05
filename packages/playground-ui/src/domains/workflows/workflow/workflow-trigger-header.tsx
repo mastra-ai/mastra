@@ -16,7 +16,7 @@ export function InitialWorkflowHeader({ workflow, workflowId }: { workflow: GetW
       <Txt as="span" variant="subheading" tone="ink" className="truncate">
         {workflow.name ?? workflowId}
       </Txt>
-      <CopyButton content={workflow.name ?? workflowId} variant="ghost" className="shrink-0" />
+      <CopyButton content={workflow.name ?? workflowId} label="workflow name" variant="ghost" className="shrink-0" />
       <Badge className="ml-auto shrink-0">
         {stepsCount} step{stepsCount === 1 ? '' : 's'}
       </Badge>

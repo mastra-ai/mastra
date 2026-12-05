@@ -4,14 +4,13 @@ import type { WorkspaceChangeRequest } from '../workspace-panel-context';
 import { REPOSITORY_PROVIDER_ICONS } from './repository-provider-icons';
 import { WorkspaceChangesCard, WorkspaceChangesCardSkeleton } from './workspace-changes-card';
 import type { WorkspaceChangesSummary } from './workspace-changes-card';
+import { CopyIcon } from '@/ds/components/CopyButton';
 import type { RepositoryProvider } from '@/ds/components/RepositoryList/repository-list';
 
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 import { IconBranch } from '@/ds/icons/central/IconBranch';
-import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
-import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { focusRing } from '@/ds/primitives/transitions';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
 import { cn } from '@/lib/utils';
@@ -35,8 +34,7 @@ function MiddleTruncate({ text, tail }: { text: string; tail: number }) {
 }
 
 function BranchCopyButton({ branch }: { branch: string }) {
-  const { isCopied, handleCopy } = useCopyToClipboard({ text: branch });
-  const CopyIcon = isCopied ? IconCheckmark2Medium : IconSquareBehindSquare1;
+  const { status, handleCopy } = useCopyToClipboard({ text: branch, label: 'branch' });
   return (
     <button
       type="button"
@@ -49,10 +47,11 @@ function BranchCopyButton({ branch }: { branch: string }) {
         <MiddleTruncate text={branch} tail={12} />
       </Txt>
       <CopyIcon
-        aria-hidden
+        status={status}
         className={cn(
           'size-icon-xs shrink-0 text-muted-foreground',
-          !isCopied && 'group-hover/branch:opacity-100 group-focus-visible/branch:opacity-100 pointer-fine:opacity-0',
+          status === 'idle' &&
+            'group-hover/branch:opacity-100 group-focus-visible/branch:opacity-100 pointer-fine:opacity-0',
         )}
       />
     </button>

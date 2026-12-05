@@ -64,7 +64,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
       label: 'HTTP',
       description: 'Use for stateless HTTP transport with streamable responses.',
       content: httpStreamUrl,
-      tooltip: 'Copy HTTP Stream URL',
+      copyLabel: 'HTTP stream URL',
     },
     ...(hasSse
       ? [
@@ -73,7 +73,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
             label: 'SSE',
             description: 'Use for real-time communication via SSE.',
             content: sseUrl,
-            tooltip: 'Copy SSE URL',
+            copyLabel: 'SSE URL',
           },
         ]
       : []),
@@ -82,7 +82,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
       label: 'CLI',
       description: 'Use for local command-line access via npx and mcp-remote.',
       content: commandLineConfig,
-      tooltip: 'Copy command line config',
+      copyLabel: 'command line config',
     },
   ];
 
@@ -111,7 +111,7 @@ export const MCPDetail = ({ isLoading, server }: MCPDetailProps) => {
                   <Txt as="span" font="mono" className="min-w-0 break-all">
                     {endpoint.content}
                   </Txt>
-                  <CopyButton tooltip={endpoint.tooltip} content={endpoint.content} />
+                  <CopyButton label={endpoint.copyLabel} content={endpoint.content} />
                 </div>
               </CardContent>
             </TabContent>

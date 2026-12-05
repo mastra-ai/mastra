@@ -17,7 +17,7 @@ export function ExperimentResultPanelPayloads() {
       <ComparisonSection
         title="Input"
         framed
-        actions={<CopyButton content={formatPayload(result.input)} variant="ghost" />}
+        actions={<CopyButton content={formatPayload(result.input)} label="input" variant="ghost" />}
       >
         <ComparisonPayload value={result.input} />
       </ComparisonSection>
@@ -26,7 +26,7 @@ export function ExperimentResultPanelPayloads() {
         <ComparisonSection
           title="Ground Truth"
           framed
-          actions={<CopyButton content={formatPayload(result.groundTruth)} variant="ghost" />}
+          actions={<CopyButton content={formatPayload(result.groundTruth)} label="ground truth" variant="ghost" />}
         >
           <ComparisonPayload value={result.groundTruth} />
         </ComparisonSection>

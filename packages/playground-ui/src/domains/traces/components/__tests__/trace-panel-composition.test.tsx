@@ -420,7 +420,7 @@ describe('TracePanel, fully composed — the header', () => {
     expect(copyId.querySelector('[data-slot="button-icon"] svg')).not.toBeNull();
 
     fireEvent.focus(copyId);
-    expect((await screen.findByRole('tooltip')).textContent).toBe('Copy to clipboard');
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Copy trace ID');
 
     // Navigation row, in reading order: previous/next, trace id, the trace actions, then close last.
     const navRow = within(heading.parentElement?.parentElement as HTMLElement);
