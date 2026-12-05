@@ -574,6 +574,31 @@ describe('stored agent visibility on /api/agents', () => {
     expect((await http('admin', 'POST', `/agents/${PUBLIC}/model/reset`)).status).toBe(200);
   });
 
+  it("changing a stored agent's live model list needs edit access to it, not just execute", async () => {
+    const id = 'alice-public-model-list';
+    const entry = (modelId: string) => ({ id: modelId, provider: 'openai', modelId, enabled: true, maxRetries: 0 });
+    const created = await http('alice', 'POST', '/stored/agents', {
+      id,
+      name: id,
+      instructions: 'Be brief.',
+      model: { provider: 'openai', name: 'gpt-4o-mini' },
+      modelList: [entry('gpt-4o-mini'), entry('gpt-4o')],
+      visibility: 'public',
+    });
+    expect(created.status, created.text).toBe(200);
+
+    const edits = [
+      [`/agents/${id}/models/reorder`, { reorderedModelIds: ['gpt-4o', 'gpt-4o-mini'] }],
+      [`/agents/${id}/models/gpt-4o`, { enabled: false }],
+    ] as const;
+    for (const [path, body] of edits) {
+      expect(await http('dave', 'POST', path, body), path).toMatchObject({ status: 404, json: { error: 'Not found' } });
+    }
+    for (const [path, body] of edits) {
+      expect((await http('admin', 'POST', path, body)).status, path).toBe(200);
+    }
+  });
+
   it('GET /agents lists every visible stored agent when there are more than 100', async () => {
     const manyStorage = new LibSQLStore({ id: 'many-stored-agents', url: `file:${join(dir, 'many.db')}` });
     const many = await startServer(
