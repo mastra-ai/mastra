@@ -520,9 +520,10 @@ export async function repairKnowledgeLinks(
   storage: KnowledgeStorage,
   repair: KnowledgeLinkRepair,
   options: { limit?: number } = {},
-): Promise<{ rewritten: number; deferred: string[] }> {
+): Promise<{ rewritten: number; deferred: string[]; items: KnowledgeItemLinkTargets }> {
   const synced = new Map(repair.synced.map(page => [page.id, page]));
-  if (!synced.size && !repair.refreshed.length) return { rewritten: 0, deferred: [] };
+  const noItems: KnowledgeItemLinkTargets = { refs: [], toPageIds: [] };
+  if (!synced.size && !repair.refreshed.length) return { rewritten: 0, deferred: [], items: noItems };
 
   // What each refreshed page (and, with descendants, its subtree) answers to now.
   const roots = repair.refreshed.filter(item => item.withDescendants).map(item => item.page.id);
@@ -638,16 +639,62 @@ export async function repairKnowledgeLinks(
       }),
     });
   }
-  // Timeline items that link what the flush changed. They are not deferred: every one is
-  // re-resolved now, sharing lookups, since they link a few refs each.
-  const itemSources = affected.length
-    ? ((await storage.sequences?.listItemLinkSources({
-        refs: [...refs],
-        toPageIds: affected.map(page => page.id),
-      })) ?? [])
-    : [];
-  await refreshKnowledgeItemLinks(storage, itemSources, new BodyLinkResolver(storage));
-  return { rewritten: now.length, deferred };
+  // Timeline items that link what the flush changed are found and re-resolved later, by
+  // {@link repairKnowledgeItemLinks}: this returns what to look them up by.
+  const items: KnowledgeItemLinkTargets = storage.sequences
+    ? { refs: [...refs].sort(), toPageIds: [...new Set(affected.map(page => page.id))].sort() }
+    : noItems;
+  return { rewritten: now.length, deferred, items };
+}
+
+/** What timeline items' links are looked up by after pages changed: unresolved refs, and pages they resolve to. */
+export interface KnowledgeItemLinkTargets {
+  refs: string[];
+  toPageIds: string[];
+}
+
+/** Adds `more` to `targets`, each list deduplicated and sorted. */
+export function mergeKnowledgeItemLinkTargets(
+  targets: KnowledgeItemLinkTargets,
+  more: KnowledgeItemLinkTargets,
+): KnowledgeItemLinkTargets {
+  return {
+    refs: [...new Set([...targets.refs, ...more.refs])].sort(),
+    toPageIds: [...new Set([...targets.toPageIds, ...more.toPageIds])].sort(),
+  };
+}
+
+/**
+ * Re-resolves the links of timeline items that link `targets`, from their text as it is now, a
+ * chunk of up to {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} refs and page ids at a time: one read
+ * finds a chunk's items, and each item costs a read and a write. Chunks stop once `limit` items
+ * were re-resolved or `until` (a time) passed, after at least one; the targets not looked up yet
+ * come back in `left`.
+ */
+export async function repairKnowledgeItemLinks(
+  storage: KnowledgeStorage,
+  targets: KnowledgeItemLinkTargets,
+  options: { limit: number; until?: number },
+): Promise<{ repaired: number; left: KnowledgeItemLinkTargets }> {
+  const sequences = storage.sequences;
+  if (!sequences) return { repaired: 0, left: { refs: [], toPageIds: [] } };
+  const refs = [...targets.refs];
+  const toPageIds = [...targets.toPageIds];
+  const resolver = new BodyLinkResolver(storage);
+  let repaired = 0;
+  let chunks = 0;
+  while ((refs.length || toPageIds.length) && repaired < options.limit) {
+    if (chunks > 0 && options.until !== undefined && Date.now() >= options.until) break;
+    const chunk = {
+      refs: refs.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
+      toPageIds: toPageIds.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
+    };
+    const sources = await sequences.listItemLinkSources(chunk);
+    await refreshKnowledgeItemLinks(storage, sources, resolver);
+    repaired += sources.length;
+    chunks++;
+  }
+  return { repaired, left: { refs, toPageIds } };
 }
 
 /** What {@link BodyLinkResolver} answers for each `(home, ref)`, keyed `home\0ref`, in a fixed number of reads. */

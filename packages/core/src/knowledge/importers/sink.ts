@@ -17,12 +17,15 @@ import {
   MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
 } from '../../storage/domains/knowledge/pages';
 import type { KnowledgePage, KnowledgeProvenance } from '../../storage/domains/knowledge/pages';
+import type { KnowledgeItemLinkTargets } from '../links';
 import {
   KnowledgeLinkRefreshIncompleteError,
   KnowledgeLinkRepairUnsupportedError,
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   MAX_KNOWLEDGE_LINK_REPAIR_SOURCES,
   canRepairKnowledgeLinksInBatch,
+  mergeKnowledgeItemLinkTargets,
+  repairKnowledgeItemLinks,
   repairKnowledgeLinks,
   knowledgeSubtree,
   refreshKnowledgeLinksTo,
@@ -104,6 +107,14 @@ export interface KnowledgeImportSinkResult {
   pathsUnsupported?: true;
   /** How many linking pages' links this flush re-resolved in batches, its settle slice included; absent when none. */
   linksRepaired?: number;
+  /**
+   * Set when the timeline items waiting for their links to be re-resolved changed: the host saves
+   * it under {@link KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY} with the flush's other state, '' once
+   * none wait.
+   */
+  itemLinksPending?: string;
+  /** Items to add to those waiting, when the flush had no host state to merge them into itself. */
+  itemLinksAdded?: KnowledgeItemLinkTargets;
 }
 
 /** Bounds for one settle slice (O3 §C, §C′): a slice never drains everything. */
@@ -150,6 +161,14 @@ export const KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY = 'mastra:settle:seen';
  * settle slice rewrites some from their bodies as they are then, until none are left.
  */
 const KNOWLEDGE_IMPORT_LINKS_PENDING_KEY = 'mastra:links:pending';
+
+/**
+ * Host state key holding what timeline items waiting for their links are looked up by
+ * ({@link KnowledgeItemLinkTargets}, as JSON): a batched flush leaves them to its settle slice,
+ * and what a slice doesn't reach waits for the next. The host writes it with the flush's other
+ * state, so a flush spends no statement on it.
+ */
+export const KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY = 'mastra:item-links:pending';
 
 /** An unresolved link as the node map lists it, with its label. */
 const encodeLink = (link: KnowledgeImporterNodeLink) => JSON.stringify([link.sourceId, link.rel]);
@@ -381,6 +400,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   let linkBudget = MAX_KNOWLEDGE_LINK_REPAIR_SOURCES;
   // How many linking pages wait for later slices, once this flush deferred some; 0 until then.
   let linksDeferred = 0;
+  // What timeline items linking this flush's pages are looked up by, left to the settle slice.
+  let itemTargets: KnowledgeItemLinkTargets = { refs: [], toPageIds: [] };
   /**
    * Link-index work for a written page: a sync of its body links, then maybe a refresh of the links to
    * it. Run now, or after the batched write in one repair when deciding over the working copy.
@@ -1310,6 +1331,28 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       ...(left ? { linksPending: left } : {}),
     };
   }
+  // Timeline items linking what changed: the settle slice re-resolves what its budget covers,
+  // after the slice's nodes; what's left, or all of them in a flush without a slice, waits.
+  const hasTargets = itemTargets.refs.length > 0 || itemTargets.toPageIds.length > 0;
+  if (!input.settle?.state) {
+    // Without the host's state at hand, the host adds these to what it saved.
+    if (hasTargets) result.itemLinksAdded = itemTargets;
+  } else {
+    const saved = input.settle.state[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
+    let waiting = saved ? mergeKnowledgeItemLinkTargets(JSON.parse(saved), itemTargets) : itemTargets;
+    if (waiting.refs.length || waiting.toPageIds.length) {
+      input.settle.onStart?.();
+      // Each item costs a read and a write, so a slice re-resolves at most one chunk's worth.
+      const repaired = await repairKnowledgeItemLinks(input.storage, waiting, {
+        limit: MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
+        until: input.settle.until,
+      });
+      waiting = repaired.left;
+    }
+    const pending = waiting.refs.length || waiting.toPageIds.length ? JSON.stringify(waiting) : '';
+    if (pending !== saved) result.itemLinksPending = pending;
+    if (pending && result.settle) result.settle.pending = true;
+  }
   // Every batched repair takes the pages it re-resolves from the flush's link budget.
   if (linkBudget < MAX_KNOWLEDGE_LINK_REPAIR_SOURCES)
     result.linksRepaired = MAX_KNOWLEDGE_LINK_REPAIR_SOURCES - linkBudget;
@@ -1535,12 +1578,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const deferredBefore = deferredLinkers;
     const linkBudgetBefore = linkBudget;
     const linksDeferredBefore = linksDeferred;
+    const itemTargetsBefore = itemTargets;
     const reset = () => {
       const copy = structuredClone(before);
       Object.assign(result, copy);
       deferredLinkers = deferredBefore;
       linkBudget = linkBudgetBefore;
       linksDeferred = linksDeferredBefore;
+      itemTargets = itemTargetsBefore;
     };
     const missing: ImportOverlayMissing = emptyImportOverlayMissing();
     let locked = new Set<string>();
@@ -1621,6 +1666,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
               { limit: linkBudget },
             );
             linkBudget -= repaired.rewritten;
+            itemTargets = mergeKnowledgeItemLinkTargets(itemTargets, repaired.items);
             if (repaired.deferred.length) {
               linksDeferred = await deferLinkRepairs(real.importers, repaired.deferred);
             }

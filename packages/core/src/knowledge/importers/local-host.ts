@@ -24,11 +24,13 @@ import type {
   KnowledgeImporterStartRunOptions,
   NormalizedKnowledgeImporterFinish,
 } from './host';
+import { mergeKnowledgeItemLinkTargets } from '../links';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
 import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
   coalesceKnowledgeImportOps,
+  KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
   parseKnowledgeImportTarget,
@@ -832,6 +834,16 @@ export function createLocalKnowledgeImporterHost(
               // Only a slice that ran from the start has seen the repairs queued before this flush read
               // the state; a restart requested since then still differs and starts the next one over.
               if (restarting && settled?.fromStart) hostUpdates[KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY] = restart;
+              if (applied.itemLinksPending !== undefined) {
+                hostUpdates[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] = applied.itemLinksPending;
+              } else if (applied.itemLinksAdded) {
+                const saved = hostState[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY];
+                hostUpdates[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] = JSON.stringify(
+                  saved
+                    ? mergeKnowledgeItemLinkTargets(JSON.parse(saved), applied.itemLinksAdded)
+                    : applied.itemLinksAdded,
+                );
+              }
               const state = { ...body.state, ...hostUpdates };
               if (Object.keys(state).length) await importers.setState(binding.id, state);
               const changes = applied.changes.map(change => ({ runId: run.id, ...change }));

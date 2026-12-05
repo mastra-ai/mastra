@@ -9,6 +9,7 @@ import {
   MAX_KNOWLEDGE_LINK_REFRESH_SOURCES,
   refreshKnowledgeLinksTo,
   reindexKnowledgeLinks,
+  repairKnowledgeItemLinks,
   repairKnowledgeLinks,
   syncKnowledgePageBodyLinks,
 } from './links';
@@ -316,12 +317,31 @@ describe('timeline item body links', () => {
     expect(getItem).toHaveBeenCalledTimes(1);
   });
 
-  it('a batched repair resolves the item links that named a page the flush created', async () => {
+  it('a batched repair leaves item links to repairKnowledgeItemLinks, which resolves them', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     await write('m1', 'ask [[Rota]]');
     const rota = await storage.createPage({ parentId: scope.id, key: 'rota', name: 'Rota', provenance });
-    await repairKnowledgeLinks(storage, { synced: [], refreshed: [{ page: rota, withDescendants: false }] });
+    const listed = vi.spyOn(storage.sequences, 'listItemLinkSources');
+    const repaired = await repairKnowledgeLinks(storage, {
+      synced: [],
+      refreshed: [{ page: rota, withDescendants: false }],
+    });
+    expect(listed).not.toHaveBeenCalled();
+    expect(await edges(rota.id)).toEqual([]);
+    expect(repaired.items.toPageIds).toEqual([rota.id]);
+    const items = await repairKnowledgeItemLinks(storage, repaired.items, { limit: 100 });
+    expect(items).toEqual({ repaired: 1, left: { refs: [], toPageIds: [] } });
     expect(await edges(rota.id)).toEqual([[timeline.id, 'body', 1]]);
+  });
+
+  it('repairKnowledgeItemLinks stops at its limit and returns the targets it did not look up', async () => {
+    const { storage, write } = await setup();
+    const names = Array.from({ length: 150 }, (_, i) => `P${i}`);
+    for (const [i, name] of names.entries()) await write(`m${i}`, `see [[${name}]]`);
+    const targets = { refs: names.map(name => knowledgeLinkRefKey(name)).sort(), toPageIds: [] };
+    const first = await repairKnowledgeItemLinks(storage, targets, { limit: 1 });
+    expect(first.repaired).toBe(100);
+    expect(first.left.refs).toEqual(targets.refs.slice(100));
   });
 
   it('reindexKnowledgeLinks rebuilds item links from item text', async () => {
