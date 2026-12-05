@@ -56,6 +56,14 @@ export interface SkillMetadataInput {
 export type SkillMetadataOutput = SkillMetadataInput;
 
 /**
+ * How to handle a skill description longer than `SKILL_LIMITS.MAX_DESCRIPTION_LENGTH`.
+ * - `error`: reject the skill (default)
+ * - `warn`: accept the full description and report a warning
+ * - `truncate`: cut the description to the limit and report a warning
+ */
+export type SkillDescriptionOverflow = 'error' | 'warn' | 'truncate';
+
+/**
  * Validation result with warnings
  */
 export interface SkillValidationResult {
@@ -125,7 +133,7 @@ function validateSkillName(name: unknown): string[] {
  * @param description - The description to validate
  * @returns Array of error messages (empty if valid)
  */
-function validateSkillDescription(description: unknown): string[] {
+function validateSkillDescription(description: unknown, descriptionOverflow: SkillDescriptionOverflow): string[] {
   const errors: string[] = [];
   const fieldPath = 'description';
 
@@ -141,8 +149,8 @@ function validateSkillDescription(description: unknown): string[] {
     return errors;
   }
 
-  // Check max length
-  if (description.length > SKILL_LIMITS.MAX_DESCRIPTION_LENGTH) {
+  // Check max length (callers that tolerate overflow report it as a warning instead)
+  if (description.length > SKILL_LIMITS.MAX_DESCRIPTION_LENGTH && descriptionOverflow === 'error') {
     errors.push(`${fieldPath}: Skill description must be ${SKILL_LIMITS.MAX_DESCRIPTION_LENGTH} characters or less`);
   }
 
@@ -251,6 +259,7 @@ function countLines(text: string): number {
  * @param options.metadata - The skill metadata to validate
  * @param options.directoryName - The directory name (must match skill name)
  * @param options.instructions - Optional instructions content for token/line warnings
+ * @param options.descriptionOverflow - How to treat a description over the length limit (default: `error`)
  * @returns Validation result with errors and warnings
  *
  * @example
@@ -273,10 +282,12 @@ export function validateSkillMetadata({
   metadata,
   directoryName,
   instructions,
+  descriptionOverflow = 'error',
 }: {
   metadata: unknown;
   directoryName?: string;
   instructions?: string;
+  descriptionOverflow?: SkillDescriptionOverflow;
 }): SkillValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -293,7 +304,17 @@ export function validateSkillMetadata({
 
   // Validate each field
   errors.push(...validateSkillName(data.name));
-  errors.push(...validateSkillDescription(data.description));
+  errors.push(...validateSkillDescription(data.description, descriptionOverflow));
+  if (
+    descriptionOverflow !== 'error' &&
+    typeof data.description === 'string' &&
+    data.description.length > SKILL_LIMITS.MAX_DESCRIPTION_LENGTH
+  ) {
+    warnings.push(
+      `description: Skill description has ${data.description.length} characters (limit: ${SKILL_LIMITS.MAX_DESCRIPTION_LENGTH})` +
+        (descriptionOverflow === 'truncate' ? '; it will be truncated to the limit' : ''),
+    );
+  }
   errors.push(...validateSkillLicense(data.license));
   errors.push(...validateSkillCompatibility(data.compatibility));
   errors.push(...validateUserInvocable(data['user-invocable']));
