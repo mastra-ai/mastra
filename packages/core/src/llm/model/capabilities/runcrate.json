@@ -32,7 +32,7 @@
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "deepseek-ai/DeepSeek-V3.2": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
@@ -49,15 +49,9 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "Qwen/Qwen3.8-Flash": [
+    "deepseek-ai/DeepSeek-V3.2": [
       {
         "type": "toggle"
-      }
-    ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.3": [
@@ -66,7 +60,13 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "Qwen/Qwen3.8-Flash": [
       {
         "type": "toggle"
       }
