@@ -98,19 +98,38 @@ export function importerHostConformance(
         const ops = [upsert('a'), item('a', '1')];
         await refused(() => t.flush(run, 1, ops, { cursor: 'after-items' }), 409, 'unsupported');
         await refused(() => t.flush(run, 1, [removeItem('a', '1')]), 409, 'unsupported');
-        // A sequence declaration on a page op would save an ordinary page and leave the importer
-        // believing the page became a sequence.
-        const declared: KnowledgeImporterOp = {
-          op: 'upsert',
-          item: { sourceId: 'a', title: 'A', body: 'body of a', sequence: { orderBy: 'timeline' } },
-        };
-        await refused(() => t.flush(run, 1, [declared]), 409, 'unsupported');
+        await refused(() => t.flush(run, 1, [declare('a')]), 409, 'unsupported');
         // Nothing of the refused flush committed: seq 1 is still free and the state didn't move.
         const next = await t.flush(run, 1, [upsert('b')]);
         check(next.seq === 1 && next.created === 1, 'after an unsupported refusal, seq 1 is still the next seq');
         await t.finish(run, { lastSeq: 1 });
         const after = await t.start();
         check(after.state.cursor === undefined, 'state sent with an unsupported flush never commits');
+      },
+    ],
+    [
+      'applies sequence items and counts them in the receipt when it takes sequences',
+      async t => {
+        const run = await t.start();
+        if (!run.capabilities?.sequences) return;
+        const sequence: KnowledgeImporterOp = {
+          op: 'upsert',
+          item: { sourceId: 'a', title: 'A', body: '', sequence: {} },
+        };
+        const ops = [sequence, item('a', '1'), item('a', '2')];
+        const first = await t.flush(run, 1, ops);
+        check(first.created === 1, `the sequence page is one created page, got ${first.created}`);
+        check(first.items?.created === 2, `two new items are two created items, got ${first.items?.created}`);
+        check(same(first, await t.flush(run, 1, ops)), 'a replayed sequence flush returns its stored receipt');
+        const second = await t.flush(run, 2, [item('a', '2'), removeItem('a', '1')]);
+        check(second.items?.unchanged === 1, `a resent item is unchanged, got ${second.items?.unchanged}`);
+        check(second.items?.removed === 1, `a deleted item is removed, got ${second.items?.removed}`);
+        const stray = await t.flush(run, 3, [item('nope', '1')]);
+        check(stray.items?.refused === 1, 'an item for a page that is no sequence is refused alone');
+        check(
+          stray.refused.some(r => r.sourceId === 'nope' && r.externalId === '1'),
+          'its refusal names the item',
+        );
       },
     ],
     [
@@ -329,6 +348,11 @@ function session({ host, bindingId }: KnowledgeImporterHostConformanceFixture): 
 const upsert = (sourceId: string): KnowledgeImporterOp => ({
   op: 'upsert',
   item: { sourceId, title: sourceId.toUpperCase(), body: `body of ${sourceId}` },
+});
+
+const declare = (sourceId: string): KnowledgeImporterOp => ({
+  op: 'upsert',
+  item: { sourceId, title: sourceId.toUpperCase(), body: '', sequence: { orderBy: 'timeline' } },
 });
 
 const item = (sequence: string, externalId: string): KnowledgeImporterOp => ({

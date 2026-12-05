@@ -86,7 +86,7 @@ export interface KnowledgeImportChange {
 }
 
 export interface KnowledgeImportSinkResult {
-  counts: Omit<KnowledgeImportCounts, 'refused'>;
+  counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
@@ -305,8 +305,8 @@ async function syncLinks(work: () => Promise<void>): Promise<void> {
   }
 }
 
-/** The ops as the sink applies them: the last op per sourceId, upserts parent-first, then removes. */
-function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
+/** The op that wins for each source ID in a flush, in the order the winners were last given. */
+export function coalesceKnowledgeImportOps(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
   const last = new Map<string, KnowledgeImporterPageOp>();
   for (const op of ops) {
     const id = op.op === 'remove' ? op.sourceId : op.item.sourceId;
@@ -333,11 +333,14 @@ function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
     last.delete(id);
     last.set(id, op);
   }
-  const writes = [...last.values()].filter(op => op.op !== 'remove') as Exclude<
-    KnowledgeImporterPageOp,
-    { op: 'remove' }
-  >[];
-  const removes = [...last.values()].filter(op => op.op === 'remove');
+  return [...last.values()];
+}
+
+/** The ops as the sink applies them: the last op per sourceId, upserts parent-first, then removes. */
+function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
+  const last = coalesceKnowledgeImportOps(ops);
+  const writes = last.filter(op => op.op !== 'remove') as Exclude<KnowledgeImporterPageOp, { op: 'remove' }>[];
+  const removes = last.filter(op => op.op === 'remove');
   const pending = new Map(writes.map(op => [op.item.sourceId, op]));
   const sorted: KnowledgeImporterPageOp[] = [];
   const visit = (op: Exclude<KnowledgeImporterPageOp, { op: 'remove' }>, seen: Set<string>) => {

@@ -5,6 +5,7 @@ import type {
   KnowledgeSequenceItemRecord,
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
+  KnowledgeSequenceItemBatchResult,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
@@ -253,7 +254,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
    * take the new fields and keep their id and `writtenAt`. Returns the rows as stored.
    */
   async #write(tx: Executor, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, KnowledgeSequenceItemRecord>> {
-    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText } = await loadCore();
+    const { chunkKnowledgeSequenceValues, knowledgeSequenceItemSearchText, KnowledgeSequenceItemInvalidError } =
+      await loadCore();
     const written = new Map<string, KnowledgeSequenceItemRecord>();
     const columns = LIBSQL_SEQUENCE_ITEM_COLUMNS;
     const row = `(${columns.map(() => '?').join(', ')}, NULL)`;
@@ -282,6 +284,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         item.placementIdentity,
         item.stampScopeIds ? JSON.stringify(item.stampScopeIds) : null,
       ]);
+      for (const [index, value] of args.entries()) {
+        if (typeof value === 'string' && value.includes('\u0000')) {
+          throw new KnowledgeSequenceItemInvalidError(columns[index % columns.length]!, 'must not contain a NUL byte.');
+        }
+      }
       const { rows } = await tx.execute({
         sql: `INSERT INTO "${T.items}" (${columns.map(column => `"${column}"`).join(', ')}, pageId)
           VALUES ${chunk.map(() => row).join(', ')}
@@ -497,79 +504,132 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
   }
 
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals: 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]>;
+  upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+    refusals?: 'throw';
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
-  }): Promise<KnowledgeSequenceItemUpsertResult[]> {
+    refusals?: 'throw' | 'report';
+  }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
-    const { planKnowledgeSequenceItemUpserts } = await loadCore();
+    const {
+      planKnowledgeSequenceItemUpserts,
+      KnowledgeSequenceItemInvalidError,
+      checkKnowledgeSequenceItemInput,
+      knowledgeSequenceItemContent,
+      knowledgeSequenceItemSearchText,
+    } = await loadCore();
     const { sequenceId } = input;
     return this.#transaction(async tx => {
       const sequence = await this.#liveSequence(tx, sequenceId);
-      const { results, writes } = await planKnowledgeSequenceItemUpserts(sequence, input.items, {
-        items: externalIds => this.#items(tx, sequenceId, externalIds),
-        holders: async positions =>
-          (
-            await tx.execute({
-              sql: `SELECT position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position IN (SELECT value FROM json_each(?))`,
-              args: [sequenceId, JSON.stringify(positions)],
-            })
-          ).rows.map(row => ({ position: String(row.position), externalId: String(row.externalId) })),
-        last: async () => {
-          const row = (
-            await tx.execute({
-              sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND position IS NOT NULL`,
-              args: [sequenceId],
-            })
-          ).rows[0];
-          return row?.position == null ? null : String(row.position);
-        },
-        scopes: async ids =>
-          (
-            await tx.execute({
-              sql: `SELECT id FROM "${PAGES}" WHERE id IN (SELECT value FROM json_each(?)) AND isScope = 1 AND deletedAt IS NULL`,
-              args: [JSON.stringify(ids)],
-            })
-          ).rows.map(row => String(row.id)),
-        nearest: async requests => {
-          const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
-          for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
-            const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
-            const sql = chunk
-              .map(({ side }) => {
-                const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
-                return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? AND position NOT IN (SELECT value FROM json_each(?)) ORDER BY position ${order} LIMIT 2)`;
-              })
-              .join(' UNION ALL ');
-            // Exclusions travel as one JSON argument per request, so the argument count stays fixed.
-            const args = chunk.flatMap(({ position, exclude = [] }, i) => [
-              start + i,
-              sequenceId,
-              position,
-              JSON.stringify(exclude),
-            ]);
-            const rows = (await tx.execute({ sql, args })).rows;
-            // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
-            for (const row of rows) {
-              nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
-            }
-            for (let i = start; i < start + chunk.length; i++) {
-              const side = requests[i]!.side;
-              nearest[i]!.sort((a, b) =>
-                side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
-              );
-            }
+      // libSQL truncates bound TEXT at NUL, including derived search text.
+      const refused = new Map<number, KnowledgeSequenceItemBatchResult>();
+      const accepted: typeof input.items = [];
+      let firstError: Error | undefined;
+      for (const [index, item] of input.items.entries()) {
+        const full = { sequenceId, ...item };
+        try {
+          checkKnowledgeSequenceItemInput(full, sequence);
+        } catch {
+          // Let the planner report invalid input at its own turn before deriving text from it.
+          accepted.push(item);
+          continue;
+        }
+        const field = Object.entries({
+          ...item,
+          searchText: knowledgeSequenceItemSearchText(knowledgeSequenceItemContent(full)),
+        }).find(([, value]) => typeof value === 'string' && value.includes('\u0000'))?.[0];
+        if (field) {
+          const error = new KnowledgeSequenceItemInvalidError(field, 'must not contain a NUL byte.');
+          if (input.refusals !== 'report') {
+            firstError = error;
+            break;
           }
-          return nearest;
+          refused.set(index, { status: 'refused', error });
+        } else {
+          accepted.push(item);
+        }
+      }
+      const { results, writes } = await planKnowledgeSequenceItemUpserts(
+        sequence,
+        accepted,
+        {
+          items: externalIds => this.#items(tx, sequenceId, externalIds),
+          holders: async positions =>
+            (
+              await tx.execute({
+                sql: `SELECT position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position IN (SELECT value FROM json_each(?))`,
+                args: [sequenceId, JSON.stringify(positions)],
+              })
+            ).rows.map(row => ({ position: String(row.position), externalId: String(row.externalId) })),
+          last: async () => {
+            const row = (
+              await tx.execute({
+                sql: `SELECT MAX(position) AS position FROM "${T.items}" WHERE sequenceId = ? AND position IS NOT NULL`,
+                args: [sequenceId],
+              })
+            ).rows[0];
+            return row?.position == null ? null : String(row.position);
+          },
+          scopes: async ids =>
+            (
+              await tx.execute({
+                sql: `SELECT id FROM "${PAGES}" WHERE id IN (SELECT value FROM json_each(?)) AND isScope = 1 AND deletedAt IS NULL`,
+                args: [JSON.stringify(ids)],
+              })
+            ).rows.map(row => String(row.id)),
+          nearest: async requests => {
+            const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
+            for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
+              const chunk = requests.slice(start, start + LIBSQL_SEQUENCE_NEAREST_CHUNK);
+              const sql = chunk
+                .map(({ side }) => {
+                  const [op, order] = side === 'after' ? ['>', 'ASC'] : ['<', 'DESC'];
+                  return `SELECT * FROM (SELECT ? AS i, position, externalId FROM "${T.items}" WHERE sequenceId = ? AND position ${op} ? AND position NOT IN (SELECT value FROM json_each(?)) ORDER BY position ${order} LIMIT 2)`;
+                })
+                .join(' UNION ALL ');
+              // Exclusions travel as one JSON argument per request, so the argument count stays fixed.
+              const args = chunk.flatMap(({ position, exclude = [] }, i) => [
+                start + i,
+                sequenceId,
+                position,
+                JSON.stringify(exclude),
+              ]);
+              const rows = (await tx.execute({ sql, args })).rows;
+              // UNION ALL keeps no order across members; re-sort each request's rows nearest first.
+              for (const row of rows) {
+                nearest[Number(row.i)]!.push({ position: String(row.position), externalId: String(row.externalId) });
+              }
+              for (let i = start; i < start + chunk.length; i++) {
+                const side = requests[i]!.side;
+                nearest[i]!.sort((a, b) =>
+                  side === 'after' ? cmp(a.position, b.position) : cmp(b.position, a.position),
+                );
+              }
+            }
+            return nearest;
+          },
         },
-      });
-      return storedResults(
+        { refusals: input.refusals },
+      );
+      if (firstError) throw firstError;
+      const stored = storedResults(
         results,
         await this.#write(
           tx,
           writes.map(write => write.item),
         ),
       );
+      let next = 0;
+      return input.items.map((_, index) => refused.get(index) ?? stored[next++]!);
     });
   }
 
