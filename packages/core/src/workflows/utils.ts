@@ -18,9 +18,11 @@ import type {
   RestartExecutionParams,
   SingleStepEntry,
   StepFlowEntry,
+  StepWithComponent,
   StepResult,
   TimeTravelContext,
   TimeTravelExecutionParams,
+  WorkflowResumeLabel,
   WorkflowRunState,
 } from './types';
 
@@ -216,16 +218,157 @@ export async function validateStepRequestContext({
   return { validationError };
 }
 
-export function getResumeLabelsByStepId(
-  resumeLabels: Record<string, { stepId: string; foreachIndex?: number }>,
-  stepId: string,
-) {
+export function getResumeLabelsByStepId(resumeLabels: Record<string, WorkflowResumeLabel>, stepId: string) {
   return Object.entries(resumeLabels)
     .filter(([_, value]) => value.stepId === stepId)
-    .reduce<Record<string, { stepId: string; foreachIndex?: number }>>((acc, [key, value]) => {
+    .reduce<Record<string, WorkflowResumeLabel>>((acc, [key, value]) => {
       acc[key] = value;
       return acc;
     }, {});
+}
+
+/**
+ * The paths of the steps suspended in a snapshot, in the shape `resume()` accepts: a nested
+ * workflow contributes its own step id followed by the path recorded on its suspension.
+ */
+export function getSuspendedStepPaths(snapshot: WorkflowRunState | null | undefined): string[][] {
+  const suspendedStepPaths: string[][] = [];
+
+  Object.entries(snapshot?.suspendedPaths ?? {}).forEach(([stepId]) => {
+    // Check if this step has nested workflow suspension data
+    const stepResult = snapshot?.context?.[stepId];
+    if (stepResult && typeof stepResult === 'object' && 'status' in stepResult) {
+      const stepRes = stepResult as any;
+      if (stepRes.status === 'suspended') {
+        const nestedPath = stepRes.suspendPayload?.__workflow_meta?.path;
+        if (nestedPath && Array.isArray(nestedPath)) {
+          // For nested workflows, combine the parent step ID with the nested path
+          suspendedStepPaths.push([stepId, ...nestedPath]);
+        } else {
+          // For single-level suspension, just use the step ID
+          suspendedStepPaths.push([stepId]);
+        }
+      }
+    }
+  });
+
+  return suspendedStepPaths;
+}
+
+type SnapshotLoader = (args: { workflowName: string; runId: string }) => Promise<WorkflowRunState | null>;
+
+/**
+ * Whether a step of a snapshot runs as a foreach. A foreach result keeps one payload per iteration
+ * under `foreachOutput`, and its resumes pick an iteration instead. A nested workflow step can carry
+ * `foreachOutput` too, forwarded from a foreach further down, so the step graph decides rather than
+ * the payload; only a snapshot without a graph falls back to the payload.
+ */
+function isForeachStep(snapshot: WorkflowRunState, stepId: string, meta: Record<string, any>): boolean {
+  const graph = snapshot.serializedStepGraph;
+  if (!Array.isArray(graph) || graph.length === 0) {
+    return Boolean(meta.foreachOutput);
+  }
+  return graph.some(
+    entry => entry.type === 'foreach' && ('step' in entry.step ? entry.step.step.id : entry.step.id) === stepId,
+  );
+}
+
+/**
+ * The suspended leaf steps of a snapshot that a resume path prefix can reach, following each
+ * suspended nested workflow into its own run. A nested run that can't be read contributes the path
+ * recorded on its suspension instead.
+ */
+async function collectSuspendedLeafPaths(
+  snapshot: WorkflowRunState,
+  prefix: string[],
+  loadSnapshot: SnapshotLoader,
+): Promise<string[][]> {
+  const [head, ...rest] = prefix;
+  const leaves: string[][] = [];
+
+  for (const recordedPath of getSuspendedStepPaths(snapshot)) {
+    const stepId = recordedPath[0]!;
+    if (head !== undefined && head !== stepId) {
+      continue;
+    }
+
+    const meta = (snapshot.context?.[stepId] as { suspendPayload?: { __workflow_meta?: Record<string, any> } })
+      ?.suspendPayload?.__workflow_meta;
+    const nestedSnapshot =
+      meta?.runId && !isForeachStep(snapshot, stepId, meta)
+        ? await loadSnapshot({ workflowName: stepId, runId: meta.runId })
+        : null;
+
+    if (!nestedSnapshot) {
+      leaves.push(recordedPath);
+      continue;
+    }
+
+    const nestedLeaves = await collectSuspendedLeafPaths(nestedSnapshot, rest, loadSnapshot);
+    leaves.push(...nestedLeaves.map(path => [stepId, ...path]));
+  }
+
+  return leaves;
+}
+
+/**
+ * Rejects a resume whose path stops at a nested workflow (at any depth) while several steps are
+ * suspended below it, so the engine would otherwise have to pick one of them by itself. Without this
+ * the nested step picks one (or fails) mid-run instead of the resume being rejected up front (#29782).
+ *
+ * `selectedPath` is the part of the path the caller chose. When the engine filled the path in by
+ * itself, pass only the top-level step: the inner part was taken from the last suspension recorded on
+ * the nested step and says nothing about which step the caller meant.
+ *
+ * Nothing is read when the path ends at an ordinary step, as decided from `workflowSteps`. Nested
+ * snapshots are only read, and a level that can't be read is not followed, so the resume then
+ * behaves exactly as it did before.
+ */
+export async function assertNestedResumeIsUnambiguous({
+  snapshot,
+  selectedPath,
+  workflowSteps,
+  loadSnapshot,
+  workflowId,
+  runId,
+}: {
+  snapshot: WorkflowRunState;
+  selectedPath: string[];
+  workflowSteps: Record<string, StepWithComponent>;
+  loadSnapshot?: SnapshotLoader;
+  workflowId: string;
+  runId: string;
+}) {
+  const [stepId] = selectedPath;
+  if (!stepId || !loadSnapshot) {
+    return;
+  }
+
+  let selectedStep: StepWithComponent | undefined;
+  let graph: Record<string, StepWithComponent> | undefined = workflowSteps;
+  for (const segment of selectedPath) {
+    selectedStep = graph?.[segment];
+    graph = selectedStep?.steps;
+  }
+  if (selectedStep?.component !== 'WORKFLOW') {
+    return;
+  }
+
+  const leafPaths = await collectSuspendedLeafPaths(snapshot, selectedPath, loadSnapshot);
+  if (leafPaths.length < 2) {
+    return;
+  }
+
+  const pathStrings = leafPaths.map(path => `[${path.join(', ')}]`);
+  throw new MastraError({
+    id: 'WORKFLOW_RESUME_AMBIGUOUS_NESTED_STEP',
+    domain: ErrorDomain.MASTRA_WORKFLOW,
+    category: ErrorCategory.USER,
+    text:
+      `Multiple suspended steps found: ${pathStrings.join(', ')}. ` +
+      'Please specify which step to resume using the "step" parameter with the full path, or resume with a "label".',
+    details: { workflowId, runId, stepId, suspendedPaths: pathStrings.join(', ') },
+  });
 }
 
 /**
