@@ -604,6 +604,19 @@ describe('TokenCounter', () => {
         expect(actorActual).toBe(expected);
       });
 
+      it('still counts PDFs at the provider endpoint for a direct router model', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ totalTokens: 777 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const model = new ModelRouterLanguageModel('google/gemini-2.5-flash');
+        const counter = new TokenCounter();
+        await counter.runWithModelContext({ provider: model.provider, modelId: model.modelId, model }, () =>
+          counter.countMessageAsync(pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }))),
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]![0]).toContain('gemini-2.5-flash:countTokens');
+      });
+
       it('invalidates persisted v8 PDF local-fallback estimates', async () => {
         vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
         globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as typeof fetch;
