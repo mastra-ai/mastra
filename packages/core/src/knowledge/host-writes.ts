@@ -78,6 +78,29 @@ export interface KnowledgeMovePageInput {
   /** The page's version as you read it. Default: its current version. */
   expectedVersion?: number;
   author?: string;
+  /**
+   * The page as the caller read it, by id and version, as in {@link KnowledgeUpsertPageInput}. The
+   * call refuses unless `scope#path` holds that page at that version, and moves it by id guarded by
+   * that version, so a page that took the path after the caller's read is never moved. If the page
+   * was edited, moved, removed, or replaced by a new page at the same path, before or after the
+   * lookup, it throws `KnowledgeConflictError` and moves nothing. Takes the place of `expectedVersion`.
+   */
+  expected?: { id: string; version: number };
+}
+
+/** @experimental */
+export interface KnowledgeRelinkPageInput {
+  /** The page's id. A removed page is still found by id. */
+  id: string;
+  /**
+   * What the write outside the host's by-ref methods changed:
+   * - `body`: the page's body. Its own links are synced.
+   * - `created`, `renamed`, `removed`: its own links are synced and pages linking to it, or by a
+   *   name or ref it answers to (or answered to), are re-resolved.
+   * - `moved`: every page in its subtree has its links synced, and links to any of them are
+   *   re-resolved.
+   */
+  change: 'body' | 'created' | 'renamed' | 'removed' | 'moved';
 }
 
 /**
@@ -339,12 +362,14 @@ export async function moveKnowledgePageAndRelink(
   input: MoveKnowledgePageInput,
 ): Promise<KnowledgePage> {
   const moved = await storage.movePage(input);
-  await updateKnowledgeLinks(warn, async () => {
-    // Every carried page may now sit in another scope, where its links by name resolve differently.
-    for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
-    await refreshKnowledgeLinksTo(storage, [moved], { withDescendants: true });
-  });
+  await updateKnowledgeLinks(warn, () => relinkMovedSubtree(storage, moved));
   return moved;
+}
+
+async function relinkMovedSubtree(storage: KnowledgeStorage, moved: KnowledgePage): Promise<void> {
+  // Every carried page may now sit in another scope, where its links by name resolve differently.
+  for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
+  await refreshKnowledgeLinksTo(storage, [moved], { withDescendants: true });
 }
 
 /** @internal */
@@ -359,6 +384,10 @@ export async function moveKnowledgePage(
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
+  const expected = input.expected;
+  if (expected && (page?.id !== expected.id || page.version !== expected.version)) {
+    throw new KnowledgeConflictError(expected.id);
+  }
   if (!scope || !page) throw new KnowledgeNotFoundError('page', ref);
   const template = await host.runtime.templatePageRef(page);
   if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to move it.`);
@@ -379,17 +408,37 @@ export async function moveKnowledgePage(
   try {
     return await moveKnowledgePageAndRelink(storage, host.warn, {
       id: page.id,
-      expectedVersion: input.expectedVersion ?? page.version,
+      expectedVersion: expected?.version ?? input.expectedVersion ?? page.version,
       parentId: parent.id,
       provenance,
     });
   } catch (error) {
+    // Removed after the read: a lost race when the caller named the page it read.
+    if (expected && (error as Error | undefined)?.name === 'KnowledgeNotFoundError') {
+      throw new KnowledgeConflictError(expected.id);
+    }
     if ((error as Error | undefined)?.name === 'KnowledgePageKeyConflictError') {
       const at = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
       throw new Error(`"${at}" already has a page with key "${page.key}"; move or rename that one first.`);
     }
     throw error;
   }
+}
+
+/**
+ * Runs the link-index steps the by-ref host writes run after their write, for a page written another
+ * way (by id through the store). Throws what the link update throws, so the caller can fall back to
+ * `reindexLinks()`.
+ * @internal
+ */
+export async function relinkKnowledgePage(host: KnowledgeHostWriter, input: KnowledgeRelinkPageInput): Promise<void> {
+  await host.runtime.resolve();
+  const storage = await host.getStorage();
+  const page = await storage.getPage({ id: input.id, read: 'all' });
+  if (!page) throw new KnowledgeNotFoundError('page', input.id);
+  if (input.change === 'moved') return relinkMovedSubtree(storage, page);
+  await syncKnowledgePageBodyLinks(storage, page);
+  if (input.change !== 'body') await refreshKnowledgeLinksTo(storage, [page]);
 }
 
 const MENTION = /\[\[([^[\]]+)\]\]/g;
