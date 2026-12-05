@@ -21,6 +21,8 @@ export interface TableProps extends ComponentProps<'table'> {
   variant?: TableVariant;
   columnDividers?: boolean;
   style?: CSSProperties;
+  /** Under the rows, inside the table's frame, such as its `Table.Pagination`. */
+  footer?: ReactNode;
 }
 
 const rowSize = {
@@ -30,7 +32,15 @@ const rowSize = {
 
 type TableFrameProps = Omit<TableProps, 'variant'> & { variant: TableVariant };
 
-function InsetTable({ className, columnDividers, ...props }: Omit<TableProps, 'variant' | 'size'>) {
+function TableFooter({ children }: { children: ReactNode }) {
+  return (
+    <div data-slot="table-footer" className="px-2 pt-2 pb-1">
+      {children}
+    </div>
+  );
+}
+
+function InsetTable({ className, columnDividers, footer, ...props }: Omit<TableProps, 'variant' | 'size'>) {
   return (
     <div
       data-slot="table-container"
@@ -47,13 +57,22 @@ function InsetTable({ className, columnDividers, ...props }: Omit<TableProps, 'v
           />
         </div>
       </div>
+      {footer && <TableFooter>{footer}</TableFooter>}
     </div>
   );
 }
 
-function TableFrame({ variant, size = 'default', className, columnDividers, ...props }: TableFrameProps) {
-  if (variant === 'inset') return <InsetTable className={className} columnDividers={columnDividers} {...props} />;
-  return <table className={cn('w-full', rowSize[size], className)} {...props} />;
+function TableFrame({ variant, size = 'default', className, columnDividers, footer, ...props }: TableFrameProps) {
+  if (variant === 'inset') {
+    return <InsetTable className={className} columnDividers={columnDividers} footer={footer} {...props} />;
+  }
+  if (!footer) return <table className={cn('w-full', rowSize[size], className)} {...props} />;
+  return (
+    <>
+      <table className={cn('w-full', rowSize[size], className)} {...props} />
+      <TableFooter>{footer}</TableFooter>
+    </>
+  );
 }
 
 export function Table({ variant = 'default', ...props }: TableProps) {
