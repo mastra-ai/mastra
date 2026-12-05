@@ -3,14 +3,20 @@ import type { SettingsManagedFactory } from '@mastra/playground-ui/domains/facto
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useParams } from 'react-router';
 
-import { useDeleteFactoryMutation, useFactoryQuery, useRenameFactoryMutation } from '../../../../hooks/useFactories';
+import {
+  useDeleteFactoryMutation,
+  useFactoryQuery,
+  useIsRenamingFactory,
+  useRenameFactoryMutation,
+} from '../../../../hooks/useFactories';
 
 import { EnvironmentSection, EnvironmentSkeleton } from './EnvironmentSection';
 
 function useManagedFactory(factoryId: string | undefined): SettingsManagedFactory {
   const factoryQuery = useFactoryQuery(factoryId);
   const factory = factoryQuery.data;
-  const renameMutation = useRenameFactoryMutation();
+  const renameMutation = useRenameFactoryMutation(factoryId);
+  const renamingInFlight = useIsRenamingFactory(factoryId);
   const deleteMutation = useDeleteFactoryMutation();
 
   if (!factoryId || (factoryQuery.isSuccess && !factory)) {
@@ -30,7 +36,7 @@ function useManagedFactory(factoryId: string | undefined): SettingsManagedFactor
         await renameMutation.mutateAsync({ factoryProjectId: factory.id, name });
         toast.success('Factory renamed');
       },
-      pending: renameMutation.isPending && renamingThisFactory,
+      pending: renamingInFlight || (renameMutation.isPending && renamingThisFactory),
       error:
         renameMutation.isError && renamingThisFactory
           ? renameMutation.error instanceof Error

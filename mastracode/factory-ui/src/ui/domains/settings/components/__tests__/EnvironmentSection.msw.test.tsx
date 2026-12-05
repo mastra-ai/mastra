@@ -540,4 +540,85 @@ describe('Environment settings', () => {
     await user.click(screen.getByRole('button', { name: 'Switch to second factory' }));
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Shared Name'));
   });
+
+  it('keeps rename pending state for a factory when switching away and back before the request settles', async () => {
+    let factoryAName = 'Factory A';
+    let pendingName = factoryAName;
+    let resolveRename!: (value: Response) => void;
+    const renameBodies: unknown[] = [];
+
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({
+          projects: [
+            { id: FACTORY_ID, name: factoryAName, repositories: [] },
+            { id: 'factory-b', name: 'Factory B', repositories: [] },
+          ],
+        }),
+      ),
+      http.get(ENVIRONMENT_URL, () => HttpResponse.json({ environment: environmentPayload() })),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-b/environment`, () =>
+        HttpResponse.json({ environment: environmentPayload() }),
+      ),
+      http.patch(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, async ({ request }) => {
+        const body = (await request.json()) as { name?: string };
+        renameBodies.push(body);
+        pendingName = body.name ?? factoryAName;
+        return new Promise<Response>(resolve => {
+          resolveRename = resolve;
+        });
+      }),
+    );
+
+    const user = userEvent.setup();
+    function SwitchFactories() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate(`/factories/${FACTORY_ID}/settings/factory`)}>Switch to A</button>
+          <button onClick={() => navigate('/factories/factory-b/settings/factory')}>Switch to B</button>
+        </>
+      );
+    }
+
+    renderWithProviders(
+      <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
+        <SwitchFactories />
+        <Routes>
+          <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const nameInput = await screen.findByRole('textbox', { name: 'Factory name' });
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Factory A Renamed');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(renameBodies).toEqual([{ name: 'Factory A Renamed' }]));
+    expect(screen.getByRole('textbox', { name: 'Factory name' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-busy', 'true');
+
+    // Switch to Factory B — B is not pending
+    await user.click(screen.getByRole('button', { name: 'Switch to B' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Factory B'));
+    expect(screen.getByRole('textbox', { name: 'Factory name' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-busy', 'true');
+
+    // Switch back to Factory A while PATCH is still unsettled — A must stay pending
+    await user.click(screen.getByRole('button', { name: 'Switch to A' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Factory A'));
+    expect(screen.getByRole('textbox', { name: 'Factory name' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-busy', 'true');
+
+    // Settle the rename request — input re-enables with the updated name
+    factoryAName = pendingName;
+    resolveRename(HttpResponse.json({ project: { id: FACTORY_ID, name: factoryAName, repositories: [] } }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toHaveValue('Factory A Renamed'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Factory name' })).toBeEnabled());
+
+    await user.clear(screen.getByRole('textbox', { name: 'Factory name' }));
+    await user.type(screen.getByRole('textbox', { name: 'Factory name' }), 'Factory A Final');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+  });
 });

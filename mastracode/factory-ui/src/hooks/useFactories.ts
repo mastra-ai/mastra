@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../api/config';
@@ -128,20 +128,32 @@ export function useUnlinkRepositoryMutation() {
   });
 }
 
-export function useRenameFactoryMutation() {
+const renameFactoryMutationKey = (factoryProjectId: string | undefined) =>
+  ['factory', 'project', factoryProjectId ?? null, 'rename'] as const;
+
+export function useRenameFactoryMutation(factoryProjectId?: string) {
   const { baseUrl } = useApiConfig();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ factoryProjectId, name }: { factoryProjectId: string; name: string }) =>
-      updateFactoryProject(baseUrl, factoryProjectId, { name }),
-    onSuccess: (updated, { factoryProjectId }) => {
+    mutationKey: factoryProjectId ? renameFactoryMutationKey(factoryProjectId) : undefined,
+    mutationFn: ({ factoryProjectId: targetId, name }: { factoryProjectId: string; name: string }) =>
+      updateFactoryProject(baseUrl, targetId, { name }),
+    onSuccess: (updated, { factoryProjectId: targetId }) => {
       queryClient.setQueryData<FactoryProject[]>(queryKeys.factories(), current =>
-        current?.map(factory => (factory.id === factoryProjectId ? { ...factory, name: updated.name } : factory)),
+        current?.map(factory => (factory.id === targetId ? { ...factory, name: updated.name } : factory)),
       );
       invalidateFactories(queryClient);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(factoryProjectId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(targetId) });
     },
   });
+}
+
+export function useIsRenamingFactory(factoryProjectId: string | undefined) {
+  return (
+    useIsMutating({
+      mutationKey: renameFactoryMutationKey(factoryProjectId),
+    }) > 0
+  );
 }
 
 export function useDeleteFactoryMutation() {
