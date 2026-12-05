@@ -221,6 +221,28 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(automaticOut)).toEqual([1, 5, 8]);
   });
 
+  it('counts tool marks only for the tools the step sends', async () => {
+    const processor = new AnthropicCacheProcessor();
+    const state: Record<string, unknown> = {};
+    await processor.processInputStep({
+      tools: {
+        a: { providerOptions: oneHour },
+        b: { providerOptions: oneHour },
+        c: { providerOptions: oneHour },
+        d: { providerOptions: oneHour },
+        lookup: {},
+      },
+      activeTools: ['lookup'],
+      providerOptions: {},
+      state,
+    } as never);
+    const { prompt, messageList } = memoryRequest('new');
+    const out = await run(processor, prompt, { messageList, state });
+
+    // The four marked tools are not sent, so all four slots stay free for the prompt.
+    expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
+  });
+
   it('counts marks already on the prompt toward the limit', async () => {
     const { prompt, messageList } = memoryRequest('new');
     prompt[0] = { ...prompt[0]!, providerOptions: oneHour } as LanguageModelV2Prompt[number];
