@@ -22,13 +22,13 @@ export interface CardDraftFrameValues {
   controls?: CardControls;
 }
 
-/** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined off a draft. */
+/** The header and panel of `draft`'s page: the card's stage bar, and the card. Undefined without a draft. */
 export function useCardDraftFrame(
   draft: CardDraftFrameCard | undefined,
   { overview, controls }: CardDraftFrameValues = {},
 ): SessionFrameSlots | undefined {
-  const { factoryProjectId, workItemId } = useSessionHost();
-  if (!draft || !workItemId || !factoryProjectId) return undefined;
+  const { factoryProjectId } = useSessionHost();
+  if (!draft || !factoryProjectId) return undefined;
   const { item, board } = draft;
 
   return {
