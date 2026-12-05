@@ -6,16 +6,15 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { getGlobalMcpPath } from '@mastra/code-sdk/mcp/config';
 
+const SQLITE_BUSY = 5;
 const usage = 'Usage: mastracode mcp add --transport http <name> <url>\nAdds a server to ~/.mastracode/mcp.json.\n';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -38,25 +37,22 @@ async function addServer(path: string, name: string, url: string): Promise<strin
     return `Cannot read ${path} or prepare it for writing.`;
   }
 
-  const lockPath = `${filePath}.lock`;
-  const deadline = performance.now() + 2_000;
-  for (;;) {
-    try {
-      mkdirSync(lockPath, { mode: 0o700 });
-      break;
-    } catch (error) {
-      if (!isObject(error) || error.code !== 'EEXIST') return `Cannot lock ${path} for writing.`;
-      if (performance.now() >= deadline) {
-        return `Timed out waiting for ${path} to be unlocked. If no add command is running, check for a leftover lock at ${lockPath}.`;
-      }
-      await delay(25);
-    }
-  }
-
+  const { DatabaseSync } = await import('node:sqlite');
   try {
-    return writeServer(path, filePath, name, url);
-  } finally {
-    rmdirSync(lockPath);
+    // Keep the sidecar inode stable across config replacements. SQLite releases
+    // the OS lock even if the writer dies before it can close the connection.
+    const lock = new DatabaseSync(`${filePath}.lock.sqlite`);
+    try {
+      lock.exec('PRAGMA busy_timeout = 2000; BEGIN IMMEDIATE;');
+      return writeServer(path, filePath, name, url);
+    } finally {
+      lock.close();
+    }
+  } catch (error) {
+    if (isObject(error) && error.errcode === SQLITE_BUSY) {
+      return `Timed out waiting for ${path} to be unlocked.`;
+    }
+    return `Cannot lock ${path} for writing.`;
   }
 }
 

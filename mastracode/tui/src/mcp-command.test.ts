@@ -1,10 +1,12 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -134,6 +136,46 @@ describe('mastracode mcp', () => {
     expect(Object.keys(mcpServers).sort()).toEqual([...names, 'sibling'].sort());
     for (const server of names) expect(mcpServers[server]).toEqual({ url });
     expect(mcpServers.sibling).toEqual(existing.mcpServers.sibling);
+  }, 20_000);
+
+  it('keeps out a second writer and recovers when the first writer is killed', async () => {
+    mkdirSync(dirname(config));
+    writeFileSync(config, '{}');
+    // Stop the real CLI at the config read, after it has acquired the lock.
+    const preload = join(temp, 'pause-writer.cjs');
+    writeFileSync(
+      preload,
+      `const fs = require('node:fs');
+      const read = fs.readFileSync;
+      fs.readFileSync = function (path, ...args) {
+        if (path === ${JSON.stringify(realpathSync(config))}) {
+          fs.writeSync(1, 'holding lock');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+        }
+        return read.call(this, path, ...args);
+      };
+      require('node:module').syncBuiltinESMExports();`,
+    );
+    const writer = spawn(process.execPath, ['--require', preload, '--import', tsx, entry, 'mcp', ...add], {
+      ...nodeOptions(),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      killSignal: 'SIGKILL',
+    });
+    const exited = once(writer, 'exit');
+    try {
+      const ready = once(writer.stdout, 'data').then(([chunk]) => String(chunk));
+      expect(await Promise.race([ready, exited.then(() => 'writer exited')])).toBe('holding lock');
+      const blocked = cli(...add);
+      expect(blocked.status, blocked.stderr).toBe(1);
+      expect(blocked.stderr).toContain('Timed out waiting');
+      expect(readFileSync(config, 'utf8')).toBe('{}');
+    } finally {
+      writer.kill('SIGKILL');
+      await exited;
+    }
+    const next = cli(...add);
+    expect(next.status, next.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ mcpServers: { [name]: { url } } });
   }, 20_000);
 
   it.skipIf(process.platform === 'win32')(
