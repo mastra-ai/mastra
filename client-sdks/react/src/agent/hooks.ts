@@ -227,6 +227,11 @@ export interface MastraChatProps {
    * chunk and skips run parts already covered by it. Requires thread signals.
    */
   withInitialHistory?: boolean | { perPage?: number };
+  /**
+   * The thread is not created yet. Nothing is subscribed for it until a send creates it,
+   * so a host can name the thread before it exists.
+   */
+  newThread?: boolean;
 }
 
 interface SharedArgs {
@@ -282,6 +287,8 @@ export type StreamArgs = SharedArgs & {
   /**
    * Client-generated correlation id stamped on the optimistic pending bubble
    * and the outgoing message metadata so the server echo can reconcile them.
+   * `sendMessage` mints one on the thread-signals path; pass your own to keep
+   * the id a message you already show is keyed by.
    */
   clientMessageId?: string;
   /** Custom user-message metadata sent alongside the thread signal. */
@@ -316,6 +323,32 @@ const showsFailure = (conversation: MastraDBMessage[], runId: string, error: unk
       message.content.metadata?.runId === runId &&
       message.content.parts.some(part => part.type === 'text' && part.text === failureText(error)),
   );
+
+const threadSubscriptionKey = ({
+  agentId,
+  resourceId,
+  threadId,
+  streamPath,
+  historyConfigKey,
+}: {
+  agentId: string;
+  resourceId?: string;
+  threadId: string;
+  streamPath?: string;
+  historyConfigKey: string;
+}) => `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`;
+
+// A caller that already shows the message keys it by this id, so the bubble stays the same element.
+const withClientMessageKey = (message: MastraDBMessage, clientMessageId: string | undefined): MastraDBMessage =>
+  clientMessageId
+    ? {
+        ...message,
+        content: {
+          ...message.content,
+          metadata: { ...message.content.metadata, [CLIENT_MESSAGE_ID_KEY]: clientMessageId },
+        },
+      }
+    : message;
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
 // last message. A conversation holding none of the run's messages can't place it, and stays as it is.
@@ -381,6 +414,7 @@ export const useChat = ({
   enableThreadSignals = false,
   streamPath,
   withInitialHistory,
+  newThread,
 }: MastraChatProps) => {
   const threadSignalsDisabled = enableThreadSignals === false;
   const _currentRunId = useRef<string | undefined>(undefined);
@@ -448,7 +482,7 @@ export const useChat = ({
       : `history:${withInitialHistory.perPage ?? ''}`;
   const openSubscriptionKey =
     !threadSignalsDisabled && threadId
-      ? `${agentId}:${resourceId || agentId}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`
+      ? threadSubscriptionKey({ agentId, resourceId: resourceId || agentId, threadId, streamPath, historyConfigKey })
       : undefined;
   const initialHistoryPagination: { hasMore: boolean } | undefined =
     withInitialHistory && openSubscriptionKey && subscriptionPagination?.key === openSubscriptionKey
@@ -718,7 +752,7 @@ export const useChat = ({
 
   const ensureThreadSubscription = useCallback(
     async ({ threadId, resourceId }: { threadId: string; resourceId?: string }) => {
-      const subscriptionKey = `${agentId}:${resourceId ?? ''}:${threadId}:${streamPath ?? ''}:${historyConfigKey}`;
+      const subscriptionKey = threadSubscriptionKey({ agentId, resourceId, threadId, streamPath, historyConfigKey });
       if (_threadSubscriptionKeyRef.current === subscriptionKey && _threadSubscriptionPromiseRef.current) {
         await _threadSubscriptionPromiseRef.current;
         return;
@@ -962,13 +996,28 @@ export const useChat = ({
       closeThreadSubscription();
       return;
     }
+    // A thread that does not exist yet has nothing to follow, and the server answers its subscription with a 404
+    // that would turn thread signals off; its first send opens the subscription.
+    if (newThread) {
+      if (_threadSubscriptionKeyRef.current !== openSubscriptionKey) closeThreadSubscription();
+      return;
+    }
 
     void ensureThreadSubscription({ threadId, resourceId: resourceId || agentId }).catch(error => {
       if (!isAbortError(error)) {
         console.error('[useChat] Thread subscription failed', error);
       }
     });
-  }, [agentId, closeThreadSubscription, ensureThreadSubscription, resourceId, threadId, threadSignalsDisabled]);
+  }, [
+    agentId,
+    closeThreadSubscription,
+    ensureThreadSubscription,
+    newThread,
+    openSubscriptionKey,
+    resourceId,
+    threadId,
+    threadSignalsDisabled,
+  ]);
 
   const generate = async ({
     coreUserMessages,
@@ -1319,7 +1368,11 @@ export const useChat = ({
               type: 'user-message',
               contents: messageContents,
               ...(attributes ? { attributes } : {}),
-              ...(metadata ? { metadata } : {}),
+              ...(clientMessageId || metadata
+                ? {
+                    metadata: { ...metadata, ...(clientMessageId ? { [CLIENT_MESSAGE_ID_KEY]: clientMessageId } : {}) },
+                  }
+                : {}),
             },
             resourceId: resourceId || agentId,
             threadId,
@@ -1335,7 +1388,11 @@ export const useChat = ({
           }
           if (isThreadSignalUnsupportedError(signalError)) {
             markThreadSignalsUnsupported();
-            setMessages(prev => [...prev, fromCoreUserMessagesToMastraDBMessage(coreUserMessages)]);
+            // The turn goes out on the legacy route instead: its bubble stays, no longer pending, under the same key.
+            setMessages(prev => [
+              ...prev.filter(message => message.id !== resolvedSignalId),
+              withClientMessageKey(fromCoreUserMessagesToMastraDBMessage(coreUserMessages), clientMessageId),
+            ]);
             await streamWithLegacyRoute();
             return;
           }
@@ -1752,7 +1809,9 @@ export const useChat = ({
         ? `client-set-${uuid()}`
         : undefined;
     const signalId = clientSetId;
-    const clientMessageId = clientSetId;
+    // A caller that already shows the message under its own id passes it here, so the echo keeps that key.
+    const requestedClientMessageId = 'clientMessageId' in args ? args.clientMessageId : undefined;
+    const clientMessageId = clientSetId && (requestedClientMessageId ?? clientSetId);
 
     if (signalId) {
       // Signal path: append the user turn optimistically as `pending` with a
@@ -1767,7 +1826,7 @@ export const useChat = ({
       const pendingMessage = { ...dbUserMessage, id: clientSetId, content: { ...dbUserMessage.content, metadata } };
       setMessages(s => [...s, pendingMessage]);
     } else {
-      setMessages(s => [...s, dbUserMessage]);
+      setMessages(s => [...s, withClientMessageKey(dbUserMessage, requestedClientMessageId)]);
     }
 
     try {
