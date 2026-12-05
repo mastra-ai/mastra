@@ -19,6 +19,8 @@ import { GithubIntakeSection } from './GithubIntakeSection';
 import { GitLabIntakeSection } from './GitLabIntakeSection';
 import { IncidentioIntakeSection, isIncidentioDirectConfigured } from './IncidentioIntakeSection';
 import { JiraIntakeSection } from './JiraIntakeSection';
+import { useMastraAlertsStatusQuery } from '../../../../hooks/useMastraAlertsStatus';
+import { AlertsIntakeSection, MASTRA_ALERTS_INTEGRATION_ID } from './AlertsIntakeSection';
 import { LinearIntakeSection } from './LinearIntakeSection';
 import { useVantaStatusQuery, VantaIntakeSection } from './VantaIntakeSection';
 
@@ -54,6 +56,7 @@ function useFactoryIntakeSources(): IntakeSettingsSources {
   const incidentioConnections = usePlatformConnectionsQuery('incident-io');
   const vanta = useVantaStatusQuery();
   const vantaConnections = usePlatformConnectionsQuery('vanta', Boolean(vanta.data));
+  const alerts = useMastraAlertsStatusQuery();
 
   if (configQuery.isPending) return { status: 'pending' };
   if (!configQuery.data) return { status: 'error', onRetry: () => void configQuery.refetch() };
@@ -106,6 +109,11 @@ function useFactoryIntakeSources(): IntakeSettingsSources {
     Boolean(vantaConnections.data?.length),
     vantaConnections.isError && isPlatformConnectUnavailableError(vantaConnections.error),
   );
+  // A failed status read stays listed, with its Retry; only a confirmed 404 (null) hides the source.
+  const alertsListing = sourceListing(
+    Boolean(alerts.data?.connected || props.config[MASTRA_ALERTS_INTEGRATION_ID]?.enabled),
+    alerts.isError,
+  );
   // Pass gated queries down: a new observer on an errored query refetches on mount and loops the gate.
   const sources = [
     {
@@ -153,6 +161,15 @@ function useFactoryIntakeSources(): IntakeSettingsSources {
                 connectionsQuery={vantaConnections}
               />
             ),
+          },
+        ]
+      : []),
+    ...(alerts.data || alerts.isError
+      ? [
+          {
+            id: 'mastra-alerts',
+            listing: alertsListing,
+            content: <AlertsIntakeSection {...props} listed={alertsListing !== 'available'} statusQuery={alerts} />,
           },
         ]
       : []),
