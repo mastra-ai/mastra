@@ -61,6 +61,7 @@ import type { ChatChannelRenderContext } from './output-processor';
 import { ChatChannelProcessor } from './processor';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus, threadLinkOptions } from './reply-mode';
 import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from './reply-tool';
+import { annotateSlackMentions } from './slack-mention-labels';
 import { MastraStateAdapter } from './state-adapter';
 import { extractErrorMessage } from './stream-helpers';
 import type { PendingApprovalRecord } from './stream-helpers';
@@ -1878,7 +1879,7 @@ export class AgentChannels {
       }
     }
 
-    const messageTexts = batch.map(m => messageText(m));
+    const messageTexts = await Promise.all(batch.map(m => this.agentMessageText(m, platform, chatThread)));
     const text = [legacyHistoryBlock, ...messageTexts].filter(Boolean).join('\n\n');
     const attachments = batch.flatMap(m => m.attachments ?? []).filter(a => a.url || a.fetchData);
     this.log('debug', 'Attachments', {
@@ -2172,6 +2173,20 @@ export class AgentChannels {
   }
 
   /**
+   * The text the agent sees for a message. On Slack, mentions are restored to
+   * `<@U123|Name>` so the agent can mention those people back (see
+   * {@link annotateSlackMentions}).
+   */
+  private async agentMessageText(message: Message, platform: string, chatThread: Thread): Promise<string> {
+    const text = messageText(message);
+    if (platform !== 'slack' || !text) return text;
+    // The Slack adapter scopes its user cache by installation in multi-workspace mode.
+    const adapter = chatThread.adapter as { installationCacheScope?: () => string };
+    const cacheScope = typeof adapter.installationCacheScope === 'function' ? adapter.installationCacheScope() : '';
+    return annotateSlackMentions({ state: this.stateAdapter, raw: message.raw, text, cacheScope });
+  }
+
+  /**
    * Build the history rows, in order: root, gap marker (when messages were
    * omitted), then the recent window oldest first. Each row carries the same
    * attribution the live path emits plus `source: 'thread-history'`, its
@@ -2210,7 +2225,7 @@ export class AgentChannels {
 
     for (const { message, gapAfter } of ordered) {
       const createdAt = resolveCreatedAt(message);
-      const text = messageText(message);
+      const text = await this.agentMessageText(message, platform, chatThread);
       const parts: Exclude<AgentSignalContents, string> = [
         ...(text ? [{ type: 'text' as const, text }] : []),
         ...(await this.attachmentsToParts(message.attachments ?? [], requestContext)),
