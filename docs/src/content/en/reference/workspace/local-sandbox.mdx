@@ -155,6 +155,14 @@ Configuration options for native OS sandboxing (used with `isolation: 'seatbelt'
     isOptional: true,
   },
   {
+    name: 'disableUserNamespaces',
+    type: 'boolean',
+    description:
+      "Stop sandboxed commands from creating their own user namespaces (Linux only). Adds `--unshare-user --disable-userns` to the generated bwrap arguments, so commands such as `unshare -U` fail inside the sandbox. Requires bubblewrap 0.8.0 or later. Ignored when `bwrapArgs` is set.",
+    isOptional: true,
+    defaultValue: 'false',
+  },
+  {
     name: 'allowSystemBinaries',
     type: 'boolean',
     description: 'Allow read access to standard system binary paths (/bin, /usr/bin, etc.).',
