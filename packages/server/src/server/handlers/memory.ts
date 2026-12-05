@@ -1437,29 +1437,46 @@ export const LIST_THREADS_ROUTE = createRoute({
       if (agent && isGateway) {
         const gwClient = getGatewayClient(mastra);
         if (gwClient) {
-          const initialResult = await gwClient.listThreads({
+          if (shouldFilterThreadsWithFGA(mastra, requestContext)) {
+            const initialResult = await gwClient.listThreads({
+              resourceId: effectiveResourceId,
+              limit: 1,
+              offset: 0,
+            });
+            const allThreads =
+              initialResult.total > 0
+                ? (
+                    await gwClient.listThreads({
+                      resourceId: effectiveResourceId,
+                      limit: initialResult.total,
+                      offset: 0,
+                    })
+                  ).threads.map(toLocalThread)
+                : [];
+            const accessibleThreads = await filterAccessibleThreads({ mastra, requestContext, threads: allThreads });
+            return paginateThreads({
+              threads: sanitizeLegacyThreadListOrThrow(accessibleThreads),
+              page,
+              perPage,
+            });
+          }
+
+          // Gateway memory cannot branch, so only the rows on this page are checked for branch markers.
+          const effectivePage = page ?? 0;
+          const effectivePerPage = perPage ?? 100;
+          const offset = effectivePage * effectivePerPage;
+          const result = await gwClient.listThreads({
             resourceId: effectiveResourceId,
-            limit: 1,
-            offset: 0,
+            limit: effectivePerPage,
+            offset,
           });
-          const allThreads =
-            initialResult.total > 0
-              ? (
-                  await gwClient.listThreads({
-                    resourceId: effectiveResourceId,
-                    limit: initialResult.total,
-                    offset: 0,
-                  })
-                ).threads.map(toLocalThread)
-              : [];
-          const authorizedThreads = shouldFilterThreadsWithFGA(mastra, requestContext)
-            ? await filterAccessibleThreads({ mastra, requestContext, threads: allThreads })
-            : allThreads;
-          return paginateThreads({
-            threads: sanitizeLegacyThreadListOrThrow(authorizedThreads),
-            page,
-            perPage,
-          });
+          return {
+            threads: sanitizeLegacyThreadListOrThrow(result.threads.map(toLocalThread)),
+            page: effectivePage,
+            perPage: effectivePerPage,
+            total: result.total,
+            hasMore: offset + result.threads.length < result.total,
+          };
         }
       }
 
@@ -1600,17 +1617,8 @@ export const GET_THREAD_BY_ID_ROUTE = createRoute({
             };
           }
           const thread = toLocalThread(result.thread);
-          const gatewayThreadCount = await gwClient.listThreads({ resourceId: thread.resourceId, limit: 1, offset: 0 });
-          const gatewayThreads =
-            gatewayThreadCount.total > 0
-              ? (
-                  await gwClient.listThreads({
-                    resourceId: thread.resourceId,
-                    limit: gatewayThreadCount.total,
-                    offset: 0,
-                  })
-                ).threads.map(toLocalThread)
-              : [];
+          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
+          const gatewayThreads = [thread];
           assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId!, threads: gatewayThreads });
           await enforceThreadAccess({
             mastra,
@@ -1723,21 +1731,8 @@ export const LIST_MESSAGES_ROUTE = createRoute({
             throwThreadBranchNotFound();
           }
           const gatewayThread = toLocalThread(threadResult.thread);
-          const gatewayThreadCount = await gwClient.listThreads({
-            resourceId: gatewayThread.resourceId,
-            limit: 1,
-            offset: 0,
-          });
-          const gatewayThreads =
-            gatewayThreadCount.total > 0
-              ? (
-                  await gwClient.listThreads({
-                    resourceId: gatewayThread.resourceId,
-                    limit: gatewayThreadCount.total,
-                    offset: 0,
-                  })
-                ).threads.map(toLocalThread)
-              : [];
+          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
+          const gatewayThreads = [gatewayThread];
           assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId, threads: gatewayThreads });
           await enforceThreadAccess({
             mastra,
@@ -1872,21 +1867,8 @@ export const GET_WORKING_MEMORY_ROUTE = createRoute({
         const threadResult = await gwClient.getThread(effectiveThreadId!);
         if (!threadResult) throwThreadBranchNotFound();
         const gatewayThread = toLocalThread(threadResult.thread);
-        const gatewayThreadCount = await gwClient.listThreads({
-          resourceId: gatewayThread.resourceId,
-          limit: 1,
-          offset: 0,
-        });
-        const gatewayThreads =
-          gatewayThreadCount.total > 0
-            ? (
-                await gwClient.listThreads({
-                  resourceId: gatewayThread.resourceId,
-                  limit: gatewayThreadCount.total,
-                  offset: 0,
-                })
-              ).threads.map(toLocalThread)
-            : [];
+        // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
+        const gatewayThreads = [gatewayThread];
         const visibleThread = assertLegacyThreadAvailableOrThrow({
           threadId: effectiveThreadId!,
           threads: gatewayThreads,
@@ -2384,21 +2366,8 @@ export const DELETE_THREAD_ROUTE = createRoute({
           const existing = await gwClient.getThread(effectiveThreadId!);
           if (!existing) throwThreadBranchNotFound();
           const gatewayThread = toLocalThread(existing.thread);
-          const gatewayThreadCount = await gwClient.listThreads({
-            resourceId: gatewayThread.resourceId,
-            limit: 1,
-            offset: 0,
-          });
-          const gatewayThreads =
-            gatewayThreadCount.total > 0
-              ? (
-                  await gwClient.listThreads({
-                    resourceId: gatewayThread.resourceId,
-                    limit: gatewayThreadCount.total,
-                    offset: 0,
-                  })
-                ).threads.map(toLocalThread)
-              : [];
+          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
+          const gatewayThreads = [gatewayThread];
           assertLegacyThreadAvailableOrThrow({ threadId: effectiveThreadId!, threads: gatewayThreads });
           await enforceThreadAccess({
             mastra,
@@ -3079,21 +3048,8 @@ export const SEARCH_MEMORY_ROUTE = createRoute({
           const threadResult = await gatewayClient.getThread(effectiveThreadId);
           if (!threadResult) throwThreadBranchNotFound();
           const gatewayThread = toLocalThread(threadResult.thread);
-          const gatewayThreadCount = await gatewayClient.listThreads({
-            resourceId: gatewayThread.resourceId,
-            limit: 1,
-            offset: 0,
-          });
-          const gatewayThreads =
-            gatewayThreadCount.total > 0
-              ? (
-                  await gatewayClient.listThreads({
-                    resourceId: gatewayThread.resourceId,
-                    limit: gatewayThreadCount.total,
-                    offset: 0,
-                  })
-                ).threads.map(toLocalThread)
-              : [];
+          // Gateway memory cannot branch and its thread list has no metadata filter, so check only this row.
+          const gatewayThreads = [gatewayThread];
           const visibleThread = assertLegacyThreadAvailableOrThrow({
             threadId: effectiveThreadId,
             threads: gatewayThreads,
