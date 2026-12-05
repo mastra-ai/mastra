@@ -115,6 +115,43 @@ describe('a start whose dispatch publish rejected', () => {
     expect(await h.status(run.runId)).toBe('success');
   });
 
+  // Storage fails the caller's write that would settle the run, so whether a worker took the start is unknown: the
+  // caller gets its error, unmarked, and the worker that took the start ends the run.
+  it('whose settle storage refused: the caller gets the error unmarked, and the worker ends the run once', async () => {
+    const h = await host();
+    const opened = Promise.withResolvers<void>();
+    h.state.gate = opened.promise;
+    const publish = h.pubsub.publish.bind(h.pubsub);
+    h.pubsub.publish = async (topic, event, options) => {
+      await publish(topic, event, options);
+      if (topic === 'workflows' && event.type === 'workflow.start') {
+        await vi.waitFor(() => expect(h.state.executions).toBe(1));
+        throw new Error('lost reply');
+      }
+    };
+    const refused = vi.fn();
+    for (const method of ['updateWorkflowState', 'updateWorkflowRunHeader'] as const) {
+      const original = (h.workflows as any)[method].bind(h.workflows);
+      vi.spyOn(h.workflows as any, method).mockImplementation(async (args: any) => {
+        if (args?.opts?.status === 'failed' && args.opts.expectedStatus === 'pending') {
+          refused();
+          throw new Error('storage unavailable');
+        }
+        return original(args);
+      });
+    }
+
+    const run = await h.workflow.createRun();
+    const error = await rejectionOf(run.start({ inputData: { city: 'Paris' } }));
+    expect((error as Error).message).toBe('lost reply');
+    expect(isUndispatched(error)).toBe(false);
+    expect(refused).toHaveBeenCalledTimes(1);
+    opened.resolve();
+
+    await vi.waitFor(async () => expect(await h.status(run.runId)).toBe('success'));
+    expect(h.state.executions).toBe(1);
+  });
+
   // The publish rejects before the broker delivered it; the caller settles the run, then the start arrives late.
   it('is settled failed by the caller, and a worker that gets it later drops it', async () => {
     const h = await host();
