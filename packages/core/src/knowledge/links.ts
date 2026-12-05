@@ -301,7 +301,7 @@ async function linkSources(
 export async function refreshKnowledgeLinksTo(
   storage: KnowledgeStorage,
   pages: KnowledgePage[],
-  options: { withDescendants?: boolean; maxSources?: number } = {},
+  options: { withDescendants?: boolean; maxSources?: number; formerNames?: string[] } = {},
 ): Promise<void> {
   const maxSources = options.maxSources ?? MAX_KNOWLEDGE_LINK_REFRESH_SOURCES;
   const affected = options.withDescendants
@@ -309,6 +309,8 @@ export async function refreshKnowledgeLinksTo(
     : pages;
   const refs = new Set<string>();
   const names = new Set<string>();
+  // A renamed page frees its former name: a link by it left unresolved by the tie may now resolve.
+  for (const name of options.formerNames ?? []) refs.add(knowledgeLinkRefKey(name));
   for (const page of affected) {
     // A removed page still frees its name: a link left unresolved by the tie may now resolve.
     for (const key of await pageRefKeys(storage, page)) refs.add(key);
