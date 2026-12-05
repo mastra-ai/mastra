@@ -824,14 +824,20 @@ export const accumulateChunk = ({ chunk, conversation, metadata }: AccumulateChu
           result.map(message =>
             message.id === signalId && message.content.metadata?.status === 'pending'
               ? reconcilePendingUserEcho(message, (chunk as any).data.contents, metadata, {
-                  keepClientMessageId: false,
+                  // A row a caller keyed keeps its key, so it stays the same element.
+                  keepClientMessageId: true,
                 })
               : message,
           ),
         );
       }
 
-      const userMessages = signalContentsToUserMessages((chunk as any).data.contents, metadata);
+      // A message the caller already shows (sent while idle, so with no pending copy) keeps the key it showed under.
+      const echoMetadata =
+        typeof echoedClientMessageId === 'string'
+          ? { ...metadata, [CLIENT_MESSAGE_ID_KEY]: echoedClientMessageId }
+          : metadata;
+      const userMessages = signalContentsToUserMessages((chunk as any).data.contents, echoMetadata);
       if (!userMessages.length) return result;
 
       const messageIdPrefix = typeof signalId === 'string' ? signalId : `signal-${chunk.runId}-${Date.now()}`;

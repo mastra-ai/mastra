@@ -813,6 +813,7 @@ describe('ManagedAgentSessionProvider', () => {
       { order: 'the server shows it before the queue answers, and its run starts', answerFirst: false, end: 'starts' },
       { order: 'the queue answers before the server shows it, and its run starts', answerFirst: true, end: 'starts' },
       { order: 'the queue answers, then the server cancels it', answerFirst: true, end: 'cancelled' },
+      { order: 'the thread is idle, so its run starts with no queued copy', answerFirst: true, end: 'idle' },
     ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst, end }) => {
       const answer = Promise.withResolvers<void>();
       let queued: unknown;
@@ -856,6 +857,17 @@ describe('ManagedAgentSessionProvider', () => {
       };
 
       if (answerFirst) await answerQueue();
+      if (end === 'idle') {
+        // An idle thread starts the run at once: the server's only copy is the delivered one, keyed as the prompt.
+        await thread.emit({
+          type: 'data-user-message',
+          runId: 'run-2',
+          from: 'AGENT',
+          data: { id: 'signal-2', type: 'user', contents: 'And after lunch?', metadata: { clientMessageId } },
+        });
+        expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+        return;
+      }
       await thread.emit({
         type: 'data-user-message-pending',
         runId: 'run-1',

@@ -134,12 +134,13 @@ describe('useChat sendMessage metadata', () => {
         message: 'hello',
         threadId: 'thread-1',
         metadata: { source: 'quick-action' },
+        clientMessageId: 'shown-1',
       });
     });
 
     expect(signals).toHaveLength(1);
-    // The fallback carries the bubble's client key too, so its echo keeps the bubble.
-    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action', clientMessageId: expect.any(String) });
+    // The fallback carries the shown bubble's key too, so its echo keeps the bubble.
+    expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action', clientMessageId: 'shown-1' });
   });
 
   it('leaves the outgoing message unchanged when no metadata is provided', async () => {
