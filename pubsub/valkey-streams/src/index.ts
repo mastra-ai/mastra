@@ -1,6 +1,6 @@
 import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
-import { ConnectionError, TimeoutError } from '@valkey/valkey-glide';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
+import { ConnectionError, TimeoutError } from '@valkey/valkey-glide';
 import { createClient } from './client.js';
 import type { ValkeyClientOptions, ValkeyClientType } from './client.js';
 
