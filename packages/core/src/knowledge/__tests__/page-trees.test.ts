@@ -218,6 +218,30 @@ describe('page-tree limits', () => {
     expect(await live(root.id)).toBe(true);
   });
 
+  it('stops reading a refused tree once it passes the delete limit', async () => {
+    const { knowledge, live } = setup();
+    const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'flat', name: 'Flat' })).page;
+    const store = await knowledge.getStorage();
+    // One wide parent with 4,000 children; reading all of them takes 40 list calls, and each child is a parent too.
+    for (let i = 0; i < 4_000; i++) {
+      await store.createPage({ parentId: root.id, name: `Flat ${i}`, provenance: { author: 'host' } });
+    }
+    let reads = 0;
+    const listChildPages = store.listChildPages.bind(store);
+    store.listChildPages = input => {
+      reads++;
+      return listChildPages(input);
+    };
+
+    await expect(knowledge.removePage({ id: root.id })).rejects.toThrow('"Flat" has more than 2000 pages with it');
+    await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 4_001 })).rejects.toThrow(
+      'one delete takes at most 2000 pages',
+    );
+    // 2,001 pages at 100 a read is 21 reads per call.
+    expect(reads).toBeLessThanOrEqual(2 * 21);
+    expect(await live(root.id)).toBe(true);
+  });
+
   it('moves a 10,000-page tree in one call and refuses 10,001', async () => {
     const { knowledge } = setup();
     const { pages } = await wiki(knowledge, 10_001);

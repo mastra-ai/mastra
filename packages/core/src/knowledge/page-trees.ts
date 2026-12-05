@@ -32,7 +32,7 @@ export interface KnowledgePageTreeDelete {
 
 /** The refusal for a page with child pages, naming how many pages a delete with children would take. @internal */
 export async function knowledgePageHasChildrenMessage(storage: KnowledgeStorage, page: KnowledgePage): Promise<string> {
-  const count = (await knowledgeSubtree(storage, page)).length;
+  const count = (await knowledgeSubtree(storage, page, MAX_KNOWLEDGE_DELETE_PAGES)).length;
   if (count > MAX_KNOWLEDGE_DELETE_PAGES) return tooLarge(page);
   return `"${page.name}" has child pages: ${count} pages with it. To delete them all, pass withChildren: true and expectedPages: ${count}.`;
 }
@@ -43,7 +43,7 @@ function tooLarge(page: KnowledgePage): string {
 
 /** Every page of the subtree, root first, refused past the cap or at a count other than `expectedPages`. */
 async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTreeDelete): Promise<KnowledgePage[]> {
-  const pages = await knowledgeSubtree(storage, input.page);
+  const pages = await knowledgeSubtree(storage, input.page, MAX_KNOWLEDGE_DELETE_PAGES);
   if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES) throw new Error(tooLarge(input.page));
   if (pages.length !== input.expectedPages) {
     throw new Error(

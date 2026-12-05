@@ -165,10 +165,17 @@ function refKeysOf(page: KnowledgePage, parents: KnowledgePage[]): string[] {
   return keys;
 }
 
-/** The page and its live ordinary descendants, at most {@link MAX_KNOWLEDGE_MOVE_PAGES} + 1. */
-export async function knowledgeSubtree(storage: KnowledgeStorage, root: KnowledgePage): Promise<KnowledgePage[]> {
+/**
+ * The page and its live ordinary descendants, breadth first, at most `max` + 1: reading stops once
+ * the tree passes `max`, so a caller refusing a tree that large never reads the rest of it.
+ */
+export async function knowledgeSubtree(
+  storage: KnowledgeStorage,
+  root: KnowledgePage,
+  max = MAX_KNOWLEDGE_MOVE_PAGES,
+): Promise<KnowledgePage[]> {
   const pages = [root];
-  for (let index = 0; index < pages.length && pages.length <= MAX_KNOWLEDGE_MOVE_PAGES; index++) {
+  for (let index = 0; index < pages.length && pages.length <= max; index++) {
     let cursor: string | undefined;
     do {
       const result = await storage.listChildPages({
@@ -179,9 +186,9 @@ export async function knowledgeSubtree(storage: KnowledgeStorage, root: Knowledg
       });
       pages.push(...result.pages);
       cursor = result.nextCursor;
-    } while (cursor);
+    } while (cursor && pages.length <= max);
   }
-  return pages;
+  return pages.slice(0, max + 1);
 }
 
 /**
