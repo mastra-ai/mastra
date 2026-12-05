@@ -33,11 +33,12 @@ export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen
 export interface BoardDraft {
   name: string;
   description: string | null;
+  icon: NonNullable<StoredBoardInfo['icon']> | null;
   phases: StoredPhaseInfo[];
 }
 
-export function draftOf(board: Pick<StoredBoardInfo, 'name' | 'description' | 'phases'>): BoardDraft {
-  return { name: board.name, description: board.description ?? null, phases: board.phases };
+export function draftOf(board: Pick<StoredBoardInfo, 'name' | 'description' | 'icon' | 'phases'>): BoardDraft {
+  return { name: board.name, description: board.description ?? null, icon: board.icon ?? null, phases: board.phases };
 }
 
 export function draftChanged(draft: BoardDraft, board: StoredBoardInfo): boolean {
@@ -222,6 +223,7 @@ export function starterBoard(): BoardDraft {
   return {
     name: '',
     description: null,
+    icon: null,
     phases: [
       { key: 'backlog', name: 'Backlog', kind: 'resting', nextPhases: ['doing'] },
       { key: 'doing', name: 'Doing', kind: 'working', runner: { context: 'work' }, nextPhases: ['done'] },

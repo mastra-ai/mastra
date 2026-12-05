@@ -1,8 +1,9 @@
+import type { StoredIcon } from '@internal/icons';
 import type { ReactNode } from 'react';
 
+import { BoardIcon } from './board/board-icons';
 import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
-import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import type { LinkComponent } from '@/ds/types/link-component';
 
@@ -10,6 +11,8 @@ export type FactoryBoardsNavBoard = {
   id: string;
   title: string;
   href: string;
+  /** The board's stored icon; the board glyph draws while it has none. */
+  icon?: StoredIcon | null;
 };
 
 export type FactoryBoardsNavProps = {
@@ -78,7 +81,7 @@ export function FactoryBoardsNav({
               action={boardAction?.(board)}
               render={
                 <Link href={board.href} onClick={onNavigate}>
-                  <IconKanbanView />
+                  <BoardIcon icon={board.icon} />
                   <Sidebar.NavLabel>{board.title}</Sidebar.NavLabel>
                 </Link>
               }

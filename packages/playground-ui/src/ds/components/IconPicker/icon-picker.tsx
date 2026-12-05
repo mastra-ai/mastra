@@ -359,6 +359,13 @@ export function IconPickerColors({ label = 'Color', className }: IconPickerColor
   );
 }
 
+/** Whether glyphs can pulse: the reader allows motion and the browser has Web Animations (jsdom has none). */
+function canPulse() {
+  return (
+    typeof Element.prototype.animate === 'function' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
 export interface IconPickerGridProps {
   label?: string;
   /** Names the first cell, the host's `fallback`, which removes the icon. */
@@ -393,7 +400,7 @@ export function IconPickerGrid({
     shownColor.current = color;
     for (const pulse of pulses.current) pulse.cancel();
     pulses.current = [];
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!canPulse()) return;
     // The default cell keeps its neutral color, so it stays still.
     for (let index = withDefault ? 1 : 0; index < count; index += 1) {
       // The glyph, not the cell, so the selected tile and the focus ring hold still.

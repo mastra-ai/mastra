@@ -1,3 +1,4 @@
+// oxlint-disable react/only-export-components -- the parts are exported together as one compound component
 import type {
   InstalledBoardInfo,
   IntakeDryRunResponse,
@@ -259,6 +260,8 @@ function BoardCanvasRoot({
                   save.send({
                     name: draft.name,
                     description: draft.description,
+                    // A replace clears an icon it leaves out, and a server from before icons refuses the key.
+                    ...(draft.icon && { icon: draft.icon }),
                     phases: draft.phases,
                     expectedRevision: board.revision ?? 0,
                   })

@@ -164,6 +164,17 @@ describe('IconPicker', () => {
     expect(pulseDelays.size).toBe(cells.length - 1);
   });
 
+  it('changes color without a pulse in a browser that has no Web Animations', async () => {
+    Reflect.deleteProperty(Element.prototype, 'animate');
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
+    expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
+  });
+
   it('restarts the pulse wave when the color changes again mid-wave', async () => {
     const user = await open({ name: 'bot', color: 'blue' });
     await user.click(screen.getByRole('button', { name: 'Color: Blue' }));

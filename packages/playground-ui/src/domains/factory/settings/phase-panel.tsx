@@ -157,6 +157,7 @@ export function PhasePanel({
       onName={name => onChange({ ...phase, name })}
       onDescription={description => onChange({ ...phase, description })}
       onKind={kind => onChange(withKind(phase, kind, phases))}
+      onIcon={icon => onChange({ ...phase, icon })}
       onAutoStart={checked => onChange(withAutoStart(phase, checked))}
       onRunner={setRunner}
       onTools={tools => onChange({ ...phase, tools })}

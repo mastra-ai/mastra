@@ -3,6 +3,7 @@ import type { IconAppearance, IconColor, StoredIcon } from '@internal/icons';
 import { BOARD_LIST_GROUP_HEADER_SURFACE_CLASS } from './board-layout';
 import { ICON_CATALOG } from '@/ds/components/IconPicker/icon-catalog';
 import { ICON_COLOR_STYLES } from '@/ds/components/IconPicker/icon-color-styles';
+import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { cn } from '@/utils/cn';
 
 /** How a phase behaves: waiting on someone, being worked, or finished. Mirrors `@mastra/factory/boards`. */
@@ -113,4 +114,12 @@ export function PhaseIcon({
       {glyph}
     </span>
   );
+}
+
+/** A board's icon in its color, or the board glyph while it has none or names one this build does not know. */
+export function BoardIcon({ icon, className }: { icon?: StoredIcon | null; className?: string }) {
+  const appearance = parseIconAppearance(icon);
+  if (!appearance) return <IconKanbanView aria-hidden className={className} />;
+  const { Glyph } = ICON_CATALOG[appearance.name];
+  return <Glyph aria-hidden className={cn(ICON_COLOR_STYLES[appearance.color].glyph, className)} />;
 }

@@ -45,6 +45,7 @@ export function FactorySection() {
                 id: board.id,
                 title: board.title,
                 href: rememberedBoardPath(factoryId, board.id),
+                icon: board.icon,
               }))
             : undefined
         }

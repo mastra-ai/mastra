@@ -132,6 +132,7 @@ export function serveProject({
           ...current.board,
           name: body.name,
           description: body.description ?? null,
+          icon: body.icon ?? null,
           phases: body.phases,
           revision: (current.board.revision ?? 0) + 1,
         },

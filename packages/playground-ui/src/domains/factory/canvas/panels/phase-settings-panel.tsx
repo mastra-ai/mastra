@@ -1,3 +1,4 @@
+import type { IconAppearance } from '@internal/icons';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
@@ -90,6 +91,8 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   onName: (name: string) => void;
   onDescription: (description: string | null) => void;
   onKind: (kind: BoardPhaseKind) => void;
+  /** `null` goes back to the default for the phase's kind. */
+  onIcon: (icon: IconAppearance | null) => void;
   onAutoStart: (on: boolean) => void;
   /** Merges into the phase's runner. */
   onRunner: (runner: Partial<PanelPhaseRunner>) => void;
@@ -139,6 +142,7 @@ export function PhaseSettingsPanel<Tool extends string>({
   onName,
   onDescription,
   onKind,
+  onIcon,
   onAutoStart,
   onRunner,
   onTools,
@@ -211,6 +215,7 @@ export function PhaseSettingsPanel<Tool extends string>({
           onUnfinished('autoApproveWhen', false);
           onKind(kind);
         }}
+        onIcon={onIcon}
         onClose={onClose}
       />
 
