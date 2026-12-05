@@ -6,11 +6,13 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { getGlobalMcpPath } from '@mastra/code-sdk/mcp/config';
 
@@ -20,15 +22,49 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function addServer(path: string, name: string, url: string): string | undefined {
-  let filePath = path;
+async function addServer(path: string, name: string, url: string): Promise<string | undefined> {
+  let filePath: string;
+  try {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    const directory = dirname(path);
+    // Resolve aliases to the same target before locking, but leave dangling links untouched.
+    if (entry) {
+      filePath = realpathSync(path);
+    } else {
+      mkdirSync(directory, { recursive: true });
+      filePath = join(realpathSync(directory), basename(path));
+    }
+  } catch {
+    return `Cannot read ${path} or prepare it for writing.`;
+  }
+
+  const lockPath = `${filePath}.lock`;
+  const deadline = performance.now() + 2_000;
+  for (;;) {
+    try {
+      mkdirSync(lockPath, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if (!isObject(error) || error.code !== 'EEXIST') return `Cannot lock ${path} for writing.`;
+      if (performance.now() >= deadline) {
+        return `Timed out waiting for ${path} to be unlocked. If no add command is running, check for a leftover lock at ${lockPath}.`;
+      }
+      await delay(25);
+    }
+  }
+
+  try {
+    return writeServer(path, filePath, name, url);
+  } finally {
+    rmdirSync(lockPath);
+  }
+}
+
+function writeServer(path: string, filePath: string, name: string, url: string): string | undefined {
   let content: string | undefined;
   let mode = 0o600;
   try {
-    const entry = lstatSync(path, { throwIfNoEntry: false });
-    if (entry) {
-      // Rename the target, not the symlink that points to it.
-      if (entry.isSymbolicLink()) filePath = realpathSync(path);
+    if (lstatSync(filePath, { throwIfNoEntry: false })) {
       content = readFileSync(filePath, 'utf8');
       mode = statSync(filePath).mode & 0o777;
     }
@@ -51,7 +87,6 @@ function addServer(path: string, name: string, url: string): string | undefined 
 
   const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(
       temporary,
       `${JSON.stringify({ ...config, mcpServers: { ...servers, [name]: { url } } }, null, 2)}\n`,
@@ -78,7 +113,7 @@ function invalid(message: string): number {
   return 1;
 }
 
-export function runMcpCommand(args: string[]): number {
+export async function runMcpCommand(args: string[]): Promise<number> {
   const [command, ...rest] = args;
   if (command === undefined || (args.length === 1 && (command === '--help' || command === '-h'))) {
     process.stdout.write(usage);
@@ -108,7 +143,7 @@ export function runMcpCommand(args: string[]): number {
     return invalid('Expected an absolute HTTP or HTTPS URL.');
 
   const path = getGlobalMcpPath();
-  const error = addServer(path, name, url);
+  const error = await addServer(path, name, url);
   if (error) {
     process.stderr.write(`${error}\n`);
     return 1;

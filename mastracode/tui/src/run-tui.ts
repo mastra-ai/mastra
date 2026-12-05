@@ -554,7 +554,7 @@ async function main() {
 
   if (process.argv[2] === 'mcp') {
     const { runMcpCommand } = await import('./mcp-command.js');
-    process.exitCode = runMcpCommand(process.argv.slice(3));
+    process.exitCode = await runMcpCommand(process.argv.slice(3));
     return;
   }
 
