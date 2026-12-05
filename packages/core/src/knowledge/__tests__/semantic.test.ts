@@ -19,6 +19,7 @@ describe('Knowledge semantic search', () => {
   let embedder: EmbedderState;
   let warnings: string[];
   let knowledge: Knowledge;
+  let composite: InMemoryStore;
 
   const as = (held: string[]) => {
     const tools = knowledge.createTools();
@@ -33,6 +34,7 @@ describe('Knowledge semantic search', () => {
 
   beforeEach(async () => {
     const storage = new InMemoryStore();
+    composite = storage;
     store = (await storage.getStore('knowledge'))!;
     vector = new MemoryVector();
     embedder = { fail: false, calls: 0 };
@@ -212,6 +214,40 @@ describe('Knowledge semantic search', () => {
     await acme()('knowledge_page', { op: 'write', page: created.page.id, body: 'Refunds within 60 days.' });
     expect(vector.ids()).toEqual([`page:${created.page.id}`]);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Refund policy']);
+  });
+
+  it('an embedder of another size warns that semantic search is off until reembed, and keyword results still answer', async () => {
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      body: 'Refunds within 30 days.',
+    });
+    expect(vector.ids()).toHaveLength(1);
+
+    // Same store and index, new embedder that returns 8 numbers, not 4.
+    const four = conceptEmbedder(embedder);
+    const eight = {
+      ...four,
+      doEmbed: async (options: { values: string[] }) => {
+        const { embeddings } = await (four as any).doEmbed(options);
+        return { embeddings: embeddings.map((v: number[]) => [...v, ...v]) };
+      },
+    } as unknown as MastraEmbeddingModel<string>;
+    knowledge = new Knowledge({
+      storage: composite,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: eight,
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+
+    expect(titles(await acme()('knowledge_search', { query: 'refund' }))).toEqual(['Refund policy']);
+    const warning = warnings.find(w => w.includes('returning keyword results only'));
+    expect(warning).toContain('8');
+    expect(warning).toContain('4');
+    expect(warning).toContain('reembed()');
   });
 
   it('a failed vector removal warns that old vectors may remain, and search skips the removed page', async () => {
