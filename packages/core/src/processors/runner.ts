@@ -53,6 +53,7 @@ import type {
   ErrorProcessorOrWorkflow,
   OutputResult,
   ProcessInputStepResult,
+  ProcessLLMRequestArgs,
   Processor,
   ProcessorMessageResult,
   ProcessorStreamWriter,
@@ -2184,6 +2185,9 @@ export class ProcessorRunner {
     apiProviderId?: string;
     messageList?: MessageList;
     workspace?: AnyWorkspace;
+    tools?: ProcessLLMRequestArgs['tools'];
+    activeTools?: ProcessLLMRequestArgs['activeTools'];
+    providerOptions?: ProcessLLMRequestArgs['providerOptions'];
     stepNumber: number;
     steps: Array<StepResult<any>>;
     requestContext?: RequestContext;
@@ -2241,6 +2245,9 @@ export class ProcessorRunner {
           apiProviderId: args.apiProviderId,
           messageList: args.messageList,
           workspace: args.workspace,
+          tools: args.tools,
+          activeTools: args.activeTools,
+          providerOptions: args.providerOptions,
           stepNumber: args.stepNumber,
           steps: args.steps,
           state: processorState.customState,
