@@ -48,6 +48,13 @@ export const knowledge = new Knowledge({
       "Scope types and concrete scopes this Knowledge knows, keyed by pattern (`team:$orgId:$teamId`) or address (`org:acme`). Required. Every run scope of an attached agent must match a declaration. Spread `knowledgeMemoryScopes()` for Memory's scopes, or pass `{}` to declare none. See [Scope declarations](/reference/knowledge/scope-declarations) for the fields of each declaration.",
   },
   {
+    name: 'propertySchemas',
+    type: 'Record<string, KnowledgePropertySchema>',
+    description:
+      "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A sequence names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description` and `propertiesSchema`). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
+    isOptional: true,
+  },
+  {
     name: 'id',
     type: 'string',
     description: 'Identifier. Random if omitted.',
@@ -431,6 +438,22 @@ Moves stored scopes created from declaration key `from`, and its child scopes (`
 On MongoDB, the rename runs in a transaction only on a replica set. On a standalone server it isn't atomic, and a failure partway can leave some scopes renamed.
 
 See [rename or retire a scope type](/reference/knowledge/scope-declarations#rename-or-retire-a-scope-type).
+
+#### `schema()`
+
+```typescript oxfmt:false
+schema(name: string): Promise<KnowledgePropertySchema | null>
+```
+
+Resolves a property schema name: `propertySchemas` first, then the store's `getSchemas()`, or `null` when neither declares it. Pass the result as `resolvedSchema` to `store.sequences.upsertItem()`, or `null` for free-form properties. The store's answer is reused for 30 seconds. An invalid store entry is skipped with a warning.
+
+#### `itemSchema()`
+
+```typescript oxfmt:false
+itemSchema(name: string | null): Promise<{ name: string; resolved: KnowledgePropertySchema | null; schemaMissing: boolean } | null>
+```
+
+A sequence's stored `itemSchema` name as reads show it. `schemaMissing` is `true` when no schema has that name any more: reads still work, and Knowledge refuses item writes to that sequence. Resolves to `null` for a sequence without an item schema.
 
 ### Events
 
