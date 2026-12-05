@@ -93,7 +93,7 @@ import {
   filterThreadsByBranchAccess,
   inspectVisibleMemoryThread,
   listLegacyThreadsPageOrThrow,
-  listReadyBranchThreadIds,
+  listReadyBranchThreads,
   listVisibleResultThreadIds,
   sanitizeLegacyThreadListOrThrow,
   sanitizeThreadForResponse,
@@ -3091,11 +3091,16 @@ export const SEARCH_MEMORY_ROUTE = createRoute({
       // Only FGA needs the resource's whole thread list (as before branching); otherwise results are
       // checked per returned thread below, so a search never reads every thread or its lineage.
       const filterWithFGA = shouldFilterThreadsWithFGA(mastra, requestContext);
-      const readyBranchIds =
+      const readyBranches =
         effectiveResourceId && (resourceScope || !effectiveThreadId)
-          ? await listReadyBranchThreadIds(memory, effectiveResourceId, filterWithFGA ? false : 1)
-          : new Set<string>();
-      if (memory.supportsThreadBranching && !effectiveThreadId && readyBranchIds.size > 0) {
+          ? await listReadyBranchThreads(memory, effectiveResourceId, filterWithFGA ? false : 1)
+          : [];
+      const readyBranchIds = new Set(readyBranches.map(thread => thread.id));
+      // Under FGA, only a branch the caller can read makes an explicit thread necessary.
+      const visibleReadyBranches = filterWithFGA
+        ? await filterAccessibleThreads({ mastra, requestContext, threads: readyBranches })
+        : readyBranches;
+      if (memory.supportsThreadBranching && !effectiveThreadId && visibleReadyBranches.length > 0) {
         throw createThreadBranchError(
           'BRANCH_INVALID_REQUEST',
           'Resource-scoped search requires threadId when shared-history branches exist.',

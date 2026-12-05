@@ -366,8 +366,8 @@ function childThreadFilter(parent: ThreadRef, state?: 'pending' | 'ready') {
 /**
  * Lists `parent`'s direct branches, optionally only those in `state`, oldest first (ties by ID).
  * Storage filters on the indexed parent key, so only that thread's branches are read, never the
- * rest of the resource. They come back in one query and are ordered here: stores differ in how
- * they break `createdAt` ties, so storage offset pages could skip or repeat a branch.
+ * rest of the resource. They come back in one query and are ordered here, so the order is exact on
+ * every store, including those that do not break `createdAt` ties.
  */
 export async function listChildThreads(
   memoryStore: MemoryStorage,
@@ -378,7 +378,13 @@ export async function listChildThreads(
   return threads.sort(compareThreadsByCreation);
 }
 
-/** One page of `parent`'s direct branches in creation-then-ID order, read at the store. */
+/**
+ * One page of `parent`'s direct branches, oldest first, read at the store. Pages are exact on stores
+ * that break `createdAt` ties by ID (PostgreSQL, MySQL, LibSQL, MongoDB, in-memory). Stores that
+ * order by `createdAt` only (MSSQL, D1, Cloudflare, ClickHouse, Upstash, DynamoDB, Lance, Convex,
+ * Oracle, Redis, Valkey, Elasticsearch) can skip or repeat branches created in the same millisecond
+ * across pages.
+ */
 export async function listChildThreadsPage(
   memoryStore: MemoryStorage,
   parent: ThreadRef,
