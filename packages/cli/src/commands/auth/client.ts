@@ -30,15 +30,18 @@ function deriveStudioUrl(): string {
 export const MASTRA_STUDIO_URL = deriveStudioUrl();
 
 export const SESSION_EXPIRED_MESSAGE = 'Session expired. Run: mastra auth login';
+export const API_TOKEN_REJECTED_MESSAGE =
+  'MASTRA_API_TOKEN was rejected (401). Check that the token is valid and not revoked, or create a new one with `mastra auth tokens create <NAME>` or in the dashboard.';
 
 /**
  * Throw a standardized error for API failures.
- * - 401: "Session expired" (authentication failed)
+ * - 401: rejected MASTRA_API_TOKEN, or "Session expired" for a browser-login session
  * - Other: Show the server's error detail or fall back to status code
  */
 export function throwApiError(message: string, status: number, detail?: string): never {
   if (status === 401) {
-    throw new Error(SESSION_EXPIRED_MESSAGE);
+    // getToken() prefers MASTRA_API_TOKEN, so a 401 with it set means the token was rejected.
+    throw new Error(process.env.MASTRA_API_TOKEN ? API_TOKEN_REJECTED_MESSAGE : SESSION_EXPIRED_MESSAGE);
   }
   if (detail) {
     throw new Error(detail);

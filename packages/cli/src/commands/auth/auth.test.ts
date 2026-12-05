@@ -412,6 +412,7 @@ describe('whoamiAction', () => {
 
   it('shows env-based auth when MASTRA_API_TOKEN is set', async () => {
     process.env.MASTRA_API_TOKEN = 'env-token';
+    mockVerifyToken.mockResolvedValue(true);
 
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { whoamiAction } = await import('./whoami.js');
@@ -419,7 +420,29 @@ describe('whoamiAction', () => {
 
     const output = spy.mock.calls.map(c => c[0]).join('\n');
     expect(output).toContain('MASTRA_API_TOKEN');
+    expect(mockVerifyToken).toHaveBeenCalledWith('env-token');
     spy.mockRestore();
+  });
+
+  it('exits with code 1 when MASTRA_API_TOKEN cannot be verified', async () => {
+    process.env.MASTRA_API_TOKEN = 'revoked-token';
+    mockVerifyToken.mockResolvedValue(false);
+
+    const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit');
+    });
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { whoamiAction } = await import('./whoami.js');
+    await expect(whoamiAction()).rejects.toThrow('process.exit');
+
+    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(error.mock.calls.join('\n')).toContain('MASTRA_API_TOKEN is set but could not be verified');
+    expect(info.mock.calls.join('\n')).not.toContain('Authenticated via MASTRA_API_TOKEN');
+    mockExit.mockRestore();
+    info.mockRestore();
+    error.mockRestore();
   });
 });
 
