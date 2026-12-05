@@ -16,6 +16,7 @@ import { PosthogExporter } from '@mastra/posthog';
 import { flagCatalog, supportFlags } from '../configs/feature-flags.ts';
 import { supportAgentIds, supportSettings } from '../configs/support.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
+import { criticalAdmissionFor, criticalReasons } from './feature-flags/critical-control.ts';
 
 const serviceName = 'agent-feature-flags';
 const releaseSpanName = 'support-release';
@@ -33,7 +34,12 @@ const flagFields = Object.entries(supportFlags).map(([name, key]) => ({
 }));
 const dimensions: Record<string, readonly string[]> = {
   release_agent: Object.values(supportAgentIds),
-  release_outcome: ['success', 'error'],
+  release_outcome: ['success', 'error', 'suspended'],
+  release_effective_route: Object.values(supportAgentIds),
+  release_boundary: ['entry'],
+  release_critical_outcome: ['allowed', 'stopped', 'uncertain', 'skipped'],
+  release_critical_reason: criticalReasons,
+  release_critical_mode: ['remote', 'unsupported', 'skipped'],
 };
 for (const { key, prefix } of flagFields) {
   dimensions[`${prefix}_value`] = key === supportFlags.experimentalModel ? ['stable', 'beta'] : ['true', 'false'];
@@ -52,6 +58,8 @@ const metricNames = new Set<string>([
   'mastra_processor_duration_ms',
   'support_release_executions',
   'support_release_duration_ms',
+  'support_release_critical_decisions',
+  'support_release_critical_duration_ms',
 ]);
 
 function releaseDimensions(values: Record<string, unknown> = {}): Record<string, string> {
@@ -116,7 +124,16 @@ function privateTrace(span: AnyExportedSpan): AnyExportedSpan {
     errorPreview: '',
     attributes,
     metadata:
-      span.type === SpanType.GENERIC && span.name === releaseSpanName ? releaseDimensions(span.metadata) : undefined,
+      span.type === SpanType.GENERIC && span.name === releaseSpanName
+        ? {
+            ...releaseDimensions(span.metadata),
+            ...(numeric(span.metadata?.release_critical_duration_ms) === undefined
+              ? {}
+              : {
+                  release_critical_duration_ms: span.metadata!.release_critical_duration_ms,
+                }),
+          }
+        : undefined,
     errorInfo: span.errorInfo ? { message: 'Execution failed.' } : undefined,
     serviceName,
   } as AnyExportedSpan;
@@ -240,6 +257,16 @@ export function startReleaseTelemetry(
 ) {
   let span: AnySpan | undefined;
   const labels: Record<string, string> = { release_agent: agentId };
+  const critical = criticalAdmissionFor(snapshot);
+  if (critical) {
+    Object.assign(labels, {
+      release_effective_route: agentId,
+      release_boundary: critical.boundary,
+      release_critical_outcome: critical.outcome,
+      release_critical_reason: critical.reason,
+      release_critical_mode: critical.mode,
+    });
+  }
   for (const { key, prefix } of flagFields) {
     const decision = snapshot.decisions[key];
     const definition = flagCatalog[key];
@@ -258,16 +285,27 @@ export function startReleaseTelemetry(
   const started = performance.now();
   return {
     tracingContext: span ? { currentSpan: span } : parent,
-    finish(outcome: 'success' | 'error') {
+    finish(outcome: 'success' | 'error' | 'suspended') {
       if (!span) return;
       const dimensions = { ...labels, release_outcome: outcome };
       try {
         try {
           const metrics = span.observabilityInstance.getMetricsContext?.(span);
-          metrics?.emit('support_release_executions', 1, dimensions);
-          metrics?.emit('support_release_duration_ms', performance.now() - started, dimensions);
+          if (outcome !== 'suspended') {
+            metrics?.emit('support_release_executions', 1, dimensions);
+            metrics?.emit('support_release_duration_ms', performance.now() - started, dimensions);
+          }
+          if (critical) {
+            metrics?.emit('support_release_critical_decisions', 1, dimensions);
+            metrics?.emit('support_release_critical_duration_ms', critical.durationMs, dimensions);
+          }
         } finally {
-          span.end({ metadata: dimensions });
+          span.end({
+            metadata: {
+              ...dimensions,
+              ...(critical ? { release_critical_duration_ms: critical.durationMs } : {}),
+            },
+          });
         }
       } catch {
         /* Export failure must leave the selected response intact. */

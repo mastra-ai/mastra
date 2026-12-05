@@ -11,6 +11,7 @@ import {
 import { agentMessageSchema } from '../agent-router.ts';
 import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
 import { fallbackReasons, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
+import { startReleaseTelemetry } from '../observability.ts';
 
 export const supportInputSchema = z.strictObject({
   message: agentMessageSchema,
@@ -131,6 +132,7 @@ const respond = createStep({
     if (pauseBeforeResponse) {
       // The pause shows the model assignment while its original evaluation can still report exposure.
       execution.consume(supportFlags.experimentalModel);
+      startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
       return suspend(route);
     }
 

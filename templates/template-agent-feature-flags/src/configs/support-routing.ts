@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createAgentRouter, type AgentRouteHandler } from '../mastra/agent-router.ts';
-import { resolvePostHogFlags } from '../mastra/feature-flags/posthog.ts';
+import { getPostHogCriticalProvider, resolvePostHogFlags } from '../mastra/feature-flags/posthog.ts';
+import { admitSupportExecution } from '../mastra/feature-flags/critical-control.ts';
 import { startReleaseTelemetry } from '../mastra/observability.ts';
 import { supportFlags } from './feature-flags.ts';
 import { supportAgentIds, supportSettings } from './support.ts';
@@ -21,7 +22,8 @@ export const supportRouteSchema = z.object({
 export const supportResultSchema = supportRouteSchema.extend({ answer: z.string() });
 
 export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema>>({
-  evaluate: subject => resolvePostHogFlags(subject, supportKeys),
+  evaluate: async subject =>
+    admitSupportExecution(await resolvePostHogFlags(subject, supportKeys), getPostHogCriticalProvider(), subject),
   select({ decisions }) {
     return {
       agentId: decisions[supportFlags.betaSupportAgent]?.value === true ? supportAgentIds.beta : supportAgentIds.stable,

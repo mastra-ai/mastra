@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
+import { criticalFlags } from '../src/configs/feature-flags.ts';
+import {
+  checkCriticalAdmission,
+  criticalPolicyFromEnvironment,
+  type CriticalFlagProvider,
+  type CriticalObservation,
+} from '../src/mastra/feature-flags/critical-control.ts';
 import { createPostHogFlagProvider } from '../src/mastra/feature-flags/posthog.ts';
 import { createFlagRequestContext, readFlag } from '../src/mastra/feature-flags/request-context.ts';
 import { resolveFlags, type FlagKey, type FlagProvider } from '../src/mastra/feature-flags/resolver.ts';
@@ -298,5 +305,132 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       assert.ok(events.every(event => event.properties.$feature_flag === flags.experimentalModel));
       assert.ok(events.every(event => !JSON.stringify(event).includes('maxSteps')));
     }
+  });
+});
+
+test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
+  const key = criticalFlags.betaRuntimeEnabled;
+  const response = (flag: unknown, extra: Record<string, unknown> = {}) => ({
+    flags: { [key]: flag },
+    errorsWhileComputingFlags: false,
+    ...extra,
+  });
+  const cases: [string, unknown, string, number?][] = [
+    ['permit', response({ value: true }), 'permit'],
+    ['stop', response({ value: false }), 'kill-switch-active'],
+    ['legacy-permit', { featureFlags: { [key]: true }, errorsWhileComputingFlags: false }, 'permit'],
+    ['enabled-permit', response({ enabled: true }), 'permit'],
+    ['missing', response(undefined), 'missing'],
+    ['truthy-string', response({ value: 'true' }), 'invalid-value'],
+    ['truthy-number', response({ value: 1 }), 'invalid-value'],
+    ['truthy-object', response({ value: {} }), 'invalid-value'],
+    ['variant', response({ enabled: true, variant: 'beta' }), 'invalid-value'],
+    ['legacy-truthy', { featureFlags: { [key]: 'true' }, errorsWhileComputingFlags: false }, 'invalid-value'],
+    ['conflicting-boolean', response({ value: true, enabled: false }), 'invalid-value'],
+    ['conflicting-formats', response({ value: true }, { featureFlags: { [key]: false } }), 'invalid-value'],
+    ['malformed-metadata', response({ value: true, metadata: { id: '42' } }), 'invalid-value'],
+    ['failed-flag', response({ value: true, failed: true }), 'provider-error'],
+    ['partial', response({ value: true }, { errorsWhileComputingFlags: true }), 'provider-error'],
+    ['quota', response({ value: true }, { quotaLimited: ['feature_flags'] }), 'provider-error'],
+    ['missing-completeness', { flags: { [key]: { value: true } } }, 'provider-error'],
+    ['partial-http', response({ value: true }), 'provider-error', 206],
+    ['unavailable', response({ value: true }), 'provider-error', 503],
+  ];
+  const server = await postHogServer(t, ({ distinct_id }, reply) => {
+    const scenario = cases.find(([name]) => name === distinct_id)!;
+    reply.writeHead(scenario[3] ?? 200, { 'Content-Type': 'application/json' }).end(JSON.stringify(scenario[1]));
+  });
+  const provider = createPostHogFlagProvider({ projectApiKey: 'test-project', host: server.host });
+  t.after(() => provider.shutdown());
+  for (const [name, , reason] of cases) {
+    await t.test(name, async () => {
+      const admission = await checkCriticalAdmission(provider, { userId: name, organizationId: 'acme' });
+      assert.equal(admission.reason, reason);
+      assert.equal(
+        admission.outcome,
+        reason === 'permit' ? 'allowed' : reason === 'kill-switch-active' ? 'stopped' : 'uncertain',
+      );
+      assert.equal(admission.mode, 'remote');
+    });
+  }
+  assert.equal(server.evaluations.length, cases.length);
+  assert.ok(
+    server.evaluations.every(request => JSON.stringify(request.flag_keys_to_evaluate) === JSON.stringify([key])),
+  );
+  assert.ok(
+    server.evaluations.every(request => JSON.stringify(request.groups) === JSON.stringify({ organization: 'acme' })),
+  );
+  await provider.shutdown();
+  assert.deepEqual(server.events, [], 'Critical reads must never report experiment or flag exposure');
+
+  await t.test('uses configured monotonic age and deadline and rejects unsupported evidence', async () => {
+    const policy = criticalPolicyFromEnvironment({
+      BETA_CRITICAL_REQUEST_TIMEOUT_MS: '40',
+      BETA_CRITICAL_MAX_AGE_MS: '10',
+    });
+    assert.deepEqual(policy, { requestTimeoutMs: 40, maxAgeMs: 10 });
+    const subject = { userId: 'clock-subject' };
+    const observation = { mode: 'remote', startedAtMs: 100, completedAtMs: 105, value: true } as const;
+    async function check(value: CriticalObservation, end: number, expected: string) {
+      let reads = 0;
+      const result = await checkCriticalAdmission({ evaluateCritical: async () => value }, subject, policy, () =>
+        reads++ === 0 ? 100 : end,
+      );
+      assert.equal(result.reason, expected);
+      assert.equal(result.durationMs, end - 100);
+    }
+    await check(observation, 110, 'permit');
+    await check(observation, 111, 'stale');
+    await check(observation, 141, 'timeout');
+    await check({ ...observation, startedAtMs: 99 }, 105, 'invalid-value');
+    await check({ ...observation, completedAtMs: 106 }, 105, 'invalid-value');
+    await check({ ...observation, completedAtMs: Number.NaN }, 105, 'invalid-value');
+    await check({ ...observation, mode: 'unsupported' }, 105, 'unsupported');
+    await check({ ...observation, value: 'true' as unknown as boolean }, 105, 'invalid-value');
+    await check({ ...observation, failure: 'provider-error' }, 105, 'provider-error');
+    assert.equal((await checkCriticalAdmission(undefined, subject, policy)).reason, 'provider-unavailable');
+    assert.equal((await checkCriticalAdmission({} as CriticalFlagProvider, subject, policy)).reason, 'unsupported');
+    assert.equal(
+      (
+        await checkCriticalAdmission(
+          {
+            evaluateCritical: async () => {
+              throw new Error('provider rejected');
+            },
+          },
+          subject,
+          policy,
+        )
+      ).reason,
+      'provider-error',
+    );
+    let pendingSignal: AbortSignal | undefined;
+    const pending = await checkCriticalAdmission(
+      {
+        evaluateCritical: (_subject, { signal }) => {
+          pendingSignal = signal;
+          return new Promise(() => {});
+        },
+      },
+      subject,
+      { requestTimeoutMs: 10, maxAgeMs: 10 },
+    );
+    assert.equal(pending.reason, 'timeout');
+    assert.equal(pendingSignal?.aborted, true, 'The deadline cancels the remote transport');
+    let resolveLate!: (value: CriticalObservation) => void;
+    const late = await checkCriticalAdmission(
+      {
+        evaluateCritical: () =>
+          new Promise(resolve => {
+            resolveLate = resolve;
+          }),
+      },
+      subject,
+      { requestTimeoutMs: 10, maxAgeMs: 10 },
+    );
+    resolveLate(observation);
+    await Promise.resolve();
+    assert.equal(late.reason, 'timeout', 'A late permit cannot replace the completed decision');
+    assert.equal(late.outcome, 'uncertain');
   });
 });

@@ -2,6 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
+import { criticalFlags } from '../../configs/feature-flags.ts';
+import {
+  criticalPolicyFromEnvironment,
+  type CriticalFlagProvider,
+  type CriticalObservation,
+} from './critical-control.ts';
 
 const ORGANIZATION_GROUP = 'organization';
 const DEFAULT_HOST = 'https://us.i.posthog.com';
@@ -10,11 +16,16 @@ interface PostHogConfig {
   projectApiKey: string;
   host?: string;
   requestTimeoutMs?: number;
+  criticalRequestTimeoutMs?: number;
 }
 
 type FlagIssue = 'missing' | 'invalid-value' | 'provider-error';
 type WireFlag = { value: boolean | string } | { reason: FlagIssue };
-type RequestStatus = { failure?: 'provider-error' | 'timeout'; flags: Map<string, WireFlag> };
+type RequestStatus = {
+  failure?: 'provider-error' | 'timeout';
+  flags: Map<string, WireFlag>;
+  critical?: { signal: AbortSignal; requests: number; wire?: WireFlag };
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -72,62 +83,141 @@ function readFlagStatus(data: unknown, status: RequestStatus): void {
   }
 }
 
-export function createPostHogFlagProvider(config: PostHogConfig): FlagProvider & { shutdown(): Promise<void> } {
-  const evaluations = new AsyncLocalStorage<RequestStatus>();
-  const client = new PostHog(config.projectApiKey, {
-    host: config.host ?? DEFAULT_HOST,
-    disableGeoip: true,
-    sendFeatureFlagEvent: false,
-    featureFlagsRequestTimeoutMs: config.requestTimeoutMs ?? 1_000,
-    featureFlagsRequestMaxRetries: 0,
-    // The SDK returns an empty snapshot on transport errors. Track the request outcome in the
-    // execution scope so an outage is distinguishable from a valid empty response.
-    async fetch(url, options) {
-      const evaluation = evaluations.getStore();
-      if (!evaluation || !/\/flags\/?$/.test(new URL(url).pathname)) return fetch(url, options);
-
-      const markFailure = () => {
-        evaluation.failure = options.signal?.aborted ? 'timeout' : 'provider-error';
-      };
-
-      try {
-        const response = await fetch(url, options);
-        if (!response.ok) markFailure();
-        return {
-          status: response.status,
-          headers: response.headers,
-          body: response.body,
-          text: () => response.text(),
-          async json() {
-            try {
-              const data = await response.json();
-              readFlagStatus(data, evaluation);
-              return data;
-            } catch (error) {
-              markFailure();
-              throw error;
-            }
-          },
-        };
-      } catch (error) {
-        markFailure();
-        throw error;
+// Inspect critical evidence before the SDK can normalize malformed data into a boolean.
+function readCriticalWire(data: unknown): WireFlag {
+  if (!isRecord(data)) return { reason: 'provider-error' };
+  if (data.errorsWhileComputingFlags !== false) {
+    return { reason: 'provider-error' };
+  }
+  if (
+    data.quotaLimited !== undefined &&
+    (!Array.isArray(data.quotaLimited) ||
+      data.quotaLimited.some(value => typeof value !== 'string') ||
+      data.quotaLimited.includes('feature_flags'))
+  )
+    return { reason: 'provider-error' };
+  const key = criticalFlags.betaRuntimeEnabled;
+  if (Object.hasOwn(data, 'flags')) {
+    if (!isRecord(data.flags)) return { reason: 'invalid-value' };
+    if (!Object.hasOwn(data.flags, key)) return { reason: 'missing' };
+    const flag = data.flags[key];
+    if (!isRecord(flag)) return { reason: 'invalid-value' };
+    if (flag.failed === true) return { reason: 'provider-error' };
+    if (flag.failed !== undefined && flag.failed !== false) return { reason: 'invalid-value' };
+    if (flag.key !== undefined && flag.key !== key) return { reason: 'invalid-value' };
+    if (flag.variant != null) return { reason: 'invalid-value' };
+    if (flag.enabled !== undefined && typeof flag.enabled !== 'boolean') return { reason: 'invalid-value' };
+    if (flag.reason != null) {
+      if (!isRecord(flag.reason)) return { reason: 'invalid-value' };
+      for (const name of ['code', 'description']) {
+        if (flag.reason[name] != null && typeof flag.reason[name] !== 'string') return { reason: 'invalid-value' };
       }
-    },
-  });
+      if (flag.reason.condition_index != null && !Number.isInteger(flag.reason.condition_index))
+        return { reason: 'invalid-value' };
+    }
+    if (flag.metadata != null) {
+      if (!isRecord(flag.metadata)) return { reason: 'invalid-value' };
+      for (const name of ['id', 'version', 'config_version', 'experiment_id']) {
+        if (flag.metadata[name] != null && !Number.isInteger(flag.metadata[name])) return { reason: 'invalid-value' };
+      }
+      for (const name of ['description', 'payload', 'rule_type', 'rule_id', 'variant_key']) {
+        if (flag.metadata[name] != null && typeof flag.metadata[name] !== 'string') return { reason: 'invalid-value' };
+      }
+      for (const name of ['has_experiment', 'forced_variant']) {
+        if (flag.metadata[name] != null && typeof flag.metadata[name] !== 'boolean') return { reason: 'invalid-value' };
+      }
+    }
+    const wire = readWireFlag(flag);
+    if ('reason' in wire) return wire;
+    if (typeof wire.value !== 'boolean') return { reason: 'invalid-value' };
+    if (flag.enabled !== undefined && flag.enabled !== wire.value) return { reason: 'invalid-value' };
+    if (Object.hasOwn(data, 'featureFlags') && (!isRecord(data.featureFlags) || data.featureFlags[key] !== wire.value))
+      return { reason: 'invalid-value' };
+    return wire;
+  }
+  if (!isRecord(data.featureFlags)) return { reason: 'invalid-value' };
+  if (!Object.hasOwn(data.featureFlags, key)) return { reason: 'missing' };
+  const value = data.featureFlags[key];
+  return typeof value === 'boolean' ? { value } : { reason: 'invalid-value' };
+}
+
+function targeting(subject: FlagSubject) {
+  const organizationId = subject.organizationId;
+  const plan = subject.personProperties?.plan;
+  const tier = subject.organizationProperties?.tier;
+  return {
+    groups: organizationId ? { [ORGANIZATION_GROUP]: organizationId } : undefined,
+    personProperties: typeof plan === 'string' ? { plan } : undefined,
+    groupProperties: organizationId && typeof tier === 'string' ? { [ORGANIZATION_GROUP]: { tier } } : undefined,
+  };
+}
+
+export function createPostHogFlagProvider(
+  config: PostHogConfig,
+): FlagProvider & CriticalFlagProvider & { shutdown(): Promise<void> } {
+  const evaluations = new AsyncLocalStorage<RequestStatus>();
+  const createClient = (requestTimeoutMs: number) =>
+    new PostHog(config.projectApiKey, {
+      host: config.host ?? DEFAULT_HOST,
+      disableGeoip: true,
+      sendFeatureFlagEvent: false,
+      enableLocalEvaluation: false,
+      featureFlagsPollingInterval: null,
+      featureFlagsRequestTimeoutMs: requestTimeoutMs,
+      featureFlagsRequestMaxRetries: 0,
+      // The SDK returns an empty snapshot on transport errors. Track the request outcome in the
+      // execution scope so an outage is distinguishable from a valid empty response.
+      async fetch(url, options) {
+        const evaluation = evaluations.getStore();
+        if (!evaluation || !/\/flags\/?$/.test(new URL(url).pathname)) return fetch(url, options);
+        const critical = evaluation.critical;
+        if (critical) critical.requests += 1;
+        const signal = critical
+          ? AbortSignal.any([critical.signal, ...(options.signal ? [options.signal] : [])])
+          : options.signal;
+
+        const markFailure = () => {
+          evaluation.failure = signal?.aborted ? 'timeout' : 'provider-error';
+        };
+
+        try {
+          const response = await fetch(url, { ...options, signal });
+          if (critical ? response.status !== 200 : !response.ok) markFailure();
+          return {
+            status: response.status,
+            headers: response.headers,
+            body: response.body,
+            text: () => response.text(),
+            async json() {
+              try {
+                const data = await response.json();
+                if (critical) critical.wire = readCriticalWire(data);
+                readFlagStatus(data, evaluation);
+                return data;
+              } catch (error) {
+                markFailure();
+                throw error;
+              }
+            },
+          };
+        } catch (error) {
+          markFailure();
+          throw error;
+        }
+      },
+    });
+  const client = createClient(config.requestTimeoutMs ?? 1_000);
+  const criticalClient = createClient(
+    config.criticalRequestTimeoutMs ?? criticalPolicyFromEnvironment().requestTimeoutMs,
+  );
 
   return {
     async evaluate(subject, keys) {
       const status: RequestStatus = { flags: new Map() };
-      const organizationId = subject.organizationId;
-      const plan = subject.personProperties?.plan;
-      const tier = subject.organizationProperties?.tier;
       const snapshot = await evaluations.run(status, () =>
         client.evaluateFlags(subject.userId, {
           flagKeys: [...keys],
-          groups: organizationId ? { [ORGANIZATION_GROUP]: organizationId } : undefined,
-          personProperties: typeof plan === 'string' ? { plan } : undefined,
-          groupProperties: organizationId && typeof tier === 'string' ? { [ORGANIZATION_GROUP]: { tier } } : undefined,
+          ...targeting(subject),
         }),
       );
 
@@ -148,7 +238,50 @@ export function createPostHogFlagProvider(config: PostHogConfig): FlagProvider &
         },
       };
     },
-    shutdown: () => client.shutdown(),
+    async evaluateCritical(subject, { signal }): Promise<CriticalObservation> {
+      const startedAtMs = performance.now();
+      const critical: NonNullable<RequestStatus['critical']> = { signal, requests: 0 };
+      const status: RequestStatus = { flags: new Map(), critical };
+      const key = criticalFlags.betaRuntimeEnabled;
+      try {
+        const snapshot = await evaluations.run(status, () =>
+          criticalClient.evaluateFlags(subject.userId, {
+            flagKeys: [key],
+            onlyEvaluateLocally: false,
+            ...targeting(subject),
+          }),
+        );
+        const wire = critical.wire;
+        const value = snapshot.getFlag(key, { sendFeatureFlagEvents: false });
+        const failure = signal.aborted
+          ? 'timeout'
+          : (status.failure ??
+            (critical.requests !== 1 || !wire
+              ? 'provider-error'
+              : 'reason' in wire
+                ? wire.reason
+                : typeof wire.value !== 'boolean' || value !== wire.value
+                  ? 'invalid-value'
+                  : undefined));
+        return {
+          mode: 'remote',
+          startedAtMs,
+          completedAtMs: performance.now(),
+          ...(failure ? { failure } : { value: value as boolean }),
+        };
+      } catch {
+        return {
+          mode: 'remote',
+          startedAtMs,
+          completedAtMs: performance.now(),
+          failure: signal.aborted ? 'timeout' : 'provider-error',
+        };
+      }
+    },
+    async shutdown() {
+      const results = await Promise.allSettled([client.shutdown(), criticalClient.shutdown()]);
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    },
   };
 }
 
@@ -159,4 +292,8 @@ const provider = projectApiKey
 
 export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKey[]) {
   return resolveFlags(provider, subject, keys);
+}
+
+export function getPostHogCriticalProvider(): CriticalFlagProvider | undefined {
+  return provider;
 }

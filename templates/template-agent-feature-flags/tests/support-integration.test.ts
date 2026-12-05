@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { RequestContext } from '@mastra/core/request-context';
-import { supportFlags } from '../src/configs/feature-flags.ts';
+import { criticalFlags, supportFlags } from '../src/configs/feature-flags.ts';
 import type { FlagKey } from '../src/mastra/feature-flags/resolver.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
@@ -36,6 +36,7 @@ type ModelRequest = {
 
 type ExposureEvent = {
   uuid: string;
+  distinct_id: string;
   event: string;
   properties: { $feature_flag: string; $feature_flag_response: string };
 };
@@ -69,9 +70,11 @@ const demoTokens = {
 async function supportServices(
   t: TestContext,
   flags: (userId: string) => Partial<Record<FlagKey, boolean | string>>,
-  telemetry?: { reject?: 'posthog' | 'platform' },
+  telemetry?: { reject?: 'posthog' | 'platform'; experiment?: boolean },
+  critical?: (userId: string, response: ServerResponse) => void,
 ) {
   const evaluations: string[] = [];
+  const criticalEvaluations: { userId: string; keys: string[] }[] = [];
   const targeting: { userId: string; organizationId: string }[] = [];
   const requestedFlags: string[][] = [];
   const requests: ModelRequest[] = [];
@@ -79,10 +82,7 @@ async function supportServices(
   const traces: TraceEvent[] = [];
   const metrics: ExportedMetric[] = [];
   const rejected: string[] = [];
-  let confirmExposure: () => void;
-  const exposureReceived = new Promise<void>(resolve => {
-    confirmExposure = resolve;
-  });
+  const exposureWaiters: { count: number; resolve: () => void }[] = [];
 
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -90,11 +90,51 @@ async function supportServices(
 
     if (request.url?.startsWith('/flags/')) {
       const { distinct_id, groups, flag_keys_to_evaluate } = JSON.parse(Buffer.concat(chunks).toString());
+      if (flag_keys_to_evaluate?.includes(criticalFlags.betaRuntimeEnabled)) {
+        criticalEvaluations.push({ userId: distinct_id, keys: flag_keys_to_evaluate });
+        if (critical) critical(distinct_id, response);
+        else
+          response.writeHead(200, { 'content-type': 'application/json' }).end(
+            JSON.stringify({
+              featureFlags: { [criticalFlags.betaRuntimeEnabled]: true },
+              errorsWhileComputingFlags: false,
+            }),
+          );
+        return;
+      }
       evaluations.push(distinct_id);
       targeting.push({ userId: distinct_id, organizationId: groups?.organization });
       requestedFlags.push(flag_keys_to_evaluate);
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ featureFlags: flags(distinct_id), errorsWhileComputingFlags: false }));
+      const values = flags(distinct_id);
+      const records = Object.fromEntries(
+        Object.entries(values).map(([key, value]) => [
+          key,
+          {
+            value,
+            ...(key === experimentalModel && (value === 'stable' || value === 'beta')
+              ? {
+                  reason: { code: 'experiment_split' },
+                  metadata: {
+                    id: 42,
+                    version: 1,
+                    config_version: 2,
+                    rule_type: 'experiment',
+                    rule_id: 'd8436614-7bba-4887-a373-77570bc8f95d',
+                    variant_key: value,
+                    payload: JSON.stringify({ maxSteps: 3 }),
+                  },
+                }
+              : {}),
+          },
+        ]),
+      );
+      response.end(
+        JSON.stringify({
+          ...(telemetry?.experiment ? { flags: records } : { featureFlags: values }),
+          errorsWhileComputingFlags: false,
+        }),
+      );
       return;
     }
 
@@ -102,8 +142,8 @@ async function supportServices(
       const buffer = Buffer.concat(chunks);
       const body = request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer;
       const { batch }: { batch: ExposureEvent[] } = JSON.parse(body.toString());
-      exposures.push(...batch.filter(event => event.event === '$feature_flag_called'));
-      if (exposures.length > 0) confirmExposure();
+      exposures.push(...batch.filter(event => ['$feature_flag_called', '$experiment_exposure'].includes(event.event)));
+      for (const waiter of exposureWaiters) if (exposures.length >= waiter.count) waiter.resolve();
       response.setHeader('content-type', 'application/json');
       response.end(JSON.stringify({ results: Object.fromEntries(batch.map(event => [event.uuid, { result: 'ok' }])) }));
       return;
@@ -135,8 +175,9 @@ async function supportServices(
       return;
     }
 
-    if (request.url === '/wait-for-exposure') {
-      await exposureReceived;
+    if (request.url?.startsWith('/wait-for-exposure')) {
+      const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count') ?? 1);
+      if (exposures.length < count) await new Promise<void>(resolve => exposureWaiters.push({ count, resolve }));
       response.writeHead(204).end();
       return;
     }
@@ -228,7 +269,18 @@ async function supportServices(
     MASTRA_CLOUD_TRACES_ENDPOINT: '',
     MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT: url,
   };
-  return { evaluations, targeting, requestedFlags, requests, exposures, traces, metrics, rejected, env };
+  return {
+    evaluations,
+    criticalEvaluations,
+    targeting,
+    requestedFlags,
+    requests,
+    exposures,
+    traces,
+    metrics,
+    rejected,
+    env,
+  };
 }
 
 test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, async t => {
@@ -339,7 +391,10 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
   const runIds: string[] = await run('suspend');
   assert.deepEqual(evaluations, ['alice', 'alice', 'alice']);
   assert.equal(requests.length, 0);
-  assert.ok(!metrics.some(metric => metric.name.startsWith('support_release_')));
+  assert.ok(
+    !metrics.some(metric => ['support_release_executions', 'support_release_duration_ms'].includes(metric.name)),
+  );
+  assert.ok(metrics.some(metric => metric.name === 'support_release_critical_decisions'));
   assert.deepEqual(
     exposures.map(event => ({
       flag: event.properties.$feature_flag,
@@ -437,8 +492,8 @@ async function startSupportServer(
     const [message] = await done;
     assert.equal(message, 'observability-flushed');
   };
-  const waitForExposure = async () => {
-    const response = await fetch(new URL('/wait-for-exposure', env.POSTHOG_HOST), {
+  const waitForExposure = async (count = 1) => {
+    const response = await fetch(new URL(`/wait-for-exposure?count=${count}`, env.POSTHOG_HOST), {
       signal: AbortSignal.timeout(12_000),
     });
     assert.equal(response.status, 204);
@@ -1095,4 +1150,266 @@ test('isolates_telemetry_failures_and_labels_fallback', { timeout: 45_000 }, asy
     }
     await assert.rejects(releasePolicyScorer.run({ output: { toolNames: [] } }));
   });
+});
+
+type SupportEntry = 'studio' | 'http' | 'workflow';
+
+async function executeSupportEntry(
+  server: Awaited<ReturnType<typeof startSupportServer>>,
+  services: Awaited<ReturnType<typeof supportServices>>,
+  entry: SupportEntry,
+  profile: 'alice' | 'bob' | 'charlie',
+  expected: typeof stableDecision,
+  agentId = 'support-agent',
+  requiresCritical = true,
+) {
+  const { evaluations, criticalEvaluations, requestedFlags, requests } = services;
+  const ordinaryBefore = evaluations.length;
+  const criticalBefore = criticalEvaluations.length;
+  const modelBefore = requests.length;
+  const message = `Analyze the supplied document:\n${document}`;
+  const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+  let result;
+  if (entry === 'studio') {
+    const chunks = studioStreamChunks(
+      await requireStatus(await server.request(routerPath, studio, studioAgentTurn(profile, message)), 200),
+    );
+    assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+    assert.ok(!chunks.some(chunk => chunk.type === 'tripwire' || chunk.type === 'error'));
+    const text = chunks
+      .filter(chunk => chunk.type === 'text-delta')
+      .map(chunk => chunk.payload?.text)
+      .join('');
+    assert.equal(text, `Check the sync queue.\n\nAgent: \`${agentId}\` · Variant: \`${expected.modelVariant}\``);
+  } else if (entry === 'http') {
+    const token = demoTokens[`DEMO_${profile.toUpperCase()}_TOKEN` as keyof typeof demoTokens];
+    result = JSON.parse(await requireStatus(await server.request('/demo/support', bearer(token), { message }), 200));
+  } else {
+    const { runId } = JSON.parse(
+      await requireStatus(await server.request(workflowPath + '/create-run', studio, {}), 200),
+    );
+    await requireStatus(
+      await server.request(`${workflowPath}/stream?runId=${runId}`, studio, {
+        inputData: { message },
+        requestContext: { exampleProfile: profile },
+      }),
+      200,
+    );
+    const run = JSON.parse(await requireStatus(await server.request(`${workflowPath}/runs/${runId}`, studio), 200));
+    assert.equal(run.status, 'success');
+    result = run.result;
+  }
+  if (result) assert.deepEqual(result, { agentId, answer: 'Check the sync queue.', decisions: expected });
+  assert.deepEqual(evaluations.slice(ordinaryBefore), [profile], 'All ordinary reads share one execution snapshot');
+  assert.deepEqual(requestedFlags.at(-1), Object.values(supportFlags));
+  assert.deepEqual(
+    criticalEvaluations.slice(criticalBefore),
+    requiresCritical ? [{ userId: profile, keys: [criticalFlags.betaRuntimeEnabled] }] : [],
+  );
+  const calls = requests.slice(modelBefore);
+  assert.equal(calls.length, expected.documentAnalysis ? 2 : 1);
+  assert.ok(calls.every(call => call.model === (expected.modelVariant === 'beta' ? 'gpt-5-mini' : 'gpt-5-nano')));
+  assert.deepEqual(calls[0].tools?.map(tool => tool.name) ?? [], expected.documentAnalysis ? ['analyzeDocument'] : []);
+  const input = JSON.stringify(calls[0].input);
+  assert.equal(input.includes('prioritized troubleshooting steps'), agentId === 'support-agent-v2');
+  assert.equal(input.includes('most likely cause'), entry === 'workflow' && expected.workflowVariant === 'beta');
+  if (expected.documentAnalysis) {
+    const output = calls[1].input.find(
+      (item): item is { type: string; output: string } =>
+        typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output',
+    );
+    assert.ok(output);
+    assert.deepEqual(JSON.parse(output.output), expectedAnalysis);
+  }
+}
+
+test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_000 }, async t => {
+  let ordinary: Partial<Record<FlagKey, boolean | string>> = betaFlags;
+  let permit = true;
+  const services = await supportServices(
+    t,
+    () => ordinary,
+    { experiment: true },
+    (_userId, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          flags: { [criticalFlags.betaRuntimeEnabled]: { value: permit } },
+          errorsWhileComputingFlags: false,
+        }),
+      );
+    },
+  );
+  const server = await startSupportServer(t, services.env, 'studio');
+  for (const entry of ['studio', 'http', 'workflow'] as const) {
+    for (const allowed of [true, false, true]) {
+      permit = allowed;
+      await executeSupportEntry(
+        server,
+        services,
+        entry,
+        'bob',
+        allowed ? betaDecision : stableDecision,
+        allowed ? 'support-agent-v2' : 'support-agent',
+      );
+    }
+  }
+  // Every beta surface independently needs the remote permit, even with the other three switches stable.
+  for (const key of Object.values(supportFlags)) {
+    ordinary = { ...stableFlags, [key]: betaFlags[key] };
+    const expected = {
+      ...stableDecision,
+      documentAnalysis: key === advancedDocumentAnalysis,
+      modelVariant: key === experimentalModel ? 'beta' : 'stable',
+      workflowVariant: key === workflowV2 ? 'beta' : 'stable',
+    };
+    permit = true;
+    await executeSupportEntry(
+      server,
+      services,
+      key === workflowV2 ? 'workflow' : 'http',
+      'bob',
+      expected,
+      key === betaSupportAgent ? 'support-agent-v2' : 'support-agent',
+    );
+    permit = false;
+    await executeSupportEntry(server, services, key === workflowV2 ? 'workflow' : 'http', 'bob', stableDecision);
+  }
+  ordinary = betaFlags;
+  permit = false;
+  await executeSupportEntry(server, services, 'http', 'alice', stableDecision);
+  permit = true;
+  await executeSupportEntry(server, services, 'http', 'charlie', betaDecision, 'support-agent-v2');
+  await server.flushObservability();
+  await server.waitForExposure(6);
+  assert.deepEqual(
+    services.exposures
+      .map(event => [event.distinct_id, event.event, event.properties.$feature_flag_response])
+      .toSorted(),
+    [
+      ['bob', '$experiment_exposure', 'beta'],
+      ['bob', '$experiment_exposure', 'stable'],
+      ['bob', '$feature_flag_called', 'beta'],
+      ['bob', '$feature_flag_called', 'stable'],
+      ['charlie', '$experiment_exposure', 'beta'],
+      ['charlie', '$feature_flag_called', 'beta'],
+    ],
+  );
+  const decisions = services.metrics.filter(metric => metric.name === 'support_release_critical_decisions');
+  assert.equal(decisions.length, 19);
+  assert.equal(decisions.filter(metric => metric.labels.release_critical_outcome === 'allowed').length, 11);
+  assert.equal(decisions.filter(metric => metric.labels.release_critical_outcome === 'stopped').length, 8);
+  for (const metric of decisions) {
+    assert.equal(metric.value, 1);
+    assert.equal(metric.labels.release_boundary, 'entry');
+    assert.equal(metric.labels.release_critical_mode, 'remote');
+    assert.equal(metric.labels.release_effective_route, metric.labels.release_agent);
+    assert.ok(['permit', 'kill-switch-active'].includes(metric.labels.release_critical_reason));
+  }
+  const durations = services.metrics.filter(metric => metric.name === 'support_release_critical_duration_ms');
+  assert.equal(durations.length, 19);
+  assert.ok(durations.every(metric => Number.isFinite(metric.value) && metric.value >= 0 && metric.value < 1_000));
+});
+
+test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 45_000 }, async t => {
+  let failure = 'permit';
+  const services = await supportServices(
+    t,
+    userId => (userId === 'charlie' ? stableFlags : betaFlags),
+    { experiment: true },
+    (_userId, response) => {
+      if (failure === 'timeout') return;
+      if (failure === 'provider-error') {
+        response.writeHead(503).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          flags:
+            failure === 'missing'
+              ? {}
+              : { [criticalFlags.betaRuntimeEnabled]: { value: failure === 'invalid-value' ? 'true' : true } },
+          errorsWhileComputingFlags: failure === 'partial',
+        }),
+      );
+    },
+  );
+  const server = await startSupportServer(
+    t,
+    { ...services.env, BETA_CRITICAL_REQUEST_TIMEOUT_MS: '100', BETA_CRITICAL_MAX_AGE_MS: '150' },
+    'studio',
+  );
+  await executeSupportEntry(server, services, 'http', 'bob', betaDecision, 'support-agent-v2');
+  // Alice has no prior exposure: SDK deduplication cannot hide a wrongly emitted suppressed assignment.
+  for (const [reason, entry] of [
+    ['missing', 'studio'],
+    ['invalid-value', 'http'],
+    ['partial', 'workflow'],
+    ['provider-error', 'http'],
+    ['timeout', 'workflow'],
+  ] as const) {
+    failure = reason;
+    await executeSupportEntry(server, services, entry, 'alice', stableDecision);
+  }
+  await executeSupportEntry(server, services, 'http', 'charlie', stableDecision, 'support-agent', false);
+  await server.flushObservability();
+  await server.waitForExposure(4);
+  assert.deepEqual(
+    services.exposures
+      .map(event => [
+        event.distinct_id,
+        event.event,
+        event.properties.$feature_flag,
+        event.properties.$feature_flag_response,
+      ])
+      .toSorted(),
+    [
+      ['bob', '$experiment_exposure', experimentalModel, 'beta'],
+      ['bob', '$feature_flag_called', experimentalModel, 'beta'],
+      ['charlie', '$experiment_exposure', experimentalModel, 'stable'],
+      ['charlie', '$feature_flag_called', experimentalModel, 'stable'],
+    ],
+  );
+  const decisions = services.metrics.filter(metric => metric.name === 'support_release_critical_decisions');
+  assert.equal(decisions.length, 7);
+  const uncertain = decisions.filter(metric => metric.labels.release_critical_outcome === 'uncertain');
+  assert.deepEqual(uncertain.map(metric => metric.labels.release_critical_reason).toSorted(), [
+    'invalid-value',
+    'missing',
+    'provider-error',
+    'provider-error',
+    'timeout',
+  ]);
+  assert.ok(
+    uncertain.every(
+      metric =>
+        metric.labels.release_effective_route === 'support-agent' && metric.labels.release_critical_mode === 'remote',
+    ),
+  );
+  assert.ok(uncertain.every(metric => metric.labels.release_experimentalModel_source === 'default'));
+  assert.ok(
+    decisions.some(
+      metric =>
+        metric.labels.release_critical_outcome === 'skipped' &&
+        metric.labels.release_critical_reason === 'not-required',
+    ),
+  );
+  const durations = services.metrics.filter(metric => metric.name === 'support_release_critical_duration_ms');
+  assert.equal(durations.length, 7);
+  assert.ok(durations.every(metric => metric.value >= 0 && metric.value < 500));
+  const criticalTraces = services.traces.filter(event => event.properties.$ai_span_name === 'support-release');
+  assert.ok(
+    criticalTraces.some(
+      event =>
+        event.properties.release_critical_outcome === 'uncertain' &&
+        event.properties.release_effective_route === 'support-agent',
+    ),
+  );
+  for (const metric of decisions) {
+    assert.equal(metric.labels.release_boundary, 'entry');
+    assert.ok(
+      Object.values(metric.labels).every(
+        value => !['alice', 'bob', 'charlie', 'acme', 'globex', 'contoso'].includes(value),
+      ),
+    );
+  }
 });
