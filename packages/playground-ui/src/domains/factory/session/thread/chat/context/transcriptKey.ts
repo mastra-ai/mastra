@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react';
 
+import { opensWithPrompt } from '../services/promptHandoff';
 import { useSessionHost } from './SessionHostContext';
 
 interface TranscriptIdentity {
@@ -32,11 +33,20 @@ const CONTINUES_TRANSCRIPT = 'continuesTranscript';
 
 /**
  * Whether a navigation opens a thread inside the transcript on screen, as a draft does once its
- * card's session starts. The page does not change, so the router may hold that navigation until
- * the thread's header and panel can show, instead of blanking them.
+ * card's session starts. The page does not change; `holdsThreadNavigation` says whether the router
+ * waits for the thread's reads first.
  */
 export function continuesTranscript(state: unknown): boolean {
   return typeof state === 'object' && state !== null && CONTINUES_TRANSCRIPT in state;
+}
+
+/**
+ * Whether the router holds a navigation until the thread's reads land: one that continues the
+ * transcript without a prompt to hand over, as when a draft opens a card's session someone else
+ * started. A first prompt's navigation goes at once, so the message never waits on reads.
+ */
+export function holdsThreadNavigation(state: unknown): boolean {
+  return continuesTranscript(state) && !opensWithPrompt(state);
 }
 
 export function useContinueIntoThread() {
