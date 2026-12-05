@@ -24,8 +24,14 @@ const renderCueText = () =>
   renderOnce(
     <>
       Type{' '}
-      <kbd className="inline-flex size-4 items-center justify-center rounded bg-fill align-[calc(0.5cap-0.375rem)] group-hover/cue:bg-fill-hover [&>svg]:size-3">
-        <Slash aria-hidden />
+      <kbd className="inline-flex size-4 items-center justify-center rounded bg-fill align-[calc(0.5cap-0.375rem)] group-hover/cue:bg-fill-hover">
+        <svg
+          aria-hidden
+          viewBox="0 0 24 24"
+          className="size-3 fill-none stroke-current [stroke-width:var(--icon-stroke-width)]"
+        >
+          <path d="M15.5 3 8.5 21" strokeLinecap="round" />
+        </svg>
         <span className="sr-only">/</span>
       </kbd>{' '}
       for blocks
