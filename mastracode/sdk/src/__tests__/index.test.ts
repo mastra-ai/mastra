@@ -2047,6 +2047,24 @@ describe('createMastraCode', () => {
     expect(agentControllerCall?.initialState?.observeAttachments).toBe('auto');
   });
 
+  it('declares memoryScope as a thread-derived key and supplies defaultThreadMetadata from isolatedNewThreads', async () => {
+    const settings = createMockSettings();
+    settings.preferences.isolatedNewThreads = true;
+    loadSettingsMock.mockReturnValue(settings);
+    const { createMastraCode } = await import('../index.js');
+
+    await createMastraCode();
+
+    const agentControllerCall = controllerConstructorMock.mock.calls[0]?.[0] as
+      | { threadDerivedStateKeys?: string[]; defaultThreadMetadata?: () => Record<string, unknown> | undefined }
+      | undefined;
+    expect(agentControllerCall?.threadDerivedStateKeys).toEqual(['memoryScope']);
+    expect(agentControllerCall?.defaultThreadMetadata?.()).toEqual({ memoryScope: 'thread' });
+
+    settings.preferences.isolatedNewThreads = false;
+    expect(agentControllerCall?.defaultThreadMetadata?.()).toBeUndefined();
+  });
+
   it('restores observeAttachments metadata for the current thread at startup', async () => {
     controllerStateMock = { observeAttachments: true };
     controllerGetCurrentThreadIdMock.mockReturnValue('thread-1');
@@ -2797,6 +2815,47 @@ describe('createMastraCode', () => {
     expect(controllerContext.getState()).toMatchObject({ mastracodePendingModelFallback: pendingFallback });
     expect(controllerSetStateMock).not.toHaveBeenCalled();
     expect(controllerEmitMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the target thread memoryScope on notification wakes in both directions', async () => {
+    controllerGetCurrentThreadIdMock.mockReturnValue('active-thread');
+    const { createMastraCode } = await import('../index.js');
+    await createMastraCode();
+    const codeAgentConfig = agentConstructorMock.mock.calls
+      .map(call => call[0] as Record<string, any>)
+      .find(config => config.notifications);
+    const decide = codeAgentConfig?.notifications?.deliveryPolicy?.decide;
+    expect(decide).toBeTypeOf('function');
+
+    // Open thread is shared; woken thread is isolated -> wake state carries memoryScope: 'thread'.
+    controllerStateMock = { yolo: false };
+    controllerThreadMetadataMock = { memoryScope: 'thread' };
+    const isolatedWake = await decide({
+      record: {
+        priority: 'medium',
+        source: 'github',
+        resourceId: 'project-resource',
+        threadId: 'isolated-thread',
+      },
+      threadState: 'idle',
+      now: new Date('2026-09-15T00:00:00.000Z'),
+    });
+    expect(isolatedWake.streamOptions.requestContext.get('controller').getState().memoryScope).toBe('thread');
+
+    // Open thread is isolated; woken thread is shared -> wake state drops memoryScope.
+    controllerStateMock = { yolo: false, memoryScope: 'thread' };
+    controllerThreadMetadataMock = {};
+    const sharedWake = await decide({
+      record: {
+        priority: 'medium',
+        source: 'github',
+        resourceId: 'project-resource',
+        threadId: 'shared-thread',
+      },
+      threadState: 'idle',
+      now: new Date('2026-09-15T00:00:00.000Z'),
+    });
+    expect(sharedWake.streamOptions.requestContext.get('controller').getState().memoryScope).toBeUndefined();
   });
 
   it('lets the host prepare the request context of a wake', async () => {

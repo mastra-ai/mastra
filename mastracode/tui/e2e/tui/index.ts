@@ -107,6 +107,7 @@ import {
   tuiPromptResumeScenario,
 } from './initial-prompt.js';
 import { integrationCommandsScenario } from './integration-commands.js';
+import { isolatedNewThreadsSettingScenario } from './isolated-new-threads-setting.js';
 import { knowledgeBrowserScenario } from './knowledge-browser.js';
 import { knowledgeSettingsScenario } from './knowledge-settings.js';
 import { legacySettingsNoPromptScenario } from './legacy-settings-no-prompt.js';
@@ -362,6 +363,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'goal-api-error-stops-loop': goalApiErrorStopsLoopScenario,
   'goal-duration-tool-approval': goalDurationToolApprovalScenario,
   'goal-fresh-thread-persistence': goalFreshThreadPersistenceScenario,
+  'isolated-new-threads-setting': isolatedNewThreadsSettingScenario,
   'goal-judge-om-model-isolation': goalJudgeOmModelIsolationScenario,
   'goal-judge-single-render': goalJudgeSingleRenderScenario,
   'goal-judge-esc-loaded': goalJudgeEscLoadedScenario,

@@ -642,6 +642,56 @@ describe('getDynamicMemory', () => {
     expect(config.options.observationalMemory.scope).toBe('thread');
   });
 
+  it('keeps OM and recall inside a thread whose memoryScope is thread, whatever the OM scope says', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('resource');
+    const { getDynamicMemory } = await import('./memory.js');
+    const resolveWithVector = getDynamicMemory({ storage: true } as never, { vector: true } as never);
+    const resolveFor = (resolve: ReturnType<typeof getDynamicMemory>, state: Record<string, unknown>) =>
+      resolve({
+        requestContext: createRequestContext({ projectPath: '/tmp/project', omScope: 'resource', ...state }) as never,
+      }) as unknown as {
+        config: MemoryConfig;
+      };
+
+    const isolated = resolveFor(resolveWithVector, { memoryScope: 'thread' });
+    const shared = resolveFor(resolveWithVector, { memoryScope: 'resource' });
+    const legacy = resolveFor(resolveWithVector, {});
+
+    expect(isolated.config.options.observationalMemory.scope).toBe('thread');
+    expect(isolated.config.options.observationalMemory.retrieval).toEqual({ vector: true, scope: 'thread' });
+    expect(shared.config.options.observationalMemory.scope).toBe('resource');
+    expect(shared.config.options.observationalMemory.retrieval).toEqual({ vector: true });
+    expect(legacy.config.options.observationalMemory.scope).toBe('resource');
+
+    const resolveWithoutVector = getDynamicMemory({ storage: true } as never);
+    const withoutVector = resolveFor(resolveWithoutVector, { memoryScope: 'thread' });
+    expect(withoutVector.config.options.observationalMemory.retrieval).toEqual({ vector: false, scope: 'thread' });
+  });
+
+  it('splits the memory cache by memoryScope even when project omScope is thread', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+    const { getDynamicMemory } = await import('./memory.js');
+    const resolve = getDynamicMemory({ storage: true } as never);
+
+    const shared = resolve({
+      requestContext: createRequestContext({ projectPath: '/tmp/project', omScope: 'thread' }) as never,
+    });
+    const isolated = resolve({
+      requestContext: createRequestContext({
+        projectPath: '/tmp/project',
+        omScope: 'thread',
+        memoryScope: 'thread',
+      }) as never,
+    });
+
+    expect(isolated).not.toBe(shared);
+    expect(memoryConstructorMock).toHaveBeenCalledTimes(2);
+  });
+
   it('uses controller state overrides and disables async buffering for resource-scoped OM', async () => {
     const { config, requestContext } = await createMemoryConfig({
       projectPath: '/tmp/project',

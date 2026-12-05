@@ -265,6 +265,23 @@ export interface AgentControllerConfig<TState = {}> {
   /** Initial state values (must conform to schema) */
   initialState?: Partial<TState>;
 
+  /**
+   * Extra session-state keys owned by the active thread.
+   *
+   * Declared keys are persisted to thread metadata on state updates, hydrated by
+   * `Session.loadMetadata()`, isolated per thread in execution views, rebound to
+   * `initialState` when switching or creating threads, and carried onto cloned
+   * and forked subagent threads.
+   */
+  threadDerivedStateKeys?: readonly string[];
+
+  /**
+   * Optional metadata merged into every newly created thread row (`session.thread.create()`
+   * and `controller.createSession()`). Explicit `metadata` passed to the call overrides it;
+   * controller-owned keys (`ownerId`, `createdBy`, mode/model, session scope) remain authoritative.
+   */
+  defaultThreadMetadata?: () => Record<string, unknown> | undefined;
+
   /** Memory configuration (shared across all modes) */
   memory?: DynamicArgument<MastraMemory>;
 
