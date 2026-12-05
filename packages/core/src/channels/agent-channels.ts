@@ -72,7 +72,11 @@ import {
   messageText,
 } from './thread-history';
 import type { ThreadHistoryLogContext, ThreadHistoryWindow } from './thread-history';
-import { ChannelThreadLinkProcessor, markNewChannelThread } from './thread-link-processor';
+import {
+  ChannelThreadLinkButtonProcessor,
+  ChannelThreadLinkProcessor,
+  markNewChannelThread,
+} from './thread-link-processor';
 import { resolveChannelRenderContext } from './thread-lookup';
 import type {
   ChannelAdapterConfig,
@@ -1366,7 +1370,28 @@ export class AgentChannels {
         }),
       );
     }
+    const startsWithLink = Object.values(this.adapterConfigs).some(
+      cfg => threadLinkOptions(cfg.threadLink)?.placement === 'start',
+    );
+    if (startsWithLink && !has(THREAD_LINK_BUTTON_PROCESSOR_ID)) {
+      processors.push(
+        new ChannelThreadLinkButtonProcessor({
+          options: requestContext => this.threadLinkOptionsFor(requestContext),
+          resolveRender: requestContext => this.resolveRunRender(requestContext),
+          // Posting clears Slack's status; set the one a run shows before its first chunk again.
+          typingStatus: requestContext =>
+            this.adapterConfigs[runPlatform(requestContext) ?? '']?.typingStatus === false
+              ? undefined
+              : 'is thinking...',
+        }),
+      );
+    }
     return processors;
+  }
+
+  private threadLinkOptionsFor(requestContext: RequestContext) {
+    const platform = runPlatform(requestContext);
+    return platform ? threadLinkOptions(this.adapterConfigs[platform]?.threadLink) : undefined;
   }
 
   private get replyModeEnabled(): boolean {
@@ -1419,17 +1444,7 @@ export class AgentChannels {
     const processors: OutputProcessor[] = [];
     // Ahead of the render processor, so the link's text reaches the thread.
     if (Object.values(this.adapterConfigs).some(cfg => cfg.threadLink) && !has(THREAD_LINK_PROCESSOR_ID)) {
-      processors.push(
-        new ChannelThreadLinkProcessor(requestContext => {
-          // `channel` survives the request-context snapshot a replica restores; the
-          // render context does not, so read the platform from the entry that does
-          // and a restored run still links the thread it answers in (#31310).
-          const platform =
-            (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
-            (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
-          return platform ? threadLinkOptions(this.adapterConfigs[platform]?.threadLink) : undefined;
-        }),
-      );
+      processors.push(new ChannelThreadLinkProcessor(requestContext => this.threadLinkOptionsFor(requestContext)));
     }
     if (!has('chat-channel-render')) processors.push(new ChatChannelOutputProcessor(this));
     if (this.replyModeEnabled && !has(REPLY_STREAM_PROCESSOR_ID)) {
@@ -3271,6 +3286,21 @@ async function storedAttachmentBytes(fs: WorkspaceFilesystem, dir: string, root 
 const REPLY_MODE_PROCESSOR_ID = 'channel-reply-mode';
 const REPLY_STREAM_PROCESSOR_ID = 'channel-reply-stream';
 const THREAD_LINK_PROCESSOR_ID = 'channel-thread-link';
+const THREAD_LINK_BUTTON_PROCESSOR_ID = 'channel-thread-link-button';
+
+/**
+ * The run's platform. `channel` survives the request-context snapshot a replica restores; the
+ * render context does not, so read the entry that does first and a restored run still links the
+ * thread it answers in (#31310).
+ */
+function runPlatform(requestContext: RequestContext): string | undefined {
+  return platformOf(requestContext.get('channel')) ?? platformOf(requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY));
+}
+
+function platformOf(entry: unknown): string | undefined {
+  if (typeof entry !== 'object' || entry === null || !('platform' in entry)) return undefined;
+  return typeof entry.platform === 'string' ? entry.platform : undefined;
+}
 
 /** Reply mode keeps reply text and tool calls out of the thread and shows progress in the status, unless set. */
 function withReplyModeDefaults(cfg: ChannelAdapterConfig): ChannelAdapterConfig {

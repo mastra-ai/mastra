@@ -24,7 +24,7 @@ const factorySessionLinkProcessor = () =>
 
 const LINK = 'https://mc.example.com/factories/fp-1/workspaces/us-42/threads/uuid-thread-1';
 // Own paragraph, so it closes the message rather than tailing the last sentence.
-const LINK_SUFFIX = `\n\n[Open session ↗](${LINK})`;
+const LINK_SUFFIX = `\n\n[Open session →](${LINK})`;
 
 function newSessionContext({
   factoryProjectId = 'fp-1' as string | null,
@@ -118,7 +118,7 @@ describe('factorySessionLinkProcessor', () => {
     else process.env.MASTRACODE_PUBLIC_URL = originalPublicUrl;
   });
 
-  it('ends the opener of a new session with an Open session ↗ link before the first tool runs, and only once', async () => {
+  it('ends the opener of a new session with an Open session → link before the first tool runs, and only once', async () => {
     const out = await render(newSessionContext(), [
       ...textBlock('On it — ', 'checking.'),
       toolCall(),
@@ -177,14 +177,14 @@ describe('factorySessionLinkProcessor', () => {
       [...textBlock('Hi'), stepFinish()],
     );
     expect(texts(out)).toEqual([
-      `Hi\n\n[Open session ↗](https://mc.example.com/factories/fp-1/workspaces/channel/threads/uuid-thread-1?sessionId=${encodeURIComponent('channel:slack:C-1:1700.42')})`,
+      `Hi\n\n[Open session →](https://mc.example.com/factories/fp-1/workspaces/channel/threads/uuid-thread-1?sessionId=${encodeURIComponent('channel:slack:C-1:1700.42')})`,
     ]);
   });
 
   it('a session with no factory links to the factory-agnostic redirect', async () => {
     const out = await render(newSessionContext({ factoryProjectId: null }), [...textBlock('Hi'), stepFinish()]);
     expect(texts(out)).toEqual([
-      'Hi\n\n[Open session ↗](https://mc.example.com/threads/uuid-thread-1?sessionId=us-42)',
+      'Hi\n\n[Open session →](https://mc.example.com/threads/uuid-thread-1?sessionId=us-42)',
     ]);
   });
 
