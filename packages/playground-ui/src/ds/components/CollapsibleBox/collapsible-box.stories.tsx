@@ -38,7 +38,7 @@ function Demo({ paragraphs, collapsedHeight }: { paragraphs: number; collapsedHe
 }
 
 const meta: Meta<typeof Demo> = {
-  title: 'Elements/CollapsibleBox',
+  title: 'Design System/Elements/CollapsibleBox',
   component: Demo,
   parameters: { layout: 'centered' },
 };

@@ -152,33 +152,6 @@ For detailed configuration options and advanced features, see the [Text-to-Speec
     Visit the [Google Voice Reference](/integrations/voice/google#speech) for more information on the Google voice provider.
   </TabItem>
 
-  <TabItem value="cloudflare" label="Cloudflare">
-    ```typescript
-    import { Agent } from '@mastra/core/agent'
-    import { CloudflareVoice } from '@mastra/voice-cloudflare'
-    import { playAudio } from '@mastra/node-audio'
-
-    const voiceAgent = new Agent({
-      id: 'voice-agent',
-      name: 'Voice Agent',
-      instructions: 'You are a voice assistant that can help users with their tasks.',
-      model: '__GATEWAY_OPENAI_MODEL__',
-      voice: new CloudflareVoice(),
-    })
-
-    const { text } = await voiceAgent.generate('What color is the sky?')
-
-    // Convert text to speech to an Audio Stream
-    const audioStream = await voiceAgent.voice.speak(text, {
-      speaker: 'default', // Optional: specify a speaker
-    })
-
-    playAudio(audioStream)
-    ```
-
-    Visit the [Cloudflare Voice Reference](/integrations/voice/cloudflare) for more information on the Cloudflare voice provider.
-  </TabItem>
-
   <TabItem value="deepgram" label="Deepgram">
     ```typescript
     import { Agent } from '@mastra/core/agent'
@@ -870,16 +843,15 @@ Each voice provider can be configured with different models and options. Below a
     // Deepgram Voice Configuration
     const voice = new DeepgramVoice({
       speechModel: {
-        name: 'nova-2', // Example model name
-        speaker: 'aura-english-us', // Example speaker name
+        name: 'aura',
         apiKey: process.env.DEEPGRAM_API_KEY,
-        language: 'en-US', // Language code
-        tone: 'formal', // Tone setting
       },
       listeningModel: {
-        name: 'nova-2', // Example model name
-        format: 'flac', // Audio format
+        name: 'nova-2',
+        apiKey: process.env.DEEPGRAM_API_KEY,
+        language: 'en-US', // Language code for transcription
       },
+      speaker: 'asteria-en',
     })
     ```
 
@@ -931,13 +903,15 @@ Each voice provider can be configured with different models and options. Below a
     // Speechify Voice Configuration
     const voice = new SpeechifyVoice({
       speechModel: {
-        name: 'speechify-voice', // Example model name
-        speaker: 'matthew', // Example speaker name
+        name: 'simba-3.5',
         apiKey: process.env.SPEECHIFY_API_KEY,
-        language: 'en-US', // Language code
-        speed: 1.0, // Speech speed
       },
-      // Speechify may not have a separate listening model
+      speaker: 'harper_32', // Default voice
+    })
+
+    // Per-call synthesis options
+    const audioStream = await voice.speak('Hello!', {
+      language: 'en-US',
     })
     ```
 
@@ -969,12 +943,13 @@ Each voice provider can be configured with different models and options. Below a
     // Murf Voice Configuration
     const voice = new MurfVoice({
       speechModel: {
-        name: 'murf-voice', // Example model name
+        name: 'GEN2', // 'GEN1' or 'GEN2'
         apiKey: process.env.MURF_API_KEY,
-        language: 'en-US', // Language code
-        emotion: 'happy', // Emotion setting
+        properties: {
+          format: 'MP3',
+        },
       },
-      // Murf may not have a separate listening model
+      speaker: 'en-US-cooper',
     })
     ```
 
@@ -998,17 +973,9 @@ Each voice provider can be configured with different models and options. Below a
     ```typescript
     // OpenAI Realtime Voice Configuration
     const voice = new OpenAIRealtimeVoice({
-      speechModel: {
-        name: 'gpt-3.5-turbo', // Example model name
-        apiKey: process.env.OPENAI_API_KEY,
-        language: 'en-US', // Language code
-      },
-      listeningModel: {
-        name: 'whisper-1', // Example model name
-        apiKey: process.env.OPENAI_API_KEY,
-        format: 'ogg', // Audio format
-      },
-      speaker: 'alloy', // Example speaker name
+      model: 'gpt-realtime-2.1-mini',
+      apiKey: process.env.OPENAI_API_KEY,
+      speaker: 'alloy',
     })
     ```
 

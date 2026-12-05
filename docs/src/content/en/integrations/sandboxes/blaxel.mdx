@@ -153,13 +153,19 @@ const workspace = new Workspace({
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'running' | 'stopped' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+  },
+  {
+    name: 'blaxel',
+    type: 'SandboxInstance',
+    description:
+      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'instance',
     type: 'SandboxInstance',
-    description:
-      'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
+    description: 'Deprecated. Use `blaxel` instead.',
   },
   {
     name: 'processes',

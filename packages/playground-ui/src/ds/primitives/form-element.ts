@@ -85,11 +85,13 @@ export const inputSurfaceAndFocusStyle =
   ' outline-hidden focus-visible:outline-hidden ' +
   fieldRimFocus;
 
-export const inputSurfaceAndFocusWithinStyle =
+// A writing surface (MarkdownEditor) shows focus with its caret, not a rim.
+export const inputSurfaceWithinStyle =
   'bg-field shadow-input text-foreground has-[:disabled]:bg-field-disabled ' +
   surfaceTintHoverWithin +
-  ' outline-hidden focus-within:outline-hidden ' +
-  fieldRimFocusWithin;
+  ' outline-hidden focus-within:outline-hidden';
+
+export const inputSurfaceAndFocusWithinStyle = inputSurfaceWithinStyle + ' ' + fieldRimFocusWithin;
 
 // The same material, for a neutral control that is a button rather than a field: `Button`'s
 // `default` variant, and with it every trigger built on it (Select, Combobox, DateTimePicker).

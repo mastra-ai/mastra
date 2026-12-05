@@ -30,7 +30,7 @@ import { SettingsRow } from '@/ds/new/settings';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Card> = {
-  title: 'Layout/Card',
+  title: 'Design System/Layout/Card',
   component: Card,
   parameters: { layout: 'centered' },
   args: {

@@ -113,8 +113,8 @@ export interface RuleNoteInfo {
   /** Warnings mark the rule's chip; the rest only explain it. */
   tone: 'warning' | 'muted';
   text: string;
-  /** A note the rule panel acts on: the latest skipped item, or letting outside authors match. */
-  kind?: 'skips' | 'outsiders';
+  /** A note the rule panel acts on: the latest skipped item. */
+  kind?: 'skips';
 }
 
 /** The item a rule skipped last. */
