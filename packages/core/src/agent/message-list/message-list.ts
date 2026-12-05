@@ -2687,6 +2687,16 @@ export class MessageList {
   }
 
   private addOne(message: MessageInput, messageSource: MessageSource, options: MessageListAddOptions = {}) {
+    if (!('role' in message) && Array.isArray((message as { messages?: unknown }).messages)) {
+      throw new MastraError({
+        id: 'INVALID_MESSAGE_INPUT_MESSAGES_WRAPPER',
+        domain: ErrorDomain.AGENT,
+        category: ErrorCategory.USER,
+        text: `Received an object with a "messages" property instead of a message. Pass the messages array directly, e.g. agent.generate([{ role: 'user', content: '...' }]), or pass a string.`,
+        details: { messageSource },
+      });
+    }
+
     if (
       (!(`content` in message) ||
         (!message.content &&
