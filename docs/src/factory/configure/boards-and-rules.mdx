@@ -189,4 +189,4 @@ events: {
 },
 ```
 
-This example switches off the default reaction to new commits for cards on that board. `null` turns an event off, a handler replaces the default, and events the deployment set explicitly on the integration keep precedence. See [GitHub configuration](/configure/github) or [Linear configuration](/configure/linear) for the integration side.
+This example switches off the default reaction to new commits for cards on that board. `null` turns an event off for the board's cards, a handler that returns a decision decides the event, and a handler that returns `undefined` leaves the integration's default as the fallback. Integrations take no `rules` option, so the board is the only place to change this. See [GitHub configuration](/configure/github) or [Linear configuration](/configure/linear) for the integration side.
