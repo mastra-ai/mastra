@@ -82,6 +82,6 @@ export function previewPageResponse(pageId: string): KnowledgePageResponse | nul
     related: [],
     pin: null,
     mentionedBy: [],
-    ...(sequence ? { sequence: { orderBy: sequence.orderBy } } : {}),
+    ...(sequence ? { sequence: { orderBy: sequence.orderBy, itemSchema: null } } : {}),
   };
 }

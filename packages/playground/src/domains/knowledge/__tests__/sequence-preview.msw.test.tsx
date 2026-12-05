@@ -1,4 +1,4 @@
-import type { KnowledgeSequenceResponse } from '@mastra/client-js';
+import type { KnowledgeGraphResponse, KnowledgeSequenceResponse } from '@mastra/client-js';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
@@ -59,7 +59,9 @@ function Explorer({
   onSelect,
   onViewChange,
   previews,
+  graph = previewGraph,
 }: {
+  graph?: KnowledgeGraphResponse;
   selectedPageId: string;
   view: KnowledgeExplorerView;
   onSelect: (id: string | null) => void;
@@ -76,7 +78,7 @@ function Explorer({
   };
   return (
     <KnowledgePageExplorer
-      graph={previewGraph}
+      graph={graph}
       source={source}
       selectedPageId={selectedPageId}
       onSelect={onSelect}
@@ -86,7 +88,12 @@ function Explorer({
   );
 }
 
-function render({ selectedPageId = 'plain', view = 'page' as KnowledgeExplorerView, previews = true } = {}) {
+function render({
+  selectedPageId = 'plain',
+  view = 'page' as KnowledgeExplorerView,
+  previews = true,
+  graph = previewGraph,
+} = {}) {
   const onSelect = vi.fn();
   const onViewChange = vi.fn();
   renderWithProviders(
@@ -96,6 +103,7 @@ function render({ selectedPageId = 'plain', view = 'page' as KnowledgeExplorerVi
       onSelect={onSelect}
       onViewChange={onViewChange}
       previews={previews}
+      graph={graph}
     />,
   );
   return { onSelect, onViewChange };
@@ -214,6 +222,35 @@ describe('Knowledge sequence previews through the SDK', () => {
       expect(within(preview).getByTestId('knowledge-sequence-more-count').textContent).toBe('2 more');
       expect(onSelect).toHaveBeenLastCalledWith('runbook');
       expect(onViewChange).toHaveBeenLastCalledWith('page');
+    });
+  });
+
+  describe('when the focused sequence is outside the loaded graph and tree', () => {
+    it('still shows its first items from the page read', async () => {
+      const { previews } = setup();
+      // Its level has more pages than one chunk; the first chunk doesn't include it.
+      server.use(
+        http.get(`${base}/tree`, ({ request }) => {
+          const parentId = new URL(request.url).searchParams.get('parentId');
+          const level = treeResponse(parentId);
+          return HttpResponse.json(
+            parentId === 'org'
+              ? { pages: level.pages.filter(page => page.id !== 'runbook'), nextCursor: 'later' }
+              : level,
+          );
+        }),
+      );
+      render({
+        selectedPageId: 'runbook',
+        view: 'graph',
+        graph: {
+          ...previewGraph,
+          pages: previewGraph.pages.filter(page => page.id !== 'runbook' && page.id !== 'approve'),
+        },
+      });
+      const preview = await screen.findByTestId('knowledge-sequence-preview');
+      await waitFor(() => expect(within(preview).getAllByTestId('knowledge-sequence-card-item')).toHaveLength(5));
+      expect(previewQuery(previews.at(-1))).toEqual({ limit: '5', includeDeleted: 'false' });
     });
   });
 

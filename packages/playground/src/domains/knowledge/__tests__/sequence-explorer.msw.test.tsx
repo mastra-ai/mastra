@@ -13,6 +13,7 @@ import {
   incident,
   item,
   older,
+  plain,
   removed,
   reply,
   root,
@@ -330,6 +331,27 @@ describe('Knowledge sequence explorer through the SDK', () => {
         await within(screen.getByRole('list', { name: 'Sequence items' })).findByRole('button', { name: 'Runbook' }),
       );
       expect(onSelect).toHaveBeenCalledWith('runbook');
+    });
+  });
+  describe('when a linked page is renamed after it loads', () => {
+    it('shows the new name and opens that page', async () => {
+      setup({ respond: () => sequenceResponse([item('o1', '2026-11-03T09:00:00.000Z', 'Ask [[ops]]')], null) });
+      let name = 'Ops';
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/ops`, () =>
+          HttpResponse.json({ ...pageResponse('plain'), page: { ...plain, id: 'ops', name } }),
+        ),
+      );
+      const onSelect = vi.fn();
+      const { queryClient } = await renderPage('general', onSelect);
+      const list = () => within(screen.getByRole('list', { name: 'Sequence items' }));
+      await list().findByRole('button', { name: 'Ops' });
+      name = 'Operations';
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      fireEvent.click(await list().findByRole('button', { name: 'Operations' }));
+      expect(onSelect).toHaveBeenLastCalledWith('ops');
     });
   });
   describe('when a title is only a prefix of a distinct body', () => {

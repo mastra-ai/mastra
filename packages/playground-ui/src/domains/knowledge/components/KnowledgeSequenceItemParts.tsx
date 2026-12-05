@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { knowledgePageRefIndex } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import type { KnowledgePagePayload } from '../pageTypes';
 import { KnowledgeDetailSection, KnowledgeLinkedMarkdown } from './KnowledgePageDetail';
@@ -49,13 +50,17 @@ function propertyText(value: unknown, type: string | undefined): string {
  * A title that repeats the body adds nothing on the card: either the whole body, or its start cut with an
  * ellipsis. Any other title is the author's and shows, even when the body starts with it.
  */
+// Without the host's page index, `[[links]]` show as unresolved text and the Markdown still renders.
+const NO_PAGES = knowledgePageRefIndex([]);
+const ignorePageClick = () => {};
+
 function titleRepeatsBody(title: string, body: string | null | undefined): boolean {
   if (!body) return false;
-  // A mention reads `@name` in the title and `[[ref]]` in the body: compare who they name, never drop them.
+  // A `[[ref]]` counts as its whole address, so links to different pages never read as the same text.
   const bare = (text: string) =>
     text
-      .replace(/\[\[([^\]]*)\]\]/g, (_, ref: string) => `\u0000${(ref.split(/[/#:]/).pop() ?? ref).toLowerCase()}`)
-      .replace(/@([\w.-]+)/g, (_, name: string) => `\u0000${name.toLowerCase()}`)
+      .replace(/\[\[([^\]]*)\]\]/g, (_, ref: string) => `\u0000[[${ref.trim().toLowerCase()}]]`)
+      .replace(/@([\w.-]+)/g, (_, name: string) => `\u0000@${name.toLowerCase()}`)
       .replace(/\s+/g, ' ')
       .trim();
   const cut = /(…|\.\.\.)$/.test(title);
@@ -118,20 +123,14 @@ function ItemRow({
             )
           ) : null}
           {item.body ? (
-            links ? (
-              <div className="wrap-anywhere">
-                <KnowledgeLinkedMarkdown
-                  text={item.body}
-                  keepLineBreaks
-                  index={links.index}
-                  onPageClick={links.onPageClick}
-                />
-              </div>
-            ) : (
-              <Txt variant="body-sm" className="wrap-anywhere whitespace-pre-wrap">
-                {item.body}
-              </Txt>
-            )
+            <div className="wrap-anywhere">
+              <KnowledgeLinkedMarkdown
+                text={item.body}
+                keepLineBreaks
+                index={links?.index ?? NO_PAGES}
+                onPageClick={links?.onPageClick ?? ignorePageClick}
+              />
+            </div>
           ) : null}
           {item.links.length ? (
             <ul aria-label="Links" className="flex flex-col gap-0.5">

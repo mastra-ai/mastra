@@ -1224,10 +1224,15 @@ export function KnowledgePageExplorer({
     return { ...drawnGraph, pages: extra.length ? [...drawnGraph.pages, ...extra] : drawnGraph.pages };
   }, [drawnGraph, focusLinks.pages]);
   const pagesById = useMemo(() => new Map(drawn.pages.map(page => [page.id, page])), [drawn.pages]);
-  const pageLookup = useMemo(
-    () => new Map([...lazy.pages, ...graph.pages, ...drawn.pages].map(page => [page.id, page])),
-    [lazy.pages, graph.pages, drawn.pages],
-  );
+  const pageLookup = useMemo(() => {
+    const lookup = new Map([...lazy.pages, ...graph.pages, ...drawn.pages].map(page => [page.id, page]));
+    // A page read carries its sequence beside the page; use it when no loaded chunk listed the page as one.
+    const detail = selected.data;
+    if (detail?.sequence && !lookup.get(detail.page.id)?.sequence) {
+      lookup.set(detail.page.id, { ...(lookup.get(detail.page.id) ?? detail.page), sequence: detail.sequence });
+    }
+    return lookup;
+  }, [lazy.pages, graph.pages, drawn.pages, selected.data]);
   knownPages.current = pageLookup;
   // Sequences whose first items show: those open in the tree, and the one focused in the graph.
   const focusedSequence = view === 'graph' && selectedPageId ? pageLookup.get(selectedPageId) : undefined;
@@ -1524,9 +1529,7 @@ export function KnowledgePageExplorer({
       </div>
     </>
   );
-  const drawerPage = drawerShownId
-    ? (pagesById.get(drawerShownId) ?? lazy.pages.find(page => page.id === drawerShownId))
-    : undefined;
+  const drawerPage = drawerShownId ? pageLookup.get(drawerShownId) : undefined;
 
   return (
     <KnowledgePagesByRef.Provider value={fetchedPages}>

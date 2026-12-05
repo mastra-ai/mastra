@@ -5,13 +5,13 @@ import { knowledgePageRefIndex } from '../../lib/pageRefs';
 import { KnowledgeSequenceItems } from '../KnowledgeSequenceItems';
 import { sequenceItem } from './fixtures/sequence-item';
 
-function renderItem(body: string, title: string | null = null) {
+function renderItem(body: string, title: string | null = null, { withLinks = true } = {}) {
   return render(
     <KnowledgeSequenceItems.Root>
       <KnowledgeSequenceItems.List
         items={[sequenceItem(body, title)]}
         info={{ orderBy: 'timeline', itemSchema: null }}
-        links={{ index: knowledgePageRefIndex([]), onPageClick: () => {} }}
+        links={withLinks ? { index: knowledgePageRefIndex([]), onPageClick: () => {} } : undefined}
       />
     </KnowledgeSequenceItems.Root>,
   );
@@ -40,6 +40,25 @@ describe('KnowledgeSequenceItems', () => {
     it('keeps the distinct title', () => {
       const { container } = renderItem('Asked [[bob]] to deploy', 'Asked @alice to deploy');
       expect(container.querySelector('strong')?.textContent).toBe('Asked @alice to deploy');
+    });
+  });
+  describe('when the title and body link pages with the same last segment in different places', () => {
+    it('keeps the title', () => {
+      const { container } = renderItem('See [[docs:b#deploy]]', 'See [[docs:a#deploy]]');
+      expect(container.querySelector('strong')?.textContent).toBe('See [[docs:a#deploy]]');
+    });
+  });
+  describe('when the title and body link the same page', () => {
+    it('hides the repeated title', () => {
+      const { container } = renderItem('See [[docs:a#deploy]]', 'See [[docs:a#deploy]]');
+      expect(container.querySelector('strong')).toBeNull();
+    });
+  });
+  describe('when the host gives no page-link navigation', () => {
+    it('still renders the item text as Markdown', () => {
+      const { container } = renderItem('**Deploy** done', null, { withLinks: false });
+      expect(container.querySelector('strong')?.textContent).toBe('Deploy');
+      expect(container.textContent).not.toContain('**');
     });
   });
 });

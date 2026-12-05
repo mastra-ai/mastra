@@ -70,7 +70,8 @@ export function KnowledgeSequenceView({
   const itemRefs = [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body) : [])))];
   const refKeys = [...new Set(itemRefs.map(ref => ref.trim()))];
   const linkedStates = useKnowledgeLinkedPages(knowledgeKey, refKeys);
-  const linkedSignature = refKeys.map((key, i) => `${key}=${linkedStates[i]?.data?.page?.id ?? ''}`).join('|');
+  // Each answer's update time, so a page renamed under the same id rebuilds the index.
+  const linkedSignature = refKeys.map((key, i) => `${key}=${linkedStates[i]?.dataUpdatedAt ?? 0}`).join('|');
   const links = useMemo(() => {
     if (!onPageClick) return undefined;
     const byKey = new Map<string, KnowledgePagePayload>();
@@ -79,7 +80,7 @@ export function KnowledgeSequenceView({
       if (page) byKey.set(key, page);
     });
     return { index: knowledgePageRefIndex([...(knownPages?.values() ?? []), ...byKey.values()], byKey), onPageClick };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- states are new arrays each render; the signature names which pages arrived
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- states are new arrays each render; the signature changes whenever a linked page's answer does
   }, [linkedSignature, onPageClick, knownPages]);
   const next = loaded === results.length ? results[loaded - 1]?.data?.nextCursor : undefined;
 
