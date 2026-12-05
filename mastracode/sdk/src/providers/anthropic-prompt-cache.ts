@@ -1,5 +1,5 @@
 import * as coreProcessors from '@mastra/core/processors';
-import type { InputProcessor } from '@mastra/core/processors';
+import type { InputProcessor, ProcessLLMRequestArgs } from '@mastra/core/processors';
 
 /**
  * TTL for the main agent's Anthropic prompt-cache breakpoints.
@@ -26,8 +26,19 @@ export type AnthropicPromptCacheScope = 'conversation' | 'system';
  * `AnthropicCacheProcessor` (the 1.88.0 prereleases published before it). The namespace read keeps
  * Mastra Code loading there, where a named import would fail at link time; the prompt-cache
  * middleware's marks stay.
+ *
+ * `skipCall` is asked before each model call; when it says yes, that call goes out without the processor's marks.
+ * The processor is built once per request and reused across fallback hops, which can change the route.
  */
-export function createAnthropicCacheProcessor(): InputProcessor | undefined {
+export function createAnthropicCacheProcessor(
+  skipCall?: (args: ProcessLLMRequestArgs) => Promise<boolean>,
+): InputProcessor | undefined {
   const { AnthropicCacheProcessor } = coreProcessors as Partial<typeof coreProcessors>;
-  return AnthropicCacheProcessor && new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+  const processor = AnthropicCacheProcessor && new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+  if (!processor || !skipCall) return processor;
+  return {
+    id: processor.id,
+    processInputStep: args => processor.processInputStep(args),
+    processLLMRequest: async args => ((await skipCall(args)) ? undefined : processor.processLLMRequest(args)),
+  };
 }

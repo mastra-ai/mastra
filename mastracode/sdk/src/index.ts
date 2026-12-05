@@ -71,7 +71,6 @@ import {
   getDynamicModel,
   getGoalJudgeModel,
   prepareProviderWebSearchRoute,
-  requestModelRoute,
   resolveModel,
   resolveProviderWebSearchRoute,
   setHostModelRoute,
@@ -1601,21 +1600,19 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     },
     inputProcessors: async ({ requestContext }) => {
       // The Mastra gateway's Chat Completions route keeps its own cache layout: with a project key the gateway owns
-      // the cache, and with an organization key the model's prompt-cache middleware marks it. Processors are built
-      // once per request and reused across fallback hops, so any gateway model on the route leaves the marks out.
-      const onGatewayChatRoute = async () => {
-        const controller = requestContext.get('controller') as Parameters<typeof requestModelRoute>[1];
-        const route = requestModelRoute(requestContext, controller);
-        for (const modelId of new Set([route.modelId, ...route.entries.map(entry => entry.modelId)])) {
-          await prepareProviderWebSearchRoute(modelId, { requestContext });
-          if (resolveProviderWebSearchRoute(modelId, { requestContext }) === 'mastra-gateway') return true;
+      // the cache, and with an organization key the model's prompt-cache middleware marks it. A fallback hop can
+      // move a request between routes, so each model call is checked; a request-scoped router names its model
+      // `mastracode/<model id>`. A route that can't be read fails the model's own resolution too, so keep the marks.
+      const cacheProcessor = createAnthropicCacheProcessor(async ({ model }) => {
+        const id = model.id?.startsWith('mastracode/') ? model.id.slice('mastracode/'.length) : model.id;
+        if (!id) return false;
+        try {
+          await prepareProviderWebSearchRoute(id, { requestContext });
+          return resolveProviderWebSearchRoute(id, { requestContext }) === 'mastra-gateway';
+        } catch {
+          return false;
         }
-        return false;
-      };
-      // A route that can't be read here fails the model's own resolution too; keep the marks native routes need.
-      const cacheProcessor = (await onGatewayChatRoute().catch(() => false))
-        ? undefined
-        : createAnthropicCacheProcessor();
+      });
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
