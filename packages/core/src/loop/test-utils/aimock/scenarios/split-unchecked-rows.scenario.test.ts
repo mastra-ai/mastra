@@ -156,7 +156,8 @@ describe('AIMock split pins: rows found by the mode table', () => {
       },
     });
     const result = (chunks ?? []).find((chunk: any) => chunk.type === 'tool-result') as any;
-    expect(result?.payload?.result).toEqual({ requestId: 'mcp-request-1' });
+    if (!result) throw new Error('the whoami tool never returned a result');
+    expect(result.payload?.result).toEqual({ requestId: 'mcp-request-1' });
   });
 
   /**

@@ -23,6 +23,22 @@ async function withDeadline(run: Promise<void>, ms: number): Promise<void> {
   }
 }
 
+/**
+ * Waits for a pin's prerequisite and throws a plain `Error` when it never holds, so a missing prerequisite
+ * can't pass as the pinned loss (which `pinLostState` only counts from an assertion).
+ */
+export async function waitForPrerequisite(
+  description: string,
+  holds: () => Promise<boolean> | boolean,
+  { timeout = 5_000, interval = 50 }: { timeout?: number; interval?: number } = {},
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (!(await holds())) {
+    if (Date.now() >= deadline) throw new Error(`prerequisite not met within ${timeout}ms: ${description}`);
+    await new Promise(resolve => setTimeout(resolve, interval));
+  }
+}
+
 function isAssertionError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AssertionError' || error.constructor.name === 'AssertionError');
 }

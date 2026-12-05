@@ -1,3 +1,4 @@
+import { createOpenAI } from '@ai-sdk/openai-v5';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createTool } from '../../../../tools';
@@ -69,6 +70,42 @@ for (const engine of SPLIT_ENGINE_VARIANTS) {
       expect(await output.text).toBe('Echoed: hi');
       const result = (await output.toolResults).find(r => r.payload.toolName === 'echo')?.payload;
       expect(result?.result).toBe('echo:hi');
+      expectStepOwners(split, { modelCalls: 2, tools: 1 });
+    });
+
+    // The handoff wraps the model the agent resolves, so a model given as a function or a fallback
+    // list must still run on, and hand off from, the instance the layout names.
+    it.each([
+      ['a function', (model: unknown) => () => model],
+      ['an async function', (model: unknown) => async () => model],
+      ['a fallback list', (model: unknown) => [{ id: 'split-model', model, maxRetries: 0 }]],
+      ['a fallback list of functions', (model: unknown) => [{ id: 'split-model', model: () => model, maxRetries: 0 }]],
+    ])('runs each step on the named instance when the model is %s', async (_label, configure) => {
+      const llm = getMock();
+      const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+      const echo = createTool({
+        id: 'echo',
+        description: 'Echo the input',
+        inputSchema: z.object({ value: z.string() }),
+        execute: async ({ value }) => `echo:${value}`,
+      });
+
+      const { output, split } = await runLoopScenario({
+        engine,
+        llm,
+        prompt: 'echo hi',
+        model: configure(openai('gpt-4o-mini')) as any,
+        tools: { echo },
+        fixtures: llm => {
+          llm.on(
+            { endpoint: 'chat', hasToolResult: false },
+            { toolCalls: [{ id: 'call_echo', name: 'echo', arguments: { value: 'hi' } }] },
+          );
+          llm.on({ endpoint: 'chat', toolCallId: 'call_echo', hasToolResult: true }, { content: 'Echoed: hi' });
+        },
+      });
+
+      expect(await output.text).toBe('Echoed: hi');
       expectStepOwners(split, { modelCalls: 2, tools: 1 });
     });
   });

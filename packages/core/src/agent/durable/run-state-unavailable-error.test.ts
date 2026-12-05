@@ -21,7 +21,7 @@ describe('DurableRunStateUnavailableError', () => {
 
   it('keeps the processor rebuild message and the original cause object', () => {
     const cause = new Error('RESOLVER_DOWN');
-    const error = new DurableProcessorRebuildError('agent-1', cause);
+    const error = new DurableProcessorRebuildError('agent-1', cause, 'inputProcessors');
 
     expect(error).toBeInstanceOf(DurableProcessorRebuildError);
     expect(error).toBeInstanceOf(DurableRunStateUnavailableError);
@@ -37,7 +37,9 @@ describe('DurableRunStateUnavailableError', () => {
   });
 
   it('serializes the processor rebuild error with its code, fields and cause', () => {
-    const json = JSON.parse(JSON.stringify(new DurableProcessorRebuildError('agent-1', new Error('RESOLVER_DOWN'))));
+    const json = JSON.parse(
+      JSON.stringify(new DurableProcessorRebuildError('agent-1', new Error('RESOLVER_DOWN'), 'inputProcessors')),
+    );
 
     expect(json).toMatchObject({
       code: 'DURABLE_AGENT_PROCESSOR_REBUILD_FAILED',
@@ -45,5 +47,14 @@ describe('DurableRunStateUnavailableError', () => {
       cause: { message: 'RESOLVER_DOWN' },
     });
     expect(new DurableProcessorRebuildError('agent-1', { reason: 'down' }).toJSON().cause).toBeDefined();
+  });
+
+  it('names no field, mode or source when the failure is not traced to one field', () => {
+    const error = new DurableProcessorRebuildError('agent-1', new Error('RESOLVER_DOWN'));
+
+    expect(error.field).toBeUndefined();
+    expect(error.mode).toBeUndefined();
+    expect(error.source).toBeUndefined();
+    expect(error.details).toEqual({ agentId: 'agent-1', processId: process.pid });
   });
 });

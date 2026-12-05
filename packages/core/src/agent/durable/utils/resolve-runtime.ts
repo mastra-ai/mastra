@@ -188,7 +188,8 @@ export function restoreCustomContext(
 export class DurableProcessorRebuildError extends DurableRunStateUnavailableError {
   readonly #serializedCause: unknown;
 
-  constructor(agentId: string, cause: unknown, field: 'inputProcessors' | 'memory' = 'inputProcessors') {
+  /** `field` names the state whose resolver threw; leave it out when the failure came from elsewhere. */
+  constructor(agentId: string, cause: unknown, field?: keyof RunRegistryEntry) {
     super({
       id: 'DURABLE_AGENT_PROCESSOR_REBUILD_FAILED',
       field,
@@ -268,25 +269,34 @@ async function rebuildProcessorPipeline(options: {
   const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
     options;
 
-  try {
-    const inputProcessors = await agent.listInputProcessors?.(requestContext);
-    const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
-    const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
-    const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
-      ?.errorProcessors;
-    const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(requestContext, errorProcessors);
+  const resolve = async (field: keyof RunRegistryEntry, list: () => Promise<any>): Promise<any> => {
+    try {
+      return await list();
+    } catch (processorError) {
+      logger?.error?.(`[DurableAgent:${agentId}] Failed to rebuild ${field} from Mastra: ${processorError}`);
+      throw new DurableProcessorRebuildError(agentId, processorError, field);
+    }
+  };
 
-    return {
-      inputProcessors,
-      llmRequestInputProcessors,
-      outputProcessors,
-      errorProcessors,
-      processorStates: processorStates ?? new Map<string, ProcessorState>(),
-    };
-  } catch (processorError) {
-    logger?.error?.(`[DurableAgent:${agentId}] Failed to rebuild processors from Mastra: ${processorError}`);
-    throw new DurableProcessorRebuildError(agentId, processorError);
-  }
+  const inputProcessors = await resolve('inputProcessors', () => agent.listInputProcessors?.(requestContext));
+  const outputProcessors = skipOutputProcessors
+    ? undefined
+    : await resolve('outputProcessors', () => agent.listOutputProcessors?.(requestContext));
+  const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
+  const errorProcessors = (
+    await resolve('errorProcessors', () => agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
+  )?.errorProcessors;
+  const llmRequestInputProcessors = await resolve('llmRequestInputProcessors', () =>
+    agent.__listLLMRequestProcessors?.(requestContext, errorProcessors),
+  );
+
+  return {
+    inputProcessors,
+    llmRequestInputProcessors,
+    outputProcessors,
+    errorProcessors,
+    processorStates: processorStates ?? new Map<string, ProcessorState>(),
+  };
 }
 
 /**
@@ -404,7 +414,7 @@ async function assertNoOutputProcessorsLost(
     );
   } catch {
     // The same lookup the rebuild needs failed again, so the processors are unknown: fail closed.
-    throw new DurableProcessorRebuildError(agentId, cause);
+    throw new DurableProcessorRebuildError(agentId, cause, 'outputProcessors');
   }
   if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }

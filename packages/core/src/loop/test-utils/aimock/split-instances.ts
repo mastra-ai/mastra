@@ -19,6 +19,42 @@ export type SplitWorkers = false | 'now' | 'on-handoff';
 
 const HANDOFF_TIMEOUT_MS = 10_000;
 
+/**
+ * Wraps every model an agent can resolve: a model, a function returning one (sync or async), or a
+ * fallback list whose entries are models, functions or `{ model }` configs. Without this, a scenario
+ * with a dynamic model or a model list would call the model unrecorded and never hand off.
+ */
+function wrapModelConfig<T>(model: T, onCall: () => Promise<void>): T {
+  if (typeof model === 'function') {
+    return ((...args: unknown[]) => {
+      const resolved = (model as (...args: unknown[]) => unknown)(...args);
+      return resolved instanceof Promise
+        ? resolved.then(value => wrapModelConfig(value, onCall))
+        : wrapModelConfig(resolved, onCall);
+    }) as T;
+  }
+  if (Array.isArray(model)) {
+    return model.map(entry =>
+      entry && typeof entry === 'object' && 'model' in entry
+        ? { ...entry, model: wrapModelConfig(entry.model, onCall) }
+        : wrapModelConfig(entry, onCall),
+    ) as T;
+  }
+  if (!model || typeof (model as any).doStream !== 'function') return model;
+  return new Proxy(model as any, {
+    get(target, prop) {
+      if (prop === 'doStream' || prop === 'doGenerate') {
+        return async (...args: unknown[]) => {
+          await onCall();
+          return target[prop](...args);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 /** Instance names and when each starts workers, per split shape. Instance `A` always starts the run. */
 export const SPLIT_LAYOUTS: Record<
   SplitEngineVariant,
@@ -92,19 +128,7 @@ export function createSplitCoordinator(shape: SplitEngineVariant, pubsub: any) {
       name,
       workers,
       wrapModel(model) {
-        if (!model || typeof (model as any).doStream !== 'function') return model;
-        return new Proxy(model as any, {
-          get(target, prop) {
-            if (prop === 'doStream' || prop === 'doGenerate') {
-              return async (...args: unknown[]) => {
-                await onModelCall(name);
-                return target[prop](...args);
-              };
-            }
-            const value = Reflect.get(target, prop, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          },
-        });
+        return wrapModelConfig(model, () => onModelCall(name));
       },
       wrapTools(tools) {
         return Object.fromEntries(

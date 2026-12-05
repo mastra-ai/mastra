@@ -5,7 +5,7 @@ import { MockMemory } from '../../../../memory/mock';
 import { RequestContext } from '../../../../request-context';
 import { createTool } from '../../../../tools';
 import { runLoopScenario, useLoopScenarioAimock } from '../aimock-scenario';
-import { pinLostState } from '../split-pins';
+import { pinLostState, waitForPrerequisite } from '../split-pins';
 
 /**
  * Run input that only reaches another instance as JSON (request context, structured output schema),
@@ -91,8 +91,9 @@ describe('AIMock split pins: run input and titles', () => {
         llm.on({ endpoint: 'chat' }, { content: 'Try Dune.' });
       },
     });
-    await vi.waitFor(async () =>
-      expect((await memory.getThreadById({ threadId: 'split-title-callback' }))?.title).toBe('Book Picks'),
+    await waitForPrerequisite(
+      'the generated title is saved',
+      async () => (await memory.getThreadById({ threadId: 'split-title-callback' }))?.title === 'Book Picks',
     );
     expect(onTitleGenerated).toHaveBeenCalledWith('Book Picks');
   });
@@ -114,8 +115,9 @@ describe('AIMock split pins: run input and titles', () => {
         llm.on({ endpoint: 'chat' }, { content: 'Qubits can be 0 and 1.' });
       },
     });
-    await vi.waitFor(async () =>
-      expect((await memory.getThreadById({ threadId: 'split-title-emit' }))?.title).toBe('Quantum Basics'),
+    await waitForPrerequisite(
+      'the generated title is saved',
+      async () => (await memory.getThreadById({ threadId: 'split-title-emit' }))?.title === 'Quantum Basics',
     );
     expect(chunks?.find((chunk: any) => chunk.type === 'data-thread-title')).toMatchObject({
       data: { threadId: 'split-title-emit', title: 'Quantum Basics' },

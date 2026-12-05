@@ -206,6 +206,10 @@ export const RUN_STATE_MODES = {
   mastra: { mode: 'X', note: 'Each process’s own instance.' },
   tripwire: { mode: 'S', source: 'inputTripwire in the step input' },
   callTimeHeaders: { mode: 'X', note: 'Credentials stay out of storage by design.' },
+  holdsCallOutputProcessors: {
+    mode: 'X',
+    note: 'Marks the process that holds the call’s output processors; other processes read the serialized `callOutputProcessors` flag.',
+  },
   structuredOutput: {
     mode: 'S',
     source: 'JSON Schema in the workflow input',

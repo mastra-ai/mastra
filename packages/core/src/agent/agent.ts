@@ -14122,15 +14122,19 @@ export class Agent<
     let llmRequestInputProcessors: any[] = [];
     let outputProcessors: any[] = [];
     let errorProcessors: any[] = [];
+    let resolvingField: keyof RunRegistryEntry = 'inputProcessors';
     try {
       inputProcessors = (await (wrapped as any).listInputProcessors?.(requestContext)) ?? [];
+      resolvingField = 'llmRequestInputProcessors';
       llmRequestInputProcessors = (await (wrapped as any).__listLLMRequestProcessors?.(requestContext)) ?? [];
+      resolvingField = 'outputProcessors';
       outputProcessors = (await (wrapped as any).listOutputProcessors?.(requestContext)) ?? [];
+      resolvingField = 'errorProcessors';
       errorProcessors = (await (wrapped as any).listErrorProcessors?.(requestContext)) ?? [];
     } catch (error) {
       // Running the recovered turn without its processors would silently skip guardrails.
       this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] recover(${runId}) processor resolution failed: ${error}`);
-      throw new DurableProcessorRebuildError(this.id, error);
+      throw new DurableProcessorRebuildError(this.id, error, resolvingField);
     }
     executionFence.throwIfLost();
 
