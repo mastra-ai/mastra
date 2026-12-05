@@ -99,6 +99,7 @@ describe('ModelRouterLanguageModel._callsProviderDirectly', () => {
   });
 
   it('is false for a gateway model', () => {
+    vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'gateway-key');
     expect(new ModelRouterLanguageModel('mastra/openai/gpt-5')._callsProviderDirectly()).toBe(false);
   });
 });
