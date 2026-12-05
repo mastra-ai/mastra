@@ -10,6 +10,7 @@ import {
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
+  MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS,
   MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
 } from '@mastra/core/storage';
@@ -1907,6 +1908,234 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(put('loose', { type: 'deploy', properties: { env: 2 } })).rejects.toBeInstanceOf(
           KnowledgeSequenceItemPropertiesError,
         );
+      });
+    });
+
+    describe('item stamps', () => {
+      async function stamped() {
+        const base = await setup();
+        const { scope: eng } = await base.store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        return { ...base, eng };
+      }
+      const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+      const otherReader = { addresses: ['org:acme', 'org:other'], prefixes: [], children: [] };
+      const ids = (items: { externalId: string }[]) => items.map(item => item.externalId);
+
+      it('hides a stamped item from readers who hold none of its stamp scopes, on every read', async () => {
+        const { page, sequences, item, eng, other } = await stamped();
+        await item('open', 1);
+        const written = await item('eng', 2, { stampScopeIds: [eng.id] });
+        expect(written.status).toBe('created');
+        expect(written.item.stampScopeIds).toEqual([eng.id]);
+        await item('either', 3, { stampScopeIds: [other.id, eng.id] });
+
+        const list = async (read: unknown) =>
+          ids((await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 10 })).items);
+        expect(await list(acme)).toEqual(['open']);
+        expect(await list(engReader)).toEqual(['either', 'eng', 'open']);
+        expect(await list(otherReader)).toEqual(['either', 'open']);
+        expect(await list('all')).toEqual(['either', 'eng', 'open']);
+
+        const engItem = written.item;
+        expect(await sequences.getItem({ sequenceId: page.id, id: engItem.id, read: acme })).toBeNull();
+        expect(await sequences.getItem({ sequenceId: page.id, id: engItem.id, read: engReader })).toMatchObject({
+          externalId: 'eng',
+        });
+        expect(
+          ids(await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read: acme, limit: 10 })),
+        ).toEqual(['open']);
+        expect(
+          ids(
+            await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read: engReader, limit: 10 }),
+          ).sort(),
+        ).toEqual(['either', 'eng', 'open']);
+      });
+
+      it('never widens past the sequence page: a stamp the reader holds does not reveal an unreadable sequence', async () => {
+        const { page, sequences, item, eng } = await stamped();
+        await item('eng', 1, { stampScopeIds: [eng.id] });
+        const engOnly = { addresses: ['team:eng'], prefixes: [], children: [] };
+        expect((await sequences.listItems({ sequenceId: page.id, read: engOnly, limit: 10 })).items).toEqual([]);
+      });
+
+      it('pages past hidden items with cursors that only ever return visible ones', async () => {
+        const { page, sequences, item, eng } = await stamped();
+        for (let minute = 1; minute <= 6; minute++) {
+          await item(`m${minute}`, minute, minute % 3 === 0 ? {} : { stampScopeIds: [eng.id] });
+        }
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        for (let i = 0; i < 5; i++) {
+          const result = await sequences.listItems({
+            sequenceId: page.id,
+            read: acme,
+            limit: 1,
+            ...(cursor ? { cursor } : {}),
+          });
+          seen.push(...ids(result.items));
+          if (!result.nextCursor) break;
+          cursor = result.nextCursor;
+        }
+        expect(seen).toEqual(['m6', 'm3']);
+      });
+
+      it('refuses stamps that are empty, too many, not scope pages, unknown, or on a page item', async () => {
+        const { store, page, sequences, item, eng } = await stamped();
+        await expect(item('a', 1, { stampScopeIds: [] })).rejects.toBeInstanceOf(TypeError);
+        const many = Array.from({ length: MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS + 1 }, () => eng.id);
+        // Duplicates collapse, so nine copies of one id are one stamp.
+        expect((await item('dup', 1, { stampScopeIds: many })).item.stampScopeIds).toEqual([eng.id]);
+        const scopes = [];
+        for (let i = 0; i <= MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS; i++) {
+          scopes.push(
+            (
+              await store.materializeScope({
+                address: `team:t${i}`,
+                declaration: 'team:$teamId',
+                name: `T${i}`,
+                provenance: host,
+              })
+            ).scope.id,
+          );
+        }
+        await expect(item('b', 2, { stampScopeIds: scopes })).rejects.toBeInstanceOf(TypeError);
+        await expect(item('c', 3, { stampScopeIds: [page.id] })).rejects.toBeInstanceOf(TypeError);
+        await expect(item('d', 4, { stampScopeIds: ['no-such-scope'] })).rejects.toBeInstanceOf(TypeError);
+        const child = await store.createPage({ parentId: page.id, name: 'Child', provenance: host });
+        await expect(
+          sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: page.id,
+            externalId: `page:${child.id}`,
+            occurredAt: at(5),
+            title: 'Child',
+            writtenBy: importer,
+            stampScopeIds: [eng.id],
+          }),
+        ).rejects.toThrow();
+      });
+
+      it("checks stamps in a batch: a stamps-only change is an edit, and a dead stamp is refused in its own slot with refusals: 'report'", async () => {
+        const { page, sequences, item, eng } = await stamped();
+        await item('x', 1);
+        const row = (externalId: string, minute: number, extra: Record<string, unknown> = {}) => ({
+          resolvedSchema: null,
+          externalId,
+          occurredAt: at(minute),
+          body: `message ${externalId}`,
+          writtenBy: importer,
+          ...extra,
+        });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            row('x', 1, { stampScopeIds: [eng.id] }),
+            row('dead', 2, { stampScopeIds: ['no-such-scope'] }),
+            row('y', 3),
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['updated', 'refused', 'created']);
+        expect(results[0]).toMatchObject({ item: { version: 2, stampScopeIds: [eng.id] } });
+        expect(results[1]?.status === 'refused' ? results[1].error : null).toBeInstanceOf(TypeError);
+        const again = await sequences.upsertItems({ sequenceId: page.id, items: [row('x', 1)] });
+        expect(again.map(result => result.status)).toEqual(['unchanged']);
+        await expect(
+          sequences.upsertItems({ sequenceId: page.id, items: [row('z', 4, { stampScopeIds: ['no-such-scope'] })] }),
+        ).rejects.toBeInstanceOf(TypeError);
+        expect(
+          ids((await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' })).items),
+        ).toEqual(['x', 'y']);
+      });
+
+      it('counts a stamps-only change as an edit, and keeps stamps through a delete and a restore', async () => {
+        const { page, sequences, item, eng } = await stamped();
+        await item('x', 1);
+        const restamped = await item('x', 1, { stampScopeIds: [eng.id] });
+        expect(restamped).toMatchObject({ status: 'updated', item: { version: 2, stampScopeIds: [eng.id] } });
+        expect((await item('x', 1, { stampScopeIds: [eng.id] })).status).toBe('unchanged');
+
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'x', writtenBy: importer });
+        const deleted = async (read: unknown) =>
+          ids(
+            (await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 10, includeDeleted: true }))
+              .items,
+          );
+        expect(await deleted(acme)).toEqual([]);
+        expect(await deleted(engReader)).toEqual(['x']);
+
+        const back = await item('x', 1, { stampScopeIds: [eng.id], restore: true });
+        expect(back.item).toMatchObject({ deletedAt: null, stampScopeIds: [eng.id] });
+        const cleared = await item('x', 1, { stampScopeIds: null });
+        expect(cleared).toMatchObject({ status: 'updated', item: { stampScopeIds: null } });
+        expect(await deleted(acme)).toEqual(['x']);
+      });
+
+      it('keeps stored stamps when an upsert leaves them out, so a replay never widens an item', async () => {
+        const { page, sequences, item, eng } = await stamped();
+        await item('x', 1, { stampScopeIds: [eng.id] });
+        expect((await item('x', 1)).status).toBe('unchanged');
+        const edited = await item('x', 1, { body: 'edited' });
+        expect(edited).toMatchObject({ status: 'updated', item: { stampScopeIds: [eng.id] } });
+        expect((await sequences.listItems({ sequenceId: page.id, read: acme, limit: 10 })).items).toEqual([]);
+      });
+
+      it('matches stamps through prefix and children grants', async () => {
+        const { store, scope, page, sequences, item } = await stamped();
+        const { scope: squad } = await store.materializeScope({
+          address: 'team:acme:squad',
+          declaration: 'team:$orgId:$teamId',
+          name: 'Squad',
+          provenance: host,
+        });
+        const { scope: inner } = await store.materializeScope({
+          address: 'org:acme/internal',
+          declaration: 'org:$orgId/internal',
+          name: 'internal',
+          parentId: scope.id,
+          provenance: host,
+        });
+        await item('squad', 1, { stampScopeIds: [squad.id] });
+        await item('inner', 2, { stampScopeIds: [inner.id] });
+        const list = async (read: unknown) =>
+          ids((await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 10 })).items);
+        const byPrefix = {
+          addresses: ['org:acme'],
+          prefixes: [{ declaration: 'team:$orgId:$teamId', prefix: 'team:acme:' }],
+          children: [],
+        };
+        const wrongPrefix = {
+          addresses: ['org:acme'],
+          prefixes: [{ declaration: 'team:$orgId:$teamId', prefix: 'team:acmecorp:' }],
+          children: [],
+        };
+        const byChildren = {
+          addresses: ['org:acme'],
+          prefixes: [],
+          children: [{ declaration: 'org:$orgId/internal', parentId: scope.id }],
+        };
+        expect(await list(acme)).toEqual([]);
+        expect(await list(byPrefix)).toEqual(['squad']);
+        expect(await list(wrongPrefix)).toEqual([]);
+        expect(await list(byChildren)).toEqual(['inner']);
+      });
+
+      it("filters before the limit, so hidden matches never take a visible item's slot", async () => {
+        const { page, sequences, item, eng } = await stamped();
+        for (let minute = 1; minute <= 3; minute++) await item(`h${minute}`, 10 + minute, { stampScopeIds: [eng.id] });
+        await item('v1', 1);
+        await item('v2', 2);
+        const found = await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read: acme, limit: 2 });
+        expect(ids(found).sort()).toEqual(['v1', 'v2']);
+        expect(ids((await sequences.listItems({ sequenceId: page.id, read: acme, limit: 2 })).items)).toEqual([
+          'v2',
+          'v1',
+        ]);
       });
     });
   });
