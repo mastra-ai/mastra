@@ -1,13 +1,13 @@
 import { createCentralIcon } from './central/create-central-icon';
 
-const PIE_RADIUS = 3.375;
+const PIE_RADIUS = 3;
 const PIE_CIRCUMFERENCE = 2 * Math.PI * PIE_RADIUS;
 
 // A ring with a pie inside it, filled clockwise from twelve o'clock. A stroke as wide as the pie's
 // diameter draws the wedge, so the dash length is the share of the circle that is done.
 const progressPie = (progress: number) => () => (
   <>
-    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+    <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="2" />
     <circle
       cx="12"
       cy="12"
