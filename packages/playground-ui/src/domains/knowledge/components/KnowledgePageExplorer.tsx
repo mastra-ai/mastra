@@ -219,15 +219,6 @@ export interface KnowledgeExplorerSource {
   useActivity?: (pageId: string) => KnowledgeExplorerQueryState<KnowledgeExplorerActivity>;
   /** The host owns sequence queries and composes the item-list parts. */
   renderSequence?: (props: KnowledgeExplorerSequenceViewProps) => React.ReactNode;
-  /**
-   * The first `limit` items of each sequence page, in its own order, one result per id. The tree lists them
-   * under an opened sequence and the graph under a focused one; they need not poll. Without it sequences
-   * open like plain pages.
-   */
-  useSequencePreviews?: (
-    pageIds: string[],
-    limit: number,
-  ) => Array<KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
 }
 
 export interface KnowledgePageExplorerProps {
@@ -242,6 +233,17 @@ export interface KnowledgePageExplorerProps {
   flush?: boolean;
   /** Let the graph fill the explorer behind the toolbar. */
   fullBleedGraph?: boolean;
+  /**
+   * Sequence previews the host reads. The explorer reports, through `onIdsChange`, the sequence pages whose
+   * first {@link SEQUENCE_PREVIEW_LIMIT} items it shows (open in the tree, focused in the graph); the host
+   * reads those items in each sequence's own order and passes their states back by page id. They need not
+   * poll. Pass the same `onIdsChange` every render (e.g. a state setter). Without it sequences open like
+   * plain pages.
+   */
+  sequencePreviews?: {
+    states: ReadonlyMap<string, KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
+    onIdsChange: (pageIds: string[]) => void;
+  };
 }
 
 const MIN_SEARCH_LENGTH = 2;
@@ -1050,6 +1052,7 @@ export function KnowledgePageExplorer({
   toolbarEnd,
   flush = false,
   fullBleedGraph = false,
+  sequencePreviews: hostPreviews,
 }: KnowledgePageExplorerProps) {
   const narrow = useIsMobile(1024);
   const view = !narrow && requestedView === 'tree' ? 'graph' : requestedView;
@@ -1239,10 +1242,14 @@ export function KnowledgePageExplorer({
     if (focusedSequenceId && !ids.includes(focusedSequenceId)) ids.push(focusedSequenceId);
     return ids;
   }, [treeExpanded, pageLookup, focusedSequenceId]);
-  const previewStates = source.useSequencePreviews?.(previewIds, SEQUENCE_PREVIEW_LIMIT);
+  const previewIdsSignature = JSON.stringify(previewIds);
+  const onPreviewIdsChange = hostPreviews?.onIdsChange;
+  useEffect(() => {
+    onPreviewIdsChange?.(JSON.parse(previewIdsSignature));
+  }, [previewIdsSignature, onPreviewIdsChange]);
   const sequencePreviews = new Map<string, SequencePreview>();
-  previewIds.forEach((id, index) => {
-    const data = previewStates?.[index]?.data;
+  previewIds.forEach(id => {
+    const data = hostPreviews?.states.get(id)?.data;
     const info = pageLookup.get(id)?.sequence;
     if (!data || !info) return;
     // A store that can't count items yet: count what was read when that is all of it, else only offer the list.
@@ -1250,7 +1257,7 @@ export function KnowledgePageExplorer({
       info.itemCount ?? (data.nextCursor ? Math.min(data.items.length, SEQUENCE_PREVIEW_LIMIT) : data.items.length);
     sequencePreviews.set(id, { orderBy: info.orderBy, items: data.items, itemCount });
   });
-  const previewPending = (id: string) => !!previewStates?.[previewIds.indexOf(id)]?.isPending;
+  const previewPending = (id: string) => !!hostPreviews?.states.get(id)?.isPending;
   const previewParent = (parentId: string) =>
     // The last few only, so hovering around the graph never keeps an unbounded set of levels loading.
     setPreviewed(current => (current.includes(parentId) ? current : [...current, parentId].slice(-8)));
@@ -1422,8 +1429,7 @@ export function KnowledgePageExplorer({
   const toolbar = useMeasuredAutoHeight();
   // A narrow graph has no page panel: a focused sequence's items dock along its bottom instead.
   const sequenceDock = useMeasuredAutoHeight<HTMLElement>();
-  const sequenceDocked =
-    !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!source.useSequencePreviews;
+  const sequenceDocked = !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!hostPreviews;
   const noticeSurface = floatingToolbar ? cn('w-fit rounded-lg px-2 py-1', overlaySurfaceStyle) : undefined;
   const drawerOpen = overlay && !showPage && !!selectedPageId && !isNotFound(selected.error);
   const drawerPageId = drawerOpen && selectedPageId ? selectedPageId : undefined;
@@ -1511,7 +1517,7 @@ export function KnowledgePageExplorer({
             initiallyExpanded={focusScope ? [focusScope.id] : undefined}
             onExpandedChange={onTreeExpandedChange}
             {...(source.useTreeLevels ? { mayHaveChildren: lazy.mayHaveChildren, loadMore: lazy.loadMore } : {})}
-            {...(source.useSequencePreviews
+            {...(hostPreviews
               ? {
                   sequencePreviews,
                   onOpenSequenceItem: openSequenceItem,
@@ -1806,9 +1812,7 @@ export function KnowledgePageExplorer({
                             openPage(drawerShownId);
                           }}
                           sequencePreview={
-                            source.useSequencePreviews && drawerPage?.sequence
-                              ? sequencePreviewList(drawerPage)
-                              : undefined
+                            hostPreviews && drawerPage?.sequence ? sequencePreviewList(drawerPage) : undefined
                           }
                         />
                       </div>

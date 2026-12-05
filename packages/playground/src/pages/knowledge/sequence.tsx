@@ -1,13 +1,12 @@
-import type {
-  KnowledgeExplorerSequenceRequest,
-  KnowledgeExplorerSequenceViewProps,
-} from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import type { KnowledgeExplorerSequenceViewProps } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import { KnowledgeSequenceItems } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeSequenceItems';
 import type { KnowledgeSequenceTypeFilter } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeSequenceItems';
 import { bodyLinkRefs, knowledgePageRefIndex } from '@mastra/playground-ui/domains/knowledge/lib/pageRefs';
 import type { KnowledgePagePayload } from '@mastra/playground-ui/domains/knowledge/pageTypes';
+import { useKnowledgeSequence } from '@mastra/react/hooks/knowledge';
+import type { KnowledgeSequenceRequest } from '@mastra/react/hooks/knowledge';
 import { useMemo, useState } from 'react';
-import { useKnowledgeLinkedPages, useKnowledgeSequence } from '@/domains/knowledge/use-studio-knowledge';
+import { knowledgePollInterval, useKnowledgeLinkedPages } from '@/domains/knowledge/use-studio-knowledge';
 
 /** A `datetime-local` value is local time without a zone; the server wants an ISO time with one. */
 function isoFromLocal(value: string): string | undefined {
@@ -33,8 +32,8 @@ export function KnowledgeSequenceView({
   const [cursors, setCursors] = useState<string[]>([]);
   const position = info.orderBy === 'position';
 
-  const filters = useMemo<Omit<KnowledgeExplorerSequenceRequest, 'cursor'>>(() => {
-    const next: Omit<KnowledgeExplorerSequenceRequest, 'cursor'> = {};
+  const filters = useMemo<Omit<KnowledgeSequenceRequest, 'cursor'>>(() => {
+    const next: Omit<KnowledgeSequenceRequest, 'cursor'> = {};
     // The sequence's own order unless reversed.
     if (reversed) next.order = position ? 'desc' : 'asc';
     const since = position ? undefined : isoFromLocal(from);
@@ -47,7 +46,12 @@ export function KnowledgeSequenceView({
     return next;
   }, [from, to, reversed, typeFilter, query, position]);
   const requests = useMemo(() => [filters, ...cursors.map(cursor => ({ ...filters, cursor }))], [filters, cursors]);
-  const results = useKnowledgeSequence(knowledgeKey, live, pageId, requests);
+  const results = useKnowledgeSequence({
+    knowledgeKey,
+    pageId,
+    requests,
+    refetchInterval: knowledgePollInterval(live),
+  });
   // Polling can move the boundary of any loaded page. Reanchor the following request before
   // displaying it, then rebuild later pages from that response rather than keeping stale cursors.
   for (let index = 0; index < cursors.length; index++) {

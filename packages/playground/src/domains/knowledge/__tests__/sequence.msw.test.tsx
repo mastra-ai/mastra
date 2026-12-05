@@ -3,8 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { KnowledgeSequenceView } from '../../../pages/knowledge/sequence';
 import { server } from '../../../test/msw-server';
-import { renderHookWithProviders, renderWithProviders, TEST_BASE_URL } from '../../../test/render';
-import { useKnowledgeSequencePreviews } from '../use-studio-knowledge';
+import { renderWithProviders, TEST_BASE_URL } from '../../../test/render';
 import { sequenceItem, sequencePage, sequenceResponse, timelineInfo } from './fixtures/sequence';
 
 function Sequence({
@@ -20,37 +19,6 @@ function Sequence({
 }
 
 describe('Studio sequence pagination', () => {
-  describe('when a deleted item precedes live preview items', () => {
-    it('requests five live rows without sharing the full-list cache', async () => {
-      server.use(
-        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/general/sequence`, ({ request }) => {
-          const liveOnly = new URL(request.url).searchParams.get('includeDeleted') === 'false';
-          return HttpResponse.json(
-            liveOnly
-              ? sequencePage(['a', 'b', 'c', 'd', 'e'], null)
-              : sequenceResponse(
-                  [
-                    sequenceItem('deleted', { deletedAt: '2026-11-02T00:00:00.000Z' }),
-                    ...sequencePage(['a', 'b', 'c', 'd'], null).items,
-                  ],
-                  'older',
-                ),
-          );
-        }),
-      );
-      const { result, queryClient } = renderHookWithProviders(() =>
-        useKnowledgeSequencePreviews('main', ['general'], 5),
-      );
-      queryClient.setQueryData(
-        ['knowledge', 'main', 'sequence', 'general', { limit: 5 }],
-        sequencePage(['stale'], null),
-      );
-      await waitFor(() =>
-        expect(result.current[0].data?.items.map(item => item.externalId)).toEqual(['a', 'b', 'c', 'd', 'e']),
-      );
-    });
-  });
-
   describe('when the first page refreshes after loading two more pages', () => {
     it('reanchors every loaded page without dropping displaced items', async () => {
       let refreshed = false;

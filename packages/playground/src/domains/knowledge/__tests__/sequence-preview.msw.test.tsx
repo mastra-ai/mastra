@@ -4,17 +4,15 @@ import type {
   KnowledgeExplorerSource,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import { SEQUENCE_PREVIEW_LIMIT } from '@mastra/playground-ui/domains/knowledge/lib/sequencePreview';
+import { useKnowledgeSequencePreviews } from '@mastra/react/hooks/knowledge';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { server } from '../../../test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../test/render';
-import {
-  useKnowledgePage,
-  useKnowledgeSearch,
-  useKnowledgeSequencePreviews,
-  useKnowledgeTreeLevels,
-} from '../use-studio-knowledge';
+import { useKnowledgePage, useKnowledgeSearch, useKnowledgeTreeLevels } from '../use-studio-knowledge';
 import { emptySearch } from './fixtures/sequence-explorer-responses';
 import {
   approveStep,
@@ -75,10 +73,14 @@ function Explorer({
     usePage: pageId => useKnowledgePage('main', false, pageId),
     useSearch: query => useKnowledgeSearch('main', query),
     useTreeLevels: requests => useKnowledgeTreeLevels('main', false, requests),
-    ...(previews
-      ? { useSequencePreviews: (pageIds, limit) => useKnowledgeSequencePreviews('main', pageIds, limit) }
-      : {}),
   };
+  // As the Studio page does: the host reads the previews the explorer asks for and passes them back.
+  const [previewIds, setPreviewIds] = useState<string[]>([]);
+  const previewResults = useKnowledgeSequencePreviews({
+    knowledgeKey: previews ? 'main' : undefined,
+    pageIds: previewIds,
+    limit: SEQUENCE_PREVIEW_LIMIT,
+  });
   return (
     <KnowledgePageExplorer
       graph={graph}
@@ -87,6 +89,14 @@ function Explorer({
       onSelect={onSelect}
       view={view}
       onViewChange={onViewChange}
+      sequencePreviews={
+        previews
+          ? {
+              states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
+              onIdsChange: setPreviewIds,
+            }
+          : undefined
+      }
     />
   );
 }
