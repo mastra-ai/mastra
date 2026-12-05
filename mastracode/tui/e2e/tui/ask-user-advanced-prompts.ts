@@ -34,9 +34,11 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
     terminal.write('\x1b[B');
     terminal.write('\r');
     await runtime.waitForScreenText(/Type your answer below · Esc to skip/i, terminal);
-    terminal.write('Preview channel');
+    // An answer that looks like a slash command: the input shows suggestions, but Enter submits `/m` as typed.
+    terminal.write('/m');
+    await runtime.waitForScreenText(/Switch model pack/i, terminal);
     terminal.write('\r');
-    await runtime.waitForScreenText(/Preview channel/i, terminal);
+    await runtime.waitForScreenText(/✓ +\/m\b/, terminal);
     runtime.printScreen('after custom response answer', terminal);
 
     await runtime.waitForScreenText(/Which release tasks should run\?/i, terminal);
@@ -70,6 +72,11 @@ export const askUserAdvancedPromptsScenario: McE2eScenario = {
           }
         }),
     );
+    if (!toolResults.includes('User answered: /m')) {
+      throw new Error(
+        `Expected the typed custom answer to reach the tool as typed (/m):\n${JSON.stringify(toolResults)}`,
+      );
+    }
     if (!toolResults.includes(`User answered: ${answer}`)) {
       throw new Error(
         `Expected the multiline ask_user answer to reach the tool with its indentation and trailing newline:\n${JSON.stringify(toolResults)}`,
