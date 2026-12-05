@@ -152,6 +152,30 @@ describe('Knowledge sequence explorer through the SDK', () => {
       await waitFor(() => expect(itemTexts()).toHaveLength(2));
     });
   });
+  describe('when keyword search is active', () => {
+    it('disables reversing until search is cleared', async () => {
+      setup();
+      await renderPage();
+      fireEvent.change(screen.getByLabelText('Search items'), { target: { value: 'deploy' } });
+      fireEvent.submit(screen.getByLabelText('Search items'));
+      await waitFor(() => expect(itemTexts()).toHaveLength(2));
+      const reverse = screen.getByRole('button', { name: 'Oldest first' });
+      expect(reverse.hasAttribute('disabled')).toBe(true);
+      fireEvent.change(screen.getByLabelText('Search items'), { target: { value: '' } });
+      await waitFor(() => expect(reverse.hasAttribute('disabled')).toBe(false));
+    });
+  });
+  describe('when stored properties have an inherited object name', () => {
+    it('shows that property after the declared properties', async () => {
+      setup({
+        info: typedInfo,
+        respond: () =>
+          sequenceResponse([{ ...deploy, properties: { ...deploy.properties, toString: 'stored note' } }], null),
+      });
+      await renderPage();
+      expect(screen.getByText('stored note')).toBeTruthy();
+    });
+  });
   describe('when polling changes the first page boundary', () => {
     it('reanchors the following page and keeps displaced items', async () => {
       let polled = false;

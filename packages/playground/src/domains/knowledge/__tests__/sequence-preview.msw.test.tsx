@@ -132,6 +132,46 @@ const previewQuery = (query: URLSearchParams | undefined) => ({
 });
 
 describe('Knowledge sequence previews through the SDK', () => {
+  describe('when an expanded childless sequence gains a child page', () => {
+    it('loads the new child without collapsing and reopening the sequence', async () => {
+      const { levelParents } = setup();
+      let hasChild = false;
+      server.use(
+        http.get(`${base}/tree`, ({ request }) => {
+          const parentId = new URL(request.url).searchParams.get('parentId');
+          levelParents.push(parentId);
+          const response = treeResponse(parentId);
+          return HttpResponse.json({
+            ...response,
+            pages: response.pages.map(page =>
+              page.id === 'runbook' ? { ...page, childCount: hasChild ? 1 : 0 } : page,
+            ),
+          });
+        }),
+      );
+      const emptyGraph = {
+        ...previewGraph,
+        pages: previewGraph.pages
+          .map(page => (page.id === 'runbook' ? { ...page, childCount: 0 } : page))
+          .filter(page => page.id !== 'approve'),
+      };
+      const props = {
+        selectedPageId: 'plain',
+        view: 'page' as const,
+        onSelect: vi.fn(),
+        onViewChange: vi.fn(),
+        previews: true,
+      };
+      const rendered = renderWithProviders(<Explorer {...props} graph={emptyGraph} />);
+      await expand('Refund runbook');
+      await tree().findAllByTestId('knowledge-tree-sequence-item');
+      expect(levelParents.includes('runbook')).toBe(false);
+      hasChild = true;
+      await rendered.queryClient.invalidateQueries({ queryKey: ['knowledge', 'main'] });
+      await waitFor(() => expect(levelParents.includes('runbook')).toBe(true));
+      expect(await tree().findByText('Approve the refund')).toBeTruthy();
+    });
+  });
   describe('when a position sequence has more items than the preview', () => {
     it('lists the first 5 numbered items, then N more and its child page once', async () => {
       const { previews } = setup();

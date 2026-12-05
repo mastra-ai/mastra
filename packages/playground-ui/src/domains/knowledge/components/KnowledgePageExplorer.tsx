@@ -1067,23 +1067,8 @@ export function KnowledgePageExplorer({
   const lazy = useLazyTree(source, graph, selected.data, graphOpened);
   // Pages open in the tree: an opened sequence lists its first items under it.
   const [treeExpanded, setTreeExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const knownPages = useRef<ReadonlyMap<string, KnowledgePagePayload>>(new Map());
   const lazyExpandedChange = lazy.onExpandedChange;
-  const onTreeExpandedChange = useCallback(
-    (ids: ReadonlySet<string>) => {
-      setTreeExpanded(ids);
-      // A sequence counted with no child pages has no level to load: opening it only lists its items.
-      lazyExpandedChange(
-        new Set(
-          [...ids].filter(id => {
-            const page = knownPages.current.get(id);
-            return !(page?.sequence && !page.isScope && page.childCount === 0 && !page.childCountCapped);
-          }),
-        ),
-      );
-    },
-    [lazyExpandedChange],
-  );
+  const onTreeExpandedChange = setTreeExpanded;
   const moreRoots = lazy.loadMore.has(KNOWLEDGE_TREE_ROOT);
   // With tree levels the graph loads like the tree: the focus (or the root scopes) and what sits around
   // it, never the whole instance. Without them it draws the host's bounded graph as it is.
@@ -1233,7 +1218,16 @@ export function KnowledgePageExplorer({
     }
     return lookup;
   }, [lazy.pages, graph.pages, drawn.pages, selected.data]);
-  knownPages.current = pageLookup;
+  // Re-evaluate opened sequences when their child counts change, not only when the user opens them.
+  const lazyExpandedSignature = JSON.stringify(
+    [...treeExpanded].filter(id => {
+      const page = pageLookup.get(id);
+      return !(page?.sequence && !page.isScope && page.childCount === 0 && !page.childCountCapped);
+    }),
+  );
+  useEffect(() => {
+    lazyExpandedChange(new Set<string>(JSON.parse(lazyExpandedSignature)));
+  }, [lazyExpandedSignature, lazyExpandedChange]);
   // Sequences whose first items show: those open in the tree, and the one focused in the graph.
   const focusedSequence = view === 'graph' && selectedPageId ? pageLookup.get(selectedPageId) : undefined;
   const focusedSequenceId = focusedSequence?.sequence && !focusedSequence.isScope ? focusedSequence.id : undefined;

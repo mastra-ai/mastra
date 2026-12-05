@@ -31,8 +31,8 @@ function orderedProperties(
   properties: Record<string, unknown>,
   declared: Record<string, { type: string }> | undefined,
 ): Array<[string, unknown, string | undefined]> {
-  const declaredKeys = Object.keys(declared ?? {}).filter(key => key in properties);
-  const rest = Object.keys(properties).filter(key => !declared || !(key in declared));
+  const declaredKeys = Object.keys(declared ?? {}).filter(key => Object.hasOwn(properties, key));
+  const rest = Object.keys(properties).filter(key => !declared || !Object.hasOwn(declared, key));
   return [...declaredKeys, ...rest].map(key => [key, properties[key], declared?.[key]?.type]);
 }
 
@@ -268,7 +268,7 @@ export function KnowledgeSequenceItemsFilters({
             </label>
           </>
         )}
-        <Button variant="ghost" size="sm" onClick={() => onReverse()}>
+        <Button variant="ghost" size="sm" disabled={!!query} onClick={() => onReverse()}>
           {orderLabel}
         </Button>
       </div>
