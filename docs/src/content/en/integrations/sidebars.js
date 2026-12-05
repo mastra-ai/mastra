@@ -769,6 +769,12 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'tools/context',
+          label: 'Context.dev',
+          customProps: { icon: '/img/integrations/context.svg' },
+        },
+        {
+          type: 'doc',
           id: 'tools/exa',
           label: 'Exa',
           customProps: { icon: 'https://app.nango.dev/images/template-logos/exa.svg' },
