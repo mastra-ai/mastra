@@ -993,6 +993,7 @@ test('exports_correlated_release_metrics_and_private_traces', { timeout: 40_000 
       metrics.some(
         metric =>
           metric.name === 'support_release_duration_ms' &&
+          metric.traceId === outcome.traceId &&
           metric.spanId === outcome.spanId &&
           Number.isFinite(metric.value) &&
           metric.value > 0,
