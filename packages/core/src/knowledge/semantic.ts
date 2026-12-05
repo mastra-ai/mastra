@@ -262,7 +262,15 @@ export class KnowledgeSemanticIndex {
   ): Promise<T[]> {
     const embedding = await this.#embed(query);
     const indexName = this.#indexName(embedding.length);
-    if (!(await this.#indexes()).includes(indexName)) return [];
+    const indexes = await this.#indexes();
+    if (!indexes.includes(indexName)) {
+      if (!indexes.length) return [];
+      // Content was embedded by an embedder of another size: say so rather than find nothing.
+      const sizes = indexes.map(index => index.slice(this.#prefix().length)).join(', ');
+      throw new Error(
+        `the embedder returns ${embedding.length} numbers but the semantic index holds embeddings of ${sizes}; run knowledge.reembed() to re-embed with the current embedder`,
+      );
+    }
 
     const accepted: T[] = [];
     const seen = new Set<string>();
