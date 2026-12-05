@@ -44,26 +44,25 @@
         "type": "toggle"
       }
     ],
-    "evroc/roc": [
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
     "mistralai/Mistral-Medium-3.5-128B": [
       {
         "type": "effort",
         "values": ["none", "high"]
       }
     ],
-    "Qwen/Qwen3.6-35B-A3B": [
+    "zai-org/GLM-5.2": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -75,13 +74,14 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "zai-org/GLM-5.2": [
+    "Qwen/Qwen3.6-35B-A3B": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "evroc/roc": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "budget_tokens"
       }
     ]
   }
