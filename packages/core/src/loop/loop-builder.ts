@@ -34,6 +34,8 @@ import { drainSignalsToTranscript } from './shared/steps/signal-drain-core';
 import type { LoopRun } from './types';
 import { createBackgroundTaskCheckStep } from './workflows/agentic-execution/background-task-check-step';
 import { EagerToolExecutionCoordinator } from './workflows/agentic-execution/eager-tool-execution';
+import { EarlyToolResultStream } from './workflows/agentic-execution/early-tool-result-stream';
+import type { ToolCallOutput } from './workflows/agentic-execution/early-tool-result-stream';
 import { createGoalStep } from './workflows/agentic-execution/goal-step';
 import { createIsTaskCompleteStep } from './workflows/agentic-execution/is-task-complete-step';
 import { createLLMExecutionStep } from './workflows/agentic-execution/llm-execution-step';
@@ -172,8 +174,8 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
     return createToolCallStep<Tools, OUTPUT>({ ...this.params });
   }
 
-  protected llmMappingStep(llmExecutionStep: LoopStep): LoopStep {
-    return createLLMMappingStep<Tools, OUTPUT>({ ...this.params }, llmExecutionStep as any);
+  protected llmMappingStep(llmExecutionStep: LoopStep, earlyToolResults?: EarlyToolResultStream): LoopStep {
+    return createLLMMappingStep<Tools, OUTPUT>({ ...this.params }, llmExecutionStep as any, earlyToolResults);
   }
 
   protected backgroundTaskCheckStep(): LoopStep {
@@ -290,7 +292,28 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
       toolCallForeachOptions,
       eagerCoordinator ? { coordinator: eagerCoordinator, toolCallStep } : undefined,
     );
-    const llmMappingStep = this.llmMappingStep(llmExecutionStep);
+    // Parallel tool results stream as each call finishes rather than after the slowest one
+    // (#21902). The eager path keeps the plain step: an eager attempt can still be discarded.
+    const earlyToolResults = new EarlyToolResultStream();
+    const streamEarly: LoopStep['execute'] = async params => {
+      const output = await toolCallStep.execute(params);
+      const llmExecutionResult = await params.getStepResultAsync(llmExecutionStep as any);
+      const emission = earlyToolResults.settle(output as ToolCallOutput | undefined, llmExecutionResult);
+      if (!emission) return output;
+      // The marker is saved with this item's output in a suspend snapshot, and a resumed run
+      // skips the call on the marker alone. Set it only once the result is committed, so a
+      // sibling's suspend can never persist a marker for a result that is not in history.
+      // A failed emission rethrows from the mapping step's `take()`; a tripwire ends the run there.
+      const outcome = await emission.catch(() => undefined);
+      return outcome?.ok ? { ...(output as object), streamedEarly: true } : output;
+    };
+    const foreachToolCallStep: LoopStep = {
+      ...toolCallStep,
+      // Sequential batches leave every result to the mapping step. No async hop there, so a
+      // suspended call is saved as early as with the plain step.
+      execute: params => (earlyToolResults.enabled ? streamEarly(params) : toolCallStep.execute(params)),
+    };
+    const llmMappingStep = this.llmMappingStep(llmExecutionStep, earlyToolResults);
     const backgroundTaskCheckStep = this.backgroundTaskCheckStep();
     const signalDrainStep = this.signalDrainStep();
     const isTaskCompleteStep = this.isTaskCompleteStep();
@@ -364,6 +387,8 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
             logger: rest.logger,
           });
           emittedConcurrencyResolved = true;
+          // Early emission only applies when this batch really runs in parallel.
+          earlyToolResults.begin(toolCallForeachOptions.concurrency > 1 && toolCalls.length > 1);
           // Calls that all start at once run on the verdicts they were scheduled with. When some
           // calls wait for a free slot, every call is judged again when it starts, so a policy
           // changed by an earlier call applies to the calls after it.
@@ -385,7 +410,7 @@ export class AgenticLoopBuilder<Tools extends ToolSet = ToolSet, OUTPUT = undefi
         },
         { id: 'map-tool-calls' },
       )
-      .foreach(toolCallStep, {
+      .foreach(foreachToolCallStep, {
         // On a resume that re-enters the suspended foreach, map-tool-calls already
         // completed in the snapshot and is skipped, so the limit above was never
         // recomputed for this instance. Derive it from the persisted tool-call batch
