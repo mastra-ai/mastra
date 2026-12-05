@@ -2204,6 +2204,65 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await count(engReader)).toBeUndefined();
       });
 
+      it('keeps the summary count equal to the readable items through every kind of item write', async () => {
+        const { store, sequences, page, eng, item } = await stamped();
+        const readers: KnowledgeReadScope[] = [acme, engReader, 'all'];
+        const agrees = async (step: string) => {
+          for (const read of readers) {
+            const summary = (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]?.itemCount;
+            const { items } = await sequences.listItems({ sequenceId: page.id, read, limit: 100 });
+            expect({ step, read, count: summary }).toEqual({ step, read, count: items.length });
+          }
+        };
+        await agrees('empty');
+        await item('a', 1);
+        await item('b', 2);
+        await agrees('created');
+        await item('a', 1, { body: 'edited' });
+        await agrees('edited');
+        await item('b', 2, { stampScopeIds: [eng.id] });
+        await agrees('stamped');
+        await sequences.upsertItems({
+          sequenceId: page.id,
+          items: ['c', 'd', 'e'].map((externalId, minute) => ({
+            resolvedSchema: null,
+            externalId,
+            occurredAt: at(10 + minute),
+            body: externalId,
+            writtenBy: importer,
+            ...(externalId === 'e' ? { stampScopeIds: [eng.id] } : {}),
+          })),
+        });
+        await agrees('bulk created');
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'a', writtenBy: importer });
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'a', writtenBy: importer });
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: [
+            { externalId: 'b', writtenBy: importer },
+            { externalId: 'c', writtenBy: importer },
+          ],
+        });
+        await agrees('removed');
+        expect((await item('a', 1)).status).toBe('ignored');
+        await item('b', 2, { restore: true });
+        await agrees('restored stamped');
+        await item('b', 2, { stampScopeIds: null });
+        await agrees('unstamped');
+        const child = await store.createPage({ parentId: page.id, name: 'Child', provenance: host });
+        await agrees('child page');
+        await store.deletePage({ id: child.id, expectedVersion: child.version, deletedBy: 'host' });
+        await agrees('child page deleted');
+        const current = (await store.getPage({ id: page.id, read: 'all' }))!;
+        await store.deletePage({ id: page.id, expectedVersion: current.version, deletedBy: 'host' });
+        // A host read still summarises a deleted sequence; purging its items takes them off the count.
+        const hostCount = async () =>
+          (await sequences.listSequenceSummaries({ pageIds: [page.id], read: 'all' }))[0]?.itemCount;
+        expect(await hostCount()).toBe(3);
+        await sequences.purgeItems({ sequenceId: page.id, deletedBefore: new Date(Date.now() + 60_000), limit: 100 });
+        expect((await hostCount()) ?? 0).toBe(0);
+      });
+
       it('hides a stamped item from readers who hold none of its stamp scopes, on every read', async () => {
         const { page, sequences, item, eng, other } = await stamped();
         await item('open', 1);

@@ -29,7 +29,7 @@ import {
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgePinKinds,
 } from './pages';
-import { KNOWLEDGE_SEQUENCE_DDL, LibSQLKnowledgeSequences } from './sequences';
+import { KNOWLEDGE_SEQUENCE_DDL, LibSQLKnowledgeSequences, upgradeKnowledgeSequenceItemCount } from './sequences';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -207,7 +207,10 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       const inspection = await this.#inspectPages(tx);
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
-      if (this.#sequences) for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
+      if (this.#sequences) {
+        for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
+        await upgradeKnowledgeSequenceItemCount(tx);
+      }
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({
         sql: `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`,

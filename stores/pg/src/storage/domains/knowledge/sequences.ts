@@ -81,6 +81,58 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
+    // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
+    ...itemCountDDL(t, schemaName),
+  ];
+}
+
+/**
+ * `unstampedItemCount` on a sequence: its live items with no stamps, the part of a summary count
+ * that is the same for every reader. Statement triggers keep it, so every writer, this one or an
+ * older one sharing the database, moves it in the transaction that changes the items. Added after
+ * the tables shipped: the first init counts existing items, with item writes locked out until the
+ * triggers exist.
+ */
+function itemCountDDL(t: ReturnType<typeof tables>, schemaName?: string): string[] {
+  const fn = schemaName
+    ? `"${schemaName}".mastra_knowledge_sequence_item_count`
+    : 'mastra_knowledge_sequence_item_count';
+  const counted = (table: string, sign: number) =>
+    `SELECT "sequenceId", ${sign} AS "n" FROM ${table} WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`;
+  const apply = (rows: string) =>
+    `UPDATE ${t.sequences} s SET "unstampedItemCount" = s."unstampedItemCount" + d."n"
+      FROM (SELECT "sequenceId", SUM("n")::int AS "n" FROM (${rows}) r GROUP BY "sequenceId" HAVING SUM("n") <> 0) d
+      WHERE s."pageId" = d."sequenceId";`;
+  const trigger = (name: string, event: string, referencing: string) =>
+    `DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('${t.items}') AND tgname = '${name}') THEN
+        CREATE TRIGGER ${name} AFTER ${event} ON ${t.items} REFERENCING ${referencing}
+          FOR EACH STATEMENT EXECUTE FUNCTION ${fn}();
+      END IF;
+    END $$`;
+  return [
+    `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $f$
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        ${apply(counted('new_items', 1))}
+      ELSIF TG_OP = 'DELETE' THEN
+        ${apply(counted('old_items', -1))}
+      ELSE
+        ${apply(`${counted('new_items', 1)} UNION ALL ${counted('old_items', -1)}`)}
+      END IF;
+      RETURN NULL;
+    END $f$`,
+    `DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('${t.sequences}') AND attname = 'unstampedItemCount' AND NOT attisdropped) THEN
+        LOCK TABLE ${t.items} IN SHARE ROW EXCLUSIVE MODE;
+        ALTER TABLE ${t.sequences} ADD COLUMN "unstampedItemCount" integer NOT NULL DEFAULT 0;
+        ${apply(counted(t.items, 1))}
+      END IF;
+    END $$`,
+    trigger('mastra_knowledge_sequence_items_count_insert', 'INSERT', 'NEW TABLE AS new_items'),
+    trigger('mastra_knowledge_sequence_items_count_update', 'UPDATE', 'OLD TABLE AS old_items NEW TABLE AS new_items'),
+    trigger('mastra_knowledge_sequence_items_count_delete', 'DELETE', 'OLD TABLE AS old_items'),
   ];
 }
 
@@ -573,7 +625,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       () =>
         this.#client.any(
           `SELECT t."pageId", t."orderBy",
-        (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
+        t."unstampedItemCount" + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
       FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ANY(${ids}::text[])`,
           params.values,
         ),

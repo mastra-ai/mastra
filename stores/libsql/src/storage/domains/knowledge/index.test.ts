@@ -480,3 +480,82 @@ describe('KnowledgeLibSQL stamp scope lifecycle', () => {
     }
   });
 });
+
+describe('KnowledgeLibSQL stored sequence item count', () => {
+  const provenance = { author: 'host' };
+  const seed = async (client: ReturnType<typeof createClient>) => {
+    const knowledge = new KnowledgeLibSQL({ client });
+    await knowledge.init();
+    const { scope } = await knowledge.materializeScope({
+      address: 'org:count',
+      declaration: 'org:$orgId',
+      name: 'Count',
+      provenance,
+    });
+    const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+    const sequences = knowledge.sequences!;
+    await sequences.markSequence({ pageId: page.id });
+    await sequences.upsertItems({
+      sequenceId: page.id,
+      items: ['a', 'b', 'c'].map((externalId, minute) => ({
+        externalId,
+        title: externalId,
+        occurredAt: new Date(minute * 60_000),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      })),
+    });
+    await sequences.removeItem({ sequenceId: page.id, externalId: 'c', writtenBy: 'importer:test' });
+    const count = async () =>
+      (await sequences.listSequenceSummaries({ pageIds: [page.id], read: 'all' }))[0]!.itemCount;
+    return { page, count };
+  };
+
+  it('reads unstamped items from the stored count instead of counting them', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const { page, count } = await seed(client);
+      const stored = await client.execute({
+        sql: 'SELECT unstampedItemCount FROM mastra_knowledge_sequences WHERE pageId = ?',
+        args: [page.id],
+      });
+      expect(Number(stored.rows[0]!.unstampedItemCount)).toBe(2);
+      expect(await count()).toBe(2);
+      // A count the summary takes from the column, not from the rows.
+      await client.execute({
+        sql: 'UPDATE mastra_knowledge_sequences SET unstampedItemCount = 40 WHERE pageId = ?',
+        args: [page.id],
+      });
+      expect(await count()).toBe(40);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('counts the existing items of a database from before the stored count, once', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const { page, count } = await seed(client);
+      for (const event of ['insert', 'update', 'delete']) {
+        await client.execute(`DROP TRIGGER trg_kseq_items_count_${event}`);
+      }
+      await client.execute('ALTER TABLE mastra_knowledge_sequences DROP COLUMN unstampedItemCount');
+      const upgraded = new KnowledgeLibSQL({ client });
+      await upgraded.init();
+      expect(await count()).toBe(2);
+      await upgraded.init();
+      expect(await count()).toBe(2);
+      await upgraded.sequences!.upsertItem({
+        sequenceId: page.id,
+        externalId: 'd',
+        title: 'd',
+        occurredAt: new Date(0),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      expect(await count()).toBe(3);
+    } finally {
+      client.close();
+    }
+  });
+});
