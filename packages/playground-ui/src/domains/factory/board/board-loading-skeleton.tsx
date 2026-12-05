@@ -19,24 +19,7 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
       >
         <div className="flex flex-col gap-3 pb-4">
           <div className="flex w-[100cqw] px-4 pt-4">
-            <BoardViewControlsLayout
-              views={
-                <>
-                  <div className="flex items-center gap-1.5">
-                    <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
-                    <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Skeleton className="h-control-sm w-13.5 rounded-full motion-reduce:before:animate-none" />
-                    <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
-                  </div>
-                </>
-              }
-              search={
-                <Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full motion-reduce:before:animate-none max-sm:min-w-0" />
-              }
-              aside={<Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />}
-            />
+            <BoardToolbarSkeleton />
           </div>
           {layout === 'board' && (
             <div className="flex items-start gap-2 px-4 lg:gap-3">
@@ -68,5 +51,29 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The board's toolbar while the board loads: its views, search and actions as placeholders. */
+export function BoardToolbarSkeleton() {
+  return (
+    <BoardViewControlsLayout
+      views={
+        <>
+          <div className="flex items-center gap-1.5">
+            <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
+            <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Skeleton className="h-control-sm w-13.5 rounded-full motion-reduce:before:animate-none" />
+            <Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />
+          </div>
+        </>
+      }
+      search={
+        <Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full motion-reduce:before:animate-none max-sm:min-w-0" />
+      }
+      aside={<Skeleton className="size-control-sm rounded-full motion-reduce:before:animate-none" />}
+    />
   );
 }

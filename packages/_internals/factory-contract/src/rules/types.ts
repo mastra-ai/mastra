@@ -893,9 +893,9 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
    */
   startsAfterOwnMove?: boolean;
   /**
-   * The run was queued by a card move on an outside author's pull request event. Starting a run
-   * stays a person's call there: the dispatcher parks it for approval even in a phase that
-   * starts on its own.
+   * Set by older releases on a run queued by a card move on an outside author's pull request
+   * event: the dispatcher still parks one for approval. Nothing new sets it; routes decide such
+   * events with `actor.trusted`.
    */
   untrustedPullRequestEvent?: boolean;
   /**
@@ -937,9 +937,8 @@ export interface FactorySendMessageDecision extends FactoryCommitDecisionBase {
   idleBehavior?: 'persist' | 'wake';
   prepareBinding?: boolean;
   /**
-   * The message answers an outside author's pull request event. Waking an idle session (or
-   * starting one with `prepareBinding`) on that author's say-so waits for a person; the
-   * dispatcher parks the decision as a proposal instead of delivering it.
+   * Set by older releases on a message answering an outside author's pull request event: the
+   * dispatcher still parks one for approval. Nothing new sets it.
    */
   untrustedPullRequestEvent?: boolean;
 }

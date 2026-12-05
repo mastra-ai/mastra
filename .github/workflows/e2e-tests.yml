@@ -89,11 +89,14 @@ jobs:
           printf '%s\n' "$digest" > "${{ runner.temp }}/mastra-e2e-registry/handoff-digest.txt"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # Upload only the snapshot tar: it already holds the whole registry, so also uploading the
+      # directory doubled the download every E2E job makes. Consumers extract it themselves.
       - name: Upload E2E registry artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: e2e-verdaccio-registry
-          path: ${{ runner.temp }}/mastra-e2e-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry/registry-snapshot.tar
+          if-no-files-found: error
           retention-days: 1
 
   e2e-experiments:
@@ -126,7 +129,20 @@ jobs:
         working-directory: ./e2e-tests/experiment-worker
         run: pnpm install --frozen-lockfile
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
@@ -208,11 +224,28 @@ jobs:
         working-directory: ./e2e-tests/monorepo
         run: pnpm install
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
           path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Extract E2E registry snapshot
+        shell: bash
+        run: tar -xf "${{ runner.temp }}/mastra-e2e-registry/registry-snapshot.tar" -C "${{ runner.temp }}/mastra-e2e-registry"
 
       - name: Test
         working-directory: ./e2e-tests/monorepo
@@ -233,7 +266,7 @@ jobs:
     needs: publish-e2e-registry
     name: E2E light suites
     runs-on: starsling-ubuntu-26.04
-    timeout-minutes: 226
+    timeout-minutes: 228
     permissions:
       contents: read
       id-token: write
@@ -262,14 +295,40 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
 
       # npm import needs only the registry, not the build, so it runs first.
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
-        id: registry
+        id: registry_first
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
           path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        id: registry_retry
+        if: ${{ !cancelled() && steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      # Later steps read steps.registry.outcome: success when either attempt succeeded and the snapshot extracted.
+      - name: Extract E2E registry snapshot
+        id: registry
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          [ "$FIRST" = success ] || [ "$RETRY" = success ]
+          tar -xf "${{ runner.temp }}/mastra-e2e-registry/registry-snapshot.tar" -C "${{ runner.temp }}/mastra-e2e-registry"
+        env:
+          FIRST: ${{ steps.registry_first.outcome }}
+          RETRY: ${{ steps.registry_retry.outcome }}
 
       - name: 'E2E npm import: install e2e test dependencies'
         id: npm_import_install
@@ -490,11 +549,28 @@ jobs:
         working-directory: ./e2e-tests/_local-registry-setup
         run: pnpm install --frozen-lockfile
 
+      # The ~115 MB download usually takes ~20s but can stall with no output until the job times out.
+      # Cap each attempt and retry once; a retry re-extracts every file over a partial download.
       - name: Download E2E registry artifact
+        id: registry_first
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: e2e-verdaccio-registry
           path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Download E2E registry artifact (retry)
+        if: ${{ steps.registry_first.outcome != 'success' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: e2e-verdaccio-registry
+          path: ${{ runner.temp }}/mastra-e2e-registry
+
+      - name: Extract E2E registry snapshot
+        shell: bash
+        run: tar -xf "${{ runner.temp }}/mastra-e2e-registry/registry-snapshot.tar" -C "${{ runner.temp }}/mastra-e2e-registry"
 
       # Installs core and its workspace dependencies from the E2E registry into disposable
       # consumers: published @mastra/mcp 1.x (the compatibility floor for the core MCP

@@ -61,6 +61,8 @@ export interface AskQuestionInlineOptions {
    * Enable for prompts that legitimately want paragraph-length replies (e.g. ask_user).
    */
   multiline?: boolean;
+  /** What Esc does, shown in the hint as `Esc to <escapeLabel>`. Defaults to `skip`. */
+  escapeLabel?: string;
   onSubmit: (answer: string) => void;
   /**
    * Called instead of `onSubmit` when the prompt is multi-select, with every selected
@@ -279,6 +281,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   private allowCustomResponse = true;
   private multiSelect = false;
   private answered = false;
+  private escapeLabel = 'skip';
 
   /**
    * Create a pre-answered instance for rendering from chat history.
@@ -353,6 +356,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       this.multiline = Boolean(options.multiline);
       this.allowCustomResponse = options.allowCustomResponse ?? true;
       this.multiSelect = options.selectionMode === 'multi_select';
+      this.escapeLabel = options.escapeLabel ?? 'skip';
 
       const questionLines = options.question.split('\n');
 
@@ -361,9 +365,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
         hintText = this.selectHintText();
         this.buildSelectMode(options.options);
       } else {
-        hintText = this.useMultiline()
-          ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-          : 'Enter to submit · Esc to skip';
+        hintText = this.inputHintText();
         this.buildInputMode();
       }
 
@@ -439,9 +441,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       hintText = this.selectHintText();
       this.buildSelectMode(options.options);
     } else {
-      hintText = this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip';
+      hintText = this.inputHintText();
       this.buildInputMode();
     }
 
@@ -454,8 +454,15 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   /** Hint line shown under an option list, tailored to single- vs multi-select. */
   private selectHintText(): string {
     return this.multiSelect
-      ? 'Space to toggle · Enter to confirm · Esc to skip'
-      : '↑↓ to navigate · Enter to select · Esc to skip';
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `↑↓ to navigate · Enter to select · Esc to ${this.escapeLabel}`;
+  }
+
+  /** Hint line shown under a free-text input. */
+  private inputHintText(): string {
+    return this.useMultiline()
+      ? `Enter to submit · Shift+Enter/\\+Enter for new line · Esc to ${this.escapeLabel}`
+      : `Enter to submit · Esc to ${this.escapeLabel}`;
   }
 
   private buildSelectMode(opts: Array<{ label: string; description?: string; recommended?: boolean }>): void {
@@ -509,13 +516,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
     // Clear items so the answered state renders as free-text, not select
     this.borderedBox.items = [];
-    this.borderedBox.setInteractive(
-      undefined,
-      this.input,
-      this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip',
-    );
+    this.borderedBox.setInteractive(undefined, this.input, this.inputHintText());
   }
 
   /** Whether this prompt should render a multiline editor (vs a single-line input). */

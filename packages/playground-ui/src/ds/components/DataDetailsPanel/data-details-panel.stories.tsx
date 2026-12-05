@@ -7,7 +7,7 @@ import { DataDetailsPanel } from './index';
 import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
 
 const meta: Meta<typeof DataDetailsPanel> = {
-  title: 'DataDisplay/DataDetailsPanel',
+  title: 'Design System/DataDisplay/DataDetailsPanel',
   component: DataDetailsPanel,
   parameters: { layout: 'centered' },
   decorators: [

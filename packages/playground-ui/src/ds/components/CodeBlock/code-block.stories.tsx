@@ -5,7 +5,7 @@ import { TooltipProvider } from '../Tooltip';
 import { CodeBlock } from './code-block';
 
 const meta: Meta<typeof CodeBlock> = {
-  title: 'Composite/CodeBlock',
+  title: 'Design System/Composite/CodeBlock',
   component: CodeBlock,
   decorators: [
     Story => (
