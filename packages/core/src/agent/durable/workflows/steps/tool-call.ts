@@ -53,7 +53,7 @@ import type { ProcessorState } from '../../../../processors';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
 import { isProcessorWorkflow } from '../../../../processors/is-processor-workflow';
 import { ProcessorRunner } from '../../../../processors/runner';
-import type { RequestContext } from '../../../../request-context';
+import { RequestContext } from '../../../../request-context';
 import { persistProcessorDataChunk } from '../../../../stream/base/output';
 import type { ChunkType } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
@@ -80,6 +80,12 @@ import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
+import {
+  CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT,
+  intersectDurableRunScopeGrants,
+  narrowDurableRunScopeGrant,
+  restoreRunAgentScopes,
+} from '../../../scopes';
 import { resolveDeclineReason } from '../../../tool-approval';
 import { TripWire } from '../../../trip-wire';
 import { ensureRemoteAbortListener, readRunDeadline } from '../../abort-transport';
@@ -138,6 +144,7 @@ import type { AccumulatedUsage, BaseIterationState } from '../shared/schemas';
 const durableToolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
+  scopeGrant: z.object({ version: z.literal(1), scopes: z.array(z.string()) }).optional(),
   args: z.record(z.string(), z.any()).optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
@@ -497,7 +504,7 @@ export function createDurableToolCallStep() {
         mastra,
         suspend,
         resumeData: workflowResumeData,
-        requestContext,
+        requestContext: stepRequestContext,
         actor,
         getInitData,
         getStepResultAsync,
@@ -511,6 +518,19 @@ export function createDurableToolCallStep() {
       const typedInput = inputData as DurableToolCallInput;
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
+      // A replay receives the original foreach input, not the tool's effective grant when it parked.
+      const scopeGrant = suspendData
+        ? intersectDurableRunScopeGrants(typedInput.scopeGrant, (suspendData as { scopeGrant?: unknown }).scopeGrant)
+        : typedInput.scopeGrant;
+      const liveContext = getLiveRunRequestContext(
+        getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
+        params.runId,
+        stepRequestContext,
+      );
+      const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveContext));
+      let toolRequestContext = requestContext;
+      const effectiveScopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, toolRequestContext);
 
       // Extract resumeData from tool call arguments (autoResumeSuspendedTools path)
       // When the LLM auto-resumes a suspended tool, it injects `resumeData` into the
@@ -799,7 +819,7 @@ export function createDurableToolCallStep() {
           runId,
           agentId: initData.agentId,
           agentVersionId: initData.agentVersionId,
-          state: state as any,
+          state: { ...state, scopeGrant } as any,
           options: agentOptions,
           requestContextEntries: initData.requestContextEntries,
           requestContext,
@@ -1060,6 +1080,7 @@ export function createDurableToolCallStep() {
             initData.requestContextEntries,
             requestContext,
             getLiveRunRequestContext(registryEntry, runId, requestContext),
+            effectiveScopeGrant(),
           );
           const authorizeMemory = (permission: Parameters<typeof authorizeDurableMemory>[1]['permission']) =>
             authorizeDurableMemory(getDurableMemoryAuthorizationChecks(registryEntry), {
@@ -1124,6 +1145,7 @@ export function createDurableToolCallStep() {
         initData.requestContextEntries,
         requestContext,
         getLiveRunRequestContext(registryEntry, runId, requestContext),
+        effectiveScopeGrant(),
       );
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
@@ -1467,6 +1489,7 @@ export function createDurableToolCallStep() {
             toolCallId,
             toolName,
             args,
+            scopeGrant: effectiveScopeGrant(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -1763,6 +1786,12 @@ export function createDurableToolCallStep() {
         getMessages: messageList ? () => messageList.get.all.db() : undefined,
         workspace,
         requestContext,
+        [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {
+          if (context !== requestContext) {
+            restoreRunAgentScopes(context, narrowDurableRunScopeGrant(scopeGrant, requestContext));
+          }
+          toolRequestContext = context;
+        },
         mcp: registryEntry?.mcp,
         tracingContext: toolTracingContext,
         // Use the actor supplied for this workflow segment. A resumed segment
@@ -1895,6 +1924,7 @@ export function createDurableToolCallStep() {
               // partitioned per tool call (resumeLabel = toolCallId), so the
               // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+              scopeGrant: effectiveScopeGrant(),
               ...runAutoResumeSuspendPayload(
                 segmentAutoResume(requestContext, runId),
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -1967,6 +1997,7 @@ export function createDurableToolCallStep() {
             // resume leg continues the delegate's suspended run instead of
             // restarting it (#20496; mirrors the approval branch above).
             ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+            scopeGrant: effectiveScopeGrant(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2283,6 +2314,7 @@ export function createDurableToolCallStep() {
                     initData.requestContextEntries,
                     requestContext,
                     getLiveRunRequestContext(registryEntry, runId, requestContext),
+                    scopeGrant,
                   ),
                 });
               }
@@ -2882,6 +2914,7 @@ export function createDurableToolCallStep() {
 
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           providerMetadata,
           result,
           ...(outcome.status === 'aborted' ? { aborted: true } : {}),
@@ -2918,6 +2951,7 @@ export function createDurableToolCallStep() {
         if (mappingFailure?.error === error) {
           return {
             ...typedInput,
+            scopeGrant: effectiveScopeGrant(),
             mappingError: serializeError(error),
             ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           };
@@ -2978,6 +3012,7 @@ export function createDurableToolCallStep() {
 
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           error: toolError,
           ...(approvalGrant ?? {}),
           ...(processorDataParts.length ? { processorDataParts } : {}),

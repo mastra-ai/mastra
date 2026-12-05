@@ -50,6 +50,7 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
         }>;
         lastStepResult?: { isContinued?: boolean; reason?: string; signalPreempted?: boolean };
         options?: { maxSteps?: number };
+        state?: { scopeGrant?: unknown };
         backgroundTaskPending?: boolean;
       };
       if (state.lastStepResult?.signalPreempted) return state;
@@ -80,6 +81,7 @@ export function createDurableIsTaskCompleteStep(defaultMaxSteps: number = Durabl
             initData.requestContextEntries,
             params.requestContext,
             getLiveRunRequestContext(registryEntry, state.runId, params.requestContext),
+            state.state?.scopeGrant,
           ),
           runId: state.runId,
           logger: mastra?.getLogger?.(),
