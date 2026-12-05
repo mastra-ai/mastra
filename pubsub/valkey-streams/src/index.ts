@@ -1,4 +1,5 @@
 import { PubSub, streamTopicIdleTtlMs } from '@mastra/core/events';
+import { ConnectionError, TimeoutError } from '@valkey/valkey-glide';
 import type { Event, EventCallback, LeaseProvider, PubSubDeliveryMode, SubscribeOptions } from '@mastra/core/events';
 import { createClient } from './client.js';
 import type { ValkeyClientOptions, ValkeyClientType } from './client.js';
@@ -8,6 +9,37 @@ const RECLAIM_PAGE_SIZE = 100;
 const DEFAULT_STREAM_IDLE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Page size for replaying existing entries to a fan-out subscriber joining a shared reader. */
 const REPLAY_PAGE_SIZE = 500;
+// A restarting server answers -LOADING until its dataset is loaded, and a
+// dropped connection fails the commands in flight on it. A publish that fails
+// there would lose the event (e.g. a finished step's step.end, whose step then
+// runs again), so publish retries these within a budget.
+const PUBLISH_RETRY_BUDGET_MS = 120_000;
+const PUBLISH_RETRY_DELAY_MS = 250;
+const TRANSIENT_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED']);
+
+/**
+ * Whether a publish failed for a reason that a later attempt can get past: the
+ * server is still loading, or the connection dropped or timed out. Other server
+ * replies (wrong type, OOM, auth) are not retried.
+ */
+function isTransientPublishError(error: unknown): boolean {
+  if (error instanceof ConnectionError || error instanceof TimeoutError) return true;
+  const message = (error as { message?: unknown } | null)?.message;
+  if (typeof message === 'string' && /(^|\s)LOADING\b/.test(message)) return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code);
+}
+
+/**
+ * Thrown when a publish could not reach Valkey before the retry budget ran
+ * out, including when an attempt never settled.
+ */
+export class PublishRetryBudgetExhaustedError extends Error {
+  constructor(budgetMs: number, options?: { cause?: unknown }) {
+    super(`valkey-streams: publish did not reach Valkey within ${budgetMs}ms`, options);
+    this.name = 'PublishRetryBudgetExhaustedError';
+  }
+}
 
 /**
  * Heartbeat: reset a pending entry's idle time only if this consumer still
@@ -181,6 +213,11 @@ export interface ValkeyStreamsPubSubConfig {
    * operators can see what's happening without noise on the happy path.
    */
   logger?: { debug?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void };
+  /**
+   * How long `publish` keeps retrying a write that failed with a transient
+   * connection error (or `-LOADING`) before giving up. Defaults to 120000.
+   */
+  publishRetryBudgetMs?: number;
 }
 
 export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
@@ -240,6 +277,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   // get consistent semantics across transports.
   #localCallbacks: Map<string, Set<EventCallback>> = new Map();
   #closed = false;
+  #publishRetryBudgetMs: number;
   #writerReleased = false;
   #evictionPolicyChecked = false;
 
@@ -249,6 +287,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     this.#connectOptions = { ...options.valkeyOptions, url };
     this.#writeClient = createClient(this.#connectOptions) as ValkeyClientType;
     this.#logger = options.logger;
+    this.#publishRetryBudgetMs = options.publishRetryBudgetMs ?? PUBLISH_RETRY_BUDGET_MS;
     this.#attachErrorLogger(this.#writeClient, 'write');
     this.#keyPrefix = options.keyPrefix ?? 'mastra:topic';
     this.#blockMs = options.blockMs ?? 1000;
@@ -426,7 +465,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // after a successful XADD — and on the *last* write before a topic is
     // abandoned there is no "next write" to self-heal, leaving an immortal
     // stream despite the TTL. Atomicity closes that window.
-    const promise =
+    const write = () =>
       idleTtlMs > 0
         ? this.#writeClient
             .multi()
@@ -445,7 +484,34 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
               }
             })
         : this.#writeClient.xAdd(streamKey, '*', { event: JSON.stringify(payload) }, xaddOptions);
-    await promise;
+
+    // A retry after a lost reply can append the event twice. Both copies carry
+    // the same event id; a duplicate workflow.step.run is dropped by the step
+    // fence, and other events are already handled as at-least-once deliveries.
+    const budgetMs = this.#publishRetryBudgetMs;
+    const deadline = Date.now() + budgetMs;
+    let lastError: unknown;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const budgetExhausted = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new PublishRetryBudgetExhaustedError(budgetMs, { cause: lastError })),
+          remaining,
+        );
+      });
+      try {
+        await Promise.race([write(), budgetExhausted]);
+        return;
+      } catch (error) {
+        if (!isTransientPublishError(error) || this.#closed || Date.now() >= deadline) throw error;
+        lastError = error;
+        await new Promise(resolve => setTimeout(resolve, PUBLISH_RETRY_DELAY_MS));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
 
   #xaddTrimOptions(): { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } } {
