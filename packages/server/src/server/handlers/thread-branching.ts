@@ -263,19 +263,19 @@ export async function listLegacyThreadsPageOrThrow({
 }
 
 /** IDs of a resource's ready branch threads, read through the indexed branch-state key. */
-export async function listReadyBranchThreadIds(
+export async function listReadyBranchThreads(
   memory: MastraMemory,
   resourceId: string,
   perPage: number | false,
-): Promise<Set<string>> {
+): Promise<StorageThreadType[]> {
   const store = await memory.storage.getStore('memory');
-  if (!store) return new Set();
+  if (!store) return [];
   const { threads } = await store.listThreads({
     filter: { resourceId, metadata: { [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready' } },
     page: 0,
     perPage,
   });
-  return new Set(threads.map(thread => thread.id));
+  return threads;
 }
 
 /** The visible threads among a search's result threads, read one row each. */
