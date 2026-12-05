@@ -14,15 +14,14 @@ import {
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
 import { flagCatalog, supportFlags } from '../configs/feature-flags.ts';
-import { supportSettings } from '../configs/support.ts';
+import { supportAgentIds, supportSettings } from '../configs/support.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
 
 const serviceName = 'agent-feature-flags';
 const releaseSpanName = 'support-release';
 const supportSpanNames = new Set([
   releaseSpanName,
-  "agent run: 'support-agent'",
-  "agent run: 'support-agent-v2'",
+  ...Object.values(supportAgentIds).map(id => `agent run: '${id}'`),
   "workflow run: 'support-workflow'",
   "workflow run: 'support-workflow' (resumed)",
   "workflow step: 'respond-to-support-request'",
@@ -33,7 +32,7 @@ const flagFields = Object.entries(supportFlags).map(([name, key]) => ({
   prefix: `release_${name}`,
 }));
 const dimensions: Record<string, readonly string[]> = {
-  release_agent: ['support-agent', 'support-agent-v2'],
+  release_agent: Object.values(supportAgentIds),
   release_outcome: ['success', 'error'],
 };
 for (const { key, prefix } of flagFields) {

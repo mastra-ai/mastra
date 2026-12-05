@@ -1,12 +1,75 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { Mastra } from '@mastra/core';
+import { Agent } from '@mastra/core/agent';
+import { createTool } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
-import { mastra } from '../../src/mastra/index.ts';
+import { z } from 'zod';
+import { supportFlags } from '../../src/configs/feature-flags.ts';
+import { createAgentRouter } from '../../src/mastra/agent-router.ts';
+import { createAgentRouterAgent } from '../../src/mastra/agents/agent-router.ts';
+import { resolvePostHogFlags } from '../../src/mastra/feature-flags/posthog.ts';
+import { flagRequestContextSchema } from '../../src/mastra/feature-flags/request-context.ts';
+import { createDemoAccess } from '../../src/mastra/server/access.ts';
+import { createDatabaseStorage } from '../../src/mastra/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
+
+function createShippingDemo() {
+  const standard = new Agent({
+    id: 'shipping-standard',
+    name: 'Standard Shipping',
+    model: 'openai/gpt-5-nano',
+    instructions: 'Handle standard shipping requests.',
+    requestContextSchema: flagRequestContextSchema,
+  });
+  const express = new Agent({
+    id: 'shipping-express',
+    name: 'Express Shipping',
+    model: 'openai/gpt-5-mini',
+    instructions: 'Handle express shipping requests.',
+    requestContextSchema: flagRequestContextSchema,
+    tools: {
+      confirmShipment: createTool({
+        id: 'confirm-shipment',
+        description: 'Confirm an express shipment after approval.',
+        inputSchema: z.object({}),
+        requireApproval: true,
+        execute: async () => ({ confirmed: true }),
+      }),
+    },
+    outputProcessors: [
+      {
+        id: 'shipping-output-policy',
+        processOutputResult({ result, messageList, abort }) {
+          if (result.text === 'Internal carrier note.') abort('Shipping note is internal.');
+          return messageList;
+        },
+      },
+    ],
+  });
+  const shippingRouter = createAgentRouter({
+    evaluate: subject => resolvePostHogFlags(subject, [supportFlags.experimentalModel]),
+    select: ({ decisions }) => {
+      const variant = decisions[supportFlags.experimentalModel]?.value ?? 'stable';
+      return { agentId: variant === 'beta' ? express.id : standard.id, variant };
+    },
+  });
+  return new Mastra({
+    agents: { standard, express, agentRouter: createAgentRouterAgent('openai/gpt-5-nano') },
+    storage: createDatabaseStorage(),
+    ...createDemoAccess(process.env, shippingRouter.route),
+  });
+}
+
+const supportDemo = process.argv.includes('--custom-agent-router')
+  ? undefined
+  : (await import('../../src/mastra/index.ts')).mastra;
+const mastra = supportDemo ?? createShippingDemo();
 
 let suspendedRunId: string | undefined;
 if (process.argv.includes('--seed-suspended-run')) {
-  const workflow = mastra.getWorkflow('supportWorkflow');
+  assert.ok(supportDemo);
+  const workflow = supportDemo.getWorkflow('supportWorkflow');
   const run = await workflow.createRun({ resourceId: 'alice' });
   const result = await run.start({
     inputData: { message: 'Help me troubleshoot a failed sync.', pauseBeforeResponse: true },

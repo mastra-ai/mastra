@@ -1,4 +1,7 @@
 import { Mastra } from '@mastra/core';
+import { routeSupportInStudio } from '../configs/support-routing.ts';
+import { supportSettings } from '../configs/support.ts';
+import { createAgentRouterAgent } from './agents/agent-router.ts';
 import { supportAgent } from './agents/support-agent.ts';
 import { supportAgentV2 } from './agents/support-agent-v2.ts';
 import { createReleaseObservability } from './observability.ts';
@@ -8,10 +11,10 @@ import { createDatabaseStorage } from './storage.ts';
 import { supportWorkflow } from './workflows/support-workflow.ts';
 
 export const mastra = new Mastra({
-  agents: { supportAgent, supportAgentV2 },
+  agents: { supportAgent, supportAgentV2, agentRouter: createAgentRouterAgent(supportSettings.models.stable) },
   workflows: { supportWorkflow },
   storage: createDatabaseStorage(),
   observability: createReleaseObservability(),
   scorers: { releasePolicyScorer },
-  ...createDemoAccess(),
+  ...createDemoAccess(process.env, routeSupportInStudio),
 });

@@ -2,20 +2,18 @@ import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
-import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
-import { fallbackReasons, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
 import {
-  evaluateSupportFlags,
-  generateSupportResponse,
-  selectSupportRoute,
   supportAgentIdSchema,
-  supportMessageSchema,
   supportResultSchema,
   supportRouteSchema,
-} from '../support-router.ts';
+  supportRouter,
+} from '../../configs/support-routing.ts';
+import { agentMessageSchema } from '../agent-router.ts';
+import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
+import { fallbackReasons, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
 
 export const supportInputSchema = z.strictObject({
-  message: supportMessageSchema,
+  message: agentMessageSchema,
   pauseBeforeResponse: z.boolean().optional(),
 });
 
@@ -87,7 +85,7 @@ function restoreAssignment(state: unknown, subject: FlagSubject): FlagSnapshot {
     checkpoint.userId !== subject.userId ||
     checkpoint.organizationId !== subject.organizationId ||
     !isSupportSnapshot(checkpoint.snapshot) ||
-    selectSupportRoute(checkpoint.snapshot).agentId !== checkpoint.agentId
+    supportRouter.select(checkpoint.snapshot).agentId !== checkpoint.agentId
   ) {
     throw new Error('The stored support assignment is invalid for this run.');
   }
@@ -95,7 +93,7 @@ function restoreAssignment(state: unknown, subject: FlagSubject): FlagSnapshot {
 }
 
 function workflowPrompt(message: string, snapshot: FlagSnapshot): string {
-  if (selectSupportRoute(snapshot).decisions.workflowVariant === 'beta') {
+  if (supportRouter.select(snapshot).decisions.workflowVariant === 'beta') {
     return `Support request:\n${message}\n\nIdentify the most likely cause and give a way to verify it.`;
   }
   return message;
@@ -114,12 +112,12 @@ const respond = createStep({
 
     if (resume) {
       const snapshot = restoreAssignment(await getState(), subject);
-      return generateSupportResponse(mastra, workflowPrompt(message, snapshot), snapshot, tracingContext);
+      return supportRouter.generate(mastra, workflowPrompt(message, snapshot), snapshot, tracingContext);
     }
 
-    const execution = await evaluateSupportFlags(subject);
+    const execution = await supportRouter.evaluate(subject);
     const { snapshot } = execution;
-    const route = selectSupportRoute(snapshot);
+    const route = supportRouter.select(snapshot);
     await setState({
       checkpoint: checkpointSchema.parse({
         version: 1,
@@ -136,7 +134,7 @@ const respond = createStep({
       return suspend(route);
     }
 
-    return generateSupportResponse(mastra, workflowPrompt(message, snapshot), execution, tracingContext);
+    return supportRouter.generate(mastra, workflowPrompt(message, snapshot), execution, tracingContext);
   },
 });
 

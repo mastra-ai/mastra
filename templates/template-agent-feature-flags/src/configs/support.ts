@@ -1,3 +1,8 @@
+export const supportAgentIds = {
+  stable: 'support-agent',
+  beta: 'support-agent-v2',
+} as const;
+
 export const supportSettings = {
   models: {
     stable: 'openai/gpt-5-nano',

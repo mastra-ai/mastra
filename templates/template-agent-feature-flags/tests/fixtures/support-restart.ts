@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mastra } from '../../src/mastra/index.ts';
-import { supportRouteSchema } from '../../src/mastra/support-router.ts';
+import { supportRouteSchema } from '../../src/configs/support-routing.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
 const workflow = mastra.getWorkflow('supportWorkflow');

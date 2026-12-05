@@ -2,15 +2,24 @@ import { SimpleAuth, type MiddlewareHandler } from '@mastra/core/server';
 import { createRoute, HTTPException } from '@mastra/server/server-adapter';
 import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
+import { routeSupportInStudio, supportResultSchema, supportRouter } from '../../configs/support-routing.ts';
+import { supportAgentIds } from '../../configs/support.ts';
+import { agentMessageSchema, type AgentRouteHandler } from '../agent-router.ts';
+import { agentRouterId } from '../agents/agent-router.ts';
 import { isMastraPlatform } from '../storage.ts';
-import { routeSupport, supportMessageSchema, supportResultSchema } from '../support-router.ts';
+import { bindAgentRouterRequest } from '../tools/route-agent-request.ts';
 import { createSupportWorkflowContext, supportInputSchema } from '../workflows/support-workflow.ts';
 
 type DemoUser = { id: string; name: string; userId: string; organizationId: string };
 const workflowPath = '/api/workflows/supportWorkflow';
 const createRunPath = workflowPath + '/create-run';
 const streamPath = workflowPath + '/stream';
+const routerPath = `/api/agents/${agentRouterId}`;
+const routerStreamPath = routerPath + '/stream';
 const studioReadPaths = new Set([
+  '/api/agents',
+  ...Object.values(supportAgentIds).map(id => `/api/agents/${id}`),
+  routerPath,
   '/api/workflows',
   '/api/workflows/run-counts',
   '/api/system/packages',
@@ -46,7 +55,7 @@ export function permitsLocalStudio(env: NodeJS.ProcessEnv, bindHost: string) {
 function permitsRoute(method: string, path: string, localStudio: boolean) {
   if (method === 'POST' && path === '/demo/support') return true;
   if (!localStudio) return false;
-  if (method === 'POST') return path === createRunPath || path === streamPath;
+  if (method === 'POST') return path === createRunPath || path === streamPath || path === routerStreamPath;
   return method === 'GET' && (studioReadPaths.has(path) || studioRunPath.test(path));
 }
 
@@ -61,24 +70,37 @@ const studioStreamSchema = z.strictObject({
   closeOnSuspend: z.boolean().optional(),
 });
 
+const studioAgentStreamSchema = z.object({
+  messages: z.tuple([
+    z.object({
+      role: z.literal('user'),
+      content: z.union([z.string(), z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1)]),
+    }),
+  ]),
+  requestContext: z.strictObject({ exampleProfile: z.string() }),
+});
+
 const supportRoute = createRoute({
   path: '/demo/support',
   method: 'POST',
   responseType: 'json',
   requiresAuth: true,
   authTransport: 'bearer',
-  bodySchema: z.object({ message: supportMessageSchema }),
+  bodySchema: z.object({ message: agentMessageSchema }),
   responseSchema: supportResultSchema,
   handler: async ({ mastra, message, request, requestContext }) => {
     const user = requestContext.get('user') as DemoUser | undefined;
     if (!user || !/^Bearer [^\s]+$/i.test(request?.headers.get('Authorization') ?? '')) {
       throw new HTTPException(401, { message: 'A valid bearer token is required.' });
     }
-    return routeSupport(mastra, message, user);
+    return supportRouter.route(mastra, message, user);
   },
 });
 
-export function createDemoAccess(env: NodeJS.ProcessEnv = process.env) {
+export function createDemoAccess(
+  env: NodeJS.ProcessEnv = process.env,
+  routeStudioAgent: AgentRouteHandler = routeSupportInStudio,
+) {
   // The same host config is consumed by both the dev and built native server.
   const configuredHost = env.MASTRA_HOST || env.HOST;
   const host =
@@ -112,7 +134,8 @@ export function createDemoAccess(env: NodeJS.ProcessEnv = process.env) {
   const middleware: MiddlewareHandler = async (c, next) => {
     // This development helper is registered outside native route authentication.
     if (c.req.path === '/__restart-active-workflow-runs') return c.json({ error: 'Execution is not allowed.' }, 403);
-    if (c.req.path !== createRunPath && c.req.path !== streamPath) return next();
+    const isRouterStream = c.req.path === routerStreamPath;
+    if (c.req.path !== createRunPath && c.req.path !== streamPath && !isRouterStream) return next();
     if (c.req.method !== 'POST') return next();
     if (!localStudio) return c.json({ error: 'Studio execution requires a local development launch.' }, 403);
 
@@ -125,6 +148,33 @@ export function createDemoAccess(env: NodeJS.ProcessEnv = process.env) {
       body = await c.req.raw.clone().json();
     } catch {
       return c.json({ error: 'A JSON request body is required.' }, 400);
+    }
+
+    if (isRouterStream) {
+      const parsed = studioAgentStreamSchema.safeParse(body);
+      if (!parsed.success || new URL(c.req.url).search) {
+        return c.json({ error: 'Use one message and an example profile in the request body.' }, 400);
+      }
+      const content = parsed.data.messages[0].content;
+      const message = agentMessageSchema.safeParse(
+        typeof content === 'string' ? content : content.map(part => part.text).join('\n'),
+      );
+      const subject = profiles.get(parsed.data.requestContext.exampleProfile);
+      if (!subject || !message.success) {
+        return c.json({ error: 'Use a message and an example profile.' }, 400);
+      }
+      const mastra = c.get('mastra');
+      bindAgentRouterRequest(c.get('requestContext'), tracingContext =>
+        routeStudioAgent(mastra, message.data, subject, tracingContext),
+      );
+      // Pass only server-owned execution options to the native agent route.
+      const headers = new Headers(c.req.raw.headers);
+      headers.delete('content-length');
+      c.req.raw = new Request(c.req.raw, {
+        headers,
+        body: JSON.stringify({ messages: message.data, maxSteps: 1 }),
+      });
+      return next();
     }
 
     const isCreateRun = c.req.path === createRunPath;
