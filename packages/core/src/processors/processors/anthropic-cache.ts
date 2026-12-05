@@ -123,6 +123,9 @@ const isAnthropicRoute = (apiProviderId: string | undefined, model: ProcessLLMRe
  * caching; a mark without a TTL is `5m`). So a mark after an existing `5m` mark is written as `5m`, and a `5m` mark that
  * would come before an existing `1h` mark is left out.
  *
+ * Request-level caching (`providerOptions.anthropic.cacheControl`) marks the last block itself, and Anthropic rejects a
+ * different TTL there, so with it on the latest message is left to it.
+ *
  * Only requests to Anthropic models are changed. On Chat Completions routes (`*.chat`) core merges the leading system
  * messages into one, so only the last system message and the latest message are marked there. A mark already on a
  * message is kept as it is.
@@ -180,8 +183,11 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
       ? (state[STATE_OTHER_MARKS_KEY] as CacheMark[])
       : [];
     const marks = [...otherMarks, ...promptMarks(out)];
+    // Request-level caching marks the last block itself, and Anthropic rejects a mark there with a different TTL.
+    const automaticCaching = otherMarks.some(mark => mark.message === Number.MAX_SAFE_INTEGER);
     for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
       if (index < 0 || marks.length >= MAX_ANTHROPIC_CACHE_MARKS) continue;
+      if (automaticCaching && index === out.length - 1) continue;
       const message = out[index]!;
       const part = typeof message.content === 'string' ? 0 : message.content.length - 1;
       // A mark already there is kept as it is.

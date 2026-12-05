@@ -120,7 +120,8 @@ const promptMarks = (prompt: any[]) =>
  * Anthropic allows four marks per request, counting marks on the prompt, on tools and request-level
  * caching (`providerOptions.anthropic.cacheControl`); a mark that would make a fifth is left out.
  * Anthropic rejects a 1h mark after a 5m one, so a mark after an existing 5m mark is written as 5m, and a 5m mark
- * before an existing 1h mark is left out.
+ * before an existing 1h mark is left out. Request-level caching marks the last block itself, and Anthropic rejects a
+ * different TTL there, so with it on the latest message is left to it.
  */
 export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): LanguageModelMiddleware => ({
   specificationVersion: 'v4',
@@ -180,7 +181,9 @@ export const createPromptCacheMiddleware = (scope: AnthropicPromptCacheScope): L
     if (lastSystemIdx >= 0) markAt(lastSystemIdx);
 
     const lastIdx = prompt.length - 1;
-    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx) markAt(lastIdx);
+    // Request-level caching marks the last block itself, and Anthropic rejects a mark there with a different TTL.
+    const automaticCaching = hasCacheMark(params.providerOptions);
+    if (scope === 'conversation' && lastIdx >= 0 && lastIdx !== lastSystemIdx && !automaticCaching) markAt(lastIdx);
 
     return { ...params, prompt };
   },
