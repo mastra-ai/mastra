@@ -555,18 +555,47 @@ describe('TokenCounter', () => {
         expect(count({ provider: 'mastra', modelId: 'google/gemini-2.5-flash' })).toBe(google);
       });
 
+      it('never sends mastra/ or openrouter/ PDFs to a provider count endpoint', async () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', 'test-anthropic-key');
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 1, totalTokens: 1 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const countAsync = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model }).countMessageAsync(pdfMessage(pdf));
+        const estimate = (model: string) => new TokenCounter({ model }).countMessage(pdfMessage(pdf));
+
+        const anthropic = estimate('anthropic/claude-sonnet-4-5');
+        const google = estimate('google/gemini-2.5-flash');
+        expect(await countAsync('openrouter/anthropic/claude-sonnet-4.5')).toBe(anthropic);
+        expect(await countAsync({ provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' })).toBe(anthropic);
+        expect(await countAsync('openrouter/google/gemini-2.5-flash')).toBe(google);
+        expect(await countAsync('mastra/google/gemini-2.5-flash')).toBe(google);
+        expect(await countAsync({ provider: 'mastra', modelId: 'anthropic/claude-sonnet-4-5' })).toBe(anthropic);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        // The same keys do reach the endpoint when the user configured the provider directly.
+        await countAsync('anthropic/claude-sonnet-4-5');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]![0])).toContain('api.anthropic.com');
+      });
+
       it('reads the provider and model after a mastra/ or openrouter/ prefix', () => {
         const contextOf = (model: string | { provider: string; modelId: string }) =>
           new TokenCounter({ model })['getModelContext']();
 
-        expect(contextOf('mastra/openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5' });
+        expect(contextOf('mastra/openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5', gateway: 'mastra' });
         expect(contextOf('openrouter/anthropic/claude-sonnet-4.5')).toEqual({
           provider: 'anthropic',
           modelId: 'claude-sonnet-4.5',
+          gateway: 'openrouter',
         });
         expect(contextOf({ provider: 'openrouter', modelId: 'google/gemini-2.5-flash' })).toEqual({
           provider: 'google',
           modelId: 'gemini-2.5-flash',
+          gateway: 'openrouter',
         });
         // Without a second segment there is no provider to read, so the gateway name stays.
         expect(contextOf('openrouter/auto')).toEqual({ provider: 'openrouter', modelId: 'auto' });

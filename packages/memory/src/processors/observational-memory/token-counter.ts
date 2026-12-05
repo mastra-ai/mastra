@@ -390,20 +390,30 @@ function isValidCacheEntry(
 // Shared across all TokenCounter instances on purpose: on async_hooks-based ALS (Node < 24), every
 // AsyncLocalStorage that has run() is registered process-wide forever and taxes every async resource
 // creation. A per-instance ALS therefore degrades CPU linearly when Memory/OM is constructed per request.
-const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, TokenCounterModelContext | undefined>>();
+const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, ParsedModelContext | undefined>>();
 
 // Gateways whose model IDs carry the real provider as the next segment, e.g. mastra/openai/gpt-5.
 const PROVIDER_PREFIXED_GATEWAYS = new Set(['mastra', 'openrouter']);
 
-function unwrapGatewayProvider(context: TokenCounterModelContext): TokenCounterModelContext {
+/**
+ * `gateway` is set when the provider was read from behind a gateway prefix. Local estimates use the
+ * real provider; provider count endpoints are never called, since the user routed through the gateway.
+ */
+type ParsedModelContext = TokenCounterModelContext & { gateway?: string };
+
+function unwrapGatewayProvider(context: TokenCounterModelContext): ParsedModelContext {
   const { provider, modelId } = context;
   if (!provider || !modelId || !PROVIDER_PREFIXED_GATEWAYS.has(provider.toLowerCase())) return context;
   const slashIndex = modelId.indexOf('/');
   if (slashIndex <= 0 || slashIndex === modelId.length - 1) return context;
-  return { provider: modelId.slice(0, slashIndex), modelId: modelId.slice(slashIndex + 1) };
+  return {
+    provider: modelId.slice(0, slashIndex),
+    modelId: modelId.slice(slashIndex + 1),
+    gateway: provider.toLowerCase(),
+  };
 }
 
-function parseModelContext(model?: string | TokenCounterModelContext): TokenCounterModelContext | undefined {
+function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
     return model.provider || model.modelId
@@ -1328,7 +1338,7 @@ export class TokenCounter {
       ? `v${TOKEN_ESTIMATE_CACHE_VERSION}:${resolveEstimatorId()}`
       : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
   }
-  private readonly defaultModelContext?: TokenCounterModelContext;
+  private readonly defaultModelContext?: ParsedModelContext;
   private readonly inFlightAttachmentCounts = new Map<string, Promise<number | undefined>>();
   private readonly multimodalToolResultCounts = new WeakMap<object, { resultKey: string; tokens: number }>();
 
@@ -1348,7 +1358,7 @@ export class TokenCounter {
     return modelContextStorage.run(contexts, fn);
   }
 
-  private getModelContext(): TokenCounterModelContext | undefined {
+  private getModelContext(): ParsedModelContext | undefined {
     return modelContextStorage.getStore()?.get(this) ?? this.defaultModelContext;
   }
 
@@ -1714,7 +1724,7 @@ export class TokenCounter {
     const modelContext = this.getModelContext();
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId ?? null;
-    if (!provider || !modelId || !['openai', 'google', 'anthropic'].includes(provider)) {
+    if (modelContext?.gateway || !provider || !modelId || !['openai', 'google', 'anthropic'].includes(provider)) {
       return undefined;
     }
 
@@ -1741,7 +1751,7 @@ export class TokenCounter {
     const modelContext = this.getModelContext();
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId;
-    if (!provider || !modelId) return undefined;
+    if (modelContext?.gateway || !provider || !modelId) return undefined;
 
     try {
       if (provider === 'openai') {
