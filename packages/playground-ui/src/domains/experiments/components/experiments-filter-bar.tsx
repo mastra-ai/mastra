@@ -34,7 +34,7 @@ export interface ExperimentsFilters extends TargetFilterValue {
 
 export interface ExperimentsFilterBarProps extends ExperimentsFilters {
   datasetOptions: Array<{ value: string; label: string }>;
-  /** `Target type` + `Target` fields, e.g. from `useTargetFilterFields(targetType)`; `[]` hides the target filter. */
+  /** `Target type` + `Target` fields, e.g. from `targetFilterFields(targetType, registries)`; `[]` hides the target filter. */
   targetFields: FilterBarField[];
   onChange: (next: ExperimentsFilters) => void;
 }

@@ -232,6 +232,8 @@ export const baseIterationStateSchema = z.object({
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   // Set when abort() stopped a tool call — the loop stops and the run ends as aborted
   runAborted: z.boolean().optional(),
+  // A step wrote a tripwire part to the run's produced thread stream: nothing more of the stream goes to the thread
+  threadTripwire: z.boolean().optional(),
   // Set when onIterationComplete returns { continue: false, feedback } — allows
   // one more LLM turn with the feedback, then stops on the next predicate eval.
   pendingFeedbackStop: z.boolean().optional(),

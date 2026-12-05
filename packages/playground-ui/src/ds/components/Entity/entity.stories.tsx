@@ -5,7 +5,7 @@ import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 
 const meta: Meta<typeof Entity> = {
-  title: 'Composite/Entity',
+  title: 'Design System/Composite/Entity',
   component: Entity,
   parameters: {
     layout: 'centered',

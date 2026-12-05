@@ -1,13 +1,13 @@
 import type { ReactNode } from 'react';
 import { useRef } from 'react';
 
-import { useThreadWorkspacePath } from '../../workspace-viewer/hooks/useThreadWorkspacePath';
 import { useWiderThan } from '../../workspace-viewer/hooks/useWiderThan';
 import { RAIL_MIN_REM } from '../../workspace-viewer/layout';
-import { useInvalidateWorkspaceChangesOnRunCompletion } from '../../workspace-viewer/useInvalidateWorkspaceChangesOnRunCompletion';
-import { useRefreshWorkspaceFilesOnToolCalls } from '../../workspace-viewer/useRefreshWorkspaceFilesOnToolCalls';
+import { useOnWorkspaceFilesChanged } from '../../workspace-viewer/useOnWorkspaceFilesChanged';
+import { useOnWorkspaceRunCompleted } from '../../workspace-viewer/useOnWorkspaceRunCompleted';
 import { DraftSessionStartContext } from '../context/DraftSessionStartContext';
 import type { DraftSessionStart } from '../context/DraftSessionStartContext';
+import { useSessionHost } from '../context/SessionHostContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 import { useGlobalShortcuts } from '../hooks/useGlobalShortcuts';
 import { useHandoffPrompt } from '../hooks/useHandoffPrompt';
@@ -26,7 +26,7 @@ export function SessionView({
   openingSession?: boolean;
   emptyState: ReactNode;
 }) {
-  const { workspacePath } = useThreadWorkspacePath();
+  const { workspacePath } = useSessionHost();
   return (
     <SessionEffects workspacePath={workspacePath}>
       <PageTitle />
@@ -58,8 +58,9 @@ function ThreadRailSlot() {
 function SessionEffects({ workspacePath, children }: { workspacePath: string | undefined; children: ReactNode }) {
   useGlobalShortcuts();
   useHandoffPrompt();
+  const { data } = useSessionHost();
   const { busy, transcript } = useChatTranscript();
-  useInvalidateWorkspaceChangesOnRunCompletion(workspacePath, busy);
-  useRefreshWorkspaceFilesOnToolCalls(workspacePath, transcript.entries);
+  useOnWorkspaceRunCompleted(workspacePath, busy, data.onWorkspaceRunCompleted);
+  useOnWorkspaceFilesChanged(workspacePath, transcript.entries, data.onWorkspaceFilesChanged);
   return children;
 }

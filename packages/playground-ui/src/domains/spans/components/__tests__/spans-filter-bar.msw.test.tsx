@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import { useSpanFilterSuggestions } from '@mastra/react/hooks/traces';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
@@ -20,6 +22,13 @@ import type { FilterBarField, FilterBarItem } from '@/ds/components/FilterBar';
 import { FILTER_BAR_TIME_RANGE_FIELD_ID } from '@/ds/components/FilterBar/filter-bar-time-range';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
+
+/** The host's fields: the store's capabilities and the bar's suggestions, loaded through the Mastra client. */
+function useHostSpanFields() {
+  const { data: capabilities } = useObservabilityCapabilities();
+  const suggestions = useSpanFilterSuggestions({ timeRange: spanTimeRange });
+  return useSpansFilterBarFields({ capabilities, suggestions });
+}
 
 type OnFiltersChange = (tokens: TraceFilterToken[], groups: TraceFilterGroup[]) => void;
 
@@ -52,7 +61,7 @@ function HostSpansFilterBar({
   tokens: TraceFilterToken[];
   onFiltersChange: OnFiltersChange;
 }) {
-  const spanFields = useSpansFilterBarFields({ timeRange: spanTimeRange });
+  const spanFields = useHostSpanFields();
   const { filterBarValue, onFilterBarChange } = useSpansFilterBar({ tokens, groups: [], onFiltersChange });
   return (
     <FilterBar
@@ -118,7 +127,7 @@ describe('spans filter bar composition', () => {
 
 /** A host: it loads the bar's fields through the Mastra client and hands them to the bar. */
 function HostFieldsSpansFilterBar(props: Omit<ComponentProps<typeof SpansFilterBar>, 'fields'>) {
-  const fields = useSpansFilterBarFields({ timeRange: spanTimeRange });
+  const fields = useHostSpanFields();
   return <SpansFilterBar {...props} fields={fields} />;
 }
 

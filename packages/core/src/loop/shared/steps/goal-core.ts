@@ -174,6 +174,12 @@ export async function evaluateGoal(deps: {
   rotateMessageId: (current: string) => string;
   /** Engine transport for the injected feedback signal's data part (optional, like the underlying writers). */
   writeSignal?: (data: unknown, options: ProcessorStreamWriterOptions & { messageId: string }) => Promise<void>;
+  /**
+   * Whether a failed `writeSignal` must fail the step instead of being skipped as a transport error. The
+   * durable engine rebuilds the run's output processors in its writer, and a failed rebuild means the
+   * signal cannot be published safely, not that the transport dropped it.
+   */
+  isFatalSignalWriteError?: (error: unknown) => boolean;
   emitChunk: (chunk: unknown) => void | Promise<void>;
 }): Promise<GoalOutcome> {
   const { goal, mastra, requestContext } = deps;
@@ -637,7 +643,8 @@ export async function evaluateGoal(deps: {
       attributes: { type: 'goal-judge' },
       metadata: { goalEvaluation: goalEvaluationPayload },
     });
-  } catch {
+  } catch (error) {
+    if (deps.isFatalSignalWriteError?.(error)) throw error;
     // Best-effort — the signal is already in the transcript; only the transport write failed.
   }
 

@@ -359,9 +359,10 @@ export function closedByRoutes<T extends Omit<FactoryTransitionDecision, 'type' 
 }
 
 /**
- * A default pull request handler's answer: the move it decided on, which a route on the card's
- * board naming the event sends elsewhere. A route to the same phase keeps the move as it is
- * (its message, its re-entry).
+ * A default pull request handler's answer: the move it proposes, which the routes on the card's
+ * board decide. A route to the same phase keeps the move as it is (its message, its re-entry).
+ * On a pull request opened, pushed to, or with a review requested, no matching route means no
+ * move; a merge or close keeps the move when no route takes the card.
  */
 export function pullRequestMoveByRoutes<T extends Omit<FactoryTransitionDecision, 'type' | 'event'>>(
   event: PullRequestEvent,
@@ -371,19 +372,27 @@ export function pullRequestMoveByRoutes<T extends Omit<FactoryTransitionDecision
 }
 
 /**
- * A decision carrying a pull request event, tagged with whether that pull request's author has
- * write access (or is Factory) — what a route's `pullRequest.trusted` tests — and with whether
- * the actor who caused the event does, which run approval reads.
+ * A decision carrying a pull request event, tagged with what a route's conditions test about it:
+ * whether that pull request's author has write access or is Factory (`pullRequest.trusted`),
+ * whether the actor who caused the event does (`actor.trusted`), and whether it is the pull
+ * request the card works on (`pullRequest.working`).
  */
 export function withPullRequestTrust(
   entry: Record<string, unknown>,
-  trusted: boolean,
-  actorTrusted: boolean,
+  facts: { trusted: boolean; actorTrusted: boolean; working: boolean },
 ): Record<string, unknown> {
   if (entry.type !== 'transition' && entry.type !== 'routeEvent') return entry;
   const event = entry.event as BoardEventFacts | undefined;
   if (!event || !isPullRequestEvent(event.type)) return entry;
-  return { ...entry, event: { ...event, pullRequestTrusted: trusted, actorTrusted } };
+  return {
+    ...entry,
+    event: {
+      ...event,
+      pullRequestTrusted: facts.trusted,
+      actorTrusted: facts.actorTrusted,
+      pullRequestWorking: facts.working,
+    },
+  };
 }
 
 /**

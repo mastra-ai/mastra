@@ -5,13 +5,6 @@ import { logger } from './logger';
 import { migrationPromptMessages } from './prompts/migration';
 import { detectProtocolEra, peekFirstLine } from './protocol-era';
 import type { ProtocolEra } from './protocol-era';
-import {
-  startMastraCourse,
-  getMastraCourseStatus,
-  startMastraCourseLesson,
-  nextMastraCourseStep,
-  clearMastraCourseHistory,
-} from './tools/course';
 import { docsTool } from './tools/docs';
 import { embeddedDocsTools } from './tools/embedded-docs';
 import { migrationTool } from './tools/migration';
@@ -23,11 +16,6 @@ const serverConfig = {
   tools: {
     mastraDocs: docsTool,
     mastraMigration: migrationTool,
-    startMastraCourse,
-    getMastraCourseStatus,
-    startMastraCourseLesson,
-    nextMastraCourseStep,
-    clearMastraCourseHistory,
     // Embedded docs tools for reading docs from installed packages
     ...embeddedDocsTools,
   },

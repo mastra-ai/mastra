@@ -1,9 +1,8 @@
-import type { IntakeRouteInfo, IntakeRouteListResponse } from '@mastra/client-js';
+import type { IntakeRouteInfo } from '@mastra/client-js';
 import { FactoryRequestError } from '@mastra/client-js';
-import { factoryKeys, useIntakeRoutesQuery, useIntakeRouteWrites } from '@mastra/react/hooks/factory';
+import type { IntakeRouteWriteResult, RouteWrite } from '@mastra/react/hooks/factory';
+import { useState } from 'react';
 
-import type { RouteWrite } from '@mastra/react/hooks/factory';
-import { useQueryClient } from '@tanstack/react-query';
 import { laneRules, reorderWithin } from '..';
 import type { RuleEvent } from '..';
 import { boardRulesOf } from './canvas-model';
@@ -34,18 +33,17 @@ function failureMessage(error: unknown): string {
 
 export type SaveOutcome =
   | { kind: 'saved' }
-  /** Someone changed the rule first: their version, to show instead of resending this one with a stale revision. */
-  | { kind: 'fresh'; rule: IntakeRouteInfo }
+  /** Someone changed the rule first: their version shows once the rules reload, instead of resending this one. */
+  | { kind: 'fresh' }
   /** Someone deleted the rule first. */
   | { kind: 'gone' }
   | { kind: 'failed'; message: string };
 
-/** The instant writes answer with the project's rules after the change; undefined when it failed. */
+/** The instant writes answer with the project's rules after the change; undefined when it failed or they didn't read. */
 export interface RuleWrites {
   pending: boolean;
   move: (boardKey: string, event: RuleEvent, from: number, to: number) => Promise<IntakeRouteInfo[] | undefined>;
   toggle: (rule: IntakeRouteInfo, enabled: boolean) => Promise<IntakeRouteInfo[] | undefined>;
-  ungate: (rule: IntakeRouteInfo) => Promise<IntakeRouteInfo[] | undefined>;
   /** Whether the rule is gone now: deleted here, or by someone else first. */
   remove: (rule: IntakeRouteInfo) => Promise<boolean>;
   /**
@@ -59,26 +57,39 @@ export interface RuleWrites {
 }
 
 /**
- * Every change the rule panel makes. The switch, the arrows, Delete and "Let outside authors match" apply at once
- * and say a failure in a toast; Save reports how it went so the panel can show it in place.
+ * Sends a batch of rule writes in order and answers with the rules it created and the rules as they read after,
+ * absent when that read failed. A failed batch rejects with the server's error.
  */
-export function useRuleWrites(factoryId: string): RuleWrites {
-  const routes = useIntakeRoutesQuery(factoryId);
-  const writes = useIntakeRouteWrites(factoryId);
-  const queryClient = useQueryClient();
+export type RuleWriter = (writes: RouteWrite[]) => Promise<IntakeRouteWriteResult>;
 
-  // The writes reload the routes before they settle, failed or not, so the cache holds the rules as they are now.
-  const savedRoutes = () =>
-    queryClient.getQueryData<IntakeRouteListResponse>(factoryKeys.intakeRoutes(factoryId))?.intakeRoutes ?? [];
+/**
+ * Every change the rule panel makes, sent through the host's `onWrite`. The switch, the arrows, Delete and "Let
+ * outside authors match" apply at once and say a failure in a toast; Save reports how it went so the panel can show
+ * it in place. `rules` is every rule of the project, as the panel shows them.
+ */
+export function useRuleWrites(rules: readonly IntakeRouteInfo[], onWrite: RuleWriter): RuleWrites {
+  const [running, setRunning] = useState(0);
+
+  const write = async (changes: RouteWrite[]) => {
+    setRunning(count => count + 1);
+    try {
+      return await onWrite(changes);
+    } finally {
+      setRunning(count => count - 1);
+    }
+  };
 
   const run = (changes: RouteWrite[]): Promise<IntakeRouteInfo[] | undefined> =>
-    writes.mutateAsync(changes).then(savedRoutes, error => {
-      toast.error(failureMessage(error));
-      return undefined;
-    });
+    write(changes).then(
+      result => result.rules,
+      error => {
+        toast.error(failureMessage(error));
+        return undefined;
+      },
+    );
 
   const move = (boardKey: string, event: RuleEvent, from: number, to: number) => {
-    const boardRules = boardRulesOf(routes.data?.intakeRoutes ?? [], boardKey);
+    const boardRules = boardRulesOf(rules, boardKey);
     const lane = laneRules(boardRules, event).map(rule => rule.id);
     return run([{ kind: 'reorder', boardKey, ids: reorderWithin(boardRules, lane, from, to) }]);
   };
@@ -86,16 +97,8 @@ export function useRuleWrites(factoryId: string): RuleWrites {
   const toggle = (rule: IntakeRouteInfo, enabled: boolean) =>
     run([{ kind: 'update', id: rule.id, patch: { enabled, expectedRevision: rule.revision } }]);
 
-  const ungate = async (rule: IntakeRouteInfo) => {
-    const done = await run([
-      { kind: 'update', id: rule.id, patch: { outsiderPullRequestsGated: false, expectedRevision: rule.revision } },
-    ]);
-    if (done) toast.success(`“${rule.name}” now matches outside authors’ pull requests`);
-    return done;
-  };
-
   const remove = (rule: IntakeRouteInfo): Promise<boolean> =>
-    writes.mutateAsync([{ kind: 'delete', id: rule.id, expectedRevision: rule.revision }]).then(
+    write([{ kind: 'delete', id: rule.id, expectedRevision: rule.revision }]).then(
       () => {
         toast.success(`Deleted “${rule.name}”`);
         return true;
@@ -108,12 +111,18 @@ export function useRuleWrites(factoryId: string): RuleWrites {
     );
 
   // A new rule goes in at the end of its board's list; one under a rule that hides it would never be reached.
-  const keepAboveCatchAll = async (created: IntakeRouteInfo, on: readonly RuleEvent[]) => {
-    const fresh = boardRulesOf(savedRoutes(), created.target.boardKey);
+  // Without the rules read after the save, the ones on screen and the new rule stand in; a reorder of a changed set
+  // is refused.
+  const keepAboveCatchAll = async (
+    created: IntakeRouteInfo,
+    on: readonly RuleEvent[],
+    saved: readonly IntakeRouteInfo[] | undefined,
+  ) => {
+    const fresh = boardRulesOf(saved ?? [...rules, created], created.target.boardKey);
     const above = slotAboveCatchAll(fresh, created.id, on);
     if (above === undefined) return;
     const ids = fresh.map(rule => rule.id);
-    await writes.mutateAsync([
+    await write([
       {
         kind: 'reorder',
         boardKey: created.target.boardKey,
@@ -125,7 +134,7 @@ export function useRuleWrites(factoryId: string): RuleWrites {
   const save: RuleWrites['save'] = async (draft, { rule, boardKey, onCreated }) => {
     try {
       if (rule) {
-        await writes.mutateAsync([
+        await write([
           {
             kind: 'update',
             id: rule.id,
@@ -141,23 +150,24 @@ export function useRuleWrites(factoryId: string): RuleWrites {
         ]);
         return { kind: 'saved' };
       }
-      const [created] = await writes.mutateAsync([
-        { kind: 'create', route: { ...draft, target: { boardKey, ...draft.target } } },
-      ]);
+      const {
+        created: [created],
+        rules: saved,
+      } = await write([{ kind: 'create', route: { ...draft, target: { boardKey, ...draft.target } } }]);
       // The rule exists from here on: a failed move must not leave it open to create it twice.
       if (created) {
         onCreated(created);
-        await keepAboveCatchAll(created, draft.on).catch(error => toast.error(failureMessage(error)));
+        await keepAboveCatchAll(created, draft.on, saved).catch(error => toast.error(failureMessage(error)));
       }
       return { kind: 'saved' };
     } catch (error) {
       if (rule && isStale(error)) {
-        const fresh = savedRoutes().find(candidate => candidate.id === rule.id);
-        return fresh ? { kind: 'fresh', rule: fresh } : { kind: 'gone' };
+        const gone = error instanceof FactoryRequestError && error.code === 'intake_route_not_found';
+        return gone ? { kind: 'gone' } : { kind: 'fresh' };
       }
       return { kind: 'failed', message: failureMessage(error) };
     }
   };
 
-  return { pending: writes.isPending, move, toggle, ungate, remove, save };
+  return { pending: running > 0, move, toggle, remove, save };
 }
