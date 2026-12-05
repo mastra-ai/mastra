@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@fastify/busboy@<3.2.2': 3.2.2
+  undici@<6.29.1: 6.29.1
+
 importers:
   .:
     dependencies:
@@ -334,11 +338,6 @@ packages:
     engines: { node: '>=18' }
     cpu: [x64]
     os: [win32]
-
-  '@fastify/busboy@2.1.1':
-    resolution:
-      { integrity: sha512-vBZP4NlzfOlerQTnba4aqZoMhE/a9HY7HRqoOPaETQcSQuWEIyZMHGfVu6w9wGtGK5fED5qRs2DteVCjOH60sA== }
-    engines: { node: '>=14' }
 
   '@huggingface/hub@0.15.2':
     resolution:
@@ -1388,10 +1387,10 @@ packages:
     resolution:
       { integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ== }
 
-  undici@5.29.0:
+  undici@6.29.1:
     resolution:
-      { integrity: sha512-raqeBD6NQK4SkWhQzeYKd1KmIG6dllBOTt55Rmkt4HtI9mwdWtJljnrXjAFUBLTSN67HWrOIZ3EPF4kjUw80Bg== }
-    engines: { node: '>=14.0' }
+      { integrity: sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA== }
+    engines: { node: '>=18.17' }
 
   vite@8.4.1:
     resolution:
@@ -1531,7 +1530,7 @@ snapshots:
       '@ai-sdk/provider': 2.0.5
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.1
-      undici: 5.29.0
+      undici: 6.29.1
       zod: 4.6.7
 
   '@ai-sdk/provider@2.0.5':
@@ -1630,8 +1629,6 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
-
-  '@fastify/busboy@2.1.1': {}
 
   '@huggingface/hub@0.15.2':
     dependencies:
@@ -2343,9 +2340,7 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  undici@5.29.0:
-    dependencies:
-      '@fastify/busboy': 2.1.1
+  undici@6.29.1: {}
 
   vite@8.4.1(@types/node@22.19.15)(esbuild@0.28.2)(tsx@4.23.15):
     dependencies:

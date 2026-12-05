@@ -31,7 +31,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@daytona/sdk": "^0.226.1"
+    "@daytona/sdk": "^0.234.3"
   },
   "devDependencies": {
     "@internal/lint": "workspace:*",
