@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage';
-import { MAX_KNOWLEDGE_MOVE_PAGES } from '../../storage/domains/knowledge/pages';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 
@@ -94,25 +93,6 @@ describe('knowledge_page delete with children (allowBulkEdits)', () => {
     expect(await live(root.id)).toBe(true);
   });
 
-  it('refuses a subtree past the move limit before deleting anything', async () => {
-    const { knowledge, call, create, live } = setup({ allowBulkEdits: true });
-    const root = await create('Huge');
-    const store = await knowledge.getStorage();
-    for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES; i++) {
-      await store.createPage({ parentId: root.id, name: `Leaf ${i}`, provenance: { author: 'host' } });
-    }
-
-    await expect(
-      call('knowledge_page', {
-        op: 'delete',
-        page: root.id,
-        withChildren: true,
-        expectedPages: MAX_KNOWLEDGE_MOVE_PAGES + 1,
-      }),
-    ).rejects.toThrow(`at most ${MAX_KNOWLEDGE_MOVE_PAGES} pages`);
-    expect(await live(root.id)).toBe(true);
-  });
-
   it('records one page-deleted change per page, by the same author', async () => {
     const { call, tree } = setup({ allowBulkEdits: true });
     const { root } = await tree();
@@ -174,5 +154,114 @@ describe('Knowledge.removePage by page id', () => {
       name: 'KnowledgeConflictError',
     });
     expect(await live(page.id)).toBe(true);
+  });
+});
+
+describe('page-tree limits', () => {
+  /** `org:acme#wiki` with `size - 1` keyed pages under it, ten per parent, breadth first. */
+  async function wiki(knowledge: Knowledge, size: number) {
+    const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki' })).page;
+    const store = await knowledge.getStorage();
+    const pages = [{ page: root, path: 'wiki' }];
+    for (let parent = 0; pages.length < size; parent++) {
+      for (let c = 0; c < 10 && pages.length < size; c++) {
+        const above = pages[parent]!;
+        const key = `p${pages.length}`;
+        const page = await store.createPage({
+          parentId: above.page.id,
+          key,
+          name: `Wiki ${key}`,
+          provenance: { author: 'host' },
+        });
+        pages.push({ page, path: `${above.path}/${key}` });
+      }
+    }
+    return { root, pages };
+  }
+
+  /** `count` pages outside the wiki, each linking one of its first pages by path. */
+  async function linkers(knowledge: Knowledge, count: number, paths: string[]) {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const { page } = await knowledge.upsertPage({
+        scope: 'org:acme',
+        path: `linker-${i}`,
+        name: `Linker ${i}`,
+        body: `See [[org:acme#${paths[i % paths.length]}]]`,
+      });
+      ids.push(page.id);
+    }
+    return ids;
+  }
+
+  async function resolvedLinks(knowledge: Knowledge, ids: string[]) {
+    const store = await knowledge.getStorage();
+    const links = await store.listPageLinks({ pageIds: ids, read: 'all', direction: 'out' });
+    return links.filter(link => link.toPageId).length;
+  }
+
+  it('deletes a 2,000-page tree in one call', async () => {
+    const { knowledge, live } = setup();
+    const { root, pages } = await wiki(knowledge, 2_000);
+
+    await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 2_000 });
+    for (const { page } of [pages[0]!, pages[1_000]!, pages[1_999]!]) expect(await live(page.id)).toBe(false);
+  });
+
+  it('refuses a delete past 2,000 pages before deleting anything', async () => {
+    const { knowledge, live } = setup();
+    const { root } = await wiki(knowledge, 2_001);
+
+    await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 2_001 })).rejects.toThrow(
+      '"Wiki" has more than 2000 pages with it; one delete takes at most 2000 pages. Delete parts of it first.',
+    );
+    expect(await live(root.id)).toBe(true);
+  });
+
+  it('moves a 10,000-page tree in one call and refuses 10,001', async () => {
+    const { knowledge } = setup();
+    const { pages } = await wiki(knowledge, 10_001);
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'archive', name: 'Archive' });
+    const store = await knowledge.getStorage();
+    const leaf = pages[10_000]!.page;
+
+    await expect(knowledge.movePage({ scope: 'org:acme', path: 'wiki', parent: 'archive' })).rejects.toThrow(
+      /at most 10000 move at once/,
+    );
+    await knowledge.removePage({ id: leaf.id });
+    const moved = await knowledge.movePage({ scope: 'org:acme', path: 'wiki', parent: 'archive' });
+    expect(moved.id).toBe(pages[0]!.page.id);
+    expect((await store.getPage({ id: pages[9_999]!.page.id, read: 'all' }))?.deletedAt).toBeFalsy();
+  }, 120_000);
+
+  it('re-resolves up to 5,000 pages linking into a deleted tree', async () => {
+    const { knowledge } = setup();
+    const { root, pages } = await wiki(knowledge, 20);
+    const ids = await linkers(
+      knowledge,
+      250,
+      pages.map(entry => entry.path),
+    );
+    expect(await resolvedLinks(knowledge, ids)).toBe(250);
+
+    await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 20 });
+    // Reads hide links to deleted pages, so check what the link index still holds for them.
+    const store = await knowledge.getStorage();
+    expect(await store.listPageBodyLinkSources({ toPageIds: pages.map(entry => entry.page.id) })).toEqual([]);
+  });
+
+  it('re-resolves up to 5,000 pages linking into a moved tree by its old paths', async () => {
+    const { knowledge } = setup();
+    const { pages } = await wiki(knowledge, 20);
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'archive', name: 'Archive' });
+    const ids = await linkers(
+      knowledge,
+      250,
+      pages.map(entry => entry.path),
+    );
+    expect(await resolvedLinks(knowledge, ids)).toBe(250);
+
+    await knowledge.movePage({ scope: 'org:acme', path: 'wiki', parent: 'archive' });
+    expect(await resolvedLinks(knowledge, ids)).toBe(0);
   });
 });

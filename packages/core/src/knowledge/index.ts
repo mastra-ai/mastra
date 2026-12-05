@@ -318,7 +318,7 @@ export class Knowledge extends MastraBase {
   /**
    * Deletes the page at `scope#path`, or with this `id`; `null` when there is no page at the path.
    * Refuses a page declared in config, and a page with child pages unless `withChildren` and
-   * `expectedPages` (the subtree's page count, at most 500) are given; then the whole subtree goes,
+   * `expectedPages` (the subtree's page count, at most 2,000) are given; then the whole subtree goes,
    * all or nothing on stores with transactions, and the root page is returned. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
    * concurrent write to the same page between the read and the delete throws, so remove from one
    * sync worker or retry the call. Pass `expected` to delete only the page you read, at the version

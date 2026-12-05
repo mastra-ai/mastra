@@ -39,7 +39,7 @@ export interface KnowledgeConfig {
    *
    * `{ write: { allowBulkEdits: true } }` turns write on and lets `knowledge_page` delete a page
    * with every page under it in one call (`withChildren` plus `expectedPages`, the count the agent
-   * expects to delete), up to 500 pages. Off by default: without it a page with child pages is refused.
+   * expects to delete), up to 2,000 pages. Off by default: without it a page with child pages is refused.
    */
   tools?: boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } };
   /**

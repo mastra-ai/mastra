@@ -283,7 +283,15 @@ export const MAX_KNOWLEDGE_PAGE_DEPTH = 10;
  *
  * @experimental
  */
-export const MAX_KNOWLEDGE_MOVE_PAGES = 500;
+export const MAX_KNOWLEDGE_MOVE_PAGES = 10_000;
+
+/**
+ * Most pages one delete with children may remove (the page and everything under it). It runs in one
+ * transaction where the store has them, so this bounds how long that transaction holds its locks.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_PAGES = 2_000;
 
 /** @experimental */
 export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;

@@ -1,7 +1,13 @@
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import { MAX_KNOWLEDGE_MOVE_PAGES } from '../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
-import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import {
+  knowledgeSubtree,
+  MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
+  refreshKnowledgeLinksTo,
+  syncKnowledgePageBodyLinks,
+  updateKnowledgeLinks,
+} from './links';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeSemanticIndex } from './semantic';
 
@@ -27,18 +33,18 @@ export interface KnowledgePageTreeDelete {
 /** The refusal for a page with child pages, naming how many pages a delete with children would take. @internal */
 export async function knowledgePageHasChildrenMessage(storage: KnowledgeStorage, page: KnowledgePage): Promise<string> {
   const count = (await knowledgeSubtree(storage, page)).length;
-  if (count > MAX_KNOWLEDGE_MOVE_PAGES) return tooLarge(page);
+  if (count > MAX_KNOWLEDGE_DELETE_PAGES) return tooLarge(page);
   return `"${page.name}" has child pages: ${count} pages with it. To delete them all, pass withChildren: true and expectedPages: ${count}.`;
 }
 
 function tooLarge(page: KnowledgePage): string {
-  return `"${page.name}" has more than ${MAX_KNOWLEDGE_MOVE_PAGES} pages with it; one delete takes at most ${MAX_KNOWLEDGE_MOVE_PAGES} pages. Delete parts of it first.`;
+  return `"${page.name}" has more than ${MAX_KNOWLEDGE_DELETE_PAGES} pages with it; one delete takes at most ${MAX_KNOWLEDGE_DELETE_PAGES} pages. Delete parts of it first.`;
 }
 
 /** Every page of the subtree, root first, refused past the cap or at a count other than `expectedPages`. */
 async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTreeDelete): Promise<KnowledgePage[]> {
   const pages = await knowledgeSubtree(storage, input.page);
-  if (pages.length > MAX_KNOWLEDGE_MOVE_PAGES) throw new Error(tooLarge(input.page));
+  if (pages.length > MAX_KNOWLEDGE_DELETE_PAGES) throw new Error(tooLarge(input.page));
   if (pages.length !== input.expectedPages) {
     throw new Error(
       `"${input.page.name}" has ${pages.length} pages with it now, not ${input.expectedPages}; read it again and pass expectedPages: ${pages.length}.`,
@@ -49,7 +55,7 @@ async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTre
 
 /**
  * Deletes a page and every page under it, deepest first, when the subtree holds exactly
- * `expectedPages` pages (at most {@link MAX_KNOWLEDGE_MOVE_PAGES}) and none is declared in config.
+ * `expectedPages` pages (at most {@link MAX_KNOWLEDGE_DELETE_PAGES}) and none is declared in config.
  * On a store with transactions it is all or nothing: the subtree is locked, counted again and
  * deleted in one transaction. Elsewhere pages go one at a time and a failure stops there, throwing
  * with how many were deleted. The deleted pages lose their vectors and pins, and links to them are
@@ -116,6 +122,6 @@ async function afterDelete(host: KnowledgePageTreeHost, storage: KnowledgeStorag
   }
   await updateKnowledgeLinks(host.warn, async () => {
     for (const page of deleted) await syncKnowledgePageBodyLinks(storage, page);
-    await refreshKnowledgeLinksTo(storage, deleted);
+    await refreshKnowledgeLinksTo(storage, deleted, { maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES });
   });
 }

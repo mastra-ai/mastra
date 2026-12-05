@@ -234,5 +234,48 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       store.transaction = transaction;
       expect((await liveUnder(root.scopeId)).sort()).toEqual(['A', 'A1', 'B', 'Linker', 'Wiki']);
     });
+
+    /** `org:acme#wiki` with 20 keyed pages under it, and 150 pages outside it each linking one by path. */
+    const linkedWiki = async () => {
+      const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki' })).page;
+      const paths = ['wiki'];
+      const ids = [root.id];
+      for (let i = 1; i <= 20; i++) {
+        const { page } = await knowledge.upsertPage({ scope: 'org:acme', path: `wiki/p${i}`, name: `P${i}` });
+        paths.push(`wiki/p${i}`);
+        ids.push(page.id);
+      }
+      const linkers: string[] = [];
+      for (let i = 0; i < 150; i++) {
+        const { page } = await knowledge.upsertPage({
+          scope: 'org:acme',
+          path: `linker-${i}`,
+          name: `Linker ${i}`,
+          body: `See [[org:acme#${paths[i % paths.length]}]]`,
+        });
+        linkers.push(page.id);
+      }
+      return { root, ids, linkers };
+    };
+    const resolved = async (linkers: string[]) =>
+      (await store.listPageLinks({ pageIds: linkers, read: 'all', direction: 'out' })).filter(link => link.toPageId)
+        .length;
+
+    it('re-resolves more than 100 pages linking into a deleted tree', async () => {
+      const { root, ids, linkers } = await linkedWiki();
+      expect(await resolved(linkers)).toBe(150);
+
+      await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 21 });
+      expect(await store.listPageBodyLinkSources({ toPageIds: ids })).toEqual([]);
+    });
+
+    it('re-resolves more than 100 pages linking into a moved tree by its old paths', async () => {
+      const { linkers } = await linkedWiki();
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'archive', name: 'Archive' });
+      expect(await resolved(linkers)).toBe(150);
+
+      await knowledge.movePage({ scope: 'org:acme', path: 'wiki', parent: 'archive' });
+      expect(await resolved(linkers)).toBe(0);
+    });
   });
 }

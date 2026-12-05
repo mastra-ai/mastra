@@ -192,6 +192,14 @@ export async function knowledgeSubtree(storage: KnowledgeStorage, root: Knowledg
 export const MAX_KNOWLEDGE_LINK_REFRESH_SOURCES = 100;
 
 /**
+ * Most linking pages a page-tree delete or a move re-resolves, in chunks of
+ * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}, each chunk with its own
+ * {@link MAX_KNOWLEDGE_PAGE_BODY_LINKS} lookups. A tree changes many paths at once, so it gets a
+ * larger budget than a one-page write.
+ */
+export const MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES = 5_000;
+
+/**
  * Most same-named pages a write checks for links its page made ambiguous or took over: one under the
  * store's page list limit, so a full page means there may be more. Past it, links to the rest keep
  * their targets until `knowledge.reindexLinks()` runs; the write reports it.
@@ -278,16 +286,17 @@ async function linkSources(
 
 /**
  * Re-resolves the pages whose body links one of `pages` or names a ref one of them answers to now,
- * after they were created, renamed, moved, merged or deleted, in page id order up to
- * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}. With `withDescendants`, the pages' subtrees count too
- * (their paths changed with them). Throws after the update when it left linking pages out, so the
- * caller's {@link updateKnowledgeLinks} reports it.
+ * after they were created, renamed, moved, merged or deleted, in page id order up to `maxSources`
+ * (default {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}), in chunks of that many. With
+ * `withDescendants`, the pages' subtrees count too (their paths changed with them). Throws after the
+ * update when it left linking pages out, so the caller's {@link updateKnowledgeLinks} reports it.
  */
 export async function refreshKnowledgeLinksTo(
   storage: KnowledgeStorage,
   pages: KnowledgePage[],
-  options: { withDescendants?: boolean } = {},
+  options: { withDescendants?: boolean; maxSources?: number } = {},
 ): Promise<void> {
+  const maxSources = options.maxSources ?? MAX_KNOWLEDGE_LINK_REFRESH_SOURCES;
   const affected = options.withDescendants
     ? (await Promise.all(pages.map(page => knowledgeSubtree(storage, page)))).flat()
     : pages;
@@ -311,7 +320,7 @@ export async function refreshKnowledgeLinksTo(
     if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) crowded.push(`"${name}"`);
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
-  const found = await linkSources(storage, { refs, affected, names, namesakes }, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+  const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
   const sources = found.ids.sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
@@ -321,24 +330,30 @@ export async function refreshKnowledgeLinksTo(
     if (crowded.length) throw crowdedError();
     return;
   }
-  const batch = sources.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
-  const toRead = batch.filter(id => !found.read.has(id));
-  const live = new Map(
-    toRead.length ? (await storage.getPages({ ids: toRead, read: 'all' })).map(page => [page.id, page]) : [],
-  );
-  for (const id of batch) {
-    const page = found.read.get(id);
-    if (page) live.set(id, page);
-  }
-  const resolver = new BodyLinkResolver(storage);
   let done = 0;
-  for (const id of batch) {
-    if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break;
-    const source = live.get(id);
-    // A source that is gone keeps no links.
-    if (source) await syncKnowledgePageBodyLinks(storage, source, resolver);
-    else await storage.replacePageBodyLinks({ pageId: id, links: [] });
-    done++;
+  chunks: for (
+    let start = 0;
+    start < Math.min(sources.length, maxSources);
+    start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES
+  ) {
+    const batch = sources.slice(start, Math.min(start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, maxSources));
+    const toRead = batch.filter(id => !found.read.has(id));
+    const live = new Map(
+      toRead.length ? (await storage.getPages({ ids: toRead, read: 'all' })).map(page => [page.id, page]) : [],
+    );
+    for (const id of batch) {
+      const page = found.read.get(id);
+      if (page) live.set(id, page);
+    }
+    const resolver = new BodyLinkResolver(storage);
+    for (const id of batch) {
+      if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break chunks;
+      const source = live.get(id);
+      // A source that is gone keeps no links.
+      if (source) await syncKnowledgePageBodyLinks(storage, source, resolver);
+      else await storage.replacePageBodyLinks({ pageId: id, links: [] });
+      done++;
+    }
   }
   const left = sources.length - done;
   if (left > 0) {

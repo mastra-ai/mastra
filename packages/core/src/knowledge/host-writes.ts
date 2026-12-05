@@ -7,7 +7,13 @@ import type {
   KnowledgeProvenance,
   MoveKnowledgePageInput,
 } from '../storage/domains/knowledge/pages';
-import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import {
+  knowledgeSubtree,
+  MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
+  refreshKnowledgeLinksTo,
+  syncKnowledgePageBodyLinks,
+  updateKnowledgeLinks,
+} from './links';
 import { knowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
@@ -82,7 +88,7 @@ export type KnowledgeRemovePageInput = (
   /**
    * With `withChildren`: how many pages you expect to delete, the page itself included. A subtree of
    * any other size (pages added or removed since you looked) is refused and nothing is deleted. At
-   * most 500.
+   * most 2,000.
    */
   expectedPages?: number;
 };
@@ -395,7 +401,10 @@ export async function moveKnowledgePageAndRelink(
   await updateKnowledgeLinks(warn, async () => {
     // Every carried page may now sit in another scope, where its links by name resolve differently.
     for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
-    await refreshKnowledgeLinksTo(storage, [moved], { withDescendants: true });
+    await refreshKnowledgeLinksTo(storage, [moved], {
+      withDescendants: true,
+      maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
+    });
   });
   return moved;
 }
