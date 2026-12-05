@@ -345,6 +345,9 @@ export interface ObservationConfig {
    * Set to `false` to leave reasoning out of the Observer's input and out of
    * the context other threads of the same resource show to the agent.
    *
+   * In v2 this option will be removed and reasoning will always be left out
+   * of the Observer's input, as if it were set to `false`.
+   *
    * @default true
    */
   observeReasoning?: boolean;
