@@ -268,9 +268,8 @@ describe('evented run whose tool steps run on another process', () => {
     expect(slack.messages.filter(message => !message.deleted)).toEqual([]);
   }, 30_000);
 
-  // COR-1694: the answer step runs on B, so B's processor collects its text, but only A, which
-  // reads the stream, sees the run finish. Fixing it needs the reply state shared across processes.
-  it.fails("posts the run's answer when every reply call failed on the other process", async () => {
+  // The answer step runs on B and the run finishes on A; the answer is read from the run's steps.
+  it("posts the run's answer when every reply call failed on the other process", async () => {
     const slack = slackThread();
 
     await run(replyMode(slack, { postsUnsentAnswer: true }), REPLY_TOOL_NAME, { handOff: true, answer: 'All done.' });

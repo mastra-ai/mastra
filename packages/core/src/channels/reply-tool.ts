@@ -2,10 +2,11 @@ import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
 import { parseMemoryRequestContext } from '../memory/types';
-import type { Processor, ProcessOutputStreamArgs } from '../processors';
+import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
+import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
 import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor';
@@ -207,7 +208,6 @@ export class ChannelReplyStreamProcessor implements Processor {
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
     if (!requestContext) return part;
-    await this.#postUnsentAnswer(part, state, requestContext);
     const args = (state.args ??= {}) as Record<string, string>;
     const called = (state.called ??= {}) as Record<string, true>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
@@ -254,44 +254,69 @@ export class ChannelReplyStreamProcessor implements Processor {
   }
 
   /**
-   * Models sometimes end a turn with a plain-text answer and never call
-   * `reply_in_thread`, so the thread never hears back. When a run finishes
-   * without having replied, post the text written after its last tool call.
-   * A reply counts once it posts; a failed call's streamed preview is deleted, so it doesn't.
+   * Models sometimes end a turn with a plain-text answer instead of posting it
+   * with `reply_in_thread`, so the thread never hears back. Once a run has
+   * finished, post that text unless the run posted a reply to the thread.
+   *
+   * Decided once per run from the run's steps, on the process that finishes it.
+   * The chunks are no basis: on the evented engine the answer's text and the
+   * run's finish reach different processes (COR-1694).
    */
-  async #postUnsentAnswer(part: ChunkType, state: Record<string, unknown>, requestContext: RequestContext) {
-    const answer = (state.answer ??= { replied: false, held: false, tail: '', calls: new Set<string>() }) as {
-      replied: boolean;
-      held: boolean;
-      tail: string;
-      calls: Set<string>;
-    };
-    if (part.type === 'text-delta') {
-      answer.tail += part.payload.text;
-    } else if (part.type === 'tool-call' || part.type === 'tool-call-input-streaming-start') {
-      answer.tail = '';
-      if (part.payload.toolName === REPLY_TOOL_NAME) answer.calls.add(part.payload.toolCallId);
-    } else if (part.type === 'tool-result' && answer.calls.has(part.payload.toolCallId)) {
-      answer.replied = true;
-    } else if (part.type === 'tool-call-approval' || part.type === 'tool-call-suspended') {
-      answer.held = true;
-    } else if (RUN_END.has(part.type)) {
-      state.answer = undefined;
-      const text = answer.tail.trim();
-      if (part.type !== 'finish' || answer.replied || answer.held || !text || text === EMPTY_MESSAGE) return;
-      if (!this.#postsUnsentAnswer(requestContext)) return;
-      const render = await this.#resolveRender(requestContext);
-      if (render?.textDisplay !== 'hidden') return;
-      try {
-        await render.chatThread.post({ markdown: text });
-      } catch (error) {
-        render.logger?.warn('[channels] could not post the unsent answer', { error });
-      }
+  async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
+    if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
+    const { text, postedTo } = runEnding(result.steps);
+    if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
+    const render = await this.#resolveRender(requestContext);
+    if (render?.textDisplay !== 'hidden') return messageList;
+    if (postedTo.some(thread => thread === undefined || thread === render.chatThread.id)) return messageList;
+    try {
+      await render.chatThread.post({ markdown: text });
+    } catch (error) {
+      render.logger?.warn('[channels] could not post the unsent answer', { error });
     }
+    return messageList;
   }
 }
 
 const EMPTY_MESSAGE = '<empty_message>';
+
+/** The channel tool a model falls back to for posting when `reply_in_thread` fails. */
+const POST_TOOL_NAME: ChannelToolName = 'postMessage';
+
+/** Ways a run ends without an answer to post. A suspended run posts when it finishes. */
+const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
+
+/**
+ * The text a run ended its turn with, and the threads its posts went to (`undefined`
+ * for `reply_in_thread`, which always posts to the run's thread). Only a call whose
+ * result says it posted counts. A call the tool refused records an error result, and
+ * one whose post failed records a tool error.
+ */
+function runEnding(steps: OutputResult['steps']): { text?: string; postedTo: (string | undefined)[] } {
+  const postedTo: (string | undefined)[] = [];
+  let ending = '';
+  for (const step of steps) {
+    ending = '';
+    for (const part of step.content ?? []) {
+      if (part.type === 'text') {
+        ending += part.text;
+      } else if (part.type === 'tool-call') {
+        ending = '';
+      } else if (part.type === 'tool-result') {
+        const { type, value } = (part.output ?? {}) as {
+          type?: unknown;
+          value?: { posted?: unknown; threadId?: unknown };
+        };
+        // The result as the model saw it, `{ type: 'json', value }` on every engine.
+        if (type !== 'json') continue;
+        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) postedTo.push(undefined);
+        else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') postedTo.push(value.threadId);
+      }
+    }
+  }
+  const text = ending.trim();
+  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, postedTo };
+}
 
 /** Chunks after which no `reply_in_thread` call of this run will still execute. */
 const RUN_END = new Set<string>(['finish', 'abort', 'error', 'tripwire']);
