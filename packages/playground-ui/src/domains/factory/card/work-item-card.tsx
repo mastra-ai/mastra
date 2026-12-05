@@ -1,5 +1,6 @@
 import { cardThreadSession, itemThreadSession } from '@internal/factory-contract';
 import type { SessionRowStatus, WorkItem, FactoryDecisionSummary, InstalledBoardInfo } from '@mastra/client-js';
+import { useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
 import type { ReactElement } from 'react';
 import { BoardCard, useBoardNavigation } from '../board';
 import type { DragPayload } from '../board/board-drag';
@@ -26,6 +27,7 @@ import { IconDotGrid1x3Vertical } from '@/ds/icons/central/IconDotGrid1x3Vertica
 
 export function WorkItemCard({
   item,
+  factoryProjectId,
   boards,
   deepLinkRef,
   highlighted,
@@ -53,6 +55,7 @@ export function WorkItemCard({
   repository,
 }: {
   item: WorkItem;
+  factoryProjectId?: string;
   /** The project's boards, from the catalog: the card's own and the ones it can move to. */
   boards: readonly InstalledBoardInfo[];
   deepLinkRef: (element: HTMLElement | null) => void;
@@ -96,6 +99,13 @@ export function WorkItemCard({
   const { LinkComponent, cardHref, sessionHref, boardHref } = useBoardNavigation();
   const boardId = itemBoard(item);
   const definition = boards.find(board => board.id === boardId);
+  const { data: runState } = useWorkItemRunStateQuery(
+    factoryProjectId,
+    item.id,
+    Object.keys(item.sessions).length > 0 && decision?.status !== 'failed',
+  );
+  const interrupted =
+    runState?.state === 'needs_attention' && runState.failure === 'run_failed' && runState.phase === columnStage;
   const {
     moves,
     proposedRunLabel,
@@ -115,6 +125,7 @@ export function WorkItemCard({
     sessionStatus,
     sessionHolds,
     ...(attentionReason ? { attentionReason } : {}),
+    interrupted,
     onApproveProposal,
     onRetryDecision,
     onMove,

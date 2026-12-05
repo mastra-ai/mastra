@@ -495,6 +495,27 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
+  it('reenters the current phase to retry an interrupted run', async () => {
+    stubBoardEndpoints();
+    const requests: unknown[] = [];
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+        HttpResponse.json({ runState: { state: 'needs_attention', phase: 'triage', failure: 'run_failed', attempts: 1, probes: 0 } }),
+      ),
+      http.post(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`, async ({ request }) => {
+        requests.push(await request.json());
+        return HttpResponse.json({ result: { status: 'accepted', transitionId: 'retry', itemId: ITEM_ID, revision: 2, stage: 'triage', decisions: [] } });
+      }),
+    );
+    const user = userEvent.setup();
+    const { client } = renderWorkBoard();
+    const card = await screen.findByRole('article', { name: 'Fix login bug' });
+    expect(await within(card).findByText('Agent run interrupted')).toBeVisible();
+    await user.click(within(card).getByRole('button', { name: 'Retry interrupted run' }));
+    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true })]));
+    await waitForMutationsIdle(client);
+  });
+
   it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
     stubBoardEndpoints();
     const failed = {
