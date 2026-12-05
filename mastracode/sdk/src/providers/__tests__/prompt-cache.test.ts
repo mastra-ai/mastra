@@ -468,7 +468,11 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       routeThroughMastraGateway: route.routeThroughMastraGateway,
       credentialStore: fakeStore({ anthropic: route.credential }),
     });
-    const model = gateway.resolveLanguageModel({ providerId: 'anthropic', modelId: 'claude-haiku-4-5', apiKey: 'test' });
+    const model = gateway.resolveLanguageModel({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5',
+      apiKey: 'test',
+    });
     const automatic = { anthropic: { cacheControl: { type: 'ephemeral' } } };
     const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
     list.addSystem('Instructions');

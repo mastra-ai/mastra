@@ -214,12 +214,13 @@ describe('cache_control the main agent sends for observational memory chunks', (
 
   // Request-level `cacheControl` turns on Anthropic's automatic caching, which takes one of the four slots;
   // a request with no slot left for it is rejected.
-  it('leaves a slot for automatic caching', async () => {
+  it('leaves the latest message to automatic caching and gives its slot to the last chunk', async () => {
     const body = await send(twoChunks, '2026-11-21T12:00:00Z', 'Pack the boxes', { automatic: true });
 
     expect(body.cache_control).toEqual({ type: 'ephemeral' });
     expect(breakpoints(body)).toBe(4);
-    expect(markedSystem(body)).not.toContain(lastChunkIndex(body));
+    expect(lastMessageMarked(body)).toBe(false);
+    expect(markedSystem(body)).toContain(lastChunkIndex(body));
     expect(capWarnings()).toEqual([]);
   });
 
