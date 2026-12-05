@@ -56,7 +56,7 @@ flowchart LR
   subgraph vm["MicroVM (your image)"]
     D["sandboxd :8080<br/>commands, processes, files"]
     H["sandboxd :9000<br/>lifecycle hooks"]
-    M["S3 Files volumes,<br/>S3 / GCS / Azure mounts"]
+    M["S3 Files volumes,<br/>S3 mounts"]
   end
   API -. "run, resume,<br/>suspend, terminate" .-> H
 ```
@@ -77,7 +77,7 @@ stateDiagram-v2
   Suspended --> [*]: destroy(), or AWS ends the VM
 ```
 
-A VM lives at most 8 hours, suspended time included. When AWS ends it, its processes and local disk are gone, and the sandbox starts a new VM on its next call. Keep files that must outlast a VM on `volumes` ([Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html)) or workspace `mounts` (S3, Google Cloud Storage, Azure Blob), which are mounted again at every start and resume.
+A VM lives at most 8 hours, suspended time included. When AWS ends it, its processes and local disk are gone, and the sandbox starts a new VM on its next call. Keep files that must outlast a VM on `volumes` ([Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html)) or workspace `mounts` (S3 and S3-compatible buckets), which are mounted again at every start and resume.
 
 ### Options
 

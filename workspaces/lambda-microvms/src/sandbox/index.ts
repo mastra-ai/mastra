@@ -23,7 +23,7 @@
  *
  *   volumes    S3 Files file systems (`volumes`), mounted by the sandbox on every start and resume, before `onStart`:
  *              for heavy filesystem work (git, builds, many small files), at local-disk speed, synced with S3
- *   mounts     Mastra's portable workspace mounts (`Workspace({ mounts })`: S3, GCS, Azure Blob) over FUSE, as Mastra's
+ *   mounts     Mastra's portable workspace mounts (`Workspace({ mounts })`: S3 and S3-compatible) over FUSE, as Mastra's
  *              E2B sandbox mounts them, for a workspace that should move between sandbox providers unchanged
  *
  * Either kind is checked again at every start and resume: one that a suspend left stale is mounted again.
@@ -71,14 +71,8 @@ import type {
 import { shellQuote } from '../utils/shell-quote';
 import { abortable, DEFAULT_UNRESPONSIVE_MS, Endpoint, MicrovmGoneError, SandboxdError, sleep } from './endpoint';
 import { LambdaMicrovmFilesystem } from './filesystem';
-import { mountAzure, mountGCS, mountS3, MountToolMissingError, isMountPointCommand } from './mounts';
-import type {
-  LambdaMicrovmAzureBlobMountConfig,
-  LambdaMicrovmGCSMountConfig,
-  LambdaMicrovmMountConfig,
-  LambdaMicrovmS3MountConfig,
-  MountContext,
-} from './mounts';
+import { mountS3, MountToolMissingError, isMountPointCommand } from './mounts';
+import type { LambdaMicrovmMountConfig, LambdaMicrovmS3MountConfig, MountContext } from './mounts';
 import { LambdaMicrovmProcessManager } from './process-manager';
 import { InMemoryMicrovmRegistry, registryForStorage } from './registry';
 import type { MicrovmRecord, MicrovmRegistry } from './registry';
@@ -333,6 +327,12 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   readonly #mountOp = new AsyncLocalStorage<true>();
   /** That check, shared by every call that resumed the VM at once. */
   #mountsCheck?: Promise<void>;
+  /**
+   * Mount paths that were mounted, then could not be mounted again after a resume. Calls fail while any is here (each
+   * tries the mount again first), so none reaches the VM's own directory where the bucket should be. A start, which
+   * mounts everything again, or an unmount clears it.
+   */
+  readonly #lost = new Set<string>();
 
   constructor(options: LambdaMicrovmSandboxOptions) {
     super({
@@ -413,6 +413,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       if (!this._endpoint || this.status !== 'running') await this.ensureRunning();
       const endpoint = this._endpoint;
       if (!endpoint) throw new SandboxNotReadyError(this.id);
+      // A mount lost at a resume: tried again before the call, which fails while it stays lost.
+      if (this.#lost.size) await this.#checkMounts();
       if (!this.#volumes || this.#volumeOp.getStore()) return endpoint;
       if (!this.#volumesDue && this.#volumes.renewDue) {
         // A renewal that fails leaves the mounts on their current credentials until the next call tries again.
@@ -606,19 +608,37 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     // A start mounts them itself once it is running (they are pending again by then): checking here, inside the start's
     // own requests, would wait on that start.
     if (this.#mountOp.getStore() || this.status === 'starting') return;
-    const mounted = [...this.mounts.entries].filter(([, e]) => e.state === 'mounted').map(([path]) => path);
-    if (!mounted.length && !this.#mountsCheck) return;
+    const toCheck = [...this.mounts.entries]
+      .filter(([path, e]) => e.state === 'mounted' || this.#lost.has(path))
+      .map(([path]) => path);
+    if (!toCheck.length && !this.#mountsCheck) return;
     this.#mountsCheck ??= this.#mountOp
       .run(true, async () => {
-        for (const path of mounted) this.mounts.set(path, { state: 'pending', error: undefined });
+        for (const path of toCheck) this.mounts.set(path, { state: 'pending', error: undefined });
         await this.mounts.processPending();
+        for (const path of toCheck) {
+          if (this.mounts.get(path)?.state === 'mounted') this.#lost.delete(path);
+          else this.#lost.add(path);
+        }
       })
       .finally(() => (this.#mountsCheck = undefined));
     await this.#mountsCheck;
+    // Fail closed: a path whose mount is gone would otherwise be the VM's own directory, and a write there would never
+    // reach the bucket.
+    if (this.#lost.size) {
+      const paths = [...this.#lost];
+      const reasons = paths.map(p => `${p}: ${this.mounts.get(p)?.error ?? 'not mounted'}`).join('; ');
+      throw new SandboxError(
+        `Sandbox ${this.id}: could not mount ${paths.join(', ')} again after the VM resumed (${reasons}). Calls fail until it is mounted again, which each call tries first.`,
+        'MOUNT_LOST',
+        { paths },
+      );
+    }
   }
 
   /** Mounts this instance made, or that failed, are tried again at the next start. */
   private mountsToPending(): void {
+    this.#lost.clear();
     for (const [path, entry] of this.mounts.entries) {
       if (entry.state === 'mounted' || entry.state === 'mounting' || entry.state === 'error') {
         this.mounts.set(path, { state: 'pending', error: undefined });
@@ -1038,7 +1058,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   }
 
   /**
-   * Mount a filesystem at a path in the VM, with the FUSE tool its type needs (s3fs, gcsfuse, blobfuse2). A tool the
+   * Mount a filesystem at a path in the VM, with the FUSE tool its type needs (s3fs). A tool the
    * image lacks makes the mount `unavailable` rather than failed: the workspace still works through the filesystem's
    * own API, and processes in the VM do not see it.
    */
@@ -1099,12 +1119,6 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         case 's3':
           await mountS3(mountPath, config as LambdaMicrovmS3MountConfig, ctx);
           break;
-        case 'gcs':
-          await mountGCS(mountPath, config as LambdaMicrovmGCSMountConfig, ctx);
-          break;
-        case 'azure-blob':
-          await mountAzure(mountPath, config as LambdaMicrovmAzureBlobMountConfig, ctx);
-          break;
         default: {
           const error = `Unsupported mount type: ${(config as FilesystemMountConfig).type}`;
           this.mounts.set(mountPath, { filesystem, state: 'unsupported', config, error });
@@ -1133,7 +1147,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   /** Unmount a filesystem from a path in the VM. */
   async unmount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
-    await this.unmountOn(this.mountContext(await this.endpoint()), mountPath);
+    this.#lost.delete(mountPath);
+    // Past the lost-mount check: unmounting one is how a caller gives up on it.
+    const endpoint = await this.#mountOp.run(true, () => this.endpoint());
+    await this.unmountOn(this.mountContext(endpoint), mountPath);
     this.mounts.delete(mountPath);
   }
 
@@ -1170,7 +1187,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   private async reconcileMountsOn(endpoint: Endpoint, expectedMountPaths: string[]): Promise<void> {
     const ctx = this.mountContext(endpoint);
-    const mountsResult = await ctx.run(`grep -E 'fuse\\.(s3fs|gcsfuse|blobfuse2)' /proc/mounts | awk '{print $2}'`);
+    const mountsResult = await ctx.run(`grep -E 'fuse\\.s3fs' /proc/mounts | awk '{print $2}'`);
     const currentMounts = mountsResult.stdout
       .trim()
       .split('\n')

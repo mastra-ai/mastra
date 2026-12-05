@@ -115,13 +115,13 @@ afterEach(async () => {
 describe('portable mounts (FUSE)', () => {
   it('reports a mount unavailable, not failed, when the image lacks the FUSE tool', async () => {
     const sandbox = make();
-    const at = path.join(tmp, 'gcs');
-    sandbox.mounts.add({ [at]: fakeFs({ type: 'gcs', bucket: 'my-bucket' }) });
+    const at = path.join(tmp, 's3');
+    sandbox.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }) });
     await sandbox.start();
-    if (fs.existsSync('/usr/bin/gcsfuse')) return; // a host with the real tool can't show this
+    if (spawnSync('sh', ['-c', 'command -v s3fs']).status === 0) return; // a host with the real tool can't show this
     const entry = sandbox.mounts.get(at);
     expect(entry?.state).toBe('unavailable');
-    expect(entry?.error).toMatch(/gcsfuse is not installed in the MicroVM image.*additionalOsCapabilities/);
+    expect(entry?.error).toMatch(/s3fs is not installed in the MicroVM image.*additionalOsCapabilities/);
     expect(fs.existsSync(at)).toBe(false);
   });
 
@@ -174,6 +174,27 @@ describe('portable mounts (FUSE)', () => {
     await aws.suspendFromOutside(sandbox.microvmId!);
     expect(await sh(sandbox, `cat ${at}/hello.txt`)).toBe('from s3');
     expect(logLines('s3fs')).toHaveLength(2);
+    expect(sandbox.mounts.get(at)?.state).toBe('mounted');
+  });
+
+  it.skipIf(!root)('fails calls while a mount lost at a resume cannot be mounted again, then mounts it', async () => {
+    installTools();
+    fs.mkdirSync(path.join(remote, 'b-1'));
+    fs.writeFileSync(path.join(remote, 'b-1', 'hello.txt'), 'from s3');
+    const sandbox = make();
+    const at = path.join(tmp, 'data');
+    sandbox.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'b-1', region: 'eu-west-1' }) });
+    await sandbox.start();
+    await sh(sandbox, `umount ${at}`);
+    // The bucket can't be reached while the VM is suspended, nor when the next call resumes it.
+    script('s3fs', `echo "s3fs $*" >> ${log}; echo 's3fs: bucket unreachable' >&2; exit 1`);
+    await aws.suspendFromOutside(sandbox.microvmId!);
+    await expect(sh(sandbox, `echo local > ${at}/written.txt`)).rejects.toThrow(/could not mount .* again/);
+    await expect(sh(sandbox, 'true')).rejects.toThrow(/could not mount .* again/);
+    // Nothing reached the VM's own directory where the bucket should be.
+    expect(fs.existsSync(path.join(at, 'written.txt'))).toBe(false);
+    installTools();
+    expect(await sh(sandbox, `cat ${at}/hello.txt`)).toBe('from s3');
     expect(sandbox.mounts.get(at)?.state).toBe('mounted');
   });
 

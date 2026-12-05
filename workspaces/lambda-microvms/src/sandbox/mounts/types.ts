@@ -1,23 +1,18 @@
 /**
- * Shared types for mounting Mastra's portable workspace filesystems (S3, GCS, Azure Blob) in the MicroVM with FUSE.
+ * Shared types for mounting Mastra's portable S3 workspace filesystem in the MicroVM with FUSE (s3fs).
  * Ported from @mastra/e2b's mounts, with the same configs, checks and error messages where they apply. What differs:
  * commands run as root (no sudo), and a FUSE tool missing from the image is reported, never installed at runtime (the
  * image is the owner's, and Amazon Linux has no package for most of them).
  */
 import type { VmCommandOptions, VmCommandResult } from '../vm-command';
-import type { LambdaMicrovmAzureBlobMountConfig } from './azure';
-import type { LambdaMicrovmGCSMountConfig } from './gcs';
 import type { LambdaMicrovmS3MountConfig } from './s3';
 
 export const LOG_PREFIX = '[@mastra/lambda-microvms]';
 
 /**
- * Union of mount configs supported by the Lambda MicroVM sandbox.
+ * The mount configs the Lambda MicroVM sandbox supports: S3 and S3-compatible buckets.
  */
-export type LambdaMicrovmMountConfig =
-  | LambdaMicrovmS3MountConfig
-  | LambdaMicrovmGCSMountConfig
-  | LambdaMicrovmAzureBlobMountConfig;
+export type LambdaMicrovmMountConfig = LambdaMicrovmS3MountConfig;
 
 /**
  * Context for mount operations: a command run to its end in the VM, as root.
@@ -82,20 +77,11 @@ export interface MountOwner {
 }
 
 const SAFE_S3_BUCKET_NAME = /^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]$/;
-const SAFE_GCS_BUCKET_NAME = /^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$/;
 
 export function validateS3BucketName(bucket: string): void {
   if (!SAFE_S3_BUCKET_NAME.test(bucket)) {
     throw new Error(
       `Invalid S3 bucket name: "${bucket}". Bucket names must be 3-63 characters, lowercase alphanumeric, hyphens, or dots.`,
-    );
-  }
-}
-
-export function validateGCSBucketName(bucket: string): void {
-  if (!SAFE_GCS_BUCKET_NAME.test(bucket)) {
-    throw new Error(
-      `Invalid GCS bucket name: "${bucket}". Bucket names must be 3-63 characters, lowercase alphanumeric, hyphens, underscores, or dots.`,
     );
   }
 }

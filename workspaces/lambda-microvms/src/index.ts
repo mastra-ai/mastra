@@ -26,7 +26,5 @@ export {
   MountToolMissingError,
   type LambdaMicrovmMountConfig,
   type LambdaMicrovmS3MountConfig,
-  type LambdaMicrovmGCSMountConfig,
-  type LambdaMicrovmAzureBlobMountConfig,
   type MountOwner,
 } from './sandbox/mounts';

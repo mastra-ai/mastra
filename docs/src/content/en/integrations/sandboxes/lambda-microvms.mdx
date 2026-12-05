@@ -505,7 +505,7 @@ See [`SandboxProcessManager` reference](/reference/workspace/process-manager) fo
 The VM's disk lasts as long as the VM. For files that must outlast it, the provider mounts storage in two ways, and mounts it again after every resume:
 
 - **S3 Files volumes** (`volumes`): an [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html) file system, a POSIX file system kept in sync with an S3 bucket. Use it for a workspace where tools do most of their work: git, package installs, builds, editors, many small files.
-- **Workspace mounts** (`mounts`): Mastra's portable mounts, the same S3, GCS, and Azure Blob filesystems that the E2B provider mounts, through FUSE. Use them to share a bucket with other sandbox providers or to read data sets.
+- **Workspace mounts** (`mounts`): Mastra's portable S3 mount, the same `S3Filesystem` that the E2B provider mounts, through FUSE (`s3fs`). It works with S3-compatible stores such as R2 and MinIO. Use it to share a bucket with other sandbox providers or to read data sets.
 
 Both need an image created with `additionalOsCapabilities: ["ALL"]`, and both run as root in the VM.
 
@@ -599,8 +599,6 @@ const workspace = new Workspace({
 | Filesystem | `getMountConfig()` type | Tool in the image |
 | - | - | - |
 | S3 and S3-compatible (R2, MinIO) | `s3` | `s3fs` |
-| Google Cloud Storage | `gcs` | `gcsfuse` |
-| Azure Blob Storage | `azure-blob` | `blobfuse2` |
 
 The provider doesn't install the tools at mount time, since a VM's image is fixed. Install them in the image. On a Debian-based image:
 
@@ -610,7 +608,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends s3fs && rm -rf 
 
 S3 mounts on AWS go to the bucket's regional endpoint, so set `region` to the bucket's region. A mount without credentials is read-only and works only for a public bucket.
 
-A mount whose tool is missing is marked `unavailable`, with an error that names the tool, and the sandbox starts without it. Each mount keeps a marker of its config, so a start that finds the same mount already in place leaves it alone, and one whose config changed or whose mount was lost mounts it again. The provider refuses to mount over a directory that isn't empty. Mounts with temporary credentials (`sessionToken`) don't renew them: give the filesystem credentials that last as long as the VM, or use an S3 Files volume.
+A mount whose tool is missing is marked `unavailable`, with an error that names the tool, and the sandbox starts without it. Each mount keeps a marker of its config, so a start that finds the same mount already in place leaves it alone, and one whose config changed or whose mount was lost mounts it again. The provider refuses to mount over a directory that isn't empty. After a call resumes a VM that the idle policy suspended, the sandbox checks its mounts before the call goes on. A mount it can't restore makes that call and every later one fail with a `MOUNT_LOST` error, so nothing reaches the VM's own directory where the bucket should be. Each call tries the mount again first. A `start()`, or `unmount()` of that path, clears it. Mounts with temporary credentials (`sessionToken`) don't renew them: give the filesystem credentials that last as long as the VM, or use an S3 Files volume.
 
 ## Editor provider
 

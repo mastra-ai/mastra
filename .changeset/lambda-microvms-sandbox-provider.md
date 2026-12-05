@@ -6,7 +6,7 @@ Added `@mastra/lambda-microvms`, a workspace sandbox provider for [AWS Lambda Mi
 
 The VM's image runs a small server that ships in the package as `server/sandboxd.mjs`. The integration guide shows how to build the image.
 
-For files that outlast the VM, `volumes` mounts [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html) file systems on every start and resume. Workspace `mounts` for S3, Google Cloud Storage and Azure Blob Storage work as they do with `@mastra/e2b`.
+For files that outlast the VM, `volumes` mounts [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html) file systems on every start and resume. Workspace `mounts` for S3 and S3-compatible buckets work as they do with `@mastra/e2b`.
 
 ```typescript
 import { Workspace } from '@mastra/core/workspace';
