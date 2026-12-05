@@ -771,13 +771,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     (config?.unixSocketPubSub ?? globalSettings.signals?.unixSocketPubSub ?? false) && process.platform !== 'win32';
   // The socket root backs both the signals pubsub and the notification
   // dispatch lease below. If it is unsafe (for example another user owns it),
-  // run without cross-process coordination rather than trust it.
+  // run without cross-process coordination rather than trust it. Without the
+  // lease, each process delivers its resources' due notifications unleased, as
+  // on Windows, so two instances of one project can both deliver one.
   let signalsSocketRoot: string | undefined;
   if (!configuredPubSub && process.platform !== 'win32') {
     try {
       signalsSocketRoot = resolveSignalsSocketRoot();
     } catch (error) {
-      console.warn(`Signals between Mastra Code instances are disabled: ${(error as Error).message}`);
+      console.warn(
+        `Signals between Mastra Code instances are disabled, and instances of one project may each deliver the same scheduled notification: ${(error as Error).message}`,
+      );
     }
   }
   const ownSignalsPubSub =

@@ -1638,6 +1638,7 @@ describe('createMastraCode', () => {
         expect(warn).toHaveBeenCalledWith(
           expect.stringContaining('Signals between Mastra Code instances are disabled'),
         );
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('may each deliver the same scheduled notification'));
         warn.mockRestore();
       },
     );
