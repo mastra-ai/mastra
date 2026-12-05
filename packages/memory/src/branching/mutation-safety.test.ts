@@ -767,6 +767,25 @@ describe('branch mutation integrity', () => {
     ).toEqual([]);
   });
 
+  it('places a generated reply after the stored tail without reading the whole thread', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const tailTime = new Date(forkTime.getTime() + 19_000);
+    await memory.saveMessages({
+      messages: Array.from({ length: 20 }, (_, index) =>
+        message(`stored-${String(index).padStart(2, '0')}`, 'ordinary', new Date(forkTime.getTime() + index * 1000)),
+      ),
+    });
+    const listMessages = vi.spyOn(store, 'listMessages');
+    const user = message('new-user', 'ordinary', new Date(forkTime.getTime() + 1000));
+    const reply = message('new-reply', 'ordinary', new Date(forkTime.getTime() + 2000));
+
+    await persistGeneratedMessages(memory, { messages: [user, reply] }, [reply.id]);
+
+    const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
+    expect(storedReply.createdAt.getTime()).toBe(tailTime.getTime() + 1);
+    expect(listMessages.mock.calls.filter(([input]) => input.perPage === false)).toEqual([]);
+  });
+
   it('does not let message properties activate generated timestamp normalization', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     const spoofed = Object.assign(message('aaa-spoofed', branch.thread.id, forkTime), {

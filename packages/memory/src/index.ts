@@ -1407,12 +1407,13 @@ export class Memory extends MastraMemory {
             message = { ...message, createdAt: existing.createdAt };
           } else if (participatesInBranchTree || mixedTrustedBatch) {
             if (!generatedLowerBoundByThread.has(message.threadId)) {
-              const physical = await memoryStore.listMessages({
+              const tail = await memoryStore.listMessages({
                 threadId: message.threadId,
-                perPage: false,
-                orderBy: { field: 'createdAt', direction: 'ASC' },
+                page: 0,
+                perPage: 1,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
               });
-              const latest = physical.messages.sort(compareMessageTuples).at(-1);
+              const latest = tail.messages[0];
               let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
               if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
               for (const child of ownerReadyChildren) {
