@@ -20,6 +20,7 @@ import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
   moveKnowledgePage,
+  relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
   updateKnowledgeNote,
@@ -29,6 +30,7 @@ import type {
   KnowledgeAddNoteInput,
   KnowledgeHostWriter,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
@@ -337,12 +339,27 @@ export class Knowledge extends MastraBase {
    * `KnowledgeNotFoundError` for a missing page or parent, and refuses a page declared in config, a
    * move into its own subtree, a key the new parent already has, and a move past the depth limit.
    * Host-only, like {@link Knowledge.upsertPage}. Not retried: a concurrent write to the page
-   * between the read and the move throws.
+   * between the read and the move throws. Pass `expected` to move only the page you read, at the
+   * version you read: anything else at the path throws `KnowledgeConflictError` and nothing moves.
    *
    * @experimental
    */
   movePage(input: KnowledgeMovePageInput): Promise<KnowledgePage> {
     return moveKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Updates the link index for one page after a write that didn't go through `upsertPage`,
+   * `removePage` or `movePage` (for example a write by id through the store), running the same link
+   * steps those methods run: `change` says what the write changed. Cheaper than
+   * {@link Knowledge.reindexLinks}, which reads every page. Throws `KnowledgeNotFoundError` for an id
+   * no page has; a failed link update throws, and `reindexLinks()` repairs it. Host-only, like
+   * {@link Knowledge.upsertPage}.
+   *
+   * @experimental
+   */
+  relinkPage(input: KnowledgeRelinkPageInput): Promise<void> {
+    return relinkKnowledgePage(this.#hostWriter(), input);
   }
 
   /**
@@ -702,6 +719,7 @@ export type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed'
 export type {
   KnowledgeAddNoteInput,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
