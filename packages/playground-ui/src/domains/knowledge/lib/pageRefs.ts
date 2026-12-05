@@ -34,7 +34,9 @@ export function knowledgePageRefIndex(
     if (page.isScope && page.address) scopesByAddress.set(page.address, page);
     if (!page.isScope && page.key && page.parentId) childByKey.set(`${page.parentId}\u0000${page.key}`, page);
     const name = canonicalName(page.name);
-    byName.set(name, byName.has(name) ? null : page);
+    // The same page can arrive twice (loaded by the explorer and fetched by ID); only a different page makes a name ambiguous.
+    const named = byName.get(name);
+    byName.set(name, named === undefined || named?.id === page.id ? page : null);
   }
 
   const byPath = (ref: string): KnowledgePagePayload | undefined => {

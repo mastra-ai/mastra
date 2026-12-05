@@ -4,6 +4,7 @@ import type { Components, ExtraProps } from 'react-markdown';
 
 import { bodyHeadings } from '../lib/bodyHeadings';
 import { scopeTitle } from '../lib/pageAddress';
+import { pageKindLabel } from '../lib/pageKind';
 import {
   KNOWLEDGE_NOTE,
   KNOWLEDGE_PAGE_ARTICLE,
@@ -20,7 +21,7 @@ import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget } from '../lib/p
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import { KNOWLEDGE_REF_PROPERTY, remarkKeepLineBreaks, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -137,6 +138,7 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
 }
 
 const BODY_REMARK_PLUGINS = [remarkKnowledgeLinks];
+const LINE_BREAK_REMARK_PLUGINS = [remarkKnowledgeLinks, remarkKeepLineBreaks];
 
 type LinkedPage = { page: KnowledgePagePayload; count: number };
 export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
@@ -168,6 +170,32 @@ export function PeekCount({ label, value }: { label: string; value: ReactNode })
   );
 }
 const BODY_COMPONENTS: Components = { span: BodySpan };
+
+/** Markdown with `[[ref]]` page links, as a page body draws it, for text outside a page body (sequence items). */
+export function KnowledgeLinkedMarkdown({
+  text,
+  index,
+  onPageClick,
+  keepLineBreaks = false,
+}: {
+  text: string;
+  index: KnowledgePageRefIndex;
+  onPageClick: (page: KnowledgePagePayload) => void;
+  /** Show single line breaks as written, as chat-like item text expects. */
+  keepLineBreaks?: boolean;
+}) {
+  const links = useMemo(() => ({ index, onPageClick }), [index, onPageClick]);
+  return (
+    <BodyLinks.Provider value={links}>
+      <MarkdownRenderer
+        remarkPlugins={keepLineBreaks ? LINE_BREAK_REMARK_PLUGINS : BODY_REMARK_PLUGINS}
+        components={BODY_COMPONENTS}
+      >
+        {text}
+      </MarkdownRenderer>
+    </BodyLinks.Provider>
+  );
+}
 
 export function KnowledgeDetailSection({
   label,
@@ -331,6 +359,8 @@ export function KnowledgePageDetail({
   mentionedBy = [],
   notesMore,
   childPages,
+  sequence,
+  sequencePreview,
   activity,
   links,
   onOpenPage,
@@ -355,6 +385,10 @@ export function KnowledgePageDetail({
   notesMore?: ReactNode;
   /** The page's children, when the host can list them. */
   childPages?: ReactNode;
+  /** A sequence page's items, shown under the body. */
+  sequence?: ReactNode;
+  /** In the compact panel: a sequence page's first items, shown in place of an empty body. */
+  sequencePreview?: ReactNode;
   activity?: KnowledgePageActivityPayload[];
 }) {
   const firstHighlighted = useRef<HTMLLIElement | null>(null);
@@ -367,7 +401,7 @@ export function KnowledgePageDetail({
     : (ancestors.find(candidate => candidate.id === page.scopeId) ?? pagesById.get(page.scopeId));
   const path = knowledgePagePath(page, ancestors);
 
-  const kind = page.isScope ? (page.displayLabel ?? 'Scope') : 'Page';
+  const kind = pageKindLabel(page);
   // Core's `related` leaves out the page and its ancestors, so notes mentioning them resolve against these too.
   const notePages = useMemo(
     () => new Map([...pagesById, ...[...ancestors, page].map(entry => [entry.id, entry] as const)]),
@@ -545,7 +579,7 @@ export function KnowledgePageDetail({
             </Txt>
           ) : null}
           <div className={KNOWLEDGE_PAGE_BADGES}>
-            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm">
+            <Badge variant={page.isScope ? 'info' : 'neutral'} size="sm" data-testid="knowledge-page-kind">
               {kind}
             </Badge>
             {pin ? (
@@ -579,16 +613,19 @@ export function KnowledgePageDetail({
             <PeekCount label="Links out" value={linksTo.length} />
             <PeekCount label="Notes" value={notesMore ? `${notes.length}+` : notes.length} />
           </dl>
+          {sequencePreview ? <KnowledgeDetailSection label="Items">{sequencePreview}</KnowledgeDetailSection> : null}
           {/* The preview takes the panel's free height: a long body scrolls inside it, down to 12rem. */}
-          <KnowledgeDetailSection label="Preview" className={KNOWLEDGE_PEEK_PREVIEW}>
-            {page.body ? (
-              <ScrollArea className="min-h-0">
-                <div data-testid="knowledge-page-body">{body}</div>
-              </ScrollArea>
-            ) : (
-              noBody
-            )}
-          </KnowledgeDetailSection>
+          {sequencePreview && !page.body ? null : (
+            <KnowledgeDetailSection label="Preview" className={KNOWLEDGE_PEEK_PREVIEW}>
+              {page.body ? (
+                <ScrollArea className="min-h-0">
+                  <div data-testid="knowledge-page-body">{body}</div>
+                </ScrollArea>
+              ) : (
+                noBody
+              )}
+            </KnowledgeDetailSection>
+          )}
           {connections}
           {peekNotes.length > 0 ? (
             <KnowledgeDetailSection label={highlightMentionOf ? 'Notes that mention it' : 'Latest note'}>
@@ -608,9 +645,11 @@ export function KnowledgePageDetail({
               <div ref={bodyRef} data-testid="knowledge-page-body" className="max-w-3xl">
                 {body}
               </div>
-            ) : (
+            ) : sequence ? null : (
               noBody
             )}
+
+            {sequence}
 
             {notes.length > 0 || notesMore ? (
               <KnowledgeDetailSection label="Notes" count={notesMore ? undefined : notes.length}>

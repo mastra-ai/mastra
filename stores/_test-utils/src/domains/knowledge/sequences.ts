@@ -112,12 +112,36 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
     it('marks a live page a sequence once, and refuses a deleted one', async () => {
       const { store, scope, page, sequences } = await setup();
       expect(await sequences.markSequence({ pageId: page.id })).toEqual({ status: 'unchanged' });
-      expect(await sequences.listSequenceIds({ pageIds: [page.id, scope.id] })).toEqual([page.id]);
+      expect(await sequences.listSequenceSummaries({ pageIds: [page.id, scope.id] })).toEqual([
+        { pageId: page.id, orderBy: 'timeline', itemCount: 0 },
+      ]);
 
       const gone = await store.createPage({ parentId: scope.id, name: 'Gone', provenance: host });
       await store.deletePage({ id: gone.id, expectedVersion: gone.version, deletedBy: 'host' });
       await expect(sequences.markSequence({ pageId: gone.id })).rejects.toBeInstanceOf(KnowledgeNotFoundError);
       await expect(sequences.markSequence({ pageId: 'no-such-page' })).rejects.toBeInstanceOf(KnowledgeNotFoundError);
+    });
+
+    it('summarises sequences with their order and live item count, leaving other pages out', async () => {
+      const { store, scope, page, sequences, item } = await setup();
+      await item('a', 1);
+      await item('b', 2);
+      await item('reply', 3, { externalParentId: 'a' });
+      await item('gone', 4);
+      await sequences.removeItem({ sequenceId: page.id, externalId: 'gone', writtenBy: importer });
+      await store.createPage({ parentId: page.id, name: 'Child page', provenance: host });
+      const steps = await store.createPage({ parentId: scope.id, key: 'steps', name: 'Steps', provenance: host });
+      await sequences.markSequence({ pageId: steps.id, orderBy: 'position' });
+      const plain = await store.createPage({ parentId: scope.id, key: 'plain', name: 'Plain', provenance: host });
+
+      // Deleted items aren't counted; nested items and page items are. Input order is kept.
+      expect(await sequences.listSequenceSummaries({ pageIds: [steps.id, plain.id, page.id, 'no-such-page'] })).toEqual(
+        [
+          { pageId: steps.id, orderBy: 'position', itemCount: 0 },
+          { pageId: page.id, orderBy: 'timeline', itemCount: 4 },
+        ],
+      );
+      expect(await sequences.listSequenceSummaries({ pageIds: [] })).toEqual([]);
     });
 
     it('refuses items for a page that is not a sequence', async () => {
@@ -402,7 +426,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       const before = new Date(Date.now() - 60_000);
       await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
       // Deleting hides the items; the mark stays until the purge drops it.
-      expect(await sequences.listSequenceIds({ pageIds: [page.id] })).toEqual([page.id]);
+      expect((await sequences.listSequenceSummaries({ pageIds: [page.id] })).map(s => s.pageId)).toEqual([page.id]);
       expect(await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10 })).toEqual({
         items: [],
         nextCursor: null,
@@ -423,7 +447,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(++calls).toBeLessThan(10);
       }
       expect(new Set(purged).size).toBe(5);
-      expect(await sequences.listSequenceIds({ pageIds: [page.id] })).toEqual([]);
+      expect(await sequences.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
       expect(await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, includeDeleted: true })).toEqual({
         items: [],
         nextCursor: null,
@@ -1824,7 +1848,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(sequences.markSequence({ pageId: list.id })).rejects.toBeInstanceOf(
           KnowledgeSequenceTooManyChildrenError,
         );
-        expect(await sequences.listSequenceIds({ pageIds: [list.id] })).toEqual([]);
+        expect(await sequences.listSequenceSummaries({ pageIds: [list.id] })).toEqual([]);
       });
     });
 
@@ -2002,7 +2026,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           ).rejects.toBeInstanceOf(KnowledgeSequenceSchemaInvalidError);
         }
         expect(await sequences.getSequence({ pageId: page.id })).toBeNull();
-        expect(await sequences.listSequenceIds({ pageIds: [page.id] })).toEqual([]);
+        expect(await sequences.listSequenceSummaries({ pageIds: [page.id] })).toEqual([]);
       });
 
       it('marks with a schema name config does not declare: storage checks the name only', async () => {

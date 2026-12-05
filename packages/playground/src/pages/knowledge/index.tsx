@@ -9,10 +9,13 @@ import type {
   KnowledgeExplorerSource,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import { SEQUENCE_PREVIEW_LIMIT } from '@mastra/playground-ui/domains/knowledge/lib/sequencePreview';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
-import { useEffect, useMemo, useRef } from 'react';
+import { useKnowledgeSequencePreviews } from '@mastra/react/hooks/knowledge';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
+import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import {
   useKnowledgeActivity,
@@ -67,9 +70,22 @@ function Explorer({
       usePageLinks: pageId => useKnowledgePageLinks(knowledgeKey, pageId),
       useLinkedPages: keys => useKnowledgeLinkedPages(knowledgeKey, keys),
       useActivity: pageId => useKnowledgeActivity(knowledgeKey, live, pageId),
+      renderSequence: props => (
+        <KnowledgeSequenceView key={props.pageId} {...props} knowledgeKey={knowledgeKey} live={live} />
+      ),
     }),
     [knowledgeKey, live],
   );
+  const [previewIds, setPreviewIds] = useState<string[]>([]);
+  const previewResults = useKnowledgeSequencePreviews({
+    knowledgeKey,
+    pageIds: previewIds,
+    limit: SEQUENCE_PREVIEW_LIMIT,
+  });
+  const sequencePreviews = {
+    states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
+    onIdsChange: setPreviewIds,
+  };
   // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
   // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
   const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
@@ -106,6 +122,7 @@ function Explorer({
       onSelect={pageId => update('page', pageId)}
       view={view}
       onViewChange={next => update('view', next)}
+      sequencePreviews={sequencePreviews}
     />
   );
 }
