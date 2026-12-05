@@ -10,82 +10,109 @@ import { server } from '../../../test/msw-server';
 import { TEST_BASE_URL } from '../../../test/render';
 import { useChatModelCatalogRead } from '../use-chat-model-catalog';
 
+const DRAFT = 'd1';
+const DRAFT_MODEL = 'deepseek/deepseek-flash';
+
 const modelsAnswer = (id: string) =>
   HttpResponse.json({ models: [{ id, provider: id.split('/')[0], modelName: id, hasApiKey: true }] });
 
-function setup() {
+/** Answers the settings catalog at once, and each session's catalog only once `answers[sessionId]` resolves. */
+function serveCatalogs(sessionModels: Record<string, string>) {
+  const answers = Object.fromEntries(
+    Object.keys(sessionModels).map(sessionId => [sessionId, Promise.withResolvers<void>()]),
+  );
+  server.use(
+    http.get(`${TEST_BASE_URL}/web/config/models`, async ({ request }) => {
+      const sessionId = new URL(request.url).searchParams.get('sessionId');
+      if (!sessionId) return modelsAnswer(DRAFT_MODEL);
+      await answers[sessionId]?.promise;
+      return modelsAnswer(sessionModels[sessionId] ?? 'unknown/model');
+    }),
+  );
+  return answers;
+}
+
+/** A draft passes `draft`; a session passes its id. */
+type ChatAt = { draft: string } | { session: string };
+
+function renderCatalog(initialProps: ChatAt) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return ({ children }: { children: ReactNode }) => (
+  const wrapper = ({ children }: { children: ReactNode }) => (
     <MastraReactProvider baseUrl={TEST_BASE_URL}>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     </MastraReactProvider>
   );
+  const view = renderHook(
+    (at: ChatAt) => {
+      const sessionId = 'session' in at ? at.session : '';
+      return useChatModelCatalogRead({
+        factoryId: undefined,
+        kind: 'user',
+        draftSessionId: 'draft' in at ? at.draft : undefined,
+        sessionId,
+        resourceId: 'r1',
+        threadId: sessionId,
+        resourceReady: true,
+      });
+    },
+    { wrapper, initialProps },
+  );
+  const shownModels = () => view.result.current.catalog?.models?.map(model => model.id);
+  return { ...view, shownModels };
 }
 
 describe('when a draft chat gains its session', () => {
   it("keeps the catalog it showed until the session's own catalog arrives", async () => {
-    const sessionAnswer = Promise.withResolvers<void>();
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/config/models`, async ({ request }) => {
-        if (!new URL(request.url).searchParams.has('sessionId')) return modelsAnswer('deepseek/deepseek-flash');
-        await sessionAnswer.promise;
-        return modelsAnswer('openai/gpt-5');
-      }),
-    );
-    const { result, rerender } = renderHook(
-      ({ threadId }: { threadId?: string }) =>
-        useChatModelCatalogRead({
-          factoryId: undefined,
-          kind: 'user',
-          draftSessionId: threadId ? undefined : 'draft',
-          sessionId: threadId ?? '',
-          resourceId: 'r1',
-          threadId: threadId ?? '',
-          resourceReady: true,
-        }),
-      { wrapper: setup(), initialProps: {} },
-    );
-    const shownModels = () => result.current.catalog?.models?.map(model => model.id);
-    await waitFor(() => expect(shownModels()).toEqual(['deepseek/deepseek-flash']));
+    const answers = serveCatalogs({ [DRAFT]: 'openai/gpt-5' });
+    const { rerender, shownModels } = renderCatalog({ draft: DRAFT });
+    await waitFor(() => expect(shownModels()).toEqual([DRAFT_MODEL]));
 
-    rerender({ threadId: 't1' });
-    expect(shownModels()).toEqual(['deepseek/deepseek-flash']);
+    rerender({ session: DRAFT });
+    expect(shownModels()).toEqual([DRAFT_MODEL]);
 
-    await act(async () => sessionAnswer.resolve());
+    await act(async () => answers[DRAFT]!.resolve());
     await waitFor(() => expect(shownModels()).toEqual(['openai/gpt-5']));
+  });
+
+  it("shows no catalog in another session opened before the started session's catalog arrives", async () => {
+    const answers = serveCatalogs({ [DRAFT]: 'openai/gpt-5', t2: 'anthropic/claude' });
+    const { result, rerender, shownModels } = renderCatalog({ draft: DRAFT });
+    await waitFor(() => expect(shownModels()).toEqual([DRAFT_MODEL]));
+    rerender({ session: DRAFT });
+
+    rerender({ session: 't2' });
+    expect(result.current.catalog).toBeUndefined();
+
+    await act(async () => answers.t2!.resolve());
+    await waitFor(() => expect(shownModels()).toEqual(['anthropic/claude']));
+  });
+});
+
+describe('when a draft chat moves to an existing session instead', () => {
+  it("shows no catalog until that session's own arrives", async () => {
+    const answers = serveCatalogs({ t2: 'anthropic/claude' });
+    const { result, rerender, shownModels } = renderCatalog({ draft: DRAFT });
+    await waitFor(() => expect(shownModels()).toEqual([DRAFT_MODEL]));
+
+    rerender({ session: 't2' });
+    expect(result.current.catalog).toBeUndefined();
+
+    await act(async () => answers.t2!.resolve());
+    await waitFor(() => expect(shownModels()).toEqual(['anthropic/claude']));
   });
 });
 
 describe('when the chat moves to another existing session', () => {
   it("shows no catalog until that session's own arrives", async () => {
-    const secondAnswer = Promise.withResolvers<void>();
-    server.use(
-      http.get(`${TEST_BASE_URL}/web/config/models`, async ({ request }) => {
-        if (new URL(request.url).searchParams.get('sessionId') === 't1') return modelsAnswer('openai/gpt-5');
-        await secondAnswer.promise;
-        return modelsAnswer('deepseek/deepseek-flash');
-      }),
-    );
-    const { result, rerender } = renderHook(
-      ({ threadId }: { threadId: string }) =>
-        useChatModelCatalogRead({
-          factoryId: undefined,
-          kind: 'user',
-          sessionId: threadId,
-          resourceId: 'r1',
-          threadId,
-          resourceReady: true,
-        }),
-      { wrapper: setup(), initialProps: { threadId: 't1' } },
-    );
-    await waitFor(() => expect(result.current.catalog?.models?.map(model => model.id)).toEqual(['openai/gpt-5']));
+    const answers = serveCatalogs({ t1: 'openai/gpt-5', t2: 'anthropic/claude' });
+    const { result, rerender, shownModels } = renderCatalog({ session: 't1' });
+    await act(async () => answers.t1!.resolve());
+    await waitFor(() => expect(shownModels()).toEqual(['openai/gpt-5']));
 
-    rerender({ threadId: 't2' });
+    rerender({ session: 't2' });
     expect(result.current.catalog).toBeUndefined();
 
-    await act(async () => secondAnswer.resolve());
-    await waitFor(() =>
-      expect(result.current.catalog?.models?.map(model => model.id)).toEqual(['deepseek/deepseek-flash']),
-    );
+    await act(async () => answers.t2!.resolve());
+    await waitFor(() => expect(shownModels()).toEqual(['anthropic/claude']));
   });
 });
