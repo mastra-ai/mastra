@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,6 +104,41 @@ describe('mastracode mcp', () => {
     });
     for (const path of otherPaths) expect(readFileSync(path, 'utf8')).toBe(other);
   }, 20_000);
+
+  it.skipIf(process.platform === 'win32')(
+    'updates the target of a linked global config without replacing the link',
+    () => {
+      const target = join(home, 'managed-mcp.json');
+      const existing = { mcpServers: { sibling: { url: 'https://example.com/mcp' } } };
+      writeFileSync(target, JSON.stringify(existing));
+      mkdirSync(dirname(config));
+      symlinkSync('../managed-mcp.json', config);
+
+      const result = cli(...add);
+      expect(result.status, result.stderr).toBe(0);
+      expect(lstatSync(config).isSymbolicLink()).toBe(true);
+      expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({
+        mcpServers: { ...existing.mcpServers, [name]: { url } },
+      });
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'leaves a dangling global config link untouched',
+    () => {
+      const target = join(home, 'missing-mcp.json');
+      mkdirSync(dirname(config));
+      symlinkSync('../missing-mcp.json', config);
+
+      const result = cli(...add);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`Cannot read ${config}`);
+      expect(lstatSync(config).isSymbolicLink()).toBe(true);
+      expect(existsSync(target)).toBe(false);
+    },
+    20_000,
+  );
 
   it.each([[], ['--help'], ['add', '-h']])(
     'shows help without writing config (%j)',

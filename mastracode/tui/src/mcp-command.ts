@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { getGlobalMcpPath } from '@mastra/code-sdk/mcp/config';
@@ -11,13 +21,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function addServer(path: string, name: string, url: string): string | undefined {
+  let filePath = path;
   let content: string | undefined;
   let mode = 0o600;
   try {
-    content = readFileSync(path, 'utf8');
-    mode = statSync(path).mode & 0o777;
-  } catch (error) {
-    if (!isObject(error) || error.code !== 'ENOENT' || content !== undefined) return `Cannot read ${path}.`;
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry) {
+      // Rename the target, not the symlink that points to it.
+      if (entry.isSymbolicLink()) filePath = realpathSync(path);
+      content = readFileSync(filePath, 'utf8');
+      mode = statSync(filePath).mode & 0o777;
+    }
+  } catch {
+    return `Cannot read ${path}.`;
   }
 
   let config: unknown = {};
@@ -33,9 +49,9 @@ function addServer(path: string, name: string, url: string): string | undefined 
   if (!isObject(servers)) return `mcpServers must be an object in ${path}.`;
   if (Object.hasOwn(servers, name)) return `MCP server "${name}" already exists in ${path}.`;
 
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    mkdirSync(dirname(path), { recursive: true });
+    mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(
       temporary,
       `${JSON.stringify({ ...config, mcpServers: { ...servers, [name]: { url } } }, null, 2)}\n`,
@@ -45,7 +61,7 @@ function addServer(path: string, name: string, url: string): string | undefined 
       },
     );
     if (content !== undefined) chmodSync(temporary, mode);
-    renameSync(temporary, path);
+    renameSync(temporary, filePath);
   } catch (error) {
     try {
       rmSync(temporary, { force: true });
