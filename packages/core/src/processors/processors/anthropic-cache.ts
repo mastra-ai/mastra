@@ -1,5 +1,5 @@
 import type { LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
-import type { ProcessInputStepArgs, ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '../index';
+import type { ProcessLLMRequestArgs, ProcessLLMRequestResult, Processor } from '../index';
 
 /** How long Anthropic keeps a cached prefix after its last use. A `1h` write costs twice a `5m` one. */
 export type AnthropicCacheTTL = '5m' | '1h';
@@ -13,9 +13,6 @@ type PromptMessage = LanguageModelV2Prompt[number];
 
 /** Anthropic accepts at most four cache marks per request and the adapter drops every mark after the fourth. */
 const MAX_ANTHROPIC_CACHE_MARKS = 4;
-
-/** Marks this step's request carries outside the prompt (tool marks, request-level caching), read on the input step. */
-const STATE_OTHER_MARKS_KEY = '__mastra_anthropic_cache_other_marks__';
 
 const OBSERVATIONAL_MEMORY_TAG = 'observational-memory';
 
@@ -153,38 +150,32 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     this.#ttl = ttl;
   }
 
-  processInputStep({ tools, activeTools, providerOptions, state }: ProcessInputStepArgs) {
-    if (!state) return;
-    // Only tools the step sends carry marks to Anthropic; an inactive tool's mark takes no slot.
-    const toolMarks = Object.entries(tools ?? {})
-      .filter(([name]) => !activeTools || activeTools.includes(name))
-      .map(([, tool]) => (tool as { providerOptions?: unknown } | undefined)?.providerOptions)
-      .filter(hasCacheMark)
-      .map((options): CacheMark => ({ message: -1, part: 0, ttl: ttlOf(options) }));
-    const requestMark: CacheMark[] = hasCacheMark(providerOptions)
-      ? [{ message: Number.MAX_SAFE_INTEGER, part: 0, ttl: ttlOf(providerOptions) }]
-      : [];
-    state[STATE_OTHER_MARKS_KEY] = [...toolMarks, ...requestMark];
-  }
-
   processLLMRequest({
     prompt,
     model,
     apiProviderId,
     messageList,
-    state,
+    tools,
+    activeTools,
+    providerOptions,
   }: ProcessLLMRequestArgs): ProcessLLMRequestResult {
     if (!isAnthropicRoute(apiProviderId, model)) return undefined;
 
     const out = [...prompt];
     const chatRoute = Boolean((apiProviderId ?? model?.provider)?.endsWith('.chat'));
     const memory = new Set(messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG).map(message => message.content));
-    const otherMarks = Array.isArray(state?.[STATE_OTHER_MARKS_KEY])
-      ? (state[STATE_OTHER_MARKS_KEY] as CacheMark[])
-      : [];
-    const marks = [...otherMarks, ...promptMarks(out)];
+    // These are the call's final settings, after prepareStep. Only tools the call sends carry marks to Anthropic.
+    const toolMarks = Object.entries(tools ?? {})
+      .filter(([name]) => !activeTools || activeTools.includes(name))
+      .map(([, tool]) => (tool as { providerOptions?: unknown } | undefined)?.providerOptions)
+      .filter(hasCacheMark)
+      .map((options): CacheMark => ({ message: -1, part: 0, ttl: ttlOf(options) }));
     // Request-level caching marks the last block itself, and Anthropic rejects a mark there with a different TTL.
-    const automaticCaching = otherMarks.some(mark => mark.message === Number.MAX_SAFE_INTEGER);
+    const automaticCaching = hasCacheMark(providerOptions);
+    const requestMark: CacheMark[] = automaticCaching
+      ? [{ message: Number.MAX_SAFE_INTEGER, part: 0, ttl: ttlOf(providerOptions) }]
+      : [];
+    const marks = [...toolMarks, ...requestMark, ...promptMarks(out)];
     for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
       if (index < 0 || marks.length >= MAX_ANTHROPIC_CACHE_MARKS) continue;
       if (automaticCaching && index === out.length - 1) continue;

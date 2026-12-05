@@ -748,6 +748,25 @@ processLLMRequest?(
     isOptional: true,
   },
   {
+    name: 'tools',
+    type: 'Record<string, unknown>',
+    description: 'The tools of this call, after every `processInputStep` and `prepareStep` change.',
+    isOptional: true,
+  },
+  {
+    name: 'activeTools',
+    type: 'string[]',
+    description:
+      'The names of the tools this call sends, after every `processInputStep` and `prepareStep` change. Undefined means the call sends all of `tools`.',
+    isOptional: true,
+  },
+  {
+    name: 'providerOptions',
+    type: 'SharedProviderOptions',
+    description: 'The provider options of this call, after every `processInputStep` and `prepareStep` change.',
+    isOptional: true,
+  },
+  {
     name: 'stepNumber',
     type: 'number',
     description: 'Current step number (0-indexed). Step 0 is the initial LLM call.',

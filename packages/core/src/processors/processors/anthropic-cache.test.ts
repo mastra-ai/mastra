@@ -193,52 +193,42 @@ describe('AnthropicCacheProcessor', () => {
     expect(markedIndexes(out)).toEqual([5, 8]);
   });
 
-  it('never writes more than four marks, counting tool marks and request-level caching seen on the input step', async () => {
+  it('never writes more than four marks, counting tool marks and request-level caching', async () => {
     const processor = new AnthropicCacheProcessor();
-    const state: Record<string, unknown> = {};
-    await processor.processInputStep({
-      tools: { search: { providerOptions: oneHour } },
-      providerOptions: {},
-      state,
-    } as never);
     const { prompt, messageList } = memoryRequest('new');
-    const out = await run(processor, prompt, { messageList, state });
+    const out = await run(processor, prompt, {
+      messageList,
+      tools: { search: { providerOptions: oneHour } } as never,
+      providerOptions: {},
+    });
 
     // Tool mark + three prompt marks = four; the optional chunk mark is left out.
     expect(markedIndexes(out)).toEqual([1, 5, 8]);
 
-    const automaticState: Record<string, unknown> = {};
-    await processor.processInputStep({
-      tools: {},
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-      state: automaticState,
-    } as never);
     const automatic = memoryRequest('new');
     const automaticOut = await run(processor, automatic.prompt, {
       messageList: automatic.messageList,
-      state: automaticState,
+      tools: {},
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
     });
     // Request-level caching takes one slot and the last block (8), so the chunk mark (4) fits.
     expect(markedIndexes(automaticOut)).toEqual([1, 4, 5]);
   });
 
   it('counts tool marks only for the tools the step sends', async () => {
-    const processor = new AnthropicCacheProcessor();
-    const state: Record<string, unknown> = {};
-    await processor.processInputStep({
+    const { prompt, messageList } = memoryRequest('new');
+    const out = await run(new AnthropicCacheProcessor(), prompt, {
+      messageList,
       tools: {
         a: { providerOptions: oneHour },
         b: { providerOptions: oneHour },
         c: { providerOptions: oneHour },
         d: { providerOptions: oneHour },
         lookup: {},
-      },
+      } as never,
       activeTools: ['lookup'],
       providerOptions: {},
-      state,
-    } as never);
-    const { prompt, messageList } = memoryRequest('new');
-    const out = await run(processor, prompt, { messageList, state });
+    });
 
     // The four marked tools are not sent, so all four slots stay free for the prompt.
     expect(markedIndexes(out)).toEqual([1, 4, 5, 8]);
@@ -254,17 +244,14 @@ describe('AnthropicCacheProcessor', () => {
   });
 
   it('keeps every mark inside the limit, marking the end of the system prompt first', async () => {
-    const processor = new AnthropicCacheProcessor();
-    const state: Record<string, unknown> = {};
-    await processor.processInputStep({
-      tools: { search: { providerOptions: oneHour } },
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-      state,
-    } as never);
     const { prompt, messageList } = memoryRequest('new');
     prompt[0] = { ...prompt[0]!, providerOptions: oneHour } as LanguageModelV2Prompt[number];
 
-    const out = await run(processor, prompt, { messageList, state });
+    const out = await run(new AnthropicCacheProcessor(), prompt, {
+      messageList,
+      tools: { search: { providerOptions: oneHour } } as never,
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    });
 
     // Tool mark + automatic caching + the caller's mark leave one: the last system message gets it.
     expect(markedIndexes(out)).toEqual([0, 5]);
@@ -317,16 +304,6 @@ describe('AnthropicCacheProcessor', () => {
         });
       });
 
-    const inputStep = async (
-      processor: AnthropicCacheProcessor,
-      tools: Record<string, unknown>,
-      providerOptions: Record<string, unknown>,
-    ) => {
-      const state: Record<string, unknown> = {};
-      await processor.processInputStep({ tools, providerOptions, state } as never);
-      return state;
-    };
-
     it("writes 5m marks after a caller's 5m mark instead of 1h", async () => {
       const prompt = plainPrompt();
       prompt[0] = { ...prompt[0]!, providerOptions: fiveMinutes } as LanguageModelV2Prompt[number];
@@ -361,19 +338,17 @@ describe('AnthropicCacheProcessor', () => {
     });
 
     it('writes 5m marks after a 5m tool mark', async () => {
-      const processor = new AnthropicCacheProcessor();
-      const state = await inputStep(processor, { search: { providerOptions: fiveMinutes } }, {});
-
-      const out = await run(processor, plainPrompt(), { state });
+      const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
+        tools: { search: { providerOptions: fiveMinutes } } as never,
+      });
 
       expect(promptTtls(out)).toEqual(['5m', '5m']);
     });
 
     it('keeps 1h marks before 5m request-level caching and leaves the last block to it', async () => {
-      const processor = new AnthropicCacheProcessor();
-      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral' } } });
-
-      const out = await run(processor, plainPrompt(), { state });
+      const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      });
 
       // Request-level caching marks the last block itself; a 1h mark there is a TTL conflict Anthropic rejects.
       expect(markedIndexes(out)).toEqual([1]);
@@ -381,19 +356,17 @@ describe('AnthropicCacheProcessor', () => {
     });
 
     it('leaves the last block to request-level caching with the same TTL too', async () => {
-      const processor = new AnthropicCacheProcessor();
-      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
-
-      const out = await run(processor, plainPrompt(), { state });
+      const out = await run(new AnthropicCacheProcessor(), plainPrompt(), {
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+      });
 
       expect(markedIndexes(out)).toEqual([1]);
     });
 
     it('leaves out 5m marks that would come before 1h request-level caching', async () => {
-      const processor = new AnthropicCacheProcessor({ ttl: '5m' });
-      const state = await inputStep(processor, {}, { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } });
-
-      const out = await run(processor, plainPrompt(), { state });
+      const out = await run(new AnthropicCacheProcessor({ ttl: '5m' }), plainPrompt(), {
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+      });
 
       expect(markedIndexes(out)).toEqual([]);
     });
