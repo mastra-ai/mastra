@@ -33,7 +33,7 @@ export function MenuScrollArea({ size = 'default', viewportRender, viewportRef, 
   return (
     <ScrollArea className="flex h-full max-h-[inherit] min-h-0 flex-col">
       {/* Keeps a row scrolled into view by the keyboard clear of the 2rem edge fade. */}
-      <ScrollAreaViewport className="max-h-[inherit] min-h-0 scroll-py-8" render={viewportRender}>
+      <ScrollAreaViewport ref={viewportRef} className="max-h-[inherit] min-h-0 scroll-py-8" render={viewportRender}>
         {/* A one-column grid stacks rows like a block, and lets a row share a cell with another
             (Tabs' overflow menu lays each tab's close button over its row). `minmax(0,1fr)` keeps
             long rows truncating instead of widening the popup. */}
