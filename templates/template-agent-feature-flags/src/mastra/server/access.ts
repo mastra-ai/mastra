@@ -55,7 +55,8 @@ const studioStreamSchema = z.strictObject({
   initialState: z.strictObject({}).optional(),
   requestContext: z.strictObject({ exampleProfile: z.string() }),
   resourceId: z.string().optional(),
-  tracingOptions: z.record(z.string(), z.unknown()).optional(),
+  // Studio can hide more detail. Correlation IDs and release tags are assigned by the server.
+  tracingOptions: z.strictObject({ hideInput: z.boolean().optional(), hideOutput: z.boolean().optional() }).optional(),
   perStep: z.boolean().optional(),
   closeOnSuspend: z.boolean().optional(),
 });

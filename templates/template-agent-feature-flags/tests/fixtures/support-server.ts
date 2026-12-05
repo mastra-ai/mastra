@@ -24,3 +24,13 @@ if (!server.listening) await once(server, 'listening');
 const address = server.address();
 assert.ok(address && typeof address !== 'string');
 process.send?.({ type: 'support-server-ready', port: address.port, suspendedRunId });
+
+process.on('message', async message => {
+  if (message !== 'flush-observability') return;
+  try {
+    await mastra.observability.flush();
+    process.send?.('observability-flushed');
+  } catch {
+    process.send?.('observability-flush-failed');
+  }
+});

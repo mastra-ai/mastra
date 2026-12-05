@@ -1,10 +1,12 @@
 import type { Mastra } from '@mastra/core';
+import type { TracingContext } from '@mastra/core/observability';
 import { z } from 'zod';
 import { supportFlags } from '../configs/feature-flags.ts';
 import { supportSettings } from '../configs/support.ts';
 import { resolvePostHogFlags } from './feature-flags/posthog.ts';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
 import type { FlagExecution, FlagSnapshot, FlagSubject } from './feature-flags/resolver.ts';
+import { startReleaseTelemetry } from './observability.ts';
 
 const supportKeys = Object.values(supportFlags);
 
@@ -44,6 +46,7 @@ export async function generateSupportResponse(
   mastra: Mastra,
   message: string,
   assignment: FlagSnapshot | FlagExecution,
+  tracingContext?: TracingContext,
 ): Promise<SupportResult> {
   const execution = 'snapshot' in assignment ? assignment : undefined;
   const snapshot = 'snapshot' in assignment ? assignment.snapshot : assignment;
@@ -55,9 +58,20 @@ export async function generateSupportResponse(
     (model?.source === 'provider' ? model.payload?.maxSteps : undefined) ?? supportSettings.defaultMaxSteps;
 
   execution?.consume(supportFlags.experimentalModel);
-  const result = await agent.generate(message, { requestContext, maxSteps });
-  if (result.error) throw result.error;
-  return { ...route, answer: result.text };
+  const telemetry = startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext);
+  try {
+    const result = await agent.generate(message, {
+      requestContext,
+      maxSteps,
+      tracingContext: telemetry.tracingContext,
+    });
+    if (result.error) throw result.error;
+    telemetry.finish('success');
+    return { ...route, answer: result.text };
+  } catch (error) {
+    telemetry.finish('error');
+    throw error;
+  }
 }
 
 export async function routeSupport(mastra: Mastra, message: string, subject: FlagSubject) {

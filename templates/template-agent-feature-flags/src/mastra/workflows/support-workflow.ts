@@ -108,13 +108,13 @@ const respond = createStep({
   stateSchema,
   resumeSchema: z.strictObject({ proceed: z.literal(true) }),
   suspendSchema: supportRouteSchema,
-  execute: async ({ mastra, inputData, requestContext, resume, getState, setState, suspend }) => {
+  execute: async ({ mastra, inputData, requestContext, resume, getState, setState, suspend, tracingContext }) => {
     const subject = requireSubject(requestContext);
     const { message, pauseBeforeResponse } = inputData;
 
     if (resume) {
       const snapshot = restoreAssignment(await getState(), subject);
-      return generateSupportResponse(mastra, workflowPrompt(message, snapshot), snapshot);
+      return generateSupportResponse(mastra, workflowPrompt(message, snapshot), snapshot, tracingContext);
     }
 
     const execution = await evaluateSupportFlags(subject);
@@ -136,7 +136,7 @@ const respond = createStep({
       return suspend(route);
     }
 
-    return generateSupportResponse(mastra, workflowPrompt(message, snapshot), execution);
+    return generateSupportResponse(mastra, workflowPrompt(message, snapshot), execution, tracingContext);
   },
 });
 

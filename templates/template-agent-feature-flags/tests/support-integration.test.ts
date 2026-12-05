@@ -12,6 +12,7 @@ import { gunzipSync } from 'node:zlib';
 import { RequestContext } from '@mastra/core/request-context';
 import { supportFlags } from '../src/configs/feature-flags.ts';
 import type { FlagKey } from '../src/mastra/feature-flags/resolver.ts';
+import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
 const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = supportFlags;
 const stableFlags = {
@@ -39,7 +40,23 @@ type ExposureEvent = {
   properties: { $feature_flag: string; $feature_flag_response: string };
 };
 
+type TraceEvent = {
+  event: string;
+  distinct_id?: string;
+  properties: Record<string, unknown>;
+};
+
+type ExportedMetric = {
+  name: string;
+  value: number;
+  traceId?: string;
+  spanId?: string;
+  labels: Record<string, string>;
+  costContext?: { estimatedCost?: number };
+};
+
 const document = '# Sync incident\n- [ ] Check the queue';
+const privateModelError = 'private-fixture-model-error-8d6a';
 const expectedAnalysis = { wordCount: 5, headings: ['Sync incident'], actionItems: ['Check the queue'] };
 const stableDecision = { documentAnalysis: false, modelVariant: 'stable', workflowVariant: 'stable' };
 const betaDecision = { documentAnalysis: true, modelVariant: 'beta', workflowVariant: 'beta' };
@@ -49,11 +66,18 @@ const demoTokens = {
   DEMO_CHARLIE_TOKEN: 'fixture-token-charlie',
 };
 
-async function supportServices(t: TestContext, flags: (userId: string) => Partial<Record<FlagKey, boolean | string>>) {
+async function supportServices(
+  t: TestContext,
+  flags: (userId: string) => Partial<Record<FlagKey, boolean | string>>,
+  telemetry?: { reject?: 'posthog' | 'platform' },
+) {
   const evaluations: string[] = [];
   const targeting: { userId: string; organizationId: string }[] = [];
   const requests: ModelRequest[] = [];
   const exposures: ExposureEvent[] = [];
+  const traces: TraceEvent[] = [];
+  const metrics: ExportedMetric[] = [];
+  const rejected: string[] = [];
   let confirmExposure: () => void;
   const exposureReceived = new Promise<void>(resolve => {
     confirmExposure = resolve;
@@ -83,6 +107,32 @@ async function supportServices(t: TestContext, flags: (userId: string) => Partia
       return;
     }
 
+    if (request.url === '/i/v0/ai/batch/' || request.url === '/i/v1/ai/events') {
+      const buffer = Buffer.concat(chunks);
+      const body = request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer;
+      const { batch }: { batch: TraceEvent[] } = JSON.parse(body.toString());
+      if (telemetry?.reject === 'posthog') {
+        rejected.push('posthog');
+        response.writeHead(401).end();
+      } else {
+        traces.push(...batch);
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ status: 1 }));
+      }
+      return;
+    }
+
+    if (request.url?.endsWith('/metrics/publish')) {
+      if (telemetry?.reject === 'platform') {
+        rejected.push('platform');
+        response.writeHead(401).end();
+      } else {
+        metrics.push(...(JSON.parse(Buffer.concat(chunks).toString()).metrics as ExportedMetric[]));
+        response.writeHead(204).end();
+      }
+      return;
+    }
+
     if (request.url === '/wait-for-exposure') {
       await exposureReceived;
       response.writeHead(204).end();
@@ -97,6 +147,11 @@ async function supportServices(t: TestContext, flags: (userId: string) => Partia
     const body: ModelRequest = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
     const content = JSON.stringify(body.input);
+    if (content.includes(privateModelError)) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { message: privateModelError, type: 'invalid_request_error' } }));
+      return;
+    }
     const useTool =
       content.includes('Analyze the supplied document') &&
       body.tools?.some(tool => tool.name === 'analyzeDocument') &&
@@ -151,8 +206,13 @@ async function supportServices(t: TestContext, flags: (userId: string) => Partia
     OPENAI_API_KEY: 'support-test-key',
     POSTHOG_HOST: url,
     POSTHOG_PROJECT_API_KEY: 'phc_support_test',
+    MASTRA_PLATFORM_ACCESS_TOKEN: telemetry ? 'fixture-platform-token' : '',
+    MASTRA_CLOUD_ACCESS_TOKEN: '',
+    MASTRA_PROJECT_ID: 'fixture-project',
+    MASTRA_CLOUD_TRACES_ENDPOINT: '',
+    MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT: url,
   };
-  return { evaluations, targeting, requests, exposures, env };
+  return { evaluations, targeting, requests, exposures, traces, metrics, rejected, env };
 }
 
 test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, async t => {
@@ -243,11 +303,12 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
   assert.match(refused.error.message, /trusted support subject/);
   assert.deepEqual(evaluations, ['alice', 'alice', 'alice', 'alice']);
   assert.equal(requests.length, 6);
+  await mastra.observability.flush();
 });
 
 test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000 }, async t => {
   let flags: Record<string, boolean | string> = betaFlags;
-  const { evaluations, requests, exposures, env } = await supportServices(t, () => flags);
+  const { evaluations, requests, exposures, metrics, env } = await supportServices(t, () => flags, {});
   const fixture = fileURLToPath(new URL('./fixtures/support-restart.ts', import.meta.url));
 
   async function run(operation: string, ...ids: string[]) {
@@ -262,6 +323,7 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
   const runIds: string[] = await run('suspend');
   assert.deepEqual(evaluations, ['alice', 'alice', 'alice']);
   assert.equal(requests.length, 0);
+  assert.ok(!metrics.some(metric => metric.name.startsWith('support_release_')));
   assert.deepEqual(
     exposures.map(event => ({
       flag: event.properties.$feature_flag,
@@ -280,6 +342,21 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
   assert.deepEqual(
     requests.map(request => request.model),
     ['gpt-5-mini', 'gpt-5-mini', 'gpt-5-nano'],
+  );
+  assert.deepEqual(
+    metrics
+      .filter(metric => metric.name === 'support_release_executions')
+      .map(metric => [
+        metric.labels.release_experimentalModel_value,
+        metric.labels.release_experimentalModel_source,
+        metric.labels.release_outcome,
+      ])
+      .toSorted(),
+    [
+      ['beta', 'provider', 'success'],
+      ['beta', 'provider', 'success'],
+      ['stable', 'provider', 'success'],
+    ],
   );
 });
 
@@ -336,7 +413,19 @@ async function startSupportServer(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(12_000),
     });
-  return { request, suspendedRunId: ready.suspendedRunId };
+  const flushObservability = async () => {
+    const done = once(child, 'message', { signal: AbortSignal.timeout(15_000) });
+    child.send('flush-observability');
+    const [message] = await done;
+    assert.equal(message, 'observability-flushed');
+  };
+  const waitForExposure = async () => {
+    const response = await fetch(new URL('/wait-for-exposure', env.POSTHOG_HOST), {
+      signal: AbortSignal.timeout(12_000),
+    });
+    assert.equal(response.status, 204);
+  };
+  return { request, suspendedRunId: ready.suspendedRunId, flushObservability, waitForExposure };
 }
 
 function bearer(token: string) {
@@ -364,7 +453,7 @@ test('requires_unique_demo_credentials_and_a_loopback_development_launch', async
 
 test('shares_router_across_studio_and_verified_http_identity', { timeout: 40_000 }, async t => {
   const { targeting, requests, env } = await supportServices(t, userId => (userId === 'bob' ? betaFlags : stableFlags));
-  const { request } = await startSupportServer(t, env, 'studio');
+  const { request, flushObservability } = await startSupportServer(t, env, 'studio');
   const presets = {
     Alice: { exampleProfile: 'alice' },
     Bob: { exampleProfile: 'bob' },
@@ -444,6 +533,7 @@ test('shares_router_across_studio_and_verified_http_identity', { timeout: 40_000
     ],
   );
   assert.equal(requests.length, 5);
+  await flushObservability();
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {
@@ -537,4 +627,255 @@ test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeou
   assert.equal(chosen.agentId, 'support-agent');
   assert.deepEqual(evaluations, ['alice', 'bob']);
   assert.equal(requests.length, 1);
+  await Promise.all([studio.flushObservability(), hosted.flushObservability()]);
+});
+
+test('exports_correlated_release_metrics_and_private_traces', { timeout: 40_000 }, async t => {
+  const { evaluations, exposures, metrics, traces, requests, env } = await supportServices(
+    t,
+    userId => (userId === 'bob' ? betaFlags : stableFlags),
+    {},
+  );
+  const { request, flushObservability, waitForExposure } = await startSupportServer(t, env, 'studio');
+  const privatePrompt = 'private-fixture-message-8d6a';
+  const message = 'Analyze the supplied document:\n' + document + '\n' + privatePrompt;
+  const alice = bearer(demoTokens.DEMO_ALICE_TOKEN);
+  const studio = { ...studioHeaders, ...alice };
+  const { runId } = JSON.parse(await requireStatus(await request(workflowPath + '/create-run', studio, {}), 200));
+  const streamPath = workflowPath + '/stream?runId=' + runId;
+  await requireStatus(
+    await request(streamPath, studio, {
+      inputData: { message },
+      requestContext: { exampleProfile: 'bob' },
+      tracingOptions: {
+        traceId: '00000000000000000000000000000001',
+        rootSpanName: 'support-release',
+        metadata: { release_outcome: 'success' },
+      },
+    }),
+    400,
+  );
+  const [http, workflow] = await Promise.all([
+    request('/demo/support', alice, { message, userId: 'untrusted-target-8d6a' }),
+    request(streamPath, studio, {
+      inputData: { message },
+      requestContext: { exampleProfile: 'bob' },
+      tracingOptions: { hideInput: false, hideOutput: false },
+    }),
+  ]);
+  assert.equal(JSON.parse(await requireStatus(http, 200)).agentId, 'support-agent');
+  await requireStatus(workflow, 200);
+  const completed = JSON.parse(await requireStatus(await request(workflowPath + '/runs/' + runId, studio), 200));
+  assert.deepEqual(completed.result.decisions, betaDecision);
+  assert.equal(completed.result.answer, 'Check the sync queue.');
+  assert.deepEqual(evaluations.toSorted(), ['alice', 'bob']);
+  assert.ok(requests.some(call => JSON.stringify(call.input).includes(privatePrompt)));
+
+  await flushObservability();
+  await waitForExposure();
+  assert.deepEqual(exposures.map(exposure => exposure.properties.$feature_flag_response).toSorted(), [
+    'beta',
+    'stable',
+  ]);
+
+  const outcomes = metrics.filter(metric => metric.name === 'support_release_executions');
+  assert.equal(outcomes.length, 2);
+  const tracedExecutions = new Set<string>();
+  for (const [variant, agentId, model, modelCalls] of [
+    ['stable', 'support-agent', 'gpt-5-nano', 1],
+    ['beta', 'support-agent-v2', 'gpt-5-mini', 2],
+  ] as const) {
+    const outcome = outcomes.find(metric => metric.labels.release_experimentalModel_value === variant);
+    assert.ok(outcome);
+    assert.equal(outcome.value, 1);
+    assert.equal(outcome.labels.release_agent, agentId);
+    assert.equal(outcome.labels.release_experimentalModel_source, 'provider');
+    assert.equal(outcome.labels.release_experimentalModel_fallback, 'none');
+    assert.equal(outcome.labels.release_outcome, 'success');
+    assert.match(outcome.traceId ?? '', /^[a-f0-9]{32}$/);
+    assert.match(outcome.spanId ?? '', /^[a-f0-9]{16}$/);
+    tracedExecutions.add(outcome.traceId!);
+    assert.ok(
+      metrics.some(
+        metric =>
+          metric.name === 'support_release_duration_ms' &&
+          metric.spanId === outcome.spanId &&
+          Number.isFinite(metric.value) &&
+          metric.value > 0,
+      ),
+    );
+    const trace = traces.filter(event => event.properties.$ai_trace_id === outcome.traceId);
+    assert.ok(
+      trace.some(
+        event =>
+          event.properties.$ai_span_name === 'support-release' &&
+          (event.event === '$ai_trace' || event.properties.$ai_span_id === outcome.spanId) &&
+          event.properties.release_experimentalModel_value === variant &&
+          event.properties.release_outcome === 'success',
+      ),
+    );
+    assert.ok(
+      trace.some(
+        event =>
+          event.event === '$ai_generation' &&
+          event.properties.$ai_model === model &&
+          event.properties.$ai_input_tokens === 30 &&
+          event.properties.$ai_output_tokens === 8,
+      ),
+    );
+    for (const [name, count] of [
+      ['mastra_model_total_input_tokens', 30 * modelCalls],
+      ['mastra_model_total_output_tokens', 8 * modelCalls],
+    ] as const) {
+      const usage = metrics.filter(metric => metric.name === name && metric.traceId === outcome.traceId);
+      assert.ok(
+        usage.some(metric => metric.value === count && (metric.costContext?.estimatedCost ?? 0) > 0),
+        JSON.stringify(usage.map(metric => ({ name: metric.name, value: metric.value, cost: metric.costContext }))),
+      );
+    }
+    if (variant === 'beta') {
+      assert.ok(
+        trace.some(
+          event => event.event === '$ai_trace' && String(event.properties.$ai_span_name).includes('support-workflow'),
+        ),
+      );
+    }
+  }
+  assert.equal(tracedExecutions.size, 2);
+
+  const toolCalls = requests
+    .findLast(call => call.model === 'gpt-5-mini')
+    ?.input.flatMap(item =>
+      typeof item === 'object' &&
+      item !== null &&
+      'type' in item &&
+      item.type === 'function_call' &&
+      'name' in item &&
+      typeof item.name === 'string'
+        ? [item.name]
+        : [],
+    );
+  assert.ok(toolCalls);
+  assert.deepEqual(toolCalls, ['analyzeDocument']);
+  const policy = await releasePolicyScorer.run({
+    input: { task: 'document-analysis', documentAnalysisEnabled: completed.result.decisions.documentAnalysis },
+    output: { toolNames: toolCalls },
+  });
+  assert.equal(policy.score, 1);
+
+  const failed = await request('/demo/support', alice, { message: privateModelError });
+  assert.equal(failed.status, 500);
+  await flushObservability();
+  const failure = metrics.find(
+    metric => metric.name === 'support_release_executions' && metric.labels.release_outcome === 'error',
+  );
+  assert.ok(failure?.traceId);
+  assert.ok(
+    traces.some(
+      event => event.properties.$ai_trace_id === failure.traceId && event.properties.release_outcome === 'error',
+    ),
+  );
+
+  const exported = JSON.stringify({ metrics, traces });
+  for (const privateValue of [
+    privatePrompt,
+    privateModelError,
+    'untrusted-target-8d6a',
+    demoTokens.DEMO_ALICE_TOKEN,
+    'fixture-platform-token',
+    'support-test-key',
+    'Check the sync queue.',
+    'Sync incident',
+    'Check the queue',
+    '"alice"',
+    '"bob"',
+    '"globex"',
+    '"acme"',
+    '"featureFlags"',
+    '"checkpoint"',
+  ]) {
+    assert.ok(!exported.includes(privateValue), 'A private value crossed a release telemetry boundary');
+  }
+  assert.ok(outcomes.every(metric => Object.values(metric.labels).every(value => !tracedExecutions.has(value))));
+});
+
+test('isolates_telemetry_failures_and_labels_fallback', { timeout: 45_000 }, async t => {
+  for (const reject of ['posthog', 'platform'] as const) {
+    await t.test('keeps support and the other sink available when ' + reject + ' rejects telemetry', async scenario => {
+      const { env, evaluations, traces, metrics, rejected } = await supportServices(
+        scenario,
+        userId => (userId === 'alice' ? stableFlags : userId === 'bob' ? betaFlags : { [workflowV2]: false }),
+        { reject },
+      );
+      const { request, flushObservability } = await startSupportServer(scenario, env, 'hosted');
+      const expected = [stableDecision, betaDecision, stableDecision];
+      const responses = await Promise.all(
+        Object.values(demoTokens).map(token => request('/demo/support', bearer(token), { message: supportMessage })),
+      );
+      for (const [index, response] of responses.entries()) {
+        const answer = JSON.parse(await requireStatus(response, 200));
+        assert.deepEqual(answer.decisions, expected[index]);
+        assert.equal(answer.answer, 'Check the sync queue.');
+      }
+      assert.deepEqual(evaluations.toSorted(), ['alice', 'bob', 'charlie']);
+
+      await flushObservability();
+      assert.ok(rejected.includes(reject), 'The configured sink actually rejected telemetry');
+      const decisions =
+        reject === 'posthog'
+          ? metrics.filter(metric => metric.name === 'support_release_executions').map(metric => metric.labels)
+          : traces.filter(event => event.properties.$ai_span_name === 'support-release').map(event => event.properties);
+      assert.equal(decisions.length, 3);
+      assert.deepEqual(
+        decisions
+          .map(fields => [
+            fields.release_experimentalModel_value,
+            fields.release_experimentalModel_source,
+            fields.release_experimentalModel_fallback,
+            fields.release_workflowV2_source,
+          ])
+          .toSorted(),
+        [
+          ['beta', 'provider', 'none', 'provider'],
+          ['stable', 'default', 'missing', 'provider'],
+          ['stable', 'provider', 'none', 'provider'],
+        ],
+      );
+    });
+  }
+
+  await t.test('keeps PostHog and support available after a Platform configuration error', async scenario => {
+    const { env, traces, metrics } = await supportServices(scenario, () => stableFlags, {});
+    const { request, flushObservability } = await startSupportServer(
+      scenario,
+      { ...env, MASTRA_PLATFORM_OBSERVABILITY_ENDPOINT: 'invalid-collector' },
+      'hosted',
+    );
+    const response = await request('/demo/support', bearer(demoTokens.DEMO_ALICE_TOKEN), {
+      message: supportMessage,
+    });
+    assert.equal(JSON.parse(await requireStatus(response, 200)).answer, 'Check the sync queue.');
+    await flushObservability();
+    assert.ok(traces.some(event => event.properties.$ai_span_name === 'support-release'));
+    assert.deepEqual(metrics, []);
+  });
+
+  await t.test('scores expected and off-policy tool calls on known tasks', async () => {
+    for (const [task, documentAnalysisEnabled, toolNames, expected] of [
+      ['document-analysis', true, ['analyzeDocument'], 1],
+      ['document-analysis', true, [], 0],
+      ['document-analysis', true, ['analyzeDocument', 'unrecognizedTool'], 0],
+      ['document-analysis', false, [], 1],
+      ['document-analysis', false, ['analyzeDocument'], 0],
+      ['general-support', true, [], 1],
+      ['general-support', true, ['analyzeDocument'], 0],
+    ] as const) {
+      const result = await releasePolicyScorer.run({
+        input: { task, documentAnalysisEnabled },
+        output: { toolNames: [...toolNames] },
+      });
+      assert.equal(result.score, expected, JSON.stringify({ task, documentAnalysisEnabled, toolNames }));
+    }
+    await assert.rejects(releasePolicyScorer.run({ output: { toolNames: [] } }));
+  });
 });

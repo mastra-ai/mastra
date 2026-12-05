@@ -27,6 +27,7 @@ async function resume(runId: string) {
   return run.resume({ resumeData: { proceed: true }, requestContext: context() });
 }
 
+let payload: unknown;
 if (process.argv[2] === 'suspend') {
   const runIds = [];
   for (let index = 0; index < 3; index++) runIds.push(await suspendSupportRequest());
@@ -35,7 +36,7 @@ if (process.argv[2] === 'suspend') {
     signal: AbortSignal.timeout(12_000),
   });
   assert.equal(exposure.status, 204);
-  console.log(JSON.stringify(runIds));
+  payload = runIds;
 } else {
   const [, , , originalId, invalidId, unrelatedId] = process.argv;
   const store = await mastra.getStorage()?.getStore('workflows');
@@ -61,5 +62,8 @@ if (process.argv[2] === 'suspend') {
     requestContext: context(),
   });
   assert.equal(fresh.status, 'success');
-  console.log(JSON.stringify({ original: original.result, unrelated: unrelated.result, fresh: fresh.result }));
+  payload = { original: original.result, unrelated: unrelated.result, fresh: fresh.result };
 }
+
+await mastra.shutdown();
+console.log(JSON.stringify(payload));
