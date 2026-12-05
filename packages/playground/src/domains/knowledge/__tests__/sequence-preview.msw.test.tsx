@@ -27,7 +27,10 @@ import {
 
 const base = `${TEST_BASE_URL}/api/knowledge/main`;
 
-function setup({ runbookItems = steps, runbookCursor = 'more' as string | null } = {}) {
+function setup({
+  runbookItems = steps,
+  runbookCursor = 'more',
+}: { runbookItems?: KnowledgeSequenceResponse['items']; runbookCursor?: string | null } = {}) {
   const previews: URLSearchParams[] = [];
   const levelParents: Array<string | null> = [];
   server.use(
@@ -90,9 +93,14 @@ function Explorer({
 
 function render({
   selectedPageId = 'plain',
-  view = 'page' as KnowledgeExplorerView,
+  view = 'page',
   previews = true,
   graph = previewGraph,
+}: {
+  selectedPageId?: string;
+  view?: KnowledgeExplorerView;
+  previews?: boolean;
+  graph?: KnowledgeGraphResponse;
 } = {}) {
   const onSelect = vi.fn();
   const onViewChange = vi.fn();
