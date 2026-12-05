@@ -83,7 +83,8 @@ function ensurePrivateDir(path: string, uid: number): string {
 /**
  * The directory that holds every resource's signal socket directory.
  *
- * `MASTRACODE_SIGNALS_SOCKET_ROOT` (absolute) wins. Otherwise it is `mc` in a
+ * `MASTRACODE_SIGNALS_SOCKET_ROOT` (absolute) wins and is used as given, without
+ * the private-directory check, so it can point at a directory the user manages. Otherwise it is `mc` in a
  * directory only this user can write to: `$TMPDIR` on macOS, `$XDG_RUNTIME_DIR`
  * (or `/run/user/<uid>`) elsewhere, falling back to `<tmp>/mc-<uid>`. The
  * directory is created with mode 0700 and refused, with an error, if it is a
