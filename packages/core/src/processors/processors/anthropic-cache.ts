@@ -174,7 +174,9 @@ export class AnthropicCacheProcessor implements Processor<'anthropic-cache'> {
     const out = [...prompt];
     const chatRoute = Boolean((apiProviderId ?? model?.provider)?.endsWith('.chat'));
     const memory = new Set(messageList?.getSystemMessages(OBSERVATIONAL_MEMORY_TAG).map(message => message.content));
-    const otherMarks = Array.isArray(state?.[STATE_OTHER_MARKS_KEY]) ? (state[STATE_OTHER_MARKS_KEY] as CacheMark[]) : [];
+    const otherMarks = Array.isArray(state?.[STATE_OTHER_MARKS_KEY])
+      ? (state[STATE_OTHER_MARKS_KEY] as CacheMark[])
+      : [];
     const marks = [...otherMarks, ...promptMarks(out)];
     for (const index of new Set(cacheMarkCandidates(out, chatRoute, memory))) {
       if (index < 0 || marks.length >= MAX_ANTHROPIC_CACHE_MARKS) continue;

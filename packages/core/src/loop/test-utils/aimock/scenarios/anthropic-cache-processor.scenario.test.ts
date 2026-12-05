@@ -114,11 +114,12 @@ describeForAllEngines('AIMock loop scenario: Anthropic cache processor', engine 
     const [body] = sentBodies as [WireBody & { cache_control?: unknown }];
     expect(body.cache_control).toEqual({ type: 'ephemeral' });
     // Two caller marks + automatic caching leave one breakpoint; it goes on the end of the system prompt.
+    // The caller marks have no TTL (5m), and Anthropic rejects a 1h mark after a 5m one, so it is 5m too.
     expect(countMarks(body)).toBe(4);
     expect(body.system?.map(block => block.cache_control ?? null)).toEqual([
       { type: 'ephemeral' },
       { type: 'ephemeral' },
-      { type: 'ephemeral', ttl: '1h' },
+      { type: 'ephemeral', ttl: '5m' },
     ]);
   });
 });
