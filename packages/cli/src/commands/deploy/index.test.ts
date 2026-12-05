@@ -1295,13 +1295,16 @@ describe('pollEnvironmentDeploy', () => {
     expect(pollCount()).toBe(1);
   });
 
-  it.each(['running', 'failed', 'stopped'])('returns an actual %s deployment without retrying', async status => {
-    statusResponses.push(() => statusResponse(status));
-    await expect(run()).resolves.toMatchObject({ status });
-    expect(pollCount()).toBe(1);
-    expect(p.log.warn).not.toHaveBeenCalled();
-    expect(p.log.info).not.toHaveBeenCalled();
-  });
+  it.each(['running', 'sleeping', 'failed', 'stopped', 'crashed', 'cancelled'])(
+    'returns an actual %s deployment without retrying',
+    async status => {
+      statusResponses.push(() => statusResponse(status));
+      await expect(run()).resolves.toMatchObject({ status });
+      expect(pollCount()).toBe(1);
+      expect(p.log.warn).not.toHaveBeenCalled();
+      expect(p.log.info).not.toHaveBeenCalled();
+    },
+  );
 
   it('recovers from a 401 using the refreshed token', async () => {
     statusResponses.push(

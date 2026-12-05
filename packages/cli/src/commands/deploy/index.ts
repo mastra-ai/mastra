@@ -56,6 +56,10 @@ import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
 import { getOverwrittenEnvKeys } from './env-vars.js';
 import { assertDeployDir } from './validate-dir.js';
 
+// `sleeping` is a healthy serverless deploy that has scaled to zero.
+const SUCCESSFUL_DEPLOY_STATUSES = new Set(['running', 'sleeping']);
+const TERMINAL_DEPLOY_STATUSES = new Set([...SUCCESSFUL_DEPLOY_STATUSES, 'failed', 'stopped', 'crashed', 'cancelled']);
+
 /**
  * Derive the public studio/server URLs from the environment slug.
  * These are the user-facing URLs, not the internal Railway instanceUrl.
@@ -1446,7 +1450,7 @@ export async function pollEnvironmentDeploy(
         }
         lastError = undefined;
         const { deploy } = result;
-        if (deploy.status === 'running' || deploy.status === 'failed' || deploy.status === 'stopped') {
+        if (TERMINAL_DEPLOY_STATUSES.has(deploy.status)) {
           return deploy;
         }
       }
@@ -2024,7 +2028,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     collectLogs: collectedLogs,
   });
 
-  if (finalStatus.status === 'running') {
+  if (SUCCESSFUL_DEPLOY_STATUSES.has(finalStatus.status)) {
     p.log.info(`  Studio: ${pc.cyan(publicUrls.studioUrl)}`);
     p.log.info(`  ${publicUrls.serverLabel}: ${pc.cyan(publicUrls.serverUrl)}`);
     p.outro(`Deploy succeeded in ${elapsed(performance.now() - tTotal)}!`);
