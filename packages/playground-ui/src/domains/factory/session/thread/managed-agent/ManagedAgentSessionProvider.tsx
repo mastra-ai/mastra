@@ -541,8 +541,9 @@ export function ManagedAgentSessionProvider({
   const { catalog } = useChatModelCatalogRead({
     factoryId: undefined,
     kind: 'user',
-    // A draft has no session to read a session catalog for, so it reads the settings catalog.
-    draftSessionId: routedThreadId ? undefined : 'draft',
+    // A draft has no session to read a session catalog for, so it reads the settings catalog. A minted thread id names
+    // the draft, so the session it becomes is known as the draft's own.
+    draftSessionId: routedThreadId ? undefined : (threadId ?? 'draft'),
     sessionId: routedThreadId ?? '',
     resourceId,
     threadId: routedThreadId ?? '',
@@ -628,9 +629,10 @@ export function ManagedAgentSessionProvider({
                 resourceId,
                 threadId: routedThreadId,
               })
-              // Queued or refused, the prompt is no longer this session's to show.
-              .finally(() => {
+              // A queued prompt shows until the server's copy, keyed as the prompt, replaces it; a refused one goes.
+              .catch((error: unknown) => {
                 if (shownMessageId) dropShownPrompt(shownMessageId);
+                throw error;
               })
           );
         }

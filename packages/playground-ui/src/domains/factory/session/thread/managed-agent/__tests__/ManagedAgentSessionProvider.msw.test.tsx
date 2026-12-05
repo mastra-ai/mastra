@@ -809,7 +809,10 @@ describe('ManagedAgentSessionProvider', () => {
       });
     });
 
-    it('keeps a queued follow-up one bubble from the moment it shows', async () => {
+    it.each([
+      { order: 'the server shows it before the queue answers', answerFirst: false },
+      { order: 'the queue answers before the server shows it', answerFirst: true },
+    ])('keeps a queued follow-up one bubble from the moment it shows, when $order', async ({ answerFirst }) => {
       const answer = Promise.withResolvers<void>();
       let queued: unknown;
       server.use(
@@ -819,11 +822,14 @@ describe('ManagedAgentSessionProvider', () => {
           return HttpResponse.json({ accepted: true, signal: { id: 'signal-2' } });
         }),
       );
+      const queuedFollowUp = Promise.withResolvers<void>();
       function FollowUp() {
         const { localUser } = useChatTranscript();
         const { followUp } = useChatSessionActions();
         const queue = () =>
-          void followUp?.({ text: 'And after lunch?', shownMessageId: localUser('And after lunch?') });
+          void followUp?.({ text: 'And after lunch?', shownMessageId: localUser('And after lunch?') })?.then(() =>
+            queuedFollowUp.resolve(),
+          );
         return <button onClick={queue}>Queue</button>;
       }
       const thread = serveThread([]);
@@ -840,7 +846,15 @@ describe('ManagedAgentSessionProvider', () => {
       await waitFor(() => expect(queued).toBeDefined());
       const clientMessageId = JSON.stringify(queued).match(/"clientMessageId":"([^"]+)"/)?.[1];
       expect(clientMessageId).toBeDefined();
+      const answerQueue = async () => {
+        await act(async () => {
+          answer.resolve();
+          await queuedFollowUp.promise;
+        });
+        expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+      };
 
+      if (answerFirst) await answerQueue();
       await thread.emit({
         type: 'data-user-message-pending',
         runId: 'run-1',
@@ -853,9 +867,7 @@ describe('ManagedAgentSessionProvider', () => {
         },
       });
       expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
-
-      await act(async () => answer.resolve());
-      expect(screen.getAllByText('And after lunch?')).toEqual([bubble]);
+      if (!answerFirst) await answerQueue();
     });
   });
 
