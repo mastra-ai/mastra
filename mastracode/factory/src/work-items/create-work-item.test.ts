@@ -34,7 +34,11 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
   });
   const create = (
     input: CreateWorkItemInput,
-    { withRoutes = true, evaluator }: { withRoutes?: boolean; evaluator?: 'route-list' } = {},
+    {
+      withRoutes = true,
+      evaluator,
+      userId = 'user-1',
+    }: { withRoutes?: boolean; evaluator?: 'route-list'; userId?: string } = {},
   ) =>
     createFactoryWorkItem({
       workItems: seed.workItems,
@@ -42,7 +46,7 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
       boardEngine: new DispatcherBoardEngine({ transitionService, workItems: seed.workItems, boards }),
       audit: async () => {},
       orgId: 'org-1',
-      userId: 'user-1',
+      userId,
       factoryProjectId: project.id,
       input,
       ...(withRoutes ? { intakeRoutes: seed.boards } : {}),
@@ -92,6 +96,22 @@ describe('createFactoryWorkItem with intake routes', () => {
     const decisions = await seed.workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.filter(decision => decision.workItemId === created.item.id).length).toBeGreaterThan(0);
     for (const decision of decisions) expect(decision).toMatchObject({ approvedAt: null, approvedBy: null });
+  });
+
+  it('records the person who files a card, here a Slack sender, as who it is for, past the route move', async () => {
+    const { create, seed } = await setup([toPlanning]);
+    const created = await create({ title: 'Write the guide', metadata: { labels: ['docs'] } }, { userId: 'slack-ada' });
+    expect(created).toMatchObject({ status: 'created', item: { createdBy: 'slack-ada', stages: ['planning'] } });
+    if (created.status !== 'created') return;
+    expect((await seed.workItems.get({ orgId: 'org-1', id: created.item.id }))?.requestedBy).toBe('slack-ada');
+  });
+
+  it('records nobody when an agent in a Factory-run session files the card', async () => {
+    const { create, seed, project } = await setup();
+    const created = await create({ title: 'Follow-up' }, { userId: `factory-project:${project.id}` });
+    expect(created.status).toBe('created');
+    if (created.status !== 'created') return;
+    expect((await seed.workItems.get({ orgId: 'org-1', id: created.item.id }))?.requestedBy).toBeNull();
   });
 
   it('leaves a card no route matches in the default first phase', async () => {

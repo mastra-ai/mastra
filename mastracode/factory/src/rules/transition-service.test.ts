@@ -1122,6 +1122,50 @@ describe('FactoryTransitionService', () => {
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.autonomyArmedAt).toBeNull();
   });
 
+  it('records the first person who moves a card as who it is for, and no agent, rule or later person', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+      boards: createTriageWorkRegistry(),
+    });
+    const requestedBy = async (id: string) => (await storage.get({ orgId: 'org-1', id }))?.requestedBy;
+
+    const unasked = await createItem(storage, { stages: ['intake'] });
+    const byRule = await service.transition({
+      ...request(unasked, { stage: 'triage' }),
+      actor: { type: 'human', id: 'user-1' },
+      ingress: { type: 'rule', identity: 'rule-1' },
+    });
+    assert(byRule.status === 'accepted');
+    const byFactory = await service.transition({
+      ...request(unasked, { stage: 'intake', expectedRevision: byRule.revision, identity: 'factory-1' }),
+      actor: { type: 'human', id: 'factory-project:project-1' },
+    });
+    assert(byFactory.status === 'accepted');
+    const byAgent = await service.transition({
+      ...request(unasked, { stage: 'triage', expectedRevision: byFactory.revision, identity: 'agent-1' }),
+      actor: { type: 'agent', bindingId: 'binding-1', role: 'triage' },
+      ingress: { type: 'agent', identity: 'agent-1' },
+    });
+    assert(byAgent.status === 'accepted');
+    expect(await requestedBy(unasked.id)).toBeNull();
+
+    const asked = await createItem(storage, { stages: ['intake'], sourceKey: 'asked' });
+    const byPerson = await service.transition({
+      ...request(asked, { stage: 'triage', identity: 'person-1' }),
+      actor: { type: 'human', id: 'ada' },
+    });
+    assert(byPerson.status === 'accepted');
+    expect(await requestedBy(asked.id)).toBe('ada');
+    const bySecondPerson = await service.transition({
+      ...request(asked, { stage: 'intake', expectedRevision: byPerson.revision, identity: 'person-2' }),
+      actor: { type: 'human', id: 'grace' },
+    });
+    assert(bySecondPerson.status === 'accepted');
+    expect(await requestedBy(asked.id)).toBe('ada');
+  });
+
   it('queues an urgent wake-up when a move has no skill follow-up', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const item = await createItem(storage, { stages: ['triage'] });

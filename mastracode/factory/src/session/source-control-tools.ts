@@ -1,4 +1,5 @@
 import {
+  isHumanActorId,
   isPullRequestCard,
   legacyGithubWorkItemBranch,
   mergeRequestNumberFromBranch,
@@ -11,7 +12,12 @@ import { createTool } from '@mastra/core/tools';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
 
 import { z } from 'zod';
-import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
+import {
+  FACTORY_INTERACTIVE_KEY,
+  getFactoryAuthOrgId,
+  getFactoryAuthUserFromContext,
+  getFactoryAuthUserId,
+} from '../auth.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { IntegrationConnection } from '../capabilities/connection.js';
 import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
@@ -36,10 +42,11 @@ import type {
   SourceControlSession,
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
-import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { FACTORY_SLACK_SENDER_KEY } from '../tools/scope.js';
 import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories } from './environment-repositories.js';
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
-import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
+import { slackPullRequestRequester } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
 import { resolveWorkItemRepository } from './work-item-repository.js';
 
@@ -65,6 +72,46 @@ interface SessionTarget {
   factoryProjectId: string;
   /** True when this is the session's own repository. */
   ownRepository: boolean;
+}
+
+type SessionWorkItems = Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
+
+/**
+ * The person a write from this session is for, or `undefined` for none. Platform labels the
+ * write with them and GitHub assigns them to pull requests it opens; the credentials stay
+ * the session's either way. A Slack sender steering the turn is who asked for it, as is a
+ * person signed in to the turn. Otherwise a work item's session writes for the person
+ * who asked for the work: its runs are the Factory's, and a run a rule started still
+ * serves them. A card no person ever touched names nobody.
+ */
+async function attributedUserId(
+  requestContext: RequestContext,
+  target: Pick<SessionTarget, 'userId'>,
+  workItems: SessionWorkItems | undefined,
+): Promise<string | undefined> {
+  const sender = requestContext.get(FACTORY_SLACK_SENDER_KEY) as { userId: string } | undefined;
+  if (sender) return slackPullRequestRequester(requestContext)?.userId;
+  const signedIn = requestContext.get(FACTORY_INTERACTIVE_KEY) === true && isHumanActorId(target.userId);
+  const item = signedIn ? undefined : await boundWorkItem(requestContext, workItems);
+  if (item === undefined) return isHumanActorId(target.userId) ? target.userId : undefined;
+  // Cards filed before requests were recorded name the person who filed them.
+  return item.requestedBy ?? (isHumanActorId(item.createdBy) ? item.createdBy : undefined);
+}
+
+/** The work item the session runs for; `undefined` when it runs for none. */
+async function boundWorkItem(
+  requestContext: RequestContext,
+  workItems: SessionWorkItems | undefined,
+): Promise<Pick<Card, 'requestedBy' | 'createdBy'> | undefined> {
+  if (!workItems) return undefined;
+  try {
+    const binding = await findSessionRunBinding(requestContext, workItems);
+    if (!binding) return undefined;
+    const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+    return item?.factoryProjectId === binding.factoryProjectId ? item : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 type ReviewEvent = 'approve' | 'request-changes' | 'comment';
@@ -304,22 +351,11 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
-  const creatorUserIds = async (): Promise<string[]> => {
-    if (!workItems) return [];
-    try {
-      const binding = await findSessionRunBinding(requestContext, workItems);
-      if (!binding) return [];
-      const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-      return item?.factoryProjectId === binding.factoryProjectId ? [item.createdBy] : [];
-    } catch {
-      return [];
-    }
-  };
-  const requester = slackPullRequestRequester(requestContext);
-  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(await creatorUserIds())])];
+  // Who this turn's writes are for; a brokered write re-resolves it, as the card may gain a requester mid-run.
+  const forUserId = await attributedUserId(requestContext, { userId: identity.userId }, workItems);
   const logins =
-    guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
-      ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
+    forUserId && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
+      ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins([forUserId]).catch(() => [])
       : [];
   const assignmentGuidance = logins.length
     ? ' Verified linked GitHub participants: ' +
@@ -339,7 +375,7 @@ export async function createSourceControlTools({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: await attributedUserId(requestContext, target, workItems),
   });
 
   const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
@@ -541,11 +577,8 @@ export async function createSourceControlTools({
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
-        const additionalAssigneeUserIds = await creatorUserIds();
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
-          assigneeUserId: pullRequestAssigneeUserId(requestContext),
-          ...(additionalAssigneeUserIds.length ? { additionalAssigneeUserIds } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,
@@ -933,10 +966,12 @@ export async function resolveReviewedChangeRequest({
   requestContext,
   providers,
   boundChangeRequestId,
+  workItems,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   boundChangeRequestId: () => Promise<string | undefined>;
+  workItems?: SessionWorkItems;
 }): Promise<ReviewedChangeRequest | undefined> {
   const changeRequestId = await boundChangeRequestId();
   if (changeRequestId === undefined) return undefined;
@@ -946,7 +981,7 @@ export async function resolveReviewedChangeRequest({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: await attributedUserId(requestContext, target, workItems),
   };
   const read = async () => {
     const pullRequest = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: changeRequestId });

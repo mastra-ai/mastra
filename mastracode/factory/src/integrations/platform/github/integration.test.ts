@@ -693,7 +693,7 @@ describe('PlatformGithubIntegration', () => {
     expect(JSON.parse(String((fetchImpl.mock.calls[3]?.[1] as RequestInit).body))).toEqual({ assignees: ['grace'] });
   });
 
-  it.each([true, false])('uses the linked requester separately from credentials (connected=%s)', async connected => {
+  it.each([true, false])('labels and assigns the person the PR is for (connected=%s)', async connected => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = String(input);
       if (url.endsWith('/pulls')) return json(pullRequest);
@@ -712,12 +712,11 @@ describe('PlatformGithubIntegration', () => {
       title: 'Slack request',
       baseBranch: 'main',
       headBranch: 'feat/intake',
-      actingUserId: 'credential-owner',
-      assigneeUserId: 'slack-requester',
+      actingUserId: 'slack-requester',
     });
     expect(created.id).toBe('34');
     expect(new Headers((fetchImpl.mock.calls[0]?.[1] as RequestInit).headers).get('x-acting-user-id')).toBe(
-      'credential-owner',
+      'slack-requester',
     );
     if (connected) {
       expect(created.assignees).toEqual(['existing', 'grace']);
@@ -809,49 +808,6 @@ describe('PlatformGithubIntegration', () => {
       expect.objectContaining({ changeRequestId: '34', projectRepositoryId: link.id }),
     ]);
   });
-
-  it.each([
-    { creator: 'creator', login: 'ada', expected: ['grace', 'ada'] },
-    { creator: 'starter', login: 'grace', expected: ['grace'] },
-    { creator: 'creator', login: 'GRACE', expected: ['GRACE'] },
-    { creator: 'unlinked', login: null, expected: ['grace'] },
-  ])(
-    'assigns verified participants at creation without replacing assignees: $creator/$login',
-    async ({ creator, login, expected }) => {
-      const lookups: string[] = [];
-      const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
-        const url = String(input);
-        if (url.endsWith('/pulls')) return json(pullRequest);
-        if (url.includes('/user-connection?')) {
-          const id = new URL(url).searchParams.get('userId')!;
-          lookups.push(id);
-          return json({
-            connected: id === 'starter' || Boolean(login),
-            githubUsername: id === 'starter' ? 'grace' : login,
-          });
-        }
-        if (url.endsWith('/token')) return json({ token: 'installation-token' });
-        if (url.endsWith('/issues/34/assignees')) {
-          expect(JSON.parse(String(init?.body))).toEqual({ assignees: expected });
-          return json({ assignees: ['existing', ...expected].map(login => ({ login })) });
-        }
-        throw new Error('Unexpected request: ' + url);
-      });
-      const integration = createIntegration(fetchImpl);
-      const created = await integration.versionControl.createPullRequest({
-        connection: { type: 'app-installation', installationId: 7 },
-        sourceId: 'acme/app',
-        title: 'Ship it',
-        baseBranch: 'main',
-        headBranch: 'feat/intake',
-        actingUserId: 'credential-owner',
-        assigneeUserId: 'starter',
-        additionalAssigneeUserIds: [creator, creator],
-      });
-      expect(lookups).toEqual([...new Set(['starter', creator])]);
-      expect(created.assignees).toEqual(['existing', ...expected]);
-    },
-  );
 
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {

@@ -1350,6 +1350,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(approved?.status).toBe('pending');
       expect(await workItems.get({ orgId, id: item.id })).toMatchObject({
         autonomyArmedAt: now,
+        requestedBy: 'user-1',
         revision: before.revision,
         updatedAt: before.updatedAt,
         acceptedAt: before.acceptedAt,
