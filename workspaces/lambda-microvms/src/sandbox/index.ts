@@ -415,7 +415,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       if (!endpoint) throw new SandboxNotReadyError(this.id);
       // A mount lost at a resume: tried again before the call, which fails while it stays lost. A call that comes while
       // the check after a resume is still running waits for it too, rather than use a path that isn't mounted yet.
-      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck)) await this.#checkMounts();
+      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck)) {
+        await this.#checkMounts();
+        // A stop or a start while it waited: resolve the VM in use now, as after the volume check below.
+        if (this._endpoint !== endpoint) continue;
+      }
       if (!this.#volumes || this.#volumeOp.getStore()) return endpoint;
       if (!this.#volumesDue && this.#volumes.renewDue) {
         // A renewal that fails leaves the mounts on their current credentials until the next call tries again.
