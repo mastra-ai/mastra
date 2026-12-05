@@ -1,38 +1,30 @@
 # Try the support demo
 
-Complete the [README quickstart](../README.md#quickstart-) and [configure the five PostHog flags](posthog-setup.md). In local Studio, the signed-in user owns the run and the selected request-context preset determines which example user PostHog evaluates. Start a fresh chat for each Agent Router request. The router accepts a single message per request.
+In Studio, the signed-in user owns each run. The request context preset determines which example user PostHog evaluates. Use a fresh chat for each Agent Router request, which accepts one message at a time.
 
 ## Run the workflow in Studio
 
-1. Open **Workflows** and choose `supportWorkflow` (`support-workflow`).
-2. In **Request context**, select an example preset and click **Save**. Leave initial state empty.
-3. Start a fresh run with this input.
-
-   ```json
-   { "message": "The nightly sync started failing after I rotated the integration token. What should I check?" }
-   ```
-
-4. Inspect the returned `agentId` and `decisions`. For Alice, expect `support-agent-v2` with `modelVariant` and `workflowVariant` both set to `beta`.
-
-Start both variants through `supportWorkflow`. It selects the implementation and supplies the server-owned context required to execute it. You can use this workflow if **Agent Router** reports `Agent routing failed. Try again or use the example workflow.`
+1. Open **Workflows** and select `supportWorkflow` (`support-workflow`). It picks the implementation from the flag assignment.
+2. Open **Request context**, select a preset, and click **Save**. Leave initial state empty.
+3. Run with `{"message":"The nightly sync failed after a token rotation. What should I check?"}`.
+4. Compare `agentId` and `decisions` with the assignments below.
 
 ## Expected assignments
 
-| Profile | Agent              | Model variant and model       | Document tool                 | Workflow implementation   |
-| ------- | ------------------ | ----------------------------- | ----------------------------- | ------------------------- |
-| Alice   | `support-agent-v2` | `beta`, `openai/gpt-5-mini`   | Available with a fresh permit | `support-workflow-beta`   |
-| Bob     | `support-agent`    | `stable`, `openai/gpt-5-nano` | Available with a fresh permit | `support-workflow-stable` |
-| Charlie | `support-agent`    | `stable`, `openai/gpt-5-nano` | Disabled                      | `support-workflow-stable` |
+| Profile | Agent              | Model variant and model       | Document tool | Workflow implementation   |
+| ------- | ------------------ | ----------------------------- | ------------- | ------------------------- |
+| Alice   | `support-agent-v2` | `beta`, `openai/gpt-5-mini`   | Available     | `support-workflow-beta`   |
+| Bob     | `support-agent`    | `stable`, `openai/gpt-5-nano` | Available     | `support-workflow-stable` |
+| Charlie | `support-agent`    | `stable`, `openai/gpt-5-nano` | Disabled      | `support-workflow-stable` |
 
-These assignments assume the documented PostHog rules and successful evaluations. Missing or invalid rollout decisions use the safe defaults for their flags. If the critical permit is denied or uncertain at entry, the run uses stable settings with the document tool disabled.
+The table assumes the [example PostHog rules](posthog-setup.md) and successful flag evaluations. See the [kill switch walkthrough](rollout-and-rollback.md#stop-beta-behavior-on-new-runs) for fallback behavior.
 
 ## Try the document tool
 
-Select Bob and send this prompt in a fresh Agent Router chat or workflow run. Repeat as Charlie.
+Run this prompt as Bob, then start a fresh run as Charlie.
 
 ```text
-Analyze this supplied document using the document analysis tool when available.
-Report its headings, unchecked action items, and word count, then suggest one next step.
+Use the document analysis tool if it is available. List the headings, unchecked items, and word count.
 
 # Sync incident
 The nightly sync failed after a token rotation.
@@ -40,15 +32,15 @@ The nightly sync failed after a token rotation.
 - [x] Confirm the service is reachable.
 ```
 
-Bob can call `analyzeDocument` (`document-analysis`). Inspect the run trace for the tool result. The heading should be `Sync incident` and the only unchecked item should be `Verify the rotated token.` Charlie's run has document analysis disabled. The response wording can vary.
+Look for the `analyzeDocument` call (`document-analysis`) in Bob's trace. Its result should identify `Sync incident` as the heading and `Verify the rotated token.` as the only unchecked item. Charlie's trace should show no document tool call.
 
 ## Call the HTTP endpoint
 
-With the dev server running, execute this from the project directory. The script loads the generated tokens from `.env` and sends the same message for each profile.
+From the project directory, run this with the dev server running. Each bearer token selects the corresponding profile.
 
 ```sh
 node --env-file=.env --input-type=module <<'JS'
-const message = 'The nightly sync started failing after I rotated the integration token. What should I check?';
+const message = 'The integration stopped syncing after a token rotation. Where should I start?';
 const profiles = {
   Alice: 'DEMO_ALICE_TOKEN',
   Bob: 'DEMO_BOB_TOKEN',
@@ -70,4 +62,4 @@ for (const [profile, tokenEnv] of Object.entries(profiles)) {
 JS
 ```
 
-The server derives identity from the bearer token. `POST /demo/support` returns `200` with `answer`, `agentId`, and `decisions`, `401` for missing or invalid credentials, or `409` with a structured `stop` if a protected action is blocked after admission. `workflowVariant` in this response is the configured workflow choice. To execute that workflow, start it through the Studio workflow entry point.
+A `200` response contains `answer`, `agentId`, and `decisions`. Missing or invalid credentials return `401`. A protected action blocked after admission returns `409` with a structured `stop`. The endpoint runs the selected agent. Its `workflowVariant` field shows which implementation the Studio workflow would pick for the same flag assignment.

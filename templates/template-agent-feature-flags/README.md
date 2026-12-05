@@ -1,10 +1,12 @@
 # Agent Feature Flags
 
-Roll out agent versions, models, tools, and workflows with PostHog feature flags in Mastra. The included support demo takes a message and runs it through the configuration assigned to the selected user. It returns troubleshooting guidance and shows which release handled the request.
+Roll out agent versions, models, tools, and workflows with PostHog feature flags in Mastra. Target users or organizations and control what percentage gets each change. See which configuration handled a request and adjust release rules without redeploying.
+
+<a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-agent-feature-flags" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
 
 ## Why we built this
 
-Agent changes often reach users together. Separate flags let you test a new model, enable a tool for a subset of users, or roll back an agent version without redeploying. Each run gets a consistent assignment. A separate kill switch can block beta behavior on new runs and stop a running workflow before its next protected action.
+When several parts of an agent change together, it’s hard to tell which change affected the result. Separate flags let you test each change on its own. Suspended workflows keep their original assignment, and a kill switch can still stop beta behavior before the next protected action.
 
 ## Prerequisites
 
@@ -39,9 +41,9 @@ Agent changes often reach users together. Separate flags let you test a new mode
 - Ask your coding agent, “Explore how the router selects registered agents and propose a plan to roll out a second version of my agent to one organization before making any changes.” The support demo's policy is in [`src/configs/support-routing.ts`](src/configs/support-routing.ts).
 - Add a boolean or multivariate flag to select a model or tool in your own agent. [Reuse the flag routing](docs/rollout-and-rollback.md#reuse-the-flag-routing).
 
-## Deployment
+## Deploy to Mastra Platform
 
-Configure managed storage, environment variables, and telemetry before deploying. [Deploy to Mastra Platform](docs/deployment.md).
+[Deploy and verify the template](docs/deployment.md).
 
 ## About Mastra templates
 

@@ -1,51 +1,49 @@
 # Roll out and roll back agent changes
 
-Start with the [PostHog flag rules](posthog-setup.md) and verify the [demo assignments](support-demo.md#expected-assignments). Use fresh Studio runs or [authenticated HTTP requests](support-demo.md#call-the-http-endpoint) when checking changes to targeting. To inspect the actual workflow implementation, start a workflow run in Studio.
+Set up the demo flags, then use fresh Studio runs or authenticated requests to test each rule change. [PostHog setup](posthog-setup.md), [demo requests](support-demo.md).
 
 ## Adjust the rollout percentage
 
-1. Change Alice's `beta-support-agent` condition from 100% to 50%. Keep the other flags fixed, including the `beta-runtime-enabled` permit. Make sure Alice has no other matching condition that could grant access to the beta agent.
-2. Send several new requests with the same profile. Under fixed rules, each user keeps the same assignment. The three demo profiles let you observe consistent bucketing for individual users. Use a larger audience to measure the actual rollout distribution.
-3. Set Alice's condition to 0% and start another run. Expect `support-agent` with Alice's model, document tool, and workflow decisions still set by their respective flags. Restore Alice's condition to 100% and check that a new run selects `support-agent-v2`.
-4. For a full rollout rollback, disable `advanced-document-analysis`, `beta-support-agent`, `experimental-model`, and `workflow-v2`. New runs select the stable agent, model, and workflow with the document tool disabled. Restore the original rules before testing the kill switch.
+1. Change Alice's `beta-support-agent` condition from 100% to 50%. Keep the other flags fixed and ensure no other rule enables that flag for Alice.
+2. Send several requests as Alice. Under fixed rules, the same user keeps the same assignment.
+3. Lower Alice's condition to 0% and confirm a new run selects `support-agent`. The model, tool, and workflow choices still follow their own flags. Restore 100% to select `support-agent-v2` again.
+4. For a full rollback, disable `advanced-document-analysis`, `beta-support-agent`, `experimental-model`, and `workflow-v2`. New runs use the stable agent, model, and workflow with the document tool disabled.
 
-Mastra resolves ordinary flags once per execution. A suspended workflow keeps its saved assignment when it resumes. Consuming an accepted `experimental-model` variant records an exposure event. Default assignments omit experiment exposure.
+Mastra resolves rollout flags once per run. Missing or invalid values use the defaults in the flag catalog. Suspended workflows reuse their saved assignment.
 
 ## Stop beta behavior on new runs
 
-`beta-runtime-enabled` serves as a kill switch. Each new run that requests beta behavior requires a fresh remote `true` before using it. Document analysis and protected workflow responses also check the permit immediately before running their protected action.
+The `beta-runtime-enabled` kill switch requires a fresh remote `true` whenever a run requests beta behavior, including document analysis. The beta workflow response and document tool check the same flag again at their checkpoints.
 
-Keep the flag active in PostHog and set Alice's matching release condition to 0%, with no other condition permitting her. Start a fresh Alice request. A confirmed remote `false` falls back to the stable agent, model, and workflow and disables the document tool. In the trace, look for `release_boundary=entry` and `release_critical_reason=kill-switch-active`.
+Keep the flag active and lower Alice's matching condition to 0%. Ensure no other condition grants her access. Send a new request as Alice and check that it falls back to the stable agent, model, and workflow with document analysis disabled. Look for `release_boundary=entry` and `release_critical_reason=kill-switch-active` in the trace. Those values identify a confirmed remote `false`.
 
-Missing, stale, and failed permit evaluations also fall back to stable at entry. If PostHog omits the key when a flag is disabled or removed, the trace reports `missing`. An HTTP 401 from PostHog reports `provider-error`. Keep the flag active and return an explicit `false` to observe a confirmed switch denial.
+An uncertain permit also falls back to stable at entry. For example, deleting the flag can yield `missing`, and a PostHog authentication failure yields `provider-error`.
 
 ## Stop a suspended beta workflow at a checkpoint
 
-Use the checkpoint command from a trusted operator process with access to the project's environment and database. It creates runs as Alice in Acme and limits inspection and resumption to runs it owns. The HTTP demo exposes only support requests. Keep the checkpoint command in the trusted environment.
+Run the checkpoint command from a trusted process with access to the app's environment and database. The command starts runs as Alice and can only inspect or resume its own runs.
 
-If you are comparing the workflow state with the local dev server, configure both to use the same database. Set `MASTRA_STORAGE_URL` in `.env` to an absolute file URL, such as `file:/absolute/path/to/agent-feature-flags/.mastra/mastra.db`, using your actual project path. Restart the dev server to pick up the change. By default, dev uses `.mastra/mastra.db` and the checkpoint command uses `mastra.db` at the project root. Changing drivers or file paths does not migrate saved runs.
+To share a local database with Studio, set `MASTRA_STORAGE_URL` in `.env` to an absolute `file:` URL, such as `file:/absolute/path/to/agent-feature-flags/.mastra/mastra.db`, and restart the dev server. By default, Studio uses `.mastra/mastra.db` and the checkpoint command uses `mastra.db` in the project root. Existing runs stay in the database where they were created.
 
-1. Restore Alice's beta rules and confirm `beta-runtime-enabled` returns `true`. Run `node scripts/checkpoint-demo.mjs start` from the project directory.
-2. Save the returned `runId`. Check `nativeStatus: suspended`, `betaReady: true`, `support-workflow-beta`, and `support-agent-v2`. If the command exits with code 2, verify the assignment and permit in PostHog, then start a new run.
-3. In a fresh process, run `node scripts/checkpoint-demo.mjs inspect <runId>` to read the saved assignment.
-4. Set Alice's permit to 0% while keeping the flag active. Once PostHog returns `false` for Alice, run `node scripts/checkpoint-demo.mjs resume <runId>` in a fresh process.
-5. Verify that the beta assignment is unchanged, the audit shows `checkpoint: workflow-response`, `action: blocked`, and `reason: kill-switch-active`, and the result shows `stop.code: kill-switch-active`. Run `inspect` again to read the persisted audit. The native workflow can report `success` because the structured stop is a valid result.
+1. Restore Alice's example flags and permit. Run `node scripts/checkpoint-demo.mjs start` from the project directory.
+2. Save the `runId` and check for `nativeStatus: suspended` and `betaReady: true`. Exit code 2 means Alice lacked a complete beta assignment. Correct the flags and start a new run.
+3. Run `node scripts/checkpoint-demo.mjs inspect <runId>` to read the saved assignment.
+4. Apply the [0% permit rule](#stop-beta-behavior-on-new-runs) and run `node scripts/checkpoint-demo.mjs resume <runId>` once PostHog returns `false` for Alice.
+5. Check that the assignment is unchanged, the audit records `workflow-response` as `blocked`, and `stop.code` is `kill-switch-active`. Inspect the run again to read the persisted audit. The native status can be `success` because the workflow handles the stop as a result.
 
-An uncertain checkpoint permit produces a structured `kill-switch-unavailable` stop with the reason recorded in the audit. A protected action that has already started can finish. To measure whether a blocked attempt invoked model generation, compare counts from an independent model transport or provider log for the resume interval.
+An uncertain permit at a checkpoint returns `kill-switch-unavailable`. The check runs before the protected action. Compare model request counts in transport or provider logs during the resume interval to verify that a blocked response made no model call.
 
 ## Measure kill switch propagation
 
-The default request deadline is `BETA_CRITICAL_REQUEST_TIMEOUT_MS=1000` and the default maximum permit age is `BETA_CRITICAL_MAX_AGE_MS=1500`. Both accept positive millisecond values up to 60000. Invalid values use the defaults. Age is measured from the start of the remote request. Provider propagation and probe cadence also affect the enforcement delay you observe.
+The remote request deadline defaults to 1,000 ms (`BETA_CRITICAL_REQUEST_TIMEOUT_MS`). The maximum permit age defaults to 1,500 ms (`BETA_CRITICAL_MAX_AGE_MS`), measured from the start of the remote request. Both accept positive millisecond values up to 60,000.
 
-1. Restore Alice's rules and confirm a permitted beta run. Record the effective deadline and maximum age for each instance you will probe.
-2. Send Alice's authenticated request at a fixed cadence. Record UTC request start and end, latency, HTTP status, effective route, instance if known, and the matching native critical trace outcome. If requests exceed the target cadence, record the actual start-to-start intervals.
-3. Record when you submit the 0% permit change to PostHog and when the dashboard confirms it. Find the last allowed entry and the first trace with `release_boundary=entry` and `release_critical_reason=kill-switch-active`.
-4. Report the time from the recorded change to the first confirmed blocked observation and the instances covered. Track missing flag keys, timeouts, and other provider failures separately. Resume a saved beta run as described above to observe checkpoint enforcement.
-
-`support_release_critical_duration_ms` measures an evaluation request. Use the elapsed time between the flag change and the first confirmed denial to report propagation in the observed environment.
+1. Restore Alice's flags and confirm a beta run. Record the permit settings for the instances you can observe.
+2. Send authenticated requests as Alice at a fixed cadence. Record UTC request times, latency, HTTP status, effective route, known instance IDs, and the entry permit trace.
+3. Apply the same [0% permit rule](#stop-beta-behavior-on-new-runs). Record when you save the change and identify the last permitted entry and first confirmed `kill-switch-active` denial.
+4. Report the elapsed time from saving the change to that first denial, together with the cadence and instance coverage. Track provider errors and timeouts separately. `support_release_critical_duration_ms` measures the evaluation request itself.
 
 ## Reuse the flag routing
 
-1. Define the keys, types, and stable defaults for your use case in the [flag catalog](../src/configs/feature-flags.ts). Use the same keys and variant names in PostHog.
-2. Register your agents with Mastra. Configure the router's `evaluate` callback to resolve only the flags you need for a trusted user or organization. Configure `select` to return the registered `agentId` for the snapshot. [Support routing example](../src/configs/support-routing.ts).
-3. Read the resolved flags from `RequestContext` when selecting the model, instructions, or tools for the chosen agent. For a resumable workflow, save the selected implementation and snapshot in workflow state. Recheck the live kill switch before actions that must be stoppable after a rollout assignment is saved. [Agent configuration](../src/mastra/agents/support-behavior.ts), [workflow implementation](../src/mastra/workflows/support-workflow.ts).
+1. Define flag keys, types, and safe defaults in the catalog. Use the same keys and variants in PostHog. [Flag catalog](../src/configs/feature-flags.ts).
+2. Register your agents with Mastra. Configure `evaluate` to resolve the flags for a trusted user or organization, and `select` to return the matching `agentId`. [Support routing example](../src/configs/support-routing.ts).
+3. Read those decisions from `RequestContext` to select a model, instructions, or tools. In a resumable workflow, save the implementation and flag assignment in workflow state. Recheck the live permit before any action that must remain stoppable. [Agent configuration](../src/mastra/agents/support-behavior.ts), [workflow implementation](../src/mastra/workflows/support-workflow.ts).
