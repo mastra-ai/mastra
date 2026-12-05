@@ -9,6 +9,7 @@ import type {
 } from '../storage/domains/knowledge/pages';
 import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
 import { knowledgePageRefs } from './page-refs';
+import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -53,18 +54,38 @@ export interface KnowledgeUpsertPageResult {
 }
 
 /** @experimental */
-export interface KnowledgeRemovePageInput {
-  scope: string;
-  path: string;
+export type KnowledgeRemovePageInput = (
+  | {
+      scope: string;
+      path: string;
+      /**
+       * The page as the caller read it, by id and version, as in {@link KnowledgeUpsertPageInput}. The
+       * call refuses unless `scope#path` holds that page at that version, and deletes it guarded by that
+       * version. If the page was edited, removed, or replaced by a new page at the same path, before or
+       * after the lookup, it throws `KnowledgeConflictError` and deletes nothing.
+       */
+      expected?: { id: string; version: number };
+    }
+  | {
+      /** The page's id, for pages without a key path (e.g. made by an agent or an importer). */
+      id: string;
+      /** The page's version as you read it; a newer one throws `KnowledgeConflictError`. Default: its current version. */
+      expectedVersion?: number;
+    }
+) & {
   author?: string;
   /**
-   * The page as the caller read it, by id and version, as in {@link KnowledgeUpsertPageInput}. The
-   * call refuses unless `scope#path` holds that page at that version, and deletes it guarded by that
-   * version. If the page was edited, removed, or replaced by a new page at the same path, before or
-   * after the lookup, it throws `KnowledgeConflictError` and deletes nothing.
+   * Delete the page with every page under it, deepest first. Needs `expectedPages`. Without it a
+   * page with child pages is refused, and the error says how many pages it has with it.
    */
-  expected?: { id: string; version: number };
-}
+  withChildren?: boolean;
+  /**
+   * With `withChildren`: how many pages you expect to delete, the page itself included. A subtree of
+   * any other size (pages added or removed since you looked) is refused and nothing is deleted. At
+   * most 500.
+   */
+  expectedPages?: number;
+};
 
 /** @experimental */
 export interface KnowledgeMovePageInput {
@@ -283,38 +304,70 @@ async function updateExpectedPage(
   return result;
 }
 
+/** A live page by id, refused when it is a scope page. */
+async function pageById(host: KnowledgeHostWriter, storage: KnowledgeStorage, id: string): Promise<KnowledgePage> {
+  const page = await storage.getPage({ id, read: 'all' });
+  if (!page || page.parentId === null) throw new KnowledgeNotFoundError('page', id);
+  host.runtime.assertCurrentScope(await scopeOf(storage, page));
+  return page;
+}
+
+async function scopeOf(storage: KnowledgeStorage, page: KnowledgePage): Promise<KnowledgePage> {
+  const scope = await storage.getPage({ id: page.scopeId, read: 'all' });
+  if (!scope) throw new KnowledgeNotFoundError('page', page.scopeId);
+  return scope;
+}
+
 /** @internal */
 export async function removeKnowledgePage(
   host: KnowledgeHostWriter,
   input: KnowledgeRemovePageInput,
 ): Promise<KnowledgePage | null> {
   await host.runtime.resolve();
-  const keys = splitPath(input.path);
+  if (input.withChildren && input.expectedPages === undefined) {
+    throw new Error('withChildren needs expectedPages: how many pages you expect to delete, the page itself included.');
+  }
   await host.runtime.checkDeclarations();
   const storage = await host.getStorage();
-  const [scope] = await storage.getScopesByAddress([input.scope]);
-  const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
-  const expected = input.expected;
+  let page: KnowledgePage | null;
+  let expected: { id: string; version: number } | undefined;
+  let ref: string;
+  if ('id' in input) {
+    page = await pageById(host, storage, input.id);
+    ref = `"${page.name}"`;
+    if (input.expectedVersion !== undefined) expected = { id: page.id, version: input.expectedVersion };
+  } else {
+    const keys = splitPath(input.path);
+    const [scope] = await storage.getScopesByAddress([input.scope]);
+    page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
+    ref = `"${input.scope}#${input.path}"`;
+    expected = input.expected;
+  }
   if (expected && (page?.id !== expected.id || page.version !== expected.version)) {
     throw new KnowledgeConflictError(expected.id);
   }
   if (!page) return null;
   const template = await host.runtime.templatePageRef(page);
   if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
+  const deletedBy = input.author ?? 'host';
+  if (input.withChildren) {
+    const deleted = await deleteKnowledgePageTree(
+      { runtime: host.runtime, getStorage: host.getStorage, semantic: host.semantic, warn: host.warn },
+      { page, expectedVersion: page.version, expectedPages: input.expectedPages!, deletedBy },
+    );
+    return deleted.find(candidate => candidate.id === page.id) ?? null;
+  }
   let deleted: KnowledgePage;
   try {
-    deleted = await storage.deletePage({
-      id: page.id,
-      expectedVersion: page.version,
-      deletedBy: input.author ?? 'host',
-    });
+    deleted = await storage.deletePage({ id: page.id, expectedVersion: page.version, deletedBy });
   } catch (error) {
     // Removed after the read: a lost race when the caller named the page it read.
     if (expected && (error as Error | undefined)?.name === 'KnowledgeNotFoundError') {
       throw new KnowledgeConflictError(expected.id);
     }
     if ((error as Error | undefined)?.name === 'KnowledgePageHasChildrenError') {
-      throw new Error(`"${input.scope}#${input.path}" has child pages; remove them first.`);
+      if ('id' in input) throw new Error(await knowledgePageHasChildrenMessage(storage, page));
+      throw new Error(`${ref} has child pages; remove them first.`);
     }
     throw error;
   }

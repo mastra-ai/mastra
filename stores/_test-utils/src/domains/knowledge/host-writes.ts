@@ -166,4 +166,73 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       );
     });
   });
+
+  describe('Knowledge.removePage with children', () => {
+    let store: KnowledgeStorage;
+    let knowledge: Knowledge;
+
+    beforeEach(async () => {
+      store = await createStore();
+      await store.init();
+      await store.dangerouslyClearAll();
+      const storage = new MastraCompositeStore({ id: 'host-tree-deletes', domains: { knowledge: store } });
+      knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
+    });
+
+    /** Root, two children and one grandchild under `org:acme#wiki`, plus a page linking to the grandchild. */
+    const tree = async () => {
+      const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki' })).page;
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki/a', name: 'A' });
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki/b', name: 'B' });
+      const a1 = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki/a/a1', name: 'A1' })).page;
+      const linker = (
+        await knowledge.upsertPage({
+          scope: 'org:acme',
+          path: 'linker',
+          name: 'Linker',
+          body: 'See [[org:acme#wiki/a/a1]]',
+        })
+      ).page;
+      return { root, a1, linker };
+    };
+    const liveUnder = async (scopeId: string) =>
+      (await store.listPages({ scopeId, read: 'all' })).pages.filter(page => !page.deletedAt).map(page => page.name);
+
+    it('deletes the whole subtree by id, and links to its pages stop resolving', async () => {
+      const { root, a1, linker } = await tree();
+      expect((await store.listPageLinks({ pageIds: [linker.id], read: 'all', direction: 'out' }))[0]?.toPageId).toBe(
+        a1.id,
+      );
+
+      await expect(knowledge.removePage({ id: root.id })).rejects.toThrow('"Wiki" has child pages: 4 pages with it.');
+      const removed = await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 4 });
+
+      expect(removed?.id).toBe(root.id);
+      expect((await liveUnder(root.scopeId)).sort()).toEqual(['Linker']);
+      const links = await store.listPageLinks({ pageIds: [linker.id], read: 'all', direction: 'out' });
+      expect(links.map(link => link.toPageId).filter(Boolean)).toEqual([]);
+    });
+
+    it('deletes nothing when one page of the subtree fails to delete', async () => {
+      const { root } = await tree();
+      if (!store.getCapabilities().supportsTransactions) return;
+      const transaction = store.transaction.bind(store);
+      store.transaction = (operation, options) =>
+        transaction(view => {
+          const remove = view.deletePage.bind(view);
+          let calls = 0;
+          view.deletePage = async input => {
+            if (++calls === 3) throw new Error('disk full');
+            return remove(input);
+          };
+          return operation(view);
+        }, options);
+
+      await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 4 })).rejects.toThrow(
+        'disk full',
+      );
+      store.transaction = transaction;
+      expect((await liveUnder(root.scopeId)).sort()).toEqual(['A', 'A1', 'B', 'Linker', 'Wiki']);
+    });
+  });
 }

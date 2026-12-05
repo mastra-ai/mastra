@@ -36,8 +36,12 @@ export interface KnowledgeConfig {
    * result and each `knowledge_list` result (estimated tokens, default 1,000, at least 100); the
    * tools say in `more` how to read on, and line-range writes accept at most one read's worth.
    * Raise it for large-context models or pages with long sections, lower it for small ones.
+   *
+   * `{ write: { allowBulkEdits: true } }` turns write on and lets `knowledge_page` delete a page
+   * with every page under it in one call (`withChildren` plus `expectedPages`, the count the agent
+   * expects to delete), up to 500 pages. Off by default: without it a page with child pages is refused.
    */
-  tools?: boolean | { read?: boolean | { maxTokens?: number }; write?: boolean };
+  tools?: boolean | { read?: boolean | { maxTokens?: number }; write?: boolean | { allowBulkEdits?: boolean } };
   /**
    * Pinned pages delivered to an attached agent every turn, plus the `knowledge_pin` tool. Needs
    * Memory. Off by default. `maxPins` defaults to 20, `maxTokens` (estimated, whole set) to 500.
