@@ -7,7 +7,7 @@ import { Knowledge } from '../index';
 
 const memory = knowledgeMemoryScopes();
 
-function setup(role: 'owner' | 'editor' = 'owner', storage = new InMemoryStore()) {
+function setup(role: 'owner' | 'editor' = 'owner', storage = new InMemoryStore(), threadId = 't-1') {
   const knowledge = new Knowledge({
     storage,
     tools: true,
@@ -23,7 +23,7 @@ function setup(role: 'owner' | 'editor' = 'owner', storage = new InMemoryStore()
   const tools = knowledge.createTools();
   const requestContext = new RequestContext();
   setRunAgentScopes(requestContext, ['org:acme']);
-  const context = { requestContext, agent: { agentId: 'a', resourceId: 'u-1', threadId: 't-1' } };
+  const context = { requestContext, agent: { agentId: 'a', resourceId: 'u-1', threadId } };
   const call = (tool: string, input: Record<string, unknown>) =>
     tools[tool]!.execute!(input as never, context as never) as Promise<any>;
   const create = async (name: string, extra: Record<string, unknown> = {}) =>
@@ -76,5 +76,30 @@ describe('Knowledge page deletion', () => {
       /is a scope page; scope pages can't be moved, merged or deleted/,
     );
     expect((await call('knowledge_read', { page: 'org:acme#parent' })).page.id).toBe(parent.id);
+  });
+
+  it("refuses a page with notes the deleting run can't read, so they aren't lost unseen", async () => {
+    const storage = new InMemoryStore();
+    const owner = setup('owner', storage, 't-1');
+    const other = setup('owner', storage, 't-2');
+    const page = await owner.create('Refunds');
+    await owner.call('knowledge_note', { op: 'add', page: page.id, text: 'Shared fact' });
+    const { note: hidden } = await other.call('knowledge_note', {
+      op: 'add',
+      page: page.id,
+      text: 'Private to thread t-2',
+      scope: ['thread:t-2'],
+    });
+
+    await expect(owner.call('knowledge_page', { op: 'delete', page: page.id })).rejects.toThrow(
+      `"Refunds" has 1 note this run can't read; deleting the page would lose it. Merge the page into another page to keep its notes, or have someone who can read them remove them first.`,
+    );
+    const { notes } = await other.call('knowledge_read', { page: page.id });
+    expect(notes.map((note: { id: string }) => note.id)).toContain(hidden.id);
+
+    // Notes the deleting run can read don't block the delete.
+    await other.call('knowledge_note', { op: 'remove', note: hidden.id });
+    const { page: deleted } = await owner.call('knowledge_page', { op: 'delete', page: page.id });
+    expect(deleted.id).toBe(page.id);
   });
 });

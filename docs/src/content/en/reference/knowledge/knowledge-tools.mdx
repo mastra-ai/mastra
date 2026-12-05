@@ -355,7 +355,7 @@ Template pages, declared in a scope's `pages`, can be edited, annotated with not
 
 A scope page's name and description come from config, so `write` on a scope page changes only its body. The scope page can't be moved, merged or deleted.
 
-`delete` removes a page from reads, search and pins. It's refused while the page has child pages, for a scope page and for a template page.
+`delete` removes a page from reads, search and pins. It's refused while the page has child pages, while it has notes stamped with scopes the run can't read (deleting would lose them unseen; merge the page instead to keep them), for a scope page and for a template page.
 
 Errors:
 
@@ -366,6 +366,7 @@ Editing a page takes no scope, parent or key; use op "move" to relocate it.
 Moving a page needs the destination scope.
 Merging needs into: the page that remains.
 "Escalation" has child pages; move or delete them first.
+"Escalation" has 1 note this run can't read; deleting the page would lose it. Merge the page into another page to keep its notes, or have someone who can read them remove them first.
 "org:acme" is a scope page; scope pages can't be moved, merged or deleted.
 "org:acme" is a scope page; its name and description come from config, so only its body can be written.
 Knowledge page "org:acme#policies/escalation" not found.
