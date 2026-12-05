@@ -108,7 +108,7 @@ export class Knowledge extends MastraBase {
   #storageSource?: MastraCompositeStore;
   #storagePromise?: Promise<KnowledgeStorage>;
   #runtime: KnowledgeScopeRuntime;
-  #tools: { read: boolean; write: boolean; maxTokens?: number };
+  #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
   #pins: false | PinBudget;
   #instructions?: KnowledgeInstructionsOption;
   #importers?: KnowledgeConfig['importers'];
@@ -153,6 +153,7 @@ export class Knowledge extends MastraBase {
             read: Boolean(tools.read),
             write: Boolean(tools.write),
             maxTokens: typeof tools.read === 'object' ? tools.read.maxTokens : undefined,
+            allowBulkEdits: typeof tools.write === 'object' && tools.write.allowBulkEdits === true,
           }
         : { read: Boolean(tools), write: Boolean(tools) };
     const maxTokens = this.#tools.maxTokens;
@@ -285,6 +286,7 @@ export class Knowledge extends MastraBase {
         semantic: this.#semantic,
         warn: message => this.logger.warn(message),
         maxTokens: this.#tools.maxTokens,
+        ...(this.#tools.allowBulkEdits ? { allowBulkEdits: true } : {}),
         ...(principals ? { principals } : {}),
         ...(options?.author ? { author: options.author } : {}),
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
@@ -316,8 +318,10 @@ export class Knowledge extends MastraBase {
   }
 
   /**
-   * Deletes the page at `scope#path`; `null` when there is none. Refuses a page with child pages
-   * and a page declared in config. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
+   * Deletes the page at `scope#path`, or with this `id`; `null` when there is no page at the path.
+   * Refuses a page declared in config, and a page with child pages unless `withChildren` and
+   * `expectedPages` (the subtree's page count, at most 500) are given; then the whole subtree goes,
+   * all or nothing on stores with transactions, and the root page is returned. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
    * concurrent write to the same page between the read and the delete throws, so remove from one
    * sync worker or retry the call. Pass `expected` to delete only the page you read, at the version
    * you read: anything else at the path throws `KnowledgeConflictError` and nothing is deleted.
