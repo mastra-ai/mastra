@@ -54,9 +54,17 @@ function shiftLines(doc: Text, first: number, last: number, delta: number): Chan
   return changes;
 }
 
+/** Whether the text starting at `pos` is code, fenced or indented, where a `- ` is literal and not a list mark. */
+function inCode(state: EditorState, pos: number) {
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
+  }
+  return false;
+}
+
 /**
  * Tab nests a list item under the one before it, lining its mark up with that item's text, and Shift-Tab moves it
- * out a level. An item with nowhere to go leaves the key to the browser.
+ * out a level. An item with nowhere to go, or a selection touching code, leaves the key to the browser.
  */
 function shiftListItem(direction: 1 | -1): StateCommand {
   return ({ state, dispatch }) => {
@@ -64,6 +72,7 @@ function shiftListItem(direction: 1 | -1): StateCommand {
     const number = doc.lineAt(state.selection.main.head).number;
     const item = listItemAt(doc, number);
     if (!item) return false;
+    if (selectedLines(state).some(line => inCode(state, line.from + indentOf(line.text)))) return false;
     const target =
       direction > 0
         ? earlierItem(doc, number, candidate =>

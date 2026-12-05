@@ -814,6 +814,19 @@ describe('MarkdownEditor — Tab', () => {
     expect(view.hasFocus).toBe(false);
   });
 
+  it.each([
+    ['a list-like line in an indented code block', 'Intro\n\n    - a\n    - b', '    - b', '    - b'],
+    ['a selection from a list item into a fence', '- a\n- b\n```\n- c\n```', '- b', '- c'],
+  ])('leaves %s alone', async (_where, initial, start, end) => {
+    const { view, saved } = open(initial);
+    const user = userEvent.setup();
+
+    setSelection(view, EditorSelection.range(initial.indexOf(start), initial.lastIndexOf(end) + end.length));
+    await user.keyboard('{Tab}');
+
+    expect(saved()).toBeUndefined();
+  });
+
   it('never indents a read-only document', () => {
     const initial = '- one\n- two\n```\nreturn a;\n```';
     const { view } = open(initial, { editable: false });
