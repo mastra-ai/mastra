@@ -6,12 +6,12 @@ import { createTool } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
 import { supportFlags } from '../../src/configs/feature-flags.ts';
-import { createAgentRouter } from '../../src/mastra/agent-router.ts';
+import { createAgentRouter } from '../../src/mastra/core/agent-router.ts';
 import { createAgentRouterAgent } from '../../src/mastra/agents/agent-router.ts';
-import { resolvePostHogFlags } from '../../src/mastra/feature-flags/posthog.ts';
-import { flagRequestContextSchema } from '../../src/mastra/feature-flags/request-context.ts';
+import { resolvePostHogFlags } from '../../src/mastra/core/feature-flags/posthog.ts';
+import { flagRequestContextSchema } from '../../src/mastra/core/feature-flags/request-context.ts';
 import { createDemoAccess } from '../../src/mastra/server/access.ts';
-import { createDatabaseStorage } from '../../src/mastra/storage.ts';
+import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
 function createShippingDemo() {

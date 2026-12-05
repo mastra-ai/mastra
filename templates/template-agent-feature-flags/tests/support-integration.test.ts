@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { RequestContext } from '@mastra/core/request-context';
 import { criticalFlags, supportFlags } from '../src/configs/feature-flags.ts';
-import type { FlagKey } from '../src/mastra/feature-flags/resolver.ts';
+import type { FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
 const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = supportFlags;

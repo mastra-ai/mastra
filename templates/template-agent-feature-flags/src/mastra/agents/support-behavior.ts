@@ -2,7 +2,7 @@ import type { AgentConfig } from '@mastra/core/agent';
 import type { z } from 'zod';
 import { supportFlags } from '../../configs/feature-flags.ts';
 import { supportSettings } from '../../configs/support.ts';
-import { flagRequestContextSchema, readFlag } from '../feature-flags/request-context.ts';
+import { flagRequestContextSchema, readFlag } from '../core/feature-flags/request-context.ts';
 import { documentAnalysis } from '../tools/document-analysis.ts';
 
 type SupportTools = Record<string, typeof documentAnalysis>;

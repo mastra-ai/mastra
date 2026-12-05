@@ -8,9 +8,9 @@ import {
   supportRouteSchema,
   supportRouter,
 } from '../../configs/support-routing.ts';
-import { agentMessageSchema } from '../agent-router.ts';
-import type { FlagDefinition } from '../feature-flags/flag-definitions.ts';
-import { criticalReasons, type CriticalAdmission } from '../feature-flags/critical-control.ts';
+import { agentMessageSchema } from '../core/agent-router.ts';
+import type { FlagDefinition } from '../core/feature-flags/flag-definitions.ts';
+import { criticalReasons, type CriticalAdmission } from '../core/feature-flags/critical-control.ts';
 import {
   checkProtectedAction,
   createProtectedActionContext,
@@ -18,9 +18,14 @@ import {
   stoppedBy,
   supportWorkflowIds,
   supportWorkflowIdSchema,
-} from '../feature-flags/protected-actions.ts';
-import { fallbackReasons, type FlagExecution, type FlagSnapshot, type FlagSubject } from '../feature-flags/resolver.ts';
-import { recordProtectedAction, startReleaseTelemetry } from '../observability.ts';
+} from '../core/feature-flags/protected-actions.ts';
+import {
+  fallbackReasons,
+  type FlagExecution,
+  type FlagSnapshot,
+  type FlagSubject,
+} from '../core/feature-flags/resolver.ts';
+import { recordProtectedAction, startReleaseTelemetry } from '../core/observability.ts';
 
 export const supportInputSchema = z.strictObject({
   message: agentMessageSchema,

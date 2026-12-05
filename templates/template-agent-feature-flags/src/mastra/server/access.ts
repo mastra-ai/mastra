@@ -4,9 +4,9 @@ import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
 import { routeSupportInStudio, supportResultSchema, supportRouter } from '../../configs/support-routing.ts';
 import { supportAgentIds } from '../../configs/support.ts';
-import { agentMessageSchema, type AgentRouteHandler } from '../agent-router.ts';
+import { agentMessageSchema, type AgentRouteHandler } from '../core/agent-router.ts';
 import { agentRouterId } from '../agents/agent-router.ts';
-import { isMastraPlatform } from '../storage.ts';
+import { isMastraPlatform } from '../core/storage.ts';
 import { bindAgentRouterRequest } from '../tools/route-agent-request.ts';
 import { createSupportWorkflowContext, supportInputSchema } from '../workflows/support-workflow.ts';
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
+import { flagCatalog, supportFlags } from '../../../configs/feature-flags.ts';
 import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './resolver.ts';
 
 // Critical controls are deliberately excluded from ordinary execution snapshots and exposure.

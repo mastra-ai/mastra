@@ -2,7 +2,7 @@ import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { agentRouteResultSchema, type AgentRouteHandler } from '../agent-router.ts';
+import { agentRouteResultSchema, type AgentRouteHandler } from '../core/agent-router.ts';
 
 type PendingRoute = (tracingContext?: TracingContext) => ReturnType<AgentRouteHandler>;
 

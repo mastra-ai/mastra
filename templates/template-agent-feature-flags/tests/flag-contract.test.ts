@@ -8,10 +8,10 @@ import {
   criticalPolicyFromEnvironment,
   type CriticalFlagProvider,
   type CriticalObservation,
-} from '../src/mastra/feature-flags/critical-control.ts';
-import { createPostHogFlagProvider } from '../src/mastra/feature-flags/posthog.ts';
-import { createFlagRequestContext, readFlag } from '../src/mastra/feature-flags/request-context.ts';
-import { resolveFlags, type FlagKey, type FlagProvider } from '../src/mastra/feature-flags/resolver.ts';
+} from '../src/mastra/core/feature-flags/critical-control.ts';
+import { createPostHogFlagProvider } from '../src/mastra/core/feature-flags/posthog.ts';
+import { createFlagRequestContext, readFlag } from '../src/mastra/core/feature-flags/request-context.ts';
+import { resolveFlags, type FlagKey, type FlagProvider } from '../src/mastra/core/feature-flags/resolver.ts';
 
 const flags = {
   advancedDocumentAnalysis: 'advanced-document-analysis',

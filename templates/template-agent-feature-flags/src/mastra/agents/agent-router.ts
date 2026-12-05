@@ -1,6 +1,6 @@
 import { Agent, type AgentConfig } from '@mastra/core/agent';
 import type { InputProcessor } from '@mastra/core/processors';
-import { agentRouteResultSchema } from '../agent-router.ts';
+import { agentRouteResultSchema } from '../core/agent-router.ts';
 import { routeAgentRequest } from '../tools/route-agent-request.ts';
 
 export const agentRouterId = 'agent-router';

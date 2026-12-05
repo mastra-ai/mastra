@@ -1,13 +1,13 @@
 import { z } from 'zod';
-import { agentMessageSchema, createAgentRouter, type AgentRouteHandler } from '../mastra/agent-router.ts';
-import { getPostHogCriticalProvider, resolvePostHogFlags } from '../mastra/feature-flags/posthog.ts';
-import { admitSupportExecution } from '../mastra/feature-flags/critical-control.ts';
+import { agentMessageSchema, createAgentRouter, type AgentRouteHandler } from '../mastra/core/agent-router.ts';
+import { getPostHogCriticalProvider, resolvePostHogFlags } from '../mastra/core/feature-flags/posthog.ts';
+import { admitSupportExecution } from '../mastra/core/feature-flags/critical-control.ts';
 import {
   createProtectedActionContext,
   protectedStopFor,
   protectedStopSchema,
-} from '../mastra/feature-flags/protected-actions.ts';
-import { startReleaseTelemetry } from '../mastra/observability.ts';
+} from '../mastra/core/feature-flags/protected-actions.ts';
+import { startReleaseTelemetry } from '../mastra/core/observability.ts';
 import { supportFlags } from './feature-flags.ts';
 import { supportAgentIds, supportSettings } from './support.ts';
 

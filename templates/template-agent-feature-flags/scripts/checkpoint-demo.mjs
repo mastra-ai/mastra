@@ -37,9 +37,9 @@ try {
   const { createSupportWorkflowContext } = await import('../src/mastra/workflows/support-workflow.ts');
   const { supportRouteSchema, supportRouter } = await import('../src/configs/support-routing.ts');
   const { supportWorkflowIds, supportWorkflowIdSchema, protectedStopSchema } =
-    await import('../src/mastra/feature-flags/protected-actions.ts');
-  const { criticalReasons } = await import('../src/mastra/feature-flags/critical-control.ts');
-  const { getPostHogCriticalProvider } = await import('../src/mastra/feature-flags/posthog.ts');
+    await import('../src/mastra/core/feature-flags/protected-actions.ts');
+  const { criticalReasons } = await import('../src/mastra/core/feature-flags/critical-control.ts');
+  const { getPostHogCriticalProvider } = await import('../src/mastra/core/feature-flags/posthog.ts');
   provider = getPostHogCriticalProvider();
   storage = mastra.getStorage();
   const workflow = mastra.getWorkflow('supportWorkflow');

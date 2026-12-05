@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { parseEnv } from 'node:util';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
-import { createDatabaseStorage } from '../src/mastra/storage.ts';
+import { createDatabaseStorage } from '../src/mastra/core/storage.ts';
 
 test('setup_preserves_existing_environment_and_starts_local_storage', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'mastra-flags-'));

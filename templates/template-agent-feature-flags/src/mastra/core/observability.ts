@@ -13,8 +13,8 @@ import {
 } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
-import { flagCatalog, supportFlags } from '../configs/feature-flags.ts';
-import { supportAgentIds, supportSettings } from '../configs/support.ts';
+import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
+import { supportAgentIds, supportSettings } from '../../configs/support.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
 import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
 import type { ProtectedAction } from './feature-flags/protected-actions.ts';

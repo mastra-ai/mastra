@@ -1,4 +1,4 @@
-import { booleanFlag, parseModelPayload, variantFlag } from '../mastra/feature-flags/flag-definitions.ts';
+import { booleanFlag, parseModelPayload, variantFlag } from '../mastra/core/feature-flags/flag-definitions.ts';
 
 export const supportFlags = {
   advancedDocumentAnalysis: 'advanced-document-analysis',

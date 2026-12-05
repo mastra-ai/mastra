@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
-import { criticalFlags } from '../../configs/feature-flags.ts';
+import { criticalFlags } from '../../../configs/feature-flags.ts';
 import {
   criticalPolicyFromEnvironment,
   type CriticalFlagProvider,

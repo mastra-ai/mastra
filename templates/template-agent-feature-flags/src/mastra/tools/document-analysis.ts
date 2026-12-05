@@ -1,8 +1,8 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import { supportFlags } from '../../configs/feature-flags.ts';
-import { flagRequestContextSchema, readFlag } from '../feature-flags/request-context.ts';
-import { runDocumentAnalysis, protectedStopSchema } from '../feature-flags/protected-actions.ts';
+import { flagRequestContextSchema, readFlag } from '../core/feature-flags/request-context.ts';
+import { runDocumentAnalysis, protectedStopSchema } from '../core/feature-flags/protected-actions.ts';
 
 export const documentAnalysis = createTool({
   id: 'document-analysis',
