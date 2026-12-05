@@ -45,8 +45,21 @@ describe('Knowledge.relinkPage (host)', () => {
     await knowledge.relinkPage({ id: page.id, change: 'body' });
     expect(await out(hub.id)).toEqual([]);
 
-    await knowledge.relinkPage({ id: page.id, change: 'renamed' });
+    await knowledge.relinkPage({ id: page.id, change: 'renamed', formerName: 'Draft' });
     expect(await out(hub.id)).toEqual([page.id]);
+  });
+
+  it('renamed: re-resolves links by the former name that the rename made unique', async () => {
+    const { knowledge, store, write, out } = setup();
+    const kept = await write('org:acme', 'a', 'Draft');
+    const page = await write('org:acme', 'b', 'Draft');
+    const hub = await write('org:acme', 'hub', 'Hub', 'See [[Draft]].');
+    // Two pages answer to the name, so the link resolves to neither.
+    expect(await out(hub.id)).toEqual([]);
+    await (await store()).updatePage({ id: page.id, expectedVersion: 1, name: 'Target', provenance });
+
+    await knowledge.relinkPage({ id: page.id, change: 'renamed', formerName: 'Draft' });
+    expect(await out(hub.id)).toEqual([kept.id]);
   });
 
   it('created: re-resolves pages that link to a page created by id', async () => {
@@ -83,7 +96,7 @@ describe('Knowledge.relinkPage (host)', () => {
     const destination = await write('org:acme', 'new', 'New');
     const s = await store();
     await s.movePage({ id: doc.id, expectedVersion: doc.version, parentId: destination.id, provenance });
-    await knowledge.relinkPage({ id: doc.id, change: 'renamed' });
+    await knowledge.relinkPage({ id: doc.id, change: 'renamed', formerName: 'Doc' });
     expect(await out(hub.id)).toEqual([]);
 
     await knowledge.relinkPage({ id: doc.id, change: 'moved' });

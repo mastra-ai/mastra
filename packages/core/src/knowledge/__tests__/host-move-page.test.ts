@@ -284,5 +284,44 @@ describe('Knowledge.movePage (host)', () => {
         await knowledge.removePage(plan);
       }
     });
+
+    it('refuses when an ancestor moves between the lookup and the move, and moves nothing', async () => {
+      const { knowledge, store, at } = setup();
+      const s = await store();
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' });
+      const lookup = s.getPageByPath.bind(s);
+      s.getPageByPath = async input => {
+        s.getPageByPath = lookup;
+        const found = await lookup(input);
+        // The page keeps its id and version; only its path changes.
+        await knowledge.movePage({ scope: 'org:acme', path: 'inbox', parent: 'shelf' });
+        return found;
+      };
+
+      await expect(
+        knowledge.movePage({ ...plan, toScope: 'docs:acme', expected: { id: page.id, version: 1 } }),
+      ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+      expect(await at('org:acme', 'shelf/inbox/plan')).toMatchObject({ id: page.id, version: 1 });
+      expect(await at('docs:acme', 'plan')).toBeNull();
+    });
+
+    it('reports a destination removed between the lookup and the move as not found', async () => {
+      const { knowledge, store, at } = setup();
+      const s = await store();
+      const move = s.movePage.bind(s);
+      const page = (await knowledge.upsertPage({ ...plan, name: 'Plan' })).page;
+      const shelf = (await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' })).page;
+      s.movePage = async input => {
+        s.movePage = move;
+        await s.deletePage({ id: shelf.id, expectedVersion: shelf.version, deletedBy: 'agent:a' });
+        return move(input);
+      };
+
+      await expect(
+        knowledge.movePage({ ...plan, parent: 'shelf', expected: { id: page.id, version: 1 } }),
+      ).rejects.toMatchObject({ name: 'KnowledgeNotFoundError' });
+      expect(await at('org:acme', 'inbox/plan')).toMatchObject({ id: page.id, version: 1 });
+    });
   });
 });
