@@ -19,7 +19,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable } from './pages';
+import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable, readableScopes } from './pages';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -66,6 +66,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     writtenBy TEXT NOT NULL,
     placementIdentity TEXT,
     pageId TEXT,
+    stampScopeIds TEXT,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
@@ -98,7 +99,22 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   placementIdentity:
     row.placementIdentity === null || row.placementIdentity === undefined ? null : String(row.placementIdentity),
   pageId: row.pageId === null || row.pageId === undefined ? null : String(row.pageId),
+  stampScopeIds:
+    row.stampScopeIds === null || row.stampScopeIds === undefined ? null : JSON.parse(String(row.stampScopeIds)),
 });
+
+/**
+ * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
+ * same scope rules as pages.
+ */
+function stampReadable(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
+  if (read === 'all') return { sql: 'TRUE', args: [] };
+  const scopes = readableScopes(read);
+  return {
+    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st WHERE st.value IN (${scopes.sql})))`,
+    args: scopes.args,
+  };
+}
 
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
   pageId: String(row.pageId),
@@ -126,6 +142,7 @@ const LIBSQL_SEQUENCE_ITEM_COLUMNS = [
   'version',
   'writtenBy',
   'placementIdentity',
+  'stampScopeIds',
 ] as const;
 
 /** Anchor lookups per grouped read: three parameters each, and well under SQLite's 500-member compound select. */
@@ -267,6 +284,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         item.version,
         item.writtenBy,
         item.placementIdentity,
+        item.stampScopeIds ? JSON.stringify(item.stampScopeIds) : null,
       ]);
       for (const [index, value] of args.entries()) {
         if (typeof value === 'string' && value.includes('\u0000')) {
@@ -593,6 +611,13 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
             ).rows[0];
             return row?.position == null ? null : String(row.position);
           },
+          scopes: async ids =>
+            (
+              await tx.execute({
+                sql: `SELECT id FROM "${PAGES}" WHERE id IN (SELECT value FROM json_each(?)) AND isScope = 1 AND deletedAt IS NULL`,
+                args: [JSON.stringify(ids)],
+              })
+            ).rows.map(row => String(row.id)),
           nearest: async requests => {
             const nearest: Array<Array<{ position: string; externalId: string }>> = requests.map(() => []);
             for (let start = 0; start < requests.length; start += LIBSQL_SEQUENCE_NEAREST_CHUNK) {
@@ -690,9 +715,10 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
     const readable = readableSequence('t', input.read);
+    const stamped = stampReadable('e', input.read);
     const { rows } = await this.#read.execute({
-      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ?`,
-      args: [...readable.args, input.sequenceId, input.id],
+      sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ? AND ${stamped.sql}`,
+      args: [...readable.args, input.sequenceId, input.id, ...stamped.args],
     });
     return rows[0] ? toItem(rows[0]) : null;
   }
@@ -722,6 +748,9 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const where = ['e.sequenceId = ?'];
     const args: InValue[] = [...readable.args, input.sequenceId];
     if (!input.includeDeleted) where.push('e.deletedAt IS NULL');
+    const stamped = stampReadable('e', input.read);
+    where.push(stamped.sql);
+    args.push(...stamped.args);
     if (input.since) {
       where.push('e.occurredAt >= ?');
       args.push(input.since.getTime());
@@ -769,6 +798,9 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       `(${words.map(() => has).join(' OR ')})`,
     ];
     const args: InValue[] = [...readable.args, ...likes];
+    const stamped = stampReadable('e', input.read);
+    where.push(stamped.sql);
+    args.push(...stamped.args);
     if (input.sequenceIds) {
       where.push('e.sequenceId IN (SELECT value FROM json_each(?))');
       args.push(JSON.stringify(input.sequenceIds));
