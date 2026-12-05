@@ -10,11 +10,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { RequestContext } from '@mastra/core/request-context';
-import { criticalFlags, supportFlags } from '../src/configs/feature-flags.ts';
-import type { FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
+import { featureFlags } from '../src/configs/feature-flags.ts';
+import { rolloutFlagKeys, type FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
-const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = supportFlags;
+const {
+  advancedDocumentAnalysis: { key: advancedDocumentAnalysis },
+  betaSupportAgent: { key: betaSupportAgent },
+  experimentalModel: { key: experimentalModel },
+  workflowV2: { key: workflowV2 },
+} = featureFlags;
 const stableFlags = {
   [advancedDocumentAnalysis]: false,
   [betaSupportAgent]: false,
@@ -92,14 +97,14 @@ async function supportServices(
 
     if (request.url?.startsWith('/flags/')) {
       const { distinct_id, groups, flag_keys_to_evaluate } = JSON.parse(Buffer.concat(chunks).toString());
-      if (flag_keys_to_evaluate?.includes(criticalFlags.betaRuntimeEnabled)) {
+      if (flag_keys_to_evaluate?.includes(featureFlags.betaRuntimeEnabled.key)) {
         criticalEvaluations.push({ userId: distinct_id, keys: flag_keys_to_evaluate });
         for (const waiter of criticalWaiters) if (criticalEvaluations.length >= waiter.count) waiter.resolve();
         if (critical) await critical(distinct_id, response);
         else
           response.writeHead(200, { 'content-type': 'application/json' }).end(
             JSON.stringify({
-              featureFlags: { [criticalFlags.betaRuntimeEnabled]: true },
+              featureFlags: { [featureFlags.betaRuntimeEnabled.key]: true },
               errorsWhileComputingFlags: false,
             }),
           );
@@ -1192,7 +1197,7 @@ test('checkpoint_demo_cli_preserves_a_stopped_beta_run_across_processes', { time
     (_userId, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }).end(
         JSON.stringify({
-          featureFlags: { [criticalFlags.betaRuntimeEnabled]: permit },
+          featureFlags: { [featureFlags.betaRuntimeEnabled.key]: permit },
           errorsWhileComputingFlags: false,
         }),
       );
@@ -1454,7 +1459,7 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
       else
         response.writeHead(200, { 'content-type': 'application/json' }).end(
           JSON.stringify({
-            featureFlags: { [criticalFlags.betaRuntimeEnabled]: mode === 'permit' },
+            featureFlags: { [featureFlags.betaRuntimeEnabled.key]: mode === 'permit' },
             errorsWhileComputingFlags: false,
           }),
         );
@@ -1745,7 +1750,7 @@ async function executeSupportEntry(
   }
   if (result) assert.deepEqual(result, { agentId, answer: 'Check the sync queue.', decisions: expected });
   assert.deepEqual(evaluations.slice(ordinaryBefore), [profile], 'All ordinary reads share one execution snapshot');
-  assert.deepEqual(requestedFlags.at(-1), Object.values(supportFlags));
+  assert.deepEqual(requestedFlags.at(-1), [advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2]);
   assert.deepEqual(
     criticalEvaluations.slice(criticalBefore),
     Array.from(
@@ -1755,7 +1760,7 @@ async function executeSupportEntry(
           Number(entry === 'workflow' && expected.workflowVariant === 'beta') +
           Number(expected.documentAnalysis),
       },
-      () => ({ userId: profile, keys: [criticalFlags.betaRuntimeEnabled] }),
+      () => ({ userId: profile, keys: [featureFlags.betaRuntimeEnabled.key] }),
     ),
   );
   const calls = requests.slice(modelBefore);
@@ -1785,7 +1790,7 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
     (_userId, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }).end(
         JSON.stringify({
-          flags: { [criticalFlags.betaRuntimeEnabled]: { value: permit } },
+          flags: { [featureFlags.betaRuntimeEnabled.key]: { value: permit } },
           errorsWhileComputingFlags: false,
         }),
       );
@@ -1806,7 +1811,7 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
     }
   }
   // Every beta surface independently needs the remote permit, even with the other three switches stable.
-  for (const key of Object.values(supportFlags)) {
+  for (const key of rolloutFlagKeys) {
     ordinary = { ...stableFlags, [key]: betaFlags[key] };
     const expected = {
       ...stableDecision,
@@ -1883,7 +1888,7 @@ test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 
           flags:
             failure === 'missing'
               ? {}
-              : { [criticalFlags.betaRuntimeEnabled]: { value: failure === 'invalid-value' ? 'true' : true } },
+              : { [featureFlags.betaRuntimeEnabled.key]: { value: failure === 'invalid-value' ? 'true' : true } },
           errorsWhileComputingFlags: failure === 'partial',
         }),
       );

@@ -1,24 +1,19 @@
-import { booleanFlag, parseModelPayload, variantFlag } from '../mastra/core/feature-flags/flag-definitions.ts';
+import {
+  booleanFlag,
+  criticalFlag,
+  parseModelPayload,
+  variantFlag,
+} from '../mastra/core/feature-flags/flag-definitions.ts';
 
-export const supportFlags = {
-  advancedDocumentAnalysis: 'advanced-document-analysis',
-  betaSupportAgent: 'beta-support-agent',
-  experimentalModel: 'experimental-model',
-  workflowV2: 'workflow-v2',
-} as const;
-
-// A separate remote allow flag; it never becomes an experiment or an ordinary snapshot key.
-export const criticalFlags = { betaRuntimeEnabled: 'beta-runtime-enabled' } as const;
-
-// Use the PostHog flag key for each entry.
-export const flagCatalog = {
-  [supportFlags.advancedDocumentAnalysis]: booleanFlag(false),
-  [supportFlags.betaSupportAgent]: booleanFlag(false),
-  [supportFlags.experimentalModel]: variantFlag({
+export const featureFlags = {
+  advancedDocumentAnalysis: booleanFlag('advanced-document-analysis', false),
+  betaSupportAgent: booleanFlag('beta-support-agent', false),
+  experimentalModel: variantFlag('experimental-model', {
     variants: ['stable', 'beta'],
     defaultValue: 'stable',
     experiment: true,
     parsePayload: parseModelPayload,
   }),
-  [supportFlags.workflowV2]: booleanFlag(false),
-};
+  workflowV2: booleanFlag('workflow-v2', false),
+  betaRuntimeEnabled: criticalFlag('beta-runtime-enabled'),
+} as const;

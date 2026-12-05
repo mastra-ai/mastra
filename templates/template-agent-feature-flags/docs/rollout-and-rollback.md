@@ -44,6 +44,6 @@ The remote request deadline defaults to 1,000 ms (`BETA_CRITICAL_REQUEST_TIMEOUT
 
 ## Reuse the flag routing
 
-1. Define flag keys, types, and safe defaults in the catalog. Use the same keys and variants in PostHog. [Flag catalog](../src/configs/feature-flags.ts).
+1. Add one entry to `featureFlags`, such as `shippingRollout: booleanFlag('shipping-rollout', false)`. Create `shipping-rollout` in PostHog and read the decision through `featureFlags.shippingRollout.key`. [Flag catalog](../src/configs/feature-flags.ts).
 2. Register your agents with Mastra. Configure the router's `evaluate` callback to resolve flags for a trusted user or organization and its `select` callback to return the matching `agentId`. [Shared router](../src/mastra/core/agent-router.ts), [support routing example](../src/configs/support-routing.ts).
 3. Read those decisions from `RequestContext` to select a model, instructions, or tools. In a resumable workflow, save the implementation and flag assignment in workflow state. Recheck the live permit before any action that must remain stoppable. [Agent configuration](../src/mastra/agents/support-behavior.ts), [workflow implementation](../src/mastra/workflows/support-workflow.ts).

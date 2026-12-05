@@ -1,8 +1,25 @@
-import { flagCatalog } from '../../../configs/feature-flags.ts';
+import { featureFlags } from '../../../configs/feature-flags.ts';
 import type { FlagDefinition, FlagPayload, FlagValue } from './flag-definitions.ts';
 
-type Catalog = typeof flagCatalog;
+type RegisteredFlag = (typeof featureFlags)[keyof typeof featureFlags];
+type RolloutFlag = Exclude<RegisteredFlag, { kind: 'critical' }>;
+type Catalog = { [Definition in RolloutFlag as Definition['key']]: Definition };
 export type FlagKey = keyof Catalog;
+
+const registeredFlags = Object.entries(featureFlags);
+const registeredKeys = registeredFlags.map(([, flag]) => flag.key);
+if (new Set(registeredKeys).size !== registeredKeys.length)
+  throw new Error('PostHog feature flag keys must be unique.');
+
+export const rolloutFlagEntries = Object.freeze(
+  registeredFlags.filter((entry): entry is [string, RolloutFlag] => entry[1].kind !== 'critical'),
+);
+export const rolloutFlagKeys: readonly FlagKey[] = Object.freeze(rolloutFlagEntries.map(([, flag]) => flag.key));
+
+// Each entry uses its own distinct key, so the lookup preserves its definition and type.
+export const flagCatalog = Object.freeze(
+  Object.fromEntries(rolloutFlagEntries.map(([, flag]) => [flag.key, flag])),
+) as Catalog;
 
 // The execution entry point supplies IDs and targeting attributes from a trusted profile.
 export interface FlagSubject {
@@ -94,7 +111,7 @@ async function evaluateWithinDeadline(
 export async function resolveFlags(
   provider: FlagProvider | undefined,
   subject: FlagSubject,
-  keys: readonly FlagKey[] = Object.keys(flagCatalog) as FlagKey[],
+  keys: readonly FlagKey[] = rolloutFlagKeys,
   timeoutMs = 1_500,
 ): Promise<FlagExecution> {
   const requestedKeys = [...new Set(keys)];

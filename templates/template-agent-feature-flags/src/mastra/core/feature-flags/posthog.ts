@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
-import { criticalFlags } from '../../../configs/feature-flags.ts';
+import { featureFlags } from '../../../configs/feature-flags.ts';
 import {
   criticalPolicyFromEnvironment,
   type CriticalFlagProvider,
@@ -98,7 +98,7 @@ function readCriticalWire(data: unknown): WireFlag {
       data.quotaLimited.includes('feature_flags'))
   )
     return { reason: 'provider-error' };
-  const key = criticalFlags.betaRuntimeEnabled;
+  const key = featureFlags.betaRuntimeEnabled.key;
   if (Object.hasOwn(data, 'flags')) {
     if (!isRecord(data.flags)) return { reason: 'invalid-value' };
     if (!Object.hasOwn(data.flags, key)) return { reason: 'missing' };
@@ -244,7 +244,7 @@ export function createPostHogFlagProvider(
       const startedAtMs = performance.now();
       const critical: NonNullable<RequestStatus['critical']> = { signal, requests: 0 };
       const status: RequestStatus = { flags: new Map(), critical };
-      const key = criticalFlags.betaRuntimeEnabled;
+      const key = featureFlags.betaRuntimeEnabled.key;
       try {
         const snapshot = await evaluations.run(status, () =>
           criticalClient.evaluateFlags(subject.userId, {

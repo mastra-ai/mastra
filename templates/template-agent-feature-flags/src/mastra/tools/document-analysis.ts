@@ -1,6 +1,6 @@
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
-import { supportFlags } from '../../configs/feature-flags.ts';
+import { featureFlags } from '../../configs/feature-flags.ts';
 import { flagRequestContextSchema, readFlag } from '../core/feature-flags/request-context.ts';
 import { runDocumentAnalysis, protectedStopSchema } from '../core/feature-flags/protected-actions.ts';
 
@@ -18,7 +18,7 @@ export const documentAnalysis = createTool({
   ]),
   requestContextSchema: flagRequestContextSchema,
   execute: async ({ document }, { requestContext, abortSignal, mastra, tracingContext }) => {
-    if (readFlag(requestContext, supportFlags.advancedDocumentAnalysis)?.value !== true) {
+    if (readFlag(requestContext, featureFlags.advancedDocumentAnalysis.key)?.value !== true) {
       throw new Error('Document analysis is unavailable for this execution.');
     }
 

@@ -13,9 +13,8 @@ import {
 } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
-import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
 import { supportAgentIds, supportSettings } from '../../configs/support.ts';
-import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
+import { fallbackReasons, rolloutFlagEntries, type FlagSnapshot } from './feature-flags/resolver.ts';
 import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
 import type { ProtectedAction } from './feature-flags/protected-actions.ts';
 
@@ -30,8 +29,8 @@ const supportSpanNames = new Set([
   "tool: 'document-analysis'",
   'support-protected-action',
 ]);
-const flagFields = Object.entries(supportFlags).map(([name, key]) => ({
-  key,
+const flagFields = rolloutFlagEntries.map(([name, flag]) => ({
+  flag,
   prefix: `release_${name}`,
 }));
 const dimensions: Record<string, readonly string[]> = {
@@ -46,8 +45,8 @@ const dimensions: Record<string, readonly string[]> = {
   release_critical_reason: criticalReasons,
   release_critical_mode: ['remote', 'unsupported', 'skipped'],
 };
-for (const { key, prefix } of flagFields) {
-  dimensions[`${prefix}_value`] = key === supportFlags.experimentalModel ? ['stable', 'beta'] : ['true', 'false'];
+for (const { flag, prefix } of flagFields) {
+  dimensions[`${prefix}_value`] = flag.kind === 'variant' ? flag.variants : ['true', 'false'];
   dimensions[`${prefix}_source`] = ['provider', 'default'];
   dimensions[`${prefix}_fallback`] = ['none', ...fallbackReasons];
 }
@@ -273,10 +272,9 @@ export function startReleaseTelemetry(
       release_critical_mode: critical.mode,
     });
   }
-  for (const { key, prefix } of flagFields) {
-    const decision = snapshot.decisions[key];
-    const definition = flagCatalog[key];
-    labels[`${prefix}_value`] = String(decision?.value ?? definition.defaultValue);
+  for (const { flag, prefix } of flagFields) {
+    const decision = snapshot.decisions[flag.key];
+    labels[`${prefix}_value`] = String(decision?.value ?? flag.defaultValue);
     labels[`${prefix}_source`] = decision?.source ?? 'default';
     labels[`${prefix}_fallback`] = decision?.source === 'provider' ? 'none' : (decision?.reason ?? 'missing');
   }

@@ -1,7 +1,7 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { flagCatalog, supportFlags } from '../../configs/feature-flags.ts';
+import { featureFlags } from '../../configs/feature-flags.ts';
 import {
   supportAgentIdSchema,
   supportRequestResultSchema,
@@ -21,6 +21,8 @@ import {
 } from '../core/feature-flags/protected-actions.ts';
 import {
   fallbackReasons,
+  flagCatalog,
+  rolloutFlagKeys,
   type FlagExecution,
   type FlagSnapshot,
   type FlagSubject,
@@ -95,9 +97,8 @@ function requireAuthority(context: RequestContext) {
 function isSupportSnapshot(
   snapshot: z.infer<typeof snapshotSchema>,
 ): snapshot is z.infer<typeof snapshotSchema> & FlagSnapshot {
-  const keys = Object.values(supportFlags);
-  if (Object.keys(snapshot.decisions).length !== keys.length) return false;
-  return keys.every(key => {
+  if (Object.keys(snapshot.decisions).length !== rolloutFlagKeys.length) return false;
+  return rolloutFlagKeys.every(key => {
     const flag: FlagDefinition = flagCatalog[key];
     const decision = snapshot.decisions[key];
     if (!decision || !flag.isValue(decision.value)) return false;
@@ -158,7 +159,7 @@ const respond = createStep({
       });
       await setState({ checkpoint });
       if (inputData.pauseBeforeResponse) {
-        execution.consume(supportFlags.experimentalModel);
+        execution.consume(featureFlags.experimentalModel.key);
         startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
         return suspend(route);
       }

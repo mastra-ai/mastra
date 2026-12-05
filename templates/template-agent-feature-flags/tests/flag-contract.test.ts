@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { criticalFlags } from '../src/configs/feature-flags.ts';
+import { featureFlags } from '../src/configs/feature-flags.ts';
 import {
   checkCriticalAdmission,
   criticalPolicyFromEnvironment,
@@ -322,7 +322,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
 });
 
 test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
-  const key = criticalFlags.betaRuntimeEnabled;
+  const key = featureFlags.betaRuntimeEnabled.key;
   const response = (flag: unknown, extra: Record<string, unknown> = {}) => ({
     flags: { [key]: flag },
     errorsWhileComputingFlags: false,

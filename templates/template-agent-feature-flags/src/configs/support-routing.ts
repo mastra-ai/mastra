@@ -7,11 +7,12 @@ import {
   protectedStopFor,
   protectedStopSchema,
 } from '../mastra/core/feature-flags/protected-actions.ts';
+import { rolloutFlagKeys } from '../mastra/core/feature-flags/resolver.ts';
 import { startReleaseTelemetry } from '../mastra/core/observability.ts';
-import { supportFlags } from './feature-flags.ts';
+import { featureFlags } from './feature-flags.ts';
 import { supportAgentIds, supportSettings } from './support.ts';
 
-const supportKeys = Object.values(supportFlags);
+const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = featureFlags;
 
 export const supportAgentIdSchema = z.enum([supportAgentIds.stable, supportAgentIds.beta]);
 
@@ -19,7 +20,7 @@ export const supportRouteSchema = z.object({
   agentId: supportAgentIdSchema,
   decisions: z.object({
     documentAnalysis: z.boolean(),
-    modelVariant: z.enum(['stable', 'beta']),
+    modelVariant: z.enum(experimentalModel.variants),
     workflowVariant: z.enum(['stable', 'beta']),
   }),
 });
@@ -33,22 +34,22 @@ export const supportRequestResultSchema = z.union([
 const configuredSupportRouter = createAgentRouter<z.infer<typeof supportRouteSchema>>({
   createRequestContext: createProtectedActionContext,
   evaluate: async subject =>
-    admitSupportExecution(await resolvePostHogFlags(subject, supportKeys), getPostHogCriticalProvider(), subject),
+    admitSupportExecution(await resolvePostHogFlags(subject, rolloutFlagKeys), getPostHogCriticalProvider(), subject),
   select({ decisions }) {
     return {
-      agentId: decisions[supportFlags.betaSupportAgent]?.value === true ? supportAgentIds.beta : supportAgentIds.stable,
+      agentId: decisions[betaSupportAgent.key]?.value === true ? supportAgentIds.beta : supportAgentIds.stable,
       decisions: {
-        documentAnalysis: decisions[supportFlags.advancedDocumentAnalysis]?.value === true,
-        modelVariant: decisions[supportFlags.experimentalModel]?.value ?? 'stable',
-        workflowVariant: decisions[supportFlags.workflowV2]?.value === true ? 'beta' : 'stable',
+        documentAnalysis: decisions[advancedDocumentAnalysis.key]?.value === true,
+        modelVariant: decisions[experimentalModel.key]?.value ?? experimentalModel.defaultValue,
+        workflowVariant: decisions[workflowV2.key]?.value === true ? 'beta' : 'stable',
       },
     };
   },
   generation({ decisions }) {
-    const model = decisions[supportFlags.experimentalModel];
+    const model = decisions[experimentalModel.key];
     return {
       maxSteps: (model?.source === 'provider' ? model.payload?.maxSteps : undefined) ?? supportSettings.defaultMaxSteps,
-      expose: [supportFlags.experimentalModel],
+      expose: [experimentalModel.key],
     };
   },
   startTelemetry: startReleaseTelemetry,

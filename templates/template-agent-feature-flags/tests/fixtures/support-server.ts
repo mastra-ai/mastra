@@ -5,7 +5,7 @@ import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
-import { supportFlags } from '../../src/configs/feature-flags.ts';
+import { featureFlags } from '../../src/configs/feature-flags.ts';
 import { createAgentRouter } from '../../src/mastra/core/agent-router.ts';
 import { createAgentRouterAgent } from '../../src/mastra/agents/agent-router.ts';
 import { resolvePostHogFlags } from '../../src/mastra/core/feature-flags/posthog.ts';
@@ -48,9 +48,9 @@ function createShippingDemo() {
     ],
   });
   const shippingRouter = createAgentRouter({
-    evaluate: subject => resolvePostHogFlags(subject, [supportFlags.experimentalModel]),
+    evaluate: subject => resolvePostHogFlags(subject, [featureFlags.experimentalModel.key]),
     select: ({ decisions }) => {
-      const variant = decisions[supportFlags.experimentalModel]?.value ?? 'stable';
+      const variant = decisions[featureFlags.experimentalModel.key]?.value ?? 'stable';
       return { agentId: variant === 'beta' ? express.id : standard.id, variant };
     },
   });

@@ -1,6 +1,13 @@
 import { z } from 'zod';
-import { flagCatalog, supportFlags } from '../../../configs/feature-flags.ts';
-import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './resolver.ts';
+import { featureFlags } from '../../../configs/feature-flags.ts';
+import {
+  flagCatalog,
+  rolloutFlagKeys,
+  type FlagExecution,
+  type FlagKey,
+  type FlagSnapshot,
+  type FlagSubject,
+} from './resolver.ts';
 
 // Critical controls are deliberately excluded from ordinary execution snapshots and exposure.
 export const criticalReasons = [
@@ -178,9 +185,9 @@ export async function admitSupportExecution(
   policy?: CriticalPolicy,
 ): Promise<SupportFlagExecution> {
   const observedSnapshot = execution.snapshot;
-  const betaKeys = Object.values(supportFlags).filter(key => {
+  const betaKeys = rolloutFlagKeys.filter(key => {
     const value = observedSnapshot.decisions[key]?.value;
-    return key === supportFlags.experimentalModel ? value === 'beta' : value === true;
+    return key === featureFlags.experimentalModel.key ? value === 'beta' : value === true;
   });
   const critical: CriticalAdmission = betaKeys.length
     ? await checkCriticalAdmission(provider, subject, policy)

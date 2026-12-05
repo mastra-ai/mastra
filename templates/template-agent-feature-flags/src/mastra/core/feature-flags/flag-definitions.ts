@@ -1,4 +1,5 @@
 export interface FlagDefinition {
+  readonly key: string;
   readonly kind: 'boolean' | 'variant';
   readonly defaultValue: boolean | string;
   readonly isValue: (value: unknown) => value is boolean | string;
@@ -6,28 +7,38 @@ export interface FlagDefinition {
   readonly parsePayload?: (input: unknown) => unknown;
 }
 
-export function booleanFlag(defaultValue: boolean) {
+export function booleanFlag<const Key extends string>(key: Key, defaultValue: boolean) {
   return {
+    key,
     kind: 'boolean',
     defaultValue,
     isValue: (value: unknown): value is boolean => typeof value === 'boolean',
   } as const;
 }
 
-export function variantFlag<const Variant extends string, Payload = never>(definition: {
-  variants: readonly Variant[];
-  defaultValue: NoInfer<Variant>;
-  experiment?: boolean;
-  parsePayload?: (input: unknown) => Payload | undefined;
-}) {
+export function variantFlag<const Key extends string, const Variant extends string, Payload = never>(
+  key: Key,
+  definition: {
+    variants: readonly Variant[];
+    defaultValue: NoInfer<Variant>;
+    experiment?: boolean;
+    parsePayload?: (input: unknown) => Payload | undefined;
+  },
+) {
   const { variants, defaultValue, experiment = false, parsePayload } = definition;
   return {
+    key,
     kind: 'variant',
+    variants,
     defaultValue,
     experiment,
     parsePayload,
     isValue: (value: unknown): value is Variant => variants.some(variant => variant === value),
   } as const;
+}
+
+export function criticalFlag<const Key extends string>(key: Key) {
+  return { key, kind: 'critical' } as const;
 }
 
 export type FlagValue<Definition> = Definition extends { isValue: (value: unknown) => value is infer Value }
