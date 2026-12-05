@@ -592,6 +592,48 @@ describe('createCodeMode dispatch — agent context', () => {
     });
   });
 
+  it('carries only the identity: each nested call gets its own toolCallId and no parent conversation or stream', async () => {
+    const seen: any[] = [];
+    const whoami = createTool({
+      id: 'whoami',
+      description: 'whoami',
+      inputSchema: z.object({}),
+      execute: async (_input, context) => {
+        seen.push(context?.agent);
+        return { ok: true };
+      },
+    });
+    const transport = scripted(async opts => {
+      await opts.dispatch('whoami', {});
+      await opts.dispatch('whoami', {});
+      return { success: true, logs: [] };
+    });
+    const { tool } = createCodeMode({ tools: { whoami } }, transport);
+    await run(
+      tool,
+      'ignored',
+      ctx({
+        agent: outerAgent({
+          messages: [{ role: 'user', content: 'parent turn' }],
+          getMessages: () => [],
+          writableStream: new WritableStream(),
+          flushMessages: async () => {},
+          isBackgroundTask: true,
+        }),
+      }),
+    );
+
+    expect(seen).toHaveLength(2);
+    for (const agent of seen) {
+      expect(agent.messages).toEqual([]);
+      expect(agent.toolCallId).not.toBe('call-1');
+      for (const key of ['getMessages', 'writableStream', 'flushMessages', 'isBackgroundTask']) {
+        expect(agent).not.toHaveProperty(key);
+      }
+    }
+    expect(seen[0].toolCallId).not.toBe(seen[1].toolCallId);
+  });
+
   it('does not hand the outer call’s resume state or suspend to nested tools', async () => {
     let seen: any;
     let suspendError: unknown;
