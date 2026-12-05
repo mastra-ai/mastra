@@ -1118,13 +1118,10 @@ export class SessionRunEngine {
               if (
                 deferredAbort ||
                 binding.abortSignal?.aborted ||
-                this.#session.run.bindingGeneration() !== armedBindingGeneration ||
+                !this.#isStillBound(state, armedBindingGeneration) ||
                 (dispatchAttempted &&
-                  !(await this.#confirmAwaitingApproval(
-                    agent,
-                    binding,
-                    toolCallId,
-                    () => this.#session.run.bindingGeneration() === armedBindingGeneration,
+                  !(await this.#confirmAwaitingApproval(agent, binding, toolCallId, () =>
+                    this.#isStillBound(state, armedBindingGeneration),
                   )))
               ) {
                 throw error;
@@ -1683,8 +1680,8 @@ export class SessionRunEngine {
   /**
    * Whether storage lists `toolCallId` as parked on the run that holds it:
    * awaiting approval, or (with `approval: false`) suspended in any way.
-   * `undefined` when storage could not say: a read failed, or no agent can
-   * list suspended runs. Only `false` confirms the call is not stored.
+   * `undefined` when a read failed, since the agent that failed may hold the
+   * call; `false` when every agent that can list runs answered without it.
    */
   async #isStoredCall(
     agents: Iterable<Agent>,
@@ -1694,12 +1691,10 @@ export class SessionRunEngine {
   ): Promise<boolean | undefined> {
     if (!binding.runId) return false;
     let unknown = false;
-    let read = false;
     for (const agent of agents) {
       if (typeof agent.listSuspendedRuns !== 'function') continue;
       try {
         const result = await agent.listSuspendedRuns({ threadId: binding.threadId, resourceId: binding.resourceId });
-        read = true;
         const call = result?.runs
           .find(run => run.runId === binding.runId)
           ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId);
@@ -1709,7 +1704,7 @@ export class SessionRunEngine {
         unknown = true;
       }
     }
-    return unknown || !read ? undefined : false;
+    return unknown ? undefined : false;
   }
 
   /** Whether the session is still bound to the thread and resource `state` streams for. */
@@ -1724,8 +1719,11 @@ export class SessionRunEngine {
   /**
    * Wait until storage lists `toolCallId` as parked on its run (see
    * `#isStoredCall`). False if the run moves on, this run's stream is
-   * abandoned, the session is bound elsewhere, or it never shows up: then
-   * there is nothing here to answer.
+   * abandoned, the session is bound elsewhere, or storage keeps confirming the
+   * call is not stored past the deadline: then there is nothing here to
+   * answer. While reads fail it keeps trying, more slowly after the deadline,
+   * so a storage outage delays the offer instead of losing a call that is
+   * still parked.
    */
   async #waitForStoredCall(
     agents: Iterable<Agent>,
@@ -1736,10 +1734,13 @@ export class SessionRunEngine {
     const deadline = Date.now() + STORED_CALL_WAIT_MS;
     while (!binding.abortSignal?.aborted && stillBound()) {
       const stored = await this.#isStoredCall(agents, binding, toolCallId, { approval });
-      if (!stillBound()) return false;
+      if (!stillBound() || binding.abortSignal?.aborted) return false;
       if (stored === true) return true;
-      if (Date.now() >= deadline) return false;
-      await new Promise(resolve => setTimeout(resolve, STORED_CALL_POLL_MS));
+      const pastDeadline = Date.now() >= deadline;
+      if (stored === false && pastDeadline) return false;
+      await new Promise(resolve =>
+        setTimeout(resolve, pastDeadline ? ANSWERED_ELSEWHERE_POLL_MS : STORED_CALL_POLL_MS),
+      );
     }
     return false;
   }
@@ -2010,6 +2011,13 @@ export class SessionRunEngine {
             }
           }
         } catch (error) {
+          // A chunk can fail after this subscription was replaced (for example a
+          // failed approval retry that outlived a thread switch): its error
+          // belongs to the old binding and must not tear down the new one.
+          if (!this.#session.stream.isCurrent({ subscription })) {
+            subscription.unsubscribe();
+            break;
+          }
           await this.handleSubscribedStreamError(error, resourceId, threadId);
           currentRun = undefined;
           requestContext = undefined;

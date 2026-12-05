@@ -162,3 +162,98 @@ describe('an approval replayed from a run another process holds, while storage r
     await replaying;
   });
 });
+
+const storedApproval = {
+  runs: [{ runId: 'run-a', toolCalls: [{ toolCallId: 'call-1', toolName: 'edit_file', requiresApproval: true }] }],
+};
+const approvalChunk = {
+  type: 'tool-call-approval',
+  runId: 'run-a',
+  payload: { toolCallId: 'call-1', toolName: 'edit_file', args: {} },
+};
+
+describe('a failed answer to an approval replayed from a run another process holds', () => {
+  it('does not tear down the thread the session switched to while checking storage', async () => {
+    const { agent, session, events } = await setup();
+    const threadB = subscriptionOf([]);
+    let switched = false;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+      if (!session.approval.isArmed({ toolCallId: 'call-1' }) && events.some(e => e.type === 'error') && !switched) {
+        switched = true;
+        session.thread.set({ threadId: 'thread-b' });
+        session.stream.attach({
+          subscription: threadB as never,
+          key: 'held-elsewhere-agent:resource:thread-b',
+          resourceId: session.identity.getResourceId(),
+          threadId: 'thread-b',
+        });
+        session.run.setRunId({ runId: 'run-b' });
+        throw new Error('storage read failed');
+      }
+      return storedApproval as never;
+    });
+    vi.spyOn(session, 'approveToolCall').mockImplementation(async (_args, onDispatch) => {
+      onDispatch?.();
+      session.emit({ type: 'error', error: new Error('resume failed') });
+      throw new Error('resume failed');
+    });
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    expect(session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({ accepted: true });
+    await replaying;
+
+    expect(switched).toBe(true);
+    expect(session.thread.getId()).toBe('thread-b');
+    expect(session.run.getRunId()).toBe('run-b');
+    expect(session.stream.isCurrent({ subscription: threadB as never })).toBe(true);
+    expect(events.map(event => event.type)).not.toContain('agent_end');
+  });
+});
+
+describe('a call replayed from a run another process holds, while storage is down', () => {
+  it('offers a parked plan once storage recovers, even after the usual wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+    try {
+      const { agent, session, events } = await setup();
+      const recoversAt = Date.now() + 15_000;
+      vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+        if (Date.now() < recoversAt) throw new Error('storage unavailable');
+        return { runs: [{ runId: 'run-a', toolCalls: [{ toolCallId: 'call-1', toolName: 'submit_plan' }] }] } as never;
+      });
+
+      const replaying = replay(session, {
+        type: 'tool-call-suspended',
+        runId: 'run-a',
+        payload: { toolCallId: 'call-1', toolName: 'submit_plan', args: {}, suspendPayload: {} },
+      });
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(events.map(event => event.type)).not.toContain('tool_suspended');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await replaying;
+
+      expect(events.map(event => event.type)).toContain('tool_suspended');
+      expect(session.suspensions.resolve({ toolCallId: 'call-1' })).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not offer an approval whose run was stopped while storage was read', async () => {
+    const { agent, session, events } = await setup();
+    const run = session.run.ensureAbortController();
+    let reads = 0;
+    // The first read is the stale-prompt check; the second is the wait for the
+    // holder to save the run, which the stop lands during.
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+      if (++reads === 2) run.abort();
+      return storedApproval as never;
+    });
+
+    await replay(session, approvalChunk);
+
+    expect(reads).toBe(2);
+    expect(session.approval.list()).toEqual([]);
+    expect(events.map(event => event.type)).not.toContain('tool_approval_required');
+  });
+});
