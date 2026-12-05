@@ -43,7 +43,8 @@ function parseDate(value: unknown, field: string): Date {
 
 export function compareMessageTuples(a: MessageTuple, b: MessageTuple): number {
   const timeDifference = a.createdAt.getTime() - b.createdAt.getTime();
-  return timeDifference === 0 ? a.id.localeCompare(b.id) : timeDifference;
+  if (timeDifference !== 0) return timeDifference;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 export function parseThreadBranchMetadata(thread: StorageThreadType): InternalThreadBranchMetadata | null {
@@ -346,7 +347,8 @@ export async function resolveThreadLineage(
 
 function compareThreadsByCreation(a: StorageThreadType, b: StorageThreadType): number {
   const timeDifference = a.createdAt.getTime() - b.createdAt.getTime();
-  return timeDifference === 0 ? a.id.localeCompare(b.id) : timeDifference;
+  if (timeDifference !== 0) return timeDifference;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 type ThreadRef = Pick<StorageThreadType, 'id' | 'resourceId'>;
@@ -374,6 +376,23 @@ export async function listChildThreads(
 ): Promise<StorageThreadType[]> {
   const { threads } = await memoryStore.listThreads({ filter: childThreadFilter(parent, state), perPage: false });
   return threads.sort(compareThreadsByCreation);
+}
+
+/** One page of `parent`'s direct branches in creation-then-ID order, read at the store. */
+export async function listChildThreadsPage(
+  memoryStore: MemoryStorage,
+  parent: ThreadRef,
+  state: 'pending' | 'ready',
+  page: number,
+  perPage: number,
+): Promise<{ threads: StorageThreadType[]; total: number }> {
+  const { threads, total } = await memoryStore.listThreads({
+    filter: childThreadFilter(parent, state),
+    page,
+    perPage,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  });
+  return { threads, total };
 }
 
 /** Whether `parent` has at least one direct branch, optionally only in `state`. */
