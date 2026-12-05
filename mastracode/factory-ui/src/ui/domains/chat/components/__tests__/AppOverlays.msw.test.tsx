@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../../../e2e/ui/render';
 import { useOverlays } from '@mastra/playground-ui/domains/factory/session/thread/chat/overlays';
-import { ChatOverlays } from '../ChatOverlays';
+import { GlobalSearchOverlay } from '../../../search/components/GlobalSearchOverlay';
 import { OverlayTestProviders, useOverlayControllerHandlers } from './overlay-test-utils';
 
 function OverlayLauncher() {
@@ -13,7 +13,7 @@ function OverlayLauncher() {
     <>
       <button onClick={() => open('shortcuts')}>Shortcuts</button>
       <button onClick={() => open('search')}>Search</button>
-      <ChatOverlays />
+      <GlobalSearchOverlay />
     </>
   );
 }
@@ -28,8 +28,8 @@ function renderOverlays() {
 
 beforeEach(useOverlayControllerHandlers);
 
-describe('ChatOverlays', () => {
-  it('mounts and closes the keyboard-shortcuts dialog', async () => {
+describe('Factory app overlays', () => {
+  it('mounts and closes the keyboard-shortcuts dialog, listing the global search shortcut', async () => {
     const user = userEvent.setup();
     renderOverlays();
 

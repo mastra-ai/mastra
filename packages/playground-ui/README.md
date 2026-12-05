@@ -10,7 +10,7 @@ npm install @mastra/playground-ui
 
 ## Usage
 
-Import the package styles once in your React application.
+In an app that doesn't run Tailwind, import the compiled styles once.
 
 ```tsx
 import '@mastra/playground-ui/style.css';
@@ -21,13 +21,19 @@ export function SaveButton() {
 }
 ```
 
-With a Tailwind build of your own, compile one sheet instead of `style.css`: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
+### With a Tailwind build of your own
+
+An app that runs Tailwind v4 (4.3 or later) must not import `style.css`. Compile one sheet instead: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
 
 ```css
 @import 'tailwindcss';
 @import '@mastra/playground-ui/components.css';
 @import '@mastra/playground-ui/sources.css';
 ```
+
+`style.css` holds its own compiled utilities. Loaded next to the app's Tailwind output, every utility the two sheets share is declared twice, and the later copy can override a responsive variant, so a base class such as `flex-col` beats `md:flex-row`. Tailwind's guidance for component libraries is the same: put `@source` in the library's CSS and let the app `@import` it into its own build ([tailwindlabs/tailwindcss#18587](https://github.com/tailwindlabs/tailwindcss/discussions/18587)).
+
+### Fonts
 
 To use Mastra's product fonts, Mona Sans for text and Commit Mono for code, add `fonts.css`. The font files ship inside the package as woff2, split by script so a page only downloads the characters it renders, and the stylesheet points the font tokens at them. Without it, text uses the system font stacks.
 

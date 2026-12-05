@@ -1,9 +1,8 @@
-import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@mastra/playground-ui/components/Dialog';
-import { Kbd } from '@mastra/playground-ui/components/Kbd';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { useKeyboardShortcutLabel } from '@mastra/playground-ui/hooks/use-keyboard-shortcut-label';
-
-import { useOverlays } from '@mastra/playground-ui/domains/factory/session/thread/chat/overlays';
+import { useOverlays } from './OverlaysContext';
+import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
+import { Kbd } from '@/ds/components/Kbd';
+import { Txt } from '@/ds/components/Txt';
+import { useKeyboardShortcutLabel } from '@/hooks/use-keyboard-shortcut-label';
 
 interface Shortcut {
   keys: string[];
@@ -19,7 +18,7 @@ const SHORTCUTS: Shortcut[] = [
 ];
 
 /** A help overlay listing the keyboard shortcuts, triggered by '?'. */
-export function ShortcutsOverlay() {
+export function ShortcutsOverlay({ globalSearch }: { globalSearch: boolean }) {
   const { close } = useOverlays();
   const searchShortcutLabel = useKeyboardShortcutLabel('K');
 
@@ -31,12 +30,14 @@ export function ShortcutsOverlay() {
         </DialogHeader>
         <DialogBody>
           <ul className="flex flex-col gap-1">
-            <li className="flex items-center justify-between gap-4 py-1.5">
-              <Txt as="span" variant="body-sm" tone="ink">
-                Search and navigate
-              </Txt>
-              <Kbd>{searchShortcutLabel}</Kbd>
-            </li>
+            {globalSearch && (
+              <li className="flex items-center justify-between gap-4 py-1.5">
+                <Txt as="span" variant="body-sm" tone="ink">
+                  Search and navigate
+                </Txt>
+                <Kbd>{searchShortcutLabel}</Kbd>
+              </li>
+            )}
             {SHORTCUTS.map(s => (
               <li key={s.description} className="flex items-center justify-between gap-4 py-1.5">
                 <Txt as="span" variant="body-sm" tone="ink">
