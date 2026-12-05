@@ -529,6 +529,34 @@ describe('TokenCounter', () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
+      it.each([
+        {
+          name: 'a custom url',
+          setup: () => {},
+          config: { id: 'openai/gpt-5' as const, url: 'http://localhost:9999/v1', apiKey: 'custom-endpoint-key' },
+        },
+        {
+          name: 'OPENAI_BASE_URL',
+          setup: () => vi.stubEnv('OPENAI_BASE_URL', 'https://llm-proxy.corp.example/v1'),
+          config: { id: 'openai/gpt-5' as const, apiKey: 'proxy-key' },
+        },
+      ])('makes no count call for a model routed through $name, even with an env key', async c => {
+        vi.stubEnv('OPENAI_API_KEY', 'env-openai');
+        c.setup();
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 10 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const model = new ModelRouterLanguageModel(c.config);
+        const counter = new TokenCounter();
+        const tokens = await counter.runWithModelContext(
+          { provider: model.provider, modelId: model.modelId, model } as any,
+          () => counter.countMessageAsync(remotePdfMessage()),
+        );
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(tokens).toBeGreaterThan(0);
+      });
+
       it('never sends a configured key for mastra/ or openrouter/ models', async () => {
         vi.stubEnv('OPENAI_API_KEY', '');
         const fetchMock = vi.fn();

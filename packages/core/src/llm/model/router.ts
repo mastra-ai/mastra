@@ -344,14 +344,28 @@ export class ModelRouterLanguageModel implements MastraLanguageModelV2 {
   }
 
   /**
+   * Whether this model calls its provider's own API: it is served by the built-in models.dev
+   * gateway, with no custom `url`, `<PROVIDER>_BASE_URL` or per-model API override. A custom
+   * gateway that reuses the `models.dev` id does not count.
+   * @internal
+   */
+  _callsProviderDirectly(): boolean {
+    return (
+      !this.config.url &&
+      this.gateway instanceof ModelsDevGateway &&
+      !this.gateway._hasEndpointOverride(this.config.routerId)
+    );
+  }
+
+  /**
    * The API key this model sends to its provider, so provider-side token counting can use the
-   * same key. Returns undefined for a custom endpoint (`url`) or a model served by a gateway
-   * other than the direct provider: that key does not belong to the provider's own API. A key that
+   * same key. Returns undefined unless the model calls its provider's own API
+   * ({@link _callsProviderDirectly}): any other key does not belong to that API. A key that
    * cannot be resolved also returns undefined.
    * @internal
    */
   async _resolveProviderApiKey(): Promise<string | undefined> {
-    if (this.config.url || this.gatewayId !== 'models.dev') return undefined;
+    if (!this._callsProviderDirectly()) return undefined;
     try {
       const auth = await this.resolveAuth(this.provider, this.modelId);
       return auth.apiKey || undefined;

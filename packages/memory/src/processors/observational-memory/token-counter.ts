@@ -404,8 +404,9 @@ const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, Pars
 const PROVIDER_PREFIXED_GATEWAYS = new Set(['mastra', 'openrouter']);
 
 /**
- * `gateway` is set when the provider was read from behind a gateway prefix. Local estimates use the
- * real provider; provider count endpoints are never called, since the user routed through the gateway.
+ * `gateway` is set when the model does not call its provider's own API: it was read from behind a
+ * gateway prefix, routes through a gateway, or uses a custom endpoint. Local estimates use the real
+ * provider; provider count endpoints are never called, since the user routed elsewhere.
  */
 type ParsedModelContext = TokenCounterModelContext & { gateway?: string; model?: object };
 
@@ -438,16 +439,36 @@ function readRouterGatewayId(model: object): string | undefined {
   return undefined;
 }
 
+/**
+ * A model router instance (or OM's actor context holding one under `model`) reports whether it calls
+ * its provider's own API. False for a custom `url`, a `<PROVIDER>_BASE_URL` or a custom gateway.
+ */
+function readRouterCallsProviderDirectly(model: object): boolean | undefined {
+  for (const candidate of [model, (model as { model?: unknown }).model]) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const callsDirectly = (candidate as { _callsProviderDirectly?: unknown })._callsProviderDirectly;
+    if (typeof callsDirectly === 'function') return Boolean(callsDirectly.call(candidate));
+  }
+  return undefined;
+}
+
+// Marks a model routed to a custom endpoint, so no provider count endpoint is called for it.
+const CUSTOM_ENDPOINT_GATEWAY = 'custom-endpoint';
+
 function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
     if (!model.provider && !model.modelId) return undefined;
     const context = unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId });
+    if (context.gateway) return context;
     const gatewayId = readRouterGatewayId(model)?.toLowerCase();
-    if (!context.gateway && gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
+    if (gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
       return { ...context, gateway: gatewayId };
     }
-    return !context.gateway && findProviderApiKeyResolver(model) ? { ...context, model } : context;
+    if (readRouterCallsProviderDirectly(model) === false) {
+      return { ...context, gateway: CUSTOM_ENDPOINT_GATEWAY };
+    }
+    return findProviderApiKeyResolver(model) ? { ...context, model } : context;
   }
 
   const slashIndex = model.indexOf('/');
