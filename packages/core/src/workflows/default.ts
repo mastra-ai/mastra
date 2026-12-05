@@ -61,6 +61,7 @@ import type {
   StepResult,
   StepTripwireInfo,
   TimeTravelExecutionParams,
+  WorkflowResumeLabel,
   WorkflowRunStatus,
   WorkflowStateTracingContext,
 } from './types';
@@ -917,6 +918,7 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       stepExecutionPath?: string[];
       label?: string;
       forEachIndex?: number;
+      resumeLabels?: Record<string, WorkflowResumeLabel>;
     };
     pubsub: PubSub;
     retryConfig?: {
@@ -1037,6 +1039,15 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       let lastState: Record<string, any> = timeTravel?.state ?? restart?.state ?? initialState ?? {};
       let lastExecutionContext: ExecutionContext | undefined;
       let currentRequestContext = params.requestContext;
+      // Labels of steps that stay suspended: a skipped sibling never registers its label again.
+      // The resumed step registers its own again if it suspends (foreach and nested workflow
+      // steps restore their parked iterations and steps the same way). A restart carries every
+      // stored label: a step resumed before the crash already dropped its own.
+      const carriedResumeLabels: Record<string, WorkflowResumeLabel> = resume
+        ? Object.fromEntries(
+            Object.entries(resume.resumeLabels ?? {}).filter(([, value]) => value.stepId !== resume.steps[0]),
+          )
+        : { ...restart?.resumeLabels };
 
       if (journal && !resume && !restart) {
         // The checkpoint replaces everything stored for the run, so it's written before any step
@@ -1208,7 +1219,7 @@ export class DefaultExecutionEngine extends ExecutionEngine {
           stepExecutionPath,
           activeStepsPath: {},
           suspendedPaths: {},
-          resumeLabels: {},
+          resumeLabels: { ...carriedResumeLabels },
           retryConfig: { attempts, delay },
           format: params.format,
           state: lastState ?? initialState,
@@ -1352,6 +1363,12 @@ export class DefaultExecutionEngine extends ExecutionEngine {
 
         // if step result is not success, stop and return
         if (lastOutput.result.status !== 'success') {
+          // A carried label only stays while its step is still suspended.
+          for (const [label, value] of Object.entries(carriedResumeLabels)) {
+            if (!executionContext.suspendedPaths[value.stepId] && executionContext.resumeLabels[label] === value) {
+              delete executionContext.resumeLabels[label];
+            }
+          }
           if (lastOutput.result.status === 'bailed') {
             if (journal) {
               // Replace rather than mutate: the bailed result is also this entry's stepResults
@@ -1486,7 +1503,7 @@ export class DefaultExecutionEngine extends ExecutionEngine {
             ...result,
             runId,
             ...(lastOutput.result.status === 'suspended' && params.outputOptions?.includeResumeLabels
-              ? { resumeLabels: lastOutput.mutableContext.resumeLabels }
+              ? { resumeLabels: executionContext.resumeLabels }
               : {}),
             ...(params.outputOptions?.includeState ? { state: lastState } : {}),
           };
@@ -1531,6 +1548,10 @@ export class DefaultExecutionEngine extends ExecutionEngine {
       }
 
       // after all steps are successful, return result
+      // Every step finished, so no carried label names a suspended step.
+      for (const label of Object.keys(carriedResumeLabels)) {
+        delete lastExecutionContext?.resumeLabels[label];
+      }
       // The result keeps the unpruned step results, as on storage v1. The persistence
       // predicate keeps the stub view it is documented to see, from before the hydration.
       let predicateStepResults: Record<string, StepResult<any, any, any, any>> | undefined;
