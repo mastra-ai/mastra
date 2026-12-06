@@ -26,7 +26,7 @@ import type {
   UpdateWorkflowStateOptions,
 } from '@mastra/core/storage';
 import type { StepResult, WorkflowRunState } from '@mastra/core/workflows';
-import type { Document, Filter } from 'mongodb';
+import type { Collection, Document, Filter } from 'mongodb';
 import type { MongoDBConnector } from '../../connectors/MongoDBConnector';
 import { resolveMongoDBConfig } from '../../db';
 import { resolveTargets, runPrune } from '../../retention';
@@ -46,6 +46,84 @@ const RUN_OWNERSHIP_BATCH_SIZE = 1_000;
 const NOT_LIVE: Filter<RunClaimDocument> = {
   $or: [{ leaseExpiresAt: null }, { $expr: { $lte: ['$leaseExpiresAt', '$$NOW'] } }],
 };
+
+type IndexKeys = MongoDBIndexConfig['keys'];
+type IndexDefinition = Pick<MongoDBIndexConfig, 'keys' | 'options'> & { collection?: string };
+/** An index as the server reports it, which is all we compare against. */
+type CatalogIndex = { name?: string; key?: Record<string, unknown>; unique?: boolean };
+
+/** Directions the driver accepts and the catalog can spell out. */
+const INDEX_DIRECTION_ALIASES: Record<string, string> = {
+  '1': '1',
+  asc: '1',
+  ascending: '1',
+  '-1': '-1',
+  desc: '-1',
+  descending: '-1',
+};
+
+function normalizeIndexDirection(direction: unknown): string {
+  const raw = typeof direction === 'string' ? direction : String(direction);
+  return INDEX_DIRECTION_ALIASES[raw.toLowerCase()] ?? raw;
+}
+
+/**
+ * The ordered `field:direction` pairs of an index key spec. Nested key objects are flattened to
+ * dotted paths so a catalog key reported as `{ snapshot: { status: 1 } }` compares equal to the
+ * configured `{ 'snapshot.status': 1 }`. Order is kept because MongoDB treats `{ a: 1, b: -1 }`
+ * and `{ b: -1, a: 1 }` as different indexes.
+ */
+function indexKeyPairs(keys: IndexKeys, prefix = ''): Array<[string, string]> {
+  if (typeof keys === 'string') {
+    return [[`${prefix}${keys}`, '1']];
+  }
+  if (Array.isArray(keys)) {
+    return keys.map(entry =>
+      Array.isArray(entry)
+        ? ([`${prefix}${String(entry[0])}`, normalizeIndexDirection(entry[1])] as [string, string])
+        : ([`${prefix}${String(entry)}`, '1'] as [string, string]),
+    );
+  }
+  if (!keys || typeof keys !== 'object') {
+    return [];
+  }
+  return Object.entries(keys as Record<string, unknown>).flatMap(([field, value]) =>
+    value && typeof value === 'object'
+      ? indexKeyPairs(value as IndexKeys, `${prefix}${field}.`)
+      : [[`${prefix}${field}`, normalizeIndexDirection(value)] as [string, string]],
+  );
+}
+
+/** Ordered signature telling whether two definitions describe the same keys. */
+function indexKeySignature(keys: IndexKeys): string {
+  return indexKeyPairs(keys)
+    .map(([field, direction]) => `${field}:${direction}`)
+    .join(',');
+}
+
+/** Signature of a catalog index, for comparing it against a configured definition. */
+function catalogSignature(index: CatalogIndex): string {
+  return index.key ? indexKeySignature(index.key as IndexKeys) : '';
+}
+
+/** MongoDB names an index by joining its `field_direction` pairs, e.g. `resourceId_1_createdAt_-1`. */
+function generatedIndexName(keys: IndexKeys): string {
+  return indexKeyPairs(keys)
+    .map(([field, direction]) => `${field}_${direction}`)
+    .join('_');
+}
+
+/** The name a definition ends up with: the configured one, or the generated one. */
+function indexNameOf(definition: IndexDefinition): string {
+  return definition.options?.name ?? generatedIndexName(definition.keys);
+}
+
+/** Readable key list for error messages, e.g. `{ resourceId: 1 }, { createdAt: -1 }`. */
+function describeIndexKeys(keys: IndexKeys): string {
+  return indexKeyPairs(keys)
+    .map(([field, direction]) => `{ ${field}: ${direction} }`)
+    .join(', ');
+}
 
 /**
  * Fields a `listWorkflowRuns({ summary: true })` document carries: the run columns plus the
@@ -157,6 +235,8 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
   }
 
   async init(): Promise<void> {
+    // An unusable index configuration has to fail before any index is created, not halfway through.
+    this.#validateConfiguredIndexes();
     await this.createDefaultIndexes();
     await this.createCustomIndexes();
   }
@@ -316,27 +396,46 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
   /**
    * Returns default index definitions for the workflows domain collections.
+   *
+   * `listWorkflowRuns()` filters on `resourceId` and/or `snapshot.status` and always sorts by
+   * `createdAt: -1`. Each filter therefore gets an index whose second key supplies that sort, so
+   * the server can walk the index in order instead of sorting the matches in memory. The
+   * single-field `resourceId_1` / `snapshot.status_1` indexes these replace are still present on
+   * databases created before this change; they are left in place rather than dropped.
+   *
+   * A configured index that claims a definition by the same keys or the same name takes precedence:
+   * the default is skipped so the configured keys, name, uniqueness and options are what the
+   * catalog ends up with. See `#claimedDefaultSignatures()`.
    */
   getDefaultIndexDefinitions(): MongoDBIndexConfig[] {
     return [
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { workflow_name: 1, run_id: 1 }, options: { unique: true } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { run_id: 1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { workflow_name: 1 } },
-      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1 } },
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { resourceId: 1, createdAt: -1 } },
       { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { createdAt: -1 } },
-      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { 'snapshot.status': 1 } },
+      { collection: TABLE_WORKFLOW_SNAPSHOT, keys: { 'snapshot.status': 1, createdAt: -1 } },
     ];
   }
 
   /**
    * Creates default indexes for optimal query performance.
+   *
+   * Definitions a configured index claims are skipped: creating the default first would take the
+   * index name and leave the configured uniqueness and options unapplied, because both definitions
+   * would resolve to the same catalog entry.
    */
   async createDefaultIndexes(): Promise<void> {
     if (this.#skipDefaultIndexes) {
       return;
     }
 
+    const claimed = this.#claimedDefaultSignatures();
     for (const indexDef of this.getDefaultIndexDefinitions()) {
+      if (claimed.has(this.#definitionSignature(indexDef))) {
+        continue;
+      }
+
       try {
         const collection = await this.getCollection(indexDef.collection);
         await collection.createIndex(indexDef.keys, indexDef.options);
@@ -349,21 +448,204 @@ export class WorkflowsStorageMongoDB extends WorkflowsStorage {
 
   /**
    * Creates custom user-defined indexes for this domain's collections.
+   *
+   * A configured index is reconciled against the catalog rather than created blindly, because an
+   * index that already exists under the same name or on the same keys is what the driver would
+   * report as success. Missing ones are created with the configured keys, name and options;
+   * configured uniqueness that the catalog cannot satisfy fails loudly instead of being dropped to
+   * a warning, since uniqueness is an integrity constraint and not only an optimization.
    */
   async createCustomIndexes(): Promise<void> {
     if (!this.#indexes || this.#indexes.length === 0) {
       return;
     }
 
+    this.#validateConfiguredIndexes();
+
     for (const indexDef of this.#indexes) {
+      const collection = await this.getCollection(indexDef.collection);
+      const name = indexNameOf(indexDef);
+      const signature = indexKeySignature(indexDef.keys);
+      const existing = (await this.#listIndexes(collection)).find(
+        index => index.name === name || (signature.length > 0 && catalogSignature(index) === signature),
+      );
+
+      if (existing) {
+        this.#assertCollisionIsCompatible(indexDef, existing, indexDef.collection);
+        continue;
+      }
+
       try {
-        const collection = await this.getCollection(indexDef.collection);
         await collection.createIndex(indexDef.keys, indexDef.options);
       } catch (error) {
+        if (indexDef.options?.unique) {
+          // The configured uniqueness could not be applied: never continue with only a log line.
+          throw this.#indexMigrationError({
+            collection: indexDef.collection,
+            requested: `unique index "${name}" on ${describeIndexKeys(indexDef.keys)}`,
+            actual: `index creation failed with ${error instanceof Error ? error.message : String(error)}`,
+            cause: error,
+          });
+        }
         // Log but continue - indexes are performance optimizations
         this.logger?.warn?.(`Failed to create custom index on ${indexDef.collection}:`, error);
       }
     }
+
+    // The driver also reports success when a matching index already existed, so read the catalog
+    // back and confirm every configured unique definition is really unique in the end.
+    for (const collectionName of new Set(this.#indexes.map(index => index.collection))) {
+      await this.#assertConfiguredUniqueIndexes(collectionName);
+    }
+  }
+
+  #definitionSignature(definition: IndexDefinition): string {
+    return `${definition.collection ?? ''}|${indexKeySignature(definition.keys)}`;
+  }
+
+  /** Default definitions a configured index claims, by the same keys or the same effective name. */
+  #claimedDefaultSignatures(): Set<string> {
+    const claimed = new Set<string>();
+    if (this.#skipDefaultIndexes) {
+      return claimed;
+    }
+
+    for (const definition of this.getDefaultIndexDefinitions()) {
+      const configured = (this.#indexes ?? []).some(
+        index =>
+          index.collection === definition.collection &&
+          (indexKeySignature(index.keys) === indexKeySignature(definition.keys) ||
+            indexNameOf(index) === indexNameOf(definition)),
+      );
+      if (configured) {
+        claimed.add(this.#definitionSignature(definition));
+      }
+    }
+    return claimed;
+  }
+
+  async #listIndexes(collection: Collection<Document>): Promise<CatalogIndex[]> {
+    try {
+      return (await collection.listIndexes().toArray()) as CatalogIndex[];
+    } catch (error) {
+      // The collection has not been created yet, so there is nothing to reconcile against.
+      if ((error as { code?: number } | null)?.code === 26) {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Two definitions that end up with the same name on different keys cannot both exist, and which
+   * one the catalog keeps would come down to creation order. Fail before any DDL instead.
+   */
+  #validateConfiguredIndexes(): void {
+    const definitions: IndexDefinition[] = [
+      ...(this.#skipDefaultIndexes ? [] : this.getDefaultIndexDefinitions()),
+      ...(this.#indexes ?? []),
+    ];
+    const seen = new Map<string, { signature: string; keys: string }>();
+
+    for (const definition of definitions) {
+      if (!definition.collection) continue;
+      const name = indexNameOf(definition);
+      const lookup = `${definition.collection}|${name}`;
+      const signature = indexKeySignature(definition.keys);
+      const previous = seen.get(lookup);
+
+      if (previous && previous.signature !== signature) {
+        throw new MastraError({
+          id: createStorageErrorId('MONGODB', 'CONFIGURE_INDEXES', 'AMBIGUOUS_KEYS'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.USER,
+          details: { collection: definition.collection, index: name },
+          text:
+            `Ambiguous index configuration: ${definition.collection} would have two indexes named ` +
+            `"${name}", one on ${previous.keys} and one on ${describeIndexKeys(definition.keys)}. ` +
+            `Give the configured index a distinct "options.name" so both definitions can exist.`,
+        });
+      }
+
+      seen.set(lookup, { signature, keys: describeIndexKeys(definition.keys) });
+    }
+  }
+
+  /**
+   * Decides what to do about an existing index the configuration collides with: the configured
+   * definition is applied where it can be, and reported where it cannot. Nothing here drops an
+   * index or touches a document.
+   */
+  #assertCollisionIsCompatible(definition: MongoDBIndexConfig, existing: CatalogIndex, collectionName: string): void {
+    const name = indexNameOf(definition);
+    const signature = indexKeySignature(definition.keys);
+    const existingSignature = catalogSignature(existing);
+
+    if (existing.name === name && existingSignature !== signature) {
+      throw this.#indexMigrationError({
+        collection: collectionName,
+        requested: `index "${name}" on ${describeIndexKeys(definition.keys)}`,
+        actual: `an existing index on ${existingSignature || 'unknown keys'}`,
+      });
+    }
+
+    if (definition.options?.unique && existing.unique !== true) {
+      throw this.#indexMigrationError({
+        collection: collectionName,
+        requested: `unique index "${name}" on ${describeIndexKeys(definition.keys)}`,
+        actual: `an existing index${existing.name ? ` "${existing.name}"` : ''} on the same keys that is not unique`,
+      });
+    }
+
+    // An existing unique index is left as it is even when the configuration no longer asks for
+    // uniqueness: initialization does not drop constraints on its own.
+  }
+
+  /** Confirms each configured unique index is present and unique in the final catalog. */
+  async #assertConfiguredUniqueIndexes(collectionName: string): Promise<void> {
+    const configured = (this.#indexes ?? []).filter(
+      index => index.collection === collectionName && index.options?.unique === true,
+    );
+    if (configured.length === 0) {
+      return;
+    }
+
+    const catalog = await this.#listIndexes(await this.getCollection(collectionName));
+    for (const definition of configured) {
+      const name = indexNameOf(definition);
+      const signature = indexKeySignature(definition.keys);
+      const satisfied = catalog.some(
+        index => index.unique === true && (index.name === name || catalogSignature(index) === signature),
+      );
+
+      if (!satisfied) {
+        throw this.#indexMigrationError({
+          collection: collectionName,
+          requested: `unique index "${name}" on ${describeIndexKeys(definition.keys)}`,
+          actual: 'initialization ending without a unique index on those keys in the catalog',
+        });
+      }
+    }
+  }
+
+  /** Failure for a configured index the database cannot satisfy: what is wrong and what to do. */
+  #indexMigrationError(input: { collection: string; requested: string; actual: string; cause?: unknown }): MastraError {
+    const text =
+      `MIGRATION REQUIRED: ${input.collection} needs the configured ${input.requested}, but it is ` +
+      `blocked by ${input.actual}. Mastra does not drop indexes or delete documents automatically. ` +
+      `Look for duplicate keys in a maintenance window, drop the conflicting index with ` +
+      `db.${input.collection}.dropIndex("<name>"), then initialize the storage again.`;
+
+    return new MastraError(
+      {
+        id: createStorageErrorId('MONGODB', 'CONFIGURE_INDEXES', 'MIGRATION_REQUIRED'),
+        domain: ErrorDomain.STORAGE,
+        category: ErrorCategory.USER,
+        details: { collection: input.collection, requested: input.requested },
+        text,
+      },
+      input.cause,
+    );
   }
 
   async dangerouslyClearAll(): Promise<void> {
