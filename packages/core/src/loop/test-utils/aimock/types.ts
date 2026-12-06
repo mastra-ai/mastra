@@ -62,6 +62,19 @@ export interface LoopScenarioResult {
    * otherwise the harness rethrows it.
    */
   streamError?: unknown;
+  /** Which instance ran each step, for the `split*` variants. */
+  split?: SplitTrace;
+}
+
+/** Which `Mastra` instance ran each model call and tool call of a `split*` scenario. */
+export interface SplitTrace {
+  shape: SplitEngineVariant;
+  /** Instance that ran each model call, in call order (`'A'` starts the run and reads its stream). */
+  modelCalls: string[];
+  /** Instance that ran each tool execution, in execution order. */
+  toolCalls: Array<{ host: string; toolName: string }>;
+  /** Instance whose workers were stopped during the first model call (`split-handoff`, `split-three`). */
+  handedOffFrom?: string;
 }
 
 /**
@@ -92,8 +105,38 @@ export interface LoopScenarioResult {
  *   Inngest package registers a {@link ScenarioEngineHost} (see
  *   `setScenarioEngineHost`); the host then replaces the four in-repo variants.
  *   Skipping `'durable'` also skips `'inngest'`.
+ * - `'split'`, `'split-handoff'`, `'split-three'` — the evented engine with steps
+ *   run by another `Mastra` instance sharing the same storage and pubsub, each
+ *   instance with its own (cold) run registry. Instance `A` starts the run and
+ *   reads its stream.
+ *   - `'split'`: `A` runs no workers (an API server in front of a worker tier);
+ *     `B` runs every step.
+ *   - `'split-handoff'`: `A` runs workers and the first model call; during it
+ *     `A.stopWorkers()` is called (a deploy), and `B` runs the following steps.
+ *   - `'split-three'`: `A` runs no workers; worker `B` runs the first model call
+ *     and stops its workers during it; worker `C` runs the following steps.
+ *   In the hand-off shapes the next worker starts only once the previous one has
+ *   stopped, so step ownership is fixed.
+ *   These are opt-in: {@link describeForAllEngines} adds them only for
+ *   `{ split: true }` or when `AIMOCK_SPLIT=1`. Skipping `'evented'` skips them.
  */
-export type EngineVariant = 'normal' | 'durable' | 'evented' | 'native-default' | 'native-evented' | 'fs' | 'inngest';
+export type EngineVariant =
+  | 'normal'
+  | 'durable'
+  | 'evented'
+  | 'native-default'
+  | 'native-evented'
+  | 'fs'
+  | 'inngest'
+  | SplitEngineVariant;
+
+export type SplitEngineVariant = 'split' | 'split-handoff' | 'split-three';
+
+export const SPLIT_ENGINE_VARIANTS: readonly SplitEngineVariant[] = ['split', 'split-handoff', 'split-three'] as const;
+
+export function isSplitEngineVariant(engine: EngineVariant | undefined): engine is SplitEngineVariant {
+  return engine === 'split' || engine === 'split-handoff' || engine === 'split-three';
+}
 
 /**
  * An engine provided from outside core (e.g. `@mastra/inngest`). When set, scenarios run only on
@@ -118,7 +161,8 @@ export const ALL_ENGINE_VARIANTS: readonly EngineVariant[] = [
 ] as const;
 
 export function nativeExecutionEngine(engine: EngineVariant | undefined): 'default' | 'evented' | undefined {
-  return engine === 'native-default' ? 'default' : engine === 'native-evented' ? 'evented' : undefined;
+  if (engine === 'native-default') return 'default';
+  return engine === 'native-evented' || isSplitEngineVariant(engine) ? 'evented' : undefined;
 }
 
 /** Whether the variant runs through durable execution, with or without a wrapper. */
@@ -128,7 +172,8 @@ export function isDurableEngineVariant(engine: EngineVariant | undefined): boole
     engine === 'evented' ||
     engine === 'native-default' ||
     engine === 'native-evented' ||
-    engine === 'inngest'
+    engine === 'inngest' ||
+    isSplitEngineVariant(engine)
   );
 }
 
@@ -348,6 +393,8 @@ export interface RunLoopScenarioOptions {
    * `includeSubAgentToolResultsInModelContext`.
    */
   delegation?: any;
+  /** MCP server context forwarded to `agent.stream({ mcp })`, which tools read as `context.mcp`. */
+  mcp?: any;
   /**
    * Iteration-complete hook forwarded to `agent.stream({ onIterationComplete })`.
    * Fires after each iteration, providing visibility into what happened (text,
@@ -455,7 +502,7 @@ export interface RunLoopScenarioOptions {
    * for suspend/resume flows (autoResumeSuspendedTools, resumeStream) where
    * the same agent+storage must persist across calls.
    */
-  sharedAgent?: { agent: any; mastra: any };
+  sharedAgent?: { agent: any; mastra: any; split?: SplitTrace };
   tracingPolicy?: TracingPolicy;
   /**
    * Build the agent via file-system routing (`assembleAgentFromFsEntry`) instead
