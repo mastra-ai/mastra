@@ -24,11 +24,24 @@ export interface KnowledgeImportDeclaration {
    * Where the item sits under the binding's target, as key segments: `['agents', 'tools']` puts it
    * at `<target>/agents/tools`, and its last segment is its page key. The host makes any missing
    * segment above it as an empty page, and the item that later sends that path takes the page over.
-   * Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
+   * On the item's first write, a page no item holds at the path is taken over too. Moving an item that
+   * already has a page onto a path a page holds refuses it as `occupied`, unless that page is one of
+   * these empty pages. Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
    * refuse it.
    * @experimental
    */
   path?: string[];
+  /**
+   * The item's page key under its parent, or under the target when it has none, in place of one
+   * made from `sourceId`. Encoded like a `path` segment. A page already at another key is re-keyed.
+   * On the item's first write, a page no item holds at this key is taken over, as for `path`, and
+   * another of this binding's items there refuses the op as `occupied`. Re-keying an item that
+   * already has a page onto a key any page holds refuses it as `occupied`. Not with `path`, whose
+   * last segment is the key. Stores that
+   * can't change a page's key refuse every op with a key, first writes included.
+   * @experimental
+   */
+  key?: string;
   /**
    * Makes the page a sequence, with this order and item schema. Importers send it on every run;
    * the same declaration writes nothing, another `itemSchema` replaces the old one, and a different
@@ -55,8 +68,21 @@ export interface KnowledgeImportSequenceDeclaration {
  */
 export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   description?: string;
+  /**
+   * The body's text. A {@link knowledgeImportLinkMarker} for one of `links` becomes a link to that
+   * item's page in place, and that link is left out of the links section. A marker for an item with
+   * no page yet is left out, and the body is written again once the item has one. A marker naming no
+   * link is left out.
+   */
   body: string;
   links?: KnowledgeImportLink[];
+  /**
+   * What the importer last read of this item at the source, e.g. a content hash or an updated-at.
+   * `ctx.items.fingerprints(sourceIds)` reads it back, so an importer can skip fetching what didn't
+   * change. At most 256 characters. A declare keeps it; an upsert without it clears it.
+   * @experimental
+   */
+  fingerprint?: string;
   /** Other refs (URLs, keys) that resolve links to this item. They never change placement. */
   aliases?: string[];
 }

@@ -10,6 +10,7 @@ import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { KnowledgeImporterHostError } from './define';
 import {
+  MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
   KnowledgeImporterHostConflictError,
   canonicalJson,
   knowledgeImporterFlushDigest,
@@ -820,7 +821,7 @@ export function createLocalKnowledgeImporterHost(
         if (pathsUnsupported && !pathWarned.has(flush.runId)) {
           pathWarned.add(flush.runId);
           writer.warn(
-            `Knowledge importer: run ${flush.runId} refused items placed by path: path placement needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+            `Knowledge importer: run ${flush.runId} refused items placed by path or key: placing them needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
           );
         }
         await runEmbeds(storage, embeds);
@@ -854,6 +855,48 @@ export function createLocalKnowledgeImporterHost(
           await locked.heartbeat(runId);
           return { cancel: false };
         });
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readFingerprints({ runId, generation, sourceIds }) {
+      if (sourceIds.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
+        throw new KnowledgeImporterHostError(
+          `Read at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ} fingerprints at a time.`,
+          400,
+        );
+      }
+      try {
+        const { storage, importers } = await storageAndImporters();
+        const run = await importers.getRun(runId);
+        if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+        if (run.generation !== generation) {
+          throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+        }
+        const unique = [...new Set(sourceIds)];
+        const nodes = (
+          importers.getNodes
+            ? await importers.getNodes(run.bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n)
+        ).filter(node => typeof node.fingerprint === 'string' && !node.stub);
+        if (!nodes.length) return {};
+        // Only items whose page is still live in the target scope (as the sink's stateOf): a page a
+        // person deleted, merged away or moved out reads as no fingerprint, so the importer sends the
+        // item again and the sink recreates it.
+        const binding = await importers.getBinding(run.bindingId);
+        if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+        const [scope] = await storage.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
+        if (!scope) return {};
+        const pageIds = nodes.map(node => node.pageId);
+        const pages = await storage.getPages({ ids: pageIds, read: 'all' });
+        const live = new Set(
+          pages.filter(page => !page.deletedAt && !page.mergedInto && page.scopeId === scope.id).map(page => page.id),
+        );
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
+        for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
+        return out;
       } catch (error) {
         throw hostError(error);
       }
