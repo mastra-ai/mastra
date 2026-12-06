@@ -1,9 +1,8 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Mastra } from '@mastra/core';
 import { isDurableAgentLike, type AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import type { TracingContext } from '@mastra/core/observability';
-import type { OutputProcessor, OutputProcessorOrWorkflow } from '@mastra/core/processors';
+import { ProcessorRunner } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
@@ -74,47 +73,62 @@ function durableStepHasPendingTools(finish: FinishPayload | undefined) {
   );
 }
 
-type ResolveOutputProcessors = (
-  requestContext?: RequestContext,
-  overrides?: OutputProcessorOrWorkflow[],
-) => Promise<OutputProcessorOrWorkflow[]>;
-const outputObservation = new AsyncLocalStorage<{ agent: object; observer: OutputProcessor }>();
-const outputResolverInstalls = new WeakMap<object, { users: number; restore: () => void }>();
+type ToolOutcomes = Map<string, string>;
+type StreamObservation = { runId?: string; outcomes: Map<string, ToolOutcomes> };
+type ToolOutcomePart<Output> = Extract<
+  ChunkType<Output>,
+  { type: 'tool-result' | 'tool-error' | 'tool-output-denied' }
+>;
 
-async function observeOpeningStream<T>(agent: object, observer: OutputProcessor, open: () => Promise<T>) {
-  let install = outputResolverInstalls.get(agent);
-  if (!install) {
-    // Mastra's plain stream resolves these processors after defaults and run scopes. Observe
-    // the resolved pipeline while keeping its configured workflows on the registered agent.
-    const key = 'listResolvedOutputProcessors';
-    const target = agent as { [key]?: ResolveOutputProcessors };
-    const resolve = target[key];
-    if (!resolve) return open();
-    const original = Object.getOwnPropertyDescriptor(agent, key);
-    const observe: ResolveOutputProcessors = async function (this: object, ...args) {
-      const current = outputObservation.getStore();
-      const processors = await resolve.apply(this, args);
-      return current?.agent === this ? [current.observer, ...processors] : processors;
+const observedStreams = new Map<object, Set<StreamObservation>>();
+let restoreProcessPart: (() => void) | undefined;
+
+function isTerminalToolPart<Output>(part: ChunkType<Output>): part is ToolOutcomePart<Output> {
+  return (
+    (part.type === 'tool-result' && !part.payload.preliminary) ||
+    part.type === 'tool-error' ||
+    part.type === 'tool-output-denied'
+  );
+}
+
+async function observeStream<T>(agent: object, run: (observation: StreamObservation) => Promise<T>) {
+  if (!restoreProcessPart) {
+    const processPart = ProcessorRunner.prototype.processPart;
+    // Observe the SDK's chunks before output processors alter them. Correlate by native
+    // run ID so the registered agent, caller context, and processor pipeline stay intact.
+    const observe = function <Output>(this: ProcessorRunner, ...args: Parameters<typeof processPart<Output>>) {
+      const [part] = args;
+      // Held chunks can re-enter the pipeline at a later processor.
+      const startIndex = args[8] ?? 0;
+      const owner = (this as unknown as { agent?: object }).agent;
+      const streams = owner && observedStreams.get(owner);
+      if (streams && startIndex === 0 && (part.type === 'step-start' || isTerminalToolPart(part))) {
+        for (const stream of streams) {
+          if (stream.runId !== undefined && stream.runId !== part.runId) continue;
+          if (part.type === 'step-start') stream.outcomes.set(part.runId, new Map());
+          else stream.outcomes.get(part.runId)?.set(part.payload.toolCallId, part.payload.toolName);
+        }
+      }
+      return (processPart<Output>).apply(this, args);
     };
-    Object.defineProperty(agent, key, { configurable: true, writable: true, ...original, value: observe });
-    install = {
-      users: 0,
-      restore() {
-        if (target[key] !== observe) return;
-        if (original) Object.defineProperty(agent, key, original);
-        else delete target[key];
-      },
+    ProcessorRunner.prototype.processPart = observe;
+    restoreProcessPart = () => {
+      if (ProcessorRunner.prototype.processPart === observe) ProcessorRunner.prototype.processPart = processPart;
     };
-    outputResolverInstalls.set(agent, install);
   }
 
-  install.users++;
+  const streams = observedStreams.get(agent) ?? new Set<StreamObservation>();
+  const observation: StreamObservation = { outcomes: new Map() };
+  streams.add(observation);
+  observedStreams.set(agent, streams);
   try {
-    return await outputObservation.run({ agent, observer }, open);
+    return await run(observation);
   } finally {
-    if (--install.users === 0) {
-      install.restore();
-      outputResolverInstalls.delete(agent);
+    streams.delete(observation);
+    if (streams.size === 0) observedStreams.delete(agent);
+    if (observedStreams.size === 0) {
+      restoreProcessPart();
+      restoreProcessPart = undefined;
     }
   }
 }
@@ -186,27 +200,12 @@ export function createAgentRouter<Route extends { agentId: string }>(
     const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext, requestContext);
     let outcome: GenerationOutcome = 'error';
     try {
-      const stepOutcomes = new Map<string, Map<string, string>>();
-      const observer: OutputProcessor = {
-        id: 'route-tool-outcomes',
-        async processOutputStream({ part }) {
-          if (part.type === 'step-start') stepOutcomes.set(part.runId, new Map());
-          if (
-            (part.type === 'tool-result' && !part.payload.preliminary) ||
-            part.type === 'tool-error' ||
-            part.type === 'tool-output-denied'
-          ) {
-            stepOutcomes.get(part.runId)?.set(part.payload.toolCallId, part.payload.toolName);
-          }
-          return part;
-        },
-      };
       const streamAgent: (
         message: string,
         options: AgentExecutionOptionsBase<unknown> & { structuredOutput?: never },
       ) => Promise<MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>> = agent.stream;
-      const open = () =>
-        streamAgent.call(agent, message, {
+      const run = async (observation?: StreamObservation) => {
+        const stream = await streamAgent.call(agent, message, {
           requestContext,
           abortSignal,
           closeOnSuspend: true,
@@ -220,50 +219,57 @@ export function createAgentRouter<Route extends { agentId: string }>(
                 }
               : undefined,
         });
-      const attempt = await (isDurableAgentLike(agent) ? open() : observeOpeningStream(agent, observer, open))
-        .then(async (stream: MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>) => {
-          const wrapped = 'output' in stream;
-          const output = wrapped ? stream.output : stream;
-          const settledTools = new Map<string, string>();
-          let finish: FinishPayload | undefined;
-          let suspended = false;
-          try {
-            for await (const chunk of output.fullStream) {
-              if (chunk.runId !== stream.runId) continue;
-              if (chunk.type === 'step-start') settledTools.clear();
-              if (chunk.type === 'finish') finish = chunk.payload;
-              if (chunk.type === 'tool-error' || chunk.type === 'tool-output-denied') {
-                settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
-              }
-            }
-            const result = await output.getFullOutput();
-            suspended = result.finishReason === 'suspended';
-            const finalStep = result.steps.at(-1);
-            for (const { payload } of finalStep?.toolResults ?? result.toolResults) {
-              settledTools.set(payload.toolCallId, payload.toolName);
-            }
-            // The step's model content also includes results that output processors omitted from the stream.
-            for (const part of finalStep?.content ?? []) {
-              if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
-            }
-            // Use the calls the SDK actually dispatched, including any edits by processors.
-            const nativeOutput = finish?.output;
-            const nativeCalls = toolCallsSchema.safeParse(
-              nativeOutput && 'toolCalls' in nativeOutput ? nativeOutput.toolCalls : undefined,
-            );
-            const finalCalls = nativeCalls.success
-              ? nativeCalls.data
-              : (finalStep?.toolCalls ?? result.toolCalls).map(({ payload }) => payload);
-            const outcomes = stepOutcomes.get(stream.runId) ?? settledTools;
-            const pendingTool =
-              (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
-              finalCalls.some(call => !call.providerExecuted && outcomes.get(call.toolCallId) !== call.toolName);
-            return { result, stopCause: finish?.stopCause, pendingTool };
-          } finally {
-            if (wrapped && !suspended) stream.cleanup();
+        if (observation) {
+          observation.runId = stream.runId;
+          // Opening can start processing before the SDK returns the stream and its run ID.
+          for (const runId of observation.outcomes.keys()) {
+            if (runId !== stream.runId) observation.outcomes.delete(runId);
           }
-        })
-        .catch((error: unknown) => ({ error }));
+        }
+        const wrapped = 'output' in stream;
+        const output = wrapped ? stream.output : stream;
+        const settledTools = new Map<string, string>();
+        let finish: FinishPayload | undefined;
+        let suspended = false;
+        try {
+          for await (const chunk of output.fullStream) {
+            if (chunk.runId !== stream.runId) continue;
+            if (chunk.type === 'step-start') settledTools.clear();
+            if (chunk.type === 'finish') finish = chunk.payload;
+            if (isTerminalToolPart(chunk)) {
+              settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
+            }
+          }
+          const result = await output.getFullOutput();
+          suspended = result.finishReason === 'suspended';
+          const finalStep = result.steps.at(-1);
+          for (const { payload } of finalStep?.toolResults ?? result.toolResults) {
+            settledTools.set(payload.toolCallId, payload.toolName);
+          }
+          // The step's model content also includes results that output processors omitted from the stream.
+          for (const part of finalStep?.content ?? []) {
+            if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
+          }
+          // Use the calls the SDK actually dispatched, including any edits by processors.
+          const nativeOutput = finish?.output;
+          const nativeCalls = toolCallsSchema.safeParse(
+            nativeOutput && 'toolCalls' in nativeOutput ? nativeOutput.toolCalls : undefined,
+          );
+          const finalCalls = nativeCalls.success
+            ? nativeCalls.data
+            : (finalStep?.toolCalls ?? result.toolCalls).map(({ payload }) => payload);
+          const outcomes = observation?.outcomes.get(stream.runId) ?? settledTools;
+          const pendingTool =
+            (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
+            finalCalls.some(call => !call.providerExecuted && outcomes.get(call.toolCallId) !== call.toolName);
+          return { result, stopCause: finish?.stopCause, pendingTool };
+        } finally {
+          if (wrapped && !suspended) stream.cleanup();
+        }
+      };
+      const attempt = await (isDurableAgentLike(agent) ? run() : observeStream(agent, run)).catch((error: unknown) => ({
+        error,
+      }));
       const stop = options.getStop?.(requestContext);
       if (stop) {
         outcome = 'blocked';

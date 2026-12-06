@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncResource } from 'node:async_hooks';
 import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
 import { Agent, type AgentExecutionOptionsBase } from '@mastra/core/agent';
@@ -19,6 +20,7 @@ import { createSupportWorkflowContext } from '../../src/mastra/workflows/support
 
 class ExpressShippingAgent extends Agent {
   #expressInstructions = 'Use the express carrier instructions.';
+  #shippingWorker = new AsyncResource('ExpressShippingWorker');
 
   override stream = function (
     this: ExpressShippingAgent,
@@ -27,6 +29,12 @@ class ExpressShippingAgent extends Agent {
   ) {
     const stream: (input: typeof messages, config: typeof options) => ReturnType<Agent['stream']> =
       Agent.prototype.stream;
+    if (
+      messages === 'Check approval again without showing the result.' ||
+      messages === 'Refresh tracking using the client after the private check.'
+    ) {
+      return this.#shippingWorker.runInAsyncScope(stream, this, messages, options);
+    }
     return stream.call(
       this,
       messages,
@@ -130,6 +138,11 @@ function createShippingDemo() {
       }
       if (part.type === 'step-finish' && state.hideStepFinish) {
         state.hideStepFinish = false;
+        state.hideNextStepStart = true;
+        return null;
+      }
+      if (part.type === 'step-start' && state.hideNextStepStart) {
+        state.hideNextStepStart = false;
         return null;
       }
       return part;
@@ -196,6 +209,7 @@ function createShippingDemo() {
     ...createDemoAccess(process.env, shippingRouter.route),
   });
   express.model = 'openai/gpt-5-mini';
+  if (process.env.SUPPORT_TEST_SEAL_EXPRESS === 'true') Object.seal(express);
   return mastra;
 }
 
